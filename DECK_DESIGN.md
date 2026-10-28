@@ -11,6 +11,11 @@ The core rule:
 A deck contains content, media, and stable identifiers. It never contains
 templates, CSS, JavaScript, layout settings, or scheduling state.
 
+A deck package is a transfer format. It is used to create, share, and import
+decks. After import, the deck in the learner's account is the source of truth,
+and the package has no further authority (see
+[source of truth](#source-of-truth)).
+
 Sections 1–10 define the format. Section 11 defines how Inza reads and updates
 decks. Section 12 lists what the format deliberately leaves out.
 
@@ -37,8 +42,9 @@ ZIP is only a container; its contents follow the same rules.
 - `deck.yaml` is required.
 - `notes/` holds one or more `.yaml` files, in any subdirectory layout. A reader
   loads them in lexical order of their paths (compared by Unicode code point),
-  then loads notes in file order. File names and file boundaries carry no
-  meaning; moving a note to another file changes nothing.
+  then loads notes in file order. This **load order** is the order in which a
+  learner meets new cards. File names and file boundaries carry no other
+  meaning; moving a note to another file changes only its position.
 - `assets/` holds every image, audio, and video file the notes reference. It
   may be omitted when no note references an asset.
 
@@ -66,7 +72,8 @@ Authoring tips:
 
 ```yaml
 format: open-deck
-id: kaishi
+format_version: 1
+id: example/kaishi
 title: Kaishi 1.5k
 description: Japanese vocabulary with example sentences.
 language: en
@@ -76,7 +83,8 @@ license: CC BY-SA 4.0
 | Field | Required | Value |
 |---|---|---|
 | `format` | yes | The string `open-deck` |
-| `id` | yes | [ID](#5-identifiers). Identifies the deck. |
+| `format_version` | no | The integer `1` (default `1`). The version of this specification. |
+| `id` | yes | [ID](#5-identifiers). Identifies the deck. Use `author/name`. |
 | `title` | yes | Text |
 | `description` | no | Text |
 | `language` | no | [Language tag](#language) for the deck's content |
@@ -84,6 +92,12 @@ license: CC BY-SA 4.0
 
 Text is a plain string with at least one non-whitespace character. It is shown
 literally and is never parsed as HTML.
+
+A reader that does not support a deck's `format_version` rejects the package
+and tells the learner to update the app.
+
+`format_version` stays `1` until Inza's release. Before release, this document
+changes without a version change.
 
 ## 3. Note files
 
@@ -109,18 +123,27 @@ have no file-level defaults.
 | `tags` | no | List of tags |
 | `language` | no | Language tag for this note's content |
 | `media` | no | List of [media](#7-media) not linked to any content |
+| `personal` | no | Content. The learner's own notes, such as a mnemonic. Shown last on the back. |
 
 A tag is a non-empty string without whitespace. Tags in one note must be
 unique. Tags organize and filter notes; they never change rendering or which
 cards a note produces.
 
+Tags are hierarchical: `/` separates levels, as in `jlpt/n5`. A tag includes
+its children, so filtering or studying `jlpt` includes `jlpt/n5`. No level may
+be empty, so `jlpt/`, `/n5`, and `a//b` are invalid. Use tags for chapters and
+sub-decks.
+
+Deck authors do not write `personal`. It exists so a learner can export a deck
+with their own notes (see [source of truth](#source-of-truth)).
+
 Each note type adds its own fields, defined in [section 8](#8-note-types).
 
 ## 4. Content
 
-Every learner-facing field (`prompt`, `answer`, `reverse`, `text`, `extra`,
-occlusion `prompt`, and mask `answer`) holds **content**. Content is either an
-HTML string or a list of **parts**.
+Every learner-facing field (`prompt`, `answer`, `reverse`, `hint`, `text`,
+`extra`, `personal`, occlusion `prompt`, and mask `answer`) holds **content**.
+Content is either an HTML string or a list of **parts**.
 
 A string is the short form. Plain text is valid HTML:
 
@@ -178,9 +201,9 @@ valid ID.
 
 | ID | Unique within |
 |---|---|
-| Deck `id` | The reader's collection |
+| Deck `id` | All decks. Use `author/name`, such as `tofugu/kana`. |
 | Note `id` | The deck |
-| Cloze ID (`c1` in `{{c1::...}}`) | The note |
+| Cloze ID (`c1` in `data-cloze="c1"`) | The note |
 | Mask `id` | The note |
 
 IDs are how a reader keeps review history when a deck changes. The rules for
@@ -195,7 +218,7 @@ Allowed elements:
 
 ```text
 p br hr h1 h2 h3 h4 h5 h6 div span blockquote pre code
-strong b em i s del mark small sub sup kbd samp var
+strong b em i u s ins del mark small sub sup kbd samp var
 ul ol li dl dt dd table caption thead tbody tfoot tr th td
 a ruby rt rp
 ```
@@ -216,11 +239,14 @@ Allowed attributes:
 - `colspan`, `rowspan`, and `scope` on `th` and `td`.
 - `data-language` on `code`, naming the programming language for highlighting.
 - `display` on `math`; `mathvariant` on MathML elements.
+- `data-cloze` on `span`, only in the `text` of a `cloze` note. See
+  [`cloze`](#cloze).
+- `style` on `span` and `mark`, with color only. See [color](#color).
 
 Links must use absolute `https:`, `http:`, or `mailto:` URLs.
 
 Everything else is invalid, including full documents, comments, `class`,
-`style`, `id`, event handlers, scripts, forms, frames, embedded objects, and
+any other `style`, `id`, event handlers, scripts, forms, frames, embedded objects, and
 `img`, `audio`, and `video` elements. Images, audio, and video are always
 [media](#7-media), never HTML.
 
@@ -236,6 +262,27 @@ html: あなたはトム<mark>さん</mark>ですか。
 ```
 
 Use `<strong>` and `<em>` for ordinary emphasis. The app decides how each looks.
+
+### Color
+
+Use the standard `style` attribute when color carries meaning, such as
+grammatical gender or pitch accent:
+
+```yaml
+html: '<span style="color: blue">der</span> Tisch'
+```
+
+- `style` is allowed only on `span` and `mark`.
+- It may set only `color` and `background-color`, each at most once.
+- Each value is one of the CSS color names `red`, `orange`, `yellow`, `green`,
+  `blue`, `purple`, or `gray`.
+
+Any other property or value is invalid. A browser renders this markup as it
+is. Native renderers map each name to a shade that is readable in light and
+dark mode. On `mark`, `background-color` replaces the default highlight.
+
+A `style` value contains `: `, so quote the YAML string or use a block scalar
+(see [YAML rules](#yaml-rules)).
 
 ## 7. Media
 
@@ -265,7 +312,8 @@ A media item references one file under `assets/`.
 
 - Images include GIF, animated WebP, and SVG. SVG is always displayed as an
   image, never inserted as markup.
-- Audio and video never play automatically because of anything in the deck.
+- A deck cannot make media play. Autoplay is a learner setting (see
+  [rendering](#rendering)).
 - An asset path starts with `assets/`, uses `/` separators, and has no `..`
   segments, backslashes, or URL scheme. Remote and `data:` URLs are invalid.
 - Several media items may reference the same file.
@@ -350,7 +398,11 @@ Each card renders as:
 
 ```text
 front area → visible note-level media → answer area (after reveal)
+           → personal (after reveal)
 ```
+
+`prompt_response` and `cloze` notes can ask the learner to type the answer (see
+[typed answers](#typed-answers)).
 
 ### `prompt_response`
 
@@ -360,6 +412,8 @@ A question and its answer.
 |---|---|---|
 | `prompt` | yes | Front and back |
 | `answer` | yes | Back |
+| `hint` | no | Front, collapsed until the learner opens it |
+| `typed` | no | Text. The expected typed answer for the forward card. |
 | `reverse` | no | See below |
 
 ```yaml
@@ -373,6 +427,10 @@ The note produces one card with variant ID `""` (empty).
 
 `prompt` must show something before the reveal: at least one part with `html`,
 or media whose `side` is `front` or `both`.
+
+`hint` is a cue for a learner who is stuck, such as the first letter or the
+word class. It shows on the forward card only. Media in `hint` must not use
+`side: back`.
 
 #### Reverse cards
 
@@ -396,7 +454,8 @@ The reverse card has variant ID `reverse`:
 
 On the reverse card, `prompt` appears only after the reveal, so media in it with
 `side: front` does not show there. `reverse` follows the same rule as `prompt`:
-it must show something before the reveal.
+it must show something before the reveal. On the reverse card's back, a part of
+`answer` whose `html` is equal to a part of `reverse` is not shown again.
 
 Write `reverse` so it does not contain the answer. Removing `reverse` later
 removes the reverse card (see [section 10](#10-updating-a-deck)).
@@ -409,30 +468,36 @@ Text with hidden pieces. Each cloze ID becomes one card.
 |---|---|---|
 | `text` | yes | Front and back, with clozes hidden or shown |
 | `extra` | no | Back |
+| `typed` | no | The boolean `true`. The learner types each hidden answer. |
 
 ```yaml
 - id: ownership
   type: cloze
-  text: In Rust, each value has {{c1::one owner}} at a time.
+  text: In Rust, each value has <span data-cloze="c1">one owner</span> at a time.
 ```
 
-A cloze is written `{{id::answer}}` inside the `html` of `text`:
+A cloze is a `span` with a `data-cloze` attribute inside the `html` of `text`.
+The attribute value is the cloze ID. The span's content is the answer. An
+optional `title` is the hint:
+
+```yaml
+text: The capital of France is <span data-cloze="c1" title="city">Paris</span>.
+```
 
 - Each distinct cloze ID produces one card whose variant ID is the cloze ID.
   Cards are created in order of each ID's first appearance.
 - Repeating an ID puts all its occurrences on the same card.
-- On a card's front, every occurrence of its ID is shown as `[…]`. Clozes with
-  other IDs show their answers.
+- On a card's front, every occurrence of its ID is shown as `[…]`, or as
+  `[hint]` when it has a hint. Clozes with other IDs show their answers.
 - On the back, every answer is shown, followed by `extra`.
 - The answer must contain non-whitespace text and may contain inline HTML, such
-  as `{{c1::<ruby>私<rt>わたし</rt></ruby>}}`. A `::` inside the answer is
-  ordinary text, so `{{c1::std::vec}}` is valid.
-- Clozes cannot nest, cannot cross an HTML element boundary, and cannot span
-  two parts.
-- Cloze syntax is recognised only in the `html` of `text`, in text and not inside
-  tags or attribute values. To write a literal `{{` there, use `&#123;&#123;`.
-- `text` must contain at least one cloze. An unclosed or malformed cloze is
-  invalid.
+  as `<span data-cloze="c1"><ruby>私<rt>わたし</rt></ruby></span>`.
+- The hint (`title`) is plain text with at least one non-whitespace character.
+  On a cloze span, `title` is shown only as the hint, never as a tooltip.
+- A cloze span cannot contain another cloze span and cannot span two parts.
+- `data-cloze` is valid only on `span`, and only in the `text` of a `cloze`
+  note. Its value is an [ID](#5-identifiers).
+- `text` must contain at least one cloze span.
 
 Media belongs to the note, not to one cloze: an image on the note appears on
 every card the note produces. Audio that speaks a hidden answer should use
@@ -443,7 +508,7 @@ every card the note produces. Audio that speaks a hidden answer should use
   type: cloze
   language: ja
   text:
-    - html: 私{{c1::は}}アンです。
+    - html: 私<span data-cloze="c1">は</span>アンです。
       media:
         - kind: audio
           src: assets/audio/watashi-sentence.mp3
@@ -459,7 +524,8 @@ An image with regions to recall. Each mask becomes one card.
 |---|---|---|
 | `prompt` | no | Front and back |
 | `image` | yes | Front and back |
-| `masks` | yes | Active mask covered on the front, uncovered on the back |
+| `masks` | yes | Covered as `hide` describes |
+| `hide` | no | `all` (default) or `one` |
 | mask `answer` | yes | Back, for the active mask only |
 | `extra` | no | Back |
 
@@ -473,25 +539,60 @@ An image with regions to recall. Each mask becomes one card.
   masks:
     - id: acl
       answer: Anterior cruciate ligament
-      shape: {kind: rect, x: 510, y: 320, w: 180, h: 70}
-    - id: pcl
-      answer: Posterior cruciate ligament
-      shape: {kind: rect, x: 480, y: 420, w: 180, h: 70}
+      shapes:
+        - {kind: rect, x: 510, y: 320, w: 180, h: 70}
+    - id: meniscus
+      answer: Medial meniscus
+      shapes:
+        - {kind: ellipse, x: 300, y: 600, w: 160, h: 60}
+        - {kind: polygon, points: [[700, 610], [860, 600], [850, 660], [710, 670]]}
 ```
 
 - `image` has exactly `src` and `alt`. The image must be a still image with
   known pixel dimensions.
 - `masks` has at least one mask. Each mask has exactly `id`, `answer`, and
-  `shape`. Each mask produces one card whose variant ID is the mask ID.
-- `shape` has `kind: rect` and `x`, `y`, `w`, `h` in the image's natural pixel
-  coordinates, with `(0, 0)` at the top-left corner. `x` and `y` locate the
-  rectangle's top-left corner. `w` and `h` must be greater than zero. A
-  rectangle may extend past the image edge and is clipped, but it must overlap
-  the image.
-- On a card's front only its own mask is covered; the rest of the image stays
-  visible. On the back that region is uncovered and the mask's `answer` is shown.
-- A mask's `answer` is content, so it can carry linked media that appears only
-  on that mask's card, such as the pronunciation of one cell of a kana chart.
+  `shapes`. Each mask produces one card whose variant ID is the mask ID.
+- `shapes` has at least one shape. All shapes of a mask are covered and
+  uncovered together, so one mask can cover a structure that appears in several
+  places.
+- Coordinates are in the image's natural pixels, with `(0, 0)` at the top-left
+  corner. A shape may extend past the image edge and is clipped, but it must
+  overlap the image.
+
+| Shape `kind` | Fields |
+|---|---|
+| `rect` | `x`, `y` (top-left corner), `w`, `h` (greater than zero) |
+| `ellipse` | `x`, `y`, `w`, `h`: the bounding rectangle, as for `rect` |
+| `polygon` | `points`: at least three `[x, y]` pairs, not self-intersecting |
+
+`hide` decides what the front covers:
+
+| `hide` | Front | Back |
+|---|---|---|
+| `all` | Every mask is covered; the active mask is highlighted | The active mask is uncovered; the others stay covered |
+| `one` | Only the active mask is covered | The active mask is uncovered |
+
+`all` stops the learner from reading the answer off nearby labels. It is
+Anki's default. Use `one` when the other regions are context the learner needs.
+
+On the back, the active mask's `answer` is shown. A mask's `answer` is content,
+so it can carry linked media that appears only on that mask's card, such as the
+pronunciation of one cell of a kana chart.
+
+### Typed answers
+
+A typed answer makes the learner produce the answer before the reveal.
+
+- **`prompt_response`:** with `typed`, the forward card's front has a text
+  input. The reverse card has no input.
+- **`cloze`:** with `typed: true`, each hidden occurrence on the front is a text
+  input. The expected answer is the cloze answer's text without HTML tags; the
+  content of `rt` and `rp` is left out.
+
+On the reveal, Inza shows the typed text against the expected answer with each
+difference marked. Leading and trailing whitespace is ignored, and both texts
+are compared in Unicode NFC form. The learner still chooses the grade. A
+learner setting can turn typing off.
 
 ## 9. Cards
 
@@ -507,8 +608,11 @@ A note produces cards. Each card has an identity made of three parts:
 | `cloze` | One per distinct cloze ID |
 | `occlusion` | One per mask ID |
 
-Cards from the same note are **siblings**. Readers keep siblings apart in time
-(see [sibling burying](#sibling-burying)).
+Cards from the same note are **siblings**.
+
+New cards follow the [load order](#1-package) of their notes. Within a note,
+cards follow the order of the variant IDs in the table: the forward card before
+the reverse card, clozes in order of first appearance, and masks in list order.
 
 A reader stores scheduling and review history against a card's identity, never
 against its content or its position in a file.
@@ -517,7 +621,8 @@ against its content or its position in a file.
 
 A deck grows and changes over time. Every package is a **complete snapshot** of
 the deck, never a patch. A note, cloze, mask, `reverse`, or asset missing from a
-new version has been removed.
+new version has been removed. A reader may still let the learner keep a removed
+note (see [import and update](#import-and-update)).
 
 Readers keep a learner's review history by matching card identities between
 versions. Authors and generators must keep identities stable:
@@ -531,8 +636,9 @@ versions. Authors and generators must keep identities stable:
 - Editing content never changes identity. Fixing a typo, rewording an answer,
   replacing an image, or moving a mask keeps the card and its history.
 - Changing an ID is a removal plus an addition. The format has no alias or
-  rename mechanism. History does not move to the new ID; it stays with the old
-  one and returns if the old ID returns.
+  rename mechanism. History stays with the old ID and returns if the old ID
+  returns. A reader may offer to move it (see
+  [import and update](#import-and-update)).
 - Every asset a note references must be in the package, even if an earlier
   version already contained it.
 
@@ -547,25 +653,26 @@ when it reads Open Deck packages.
 
 ### Validation
 
-Inza rejects a whole package, with the file path, note ID, and field path of the
-first problem, when:
+Inza rejects a whole package and lists every problem, each with its file path,
+note ID, and field path, when:
 
+- The `format_version` is not supported.
 - A required file or field is missing, or a field is unknown at any depth.
 - A value has the wrong type, required text is empty, or YAML uses a construct
   that [section 1](#yaml-rules) forbids.
 - A note ID, mask ID, tag within a note, or mapping key is duplicated.
-- A note type, media kind, or shape kind is unsupported.
+- A note type, media kind, shape kind, `hide` value, `style` property, or
+  color name is unsupported.
 - An ID contains a forbidden character.
 - HTML contains an element, attribute, or URL scheme outside the allowlist.
-- A cloze is malformed, or `text` has no cloze.
+- A cloze span is malformed or nested, or `text` has no cloze.
 - A content field cannot show anything in the state where it must, or media has
   a `side` it can never be visible with.
-- A mask has invalid geometry, or the occlusion image is not a usable still
+- A shape has invalid geometry, or the occlusion image is not a usable still
   image.
 - An asset is missing, unreadable, or outside `assets/`.
 
-Inza validates HTML when importing and sanitizes it again before inserting it
-into the page.
+Inza validates HTML when importing and sanitizes it again before rendering.
 
 ### Import and update
 
@@ -575,17 +682,94 @@ exists updates that deck. Both follow the same steps:
 1. **Prepare.** Read the whole package, validate every note and asset, and hash
    note content and asset bytes. Nothing is written yet.
 2. **Preview.** Compare against the stored deck and show what will change:
-   - Notes added, changed, and removed, including note type changes.
-   - Cards new, kept, and restored from the archive.
-   - Removed cards, split into reviewed (archived) and never reviewed (deleted).
+   - The target deck (see [deck matching](#deck-matching)).
+   - Notes added and updated, including note type changes.
+   - Conflicts between learner edits and the package (see
+     [learner edits](#learner-edits)).
+   - Notes missing from the package, with **Keep** or **Remove** for each.
+   - Notes the learner deleted that the package contains again.
+   - Possible renames.
+   - Cards new, kept, restored from the archive, and removed.
    - Assets added, replaced, and removed, with sizes.
-   - In-app edits that the update will overwrite.
 
-   Formatting-only changes (indentation, comments, key order, which file a
-   note is in) do not count as changes.
+   Formatting-only changes (indentation, comments, key order) do not count as
+   changes. A change of position only updates the new-card order.
 3. **Apply.** After the learner confirms, write everything in one database
    transaction. If anything fails or the app closes, the previous version stays
    complete and usable. There is never a half-updated deck.
+
+#### Deck matching
+
+When the package's deck `id` matches a stored deck, the preview offers
+**Update this deck** or **Import as a separate deck**. When the titles differ,
+the preview warns that the decks may be unrelated, and the default is Import as
+a separate deck. A separate deck remembers the package's deck `id`, so a later
+import of that `id` asks which deck to update.
+
+#### Notes
+
+Notes are matched by note ID within the deck. A note has a **base** when an
+earlier import brought it into the deck: the base is the note content of the
+last import. Notes that the learner created have no base.
+
+| In the new package | Stored | Result |
+|---|---|---|
+| Present | No | Added |
+| Present | Yes, with a base | Updated; [learner edits](#learner-edits) are kept |
+| Present | Yes, created by the learner | The whole note is one conflict |
+| Present | Deleted by the learner | Skipped by default; the learner can restore it |
+| Absent | Yes, with a base | The learner chooses Keep or Remove |
+| Absent | Created by the learner | No change |
+
+- **Keep** is the default. It leaves the note and its cards unchanged. Inza
+  remembers the choice and does not ask again in later imports. If a later
+  package contains the note ID again, the note is updated as usual.
+- **Remove** moves the note to the deck's archive, with its last content. Its
+  cards follow the card rules below. The learner can restore the note from the
+  archive at any time; it then behaves as a kept note.
+- The learner can choose Keep or Remove for each note, or for all notes at once.
+
+**Renames.** When a missing note and an added note have the same content, the
+preview pairs them as a possible rename. For a pair, the default is to move the
+cards' scheduling and history to the new note, matched by variant ID, and to
+remove the old note. The learner can reject the pair.
+
+**Note type changes.** When the package changes a note's type, its variant IDs
+change. The preview lists the old cards and the new cards. The learner can map
+each old card to a new card, which moves its scheduling and history. Unmapped
+old cards follow the card rules below. Without a choice, cards with the same
+variant ID map to each other, and the others are unmapped.
+
+#### Learner edits
+
+An update never silently discards a learner's edit. Inza compares three versions
+of each field: base, stored, and package. A field is every top-level note field
+except `id`, `type`, and `personal`, and each mask.
+
+| Learner changed the field | Package changed the field | Result |
+|---|---|---|
+| No | No | No change |
+| No | Yes | Package version |
+| Yes | No | Learner version |
+| Yes | Yes, to the same value | No conflict |
+| Yes | Yes, to a different value | Conflict |
+
+- The preview shows each conflict side by side: the learner version, the
+  package version, and what each changed from the base. The default is the
+  learner version. The learner can choose per field, per note, or for all
+  conflicts at once.
+- `tags` merge per tag. A tag that one side added is added; a tag that one side
+  removed is removed. Tags never conflict.
+- `personal` belongs to the learner. An update fills it from the package only
+  when the stored note has no `personal`.
+- If the package changes the note type and the learner edited the note, the
+  whole note is one conflict.
+- After the update, the package content becomes the new base, so a kept edit is
+  still a learner edit in the next import.
+- Edits from the apps, the CLI, the MCP server, and the API are all learner
+  edits.
+
+#### Cards
 
 Cards are matched by identity:
 
@@ -594,27 +778,70 @@ Cards are matched by identity:
 | Present | No | New card |
 | Present | Active | Keeps scheduling and history; shows new content |
 | Present | Archived | Restored with its scheduling and history |
-| Absent | Answered at least once | Archived |
-| Absent | Never answered | Deleted |
+| Absent, or note removed | Answered at least once | Archived |
+| Absent, or note removed | Never answered | Deleted |
 
-- **Content edits never reset scheduling.** Resetting a card's schedule is a
-  separate action, and a reset card still counts as answered.
-- **Archived cards** keep their identity, scheduling, and review events. They
-  are excluded from study and counts. Their old content is not kept; an archived
-  card can be listed with its history but not studied until its identity returns.
+A card is absent when its note is updated but no longer produces that variant,
+for example when a cloze or mask is removed.
+
+- **An import never changes scheduling or review history.** Content updates
+  keep each card's schedule. Resetting a card's schedule is a separate action,
+  and a reset card still counts as answered.
+- **Archived cards** keep their identity, scheduling, review events, and last
+  content. They are excluded from study and counts. The learner can read an
+  archived card with its history; it can be studied again when its identity
+  returns or its note is restored.
+- **New-card order** follows the latest package. New cards from added notes take
+  their package position. Notes the learner created are placed after the cards
+  that exist when the learner creates them. The learner can change the order in
+  deck settings.
 - Permanently deleting reviewed history is a separate, explicit action, never
   part of an import.
 - An update replaces assets whose bytes changed and removes assets no note
   references.
 
-### In-app edits
+### Source of truth
 
-Inza allows editing notes in the app. The deck file stays the source of truth:
-when an update would overwrite a note edited in the app, the preview says so and
-offers to export the deck first. An export keeps every deck, note, cloze, and
-mask ID, so the edits can be merged into the source files. In-app edits follow
-the same identity rules as imports; removing a reviewed cloze in the app
-archives its card.
+A package only brings a deck into Inza. After import, the deck in the learner's
+account is the source of truth. Inza does not keep a link to the package, does
+not read it again, and never writes back to it.
+
+- **Edits.** The apps, the CLI, the MCP server, and the API all edit the stored
+  deck. Sync carries these edits to every device. All edits follow the same
+  identity rules as imports; removing a reviewed cloze archives its card.
+- **Deletes.** When the learner deletes a note, Inza keeps a record of its ID,
+  so a later import does not add it back without asking. Its reviewed cards are
+  archived, as in an import.
+- **Updates.** Importing a package with an existing deck `id` is an update to
+  the stored deck, as described in [import and update](#import-and-update).
+  Package changes merge into the stored notes, and learner edits are kept
+  unless the learner chooses otherwise. The learner decides what happens to
+  notes the package no longer contains.
+- **Export.** Inza can write any stored deck as a package, with every deck,
+  note, cloze, and mask ID kept. `personal` is exported only when the learner
+  chooses to include it. Use an export to share a deck, or to edit it as files
+  and import it again.
+
+### Authoring help
+
+Most learners never write markup: the app editor creates clozes, colors, and
+tags with buttons and pickers. People who write files by hand and AI agents
+learn the format from these channels:
+
+- **Validator errors.** Every error names the file, note ID, and field path,
+  says what is wrong, and shows the corrected text. Common mistakes, such as a
+  `class` attribute, a color outside the palette, or an empty tag level, have
+  their own messages.
+- **CLI.** `inza deck new` creates a starter deck with one example of each note
+  type. `inza deck check` validates a deck; `--json` gives output that agents
+  can read. `inza help <topic>`, such as `inza help cloze`, prints the rules
+  with examples.
+- **JSON Schema** for `deck.yaml` and note files, so editors autocomplete fields
+  and mark errors while typing. The validator still checks the HTML inside
+  strings.
+- **MCP.** Tool descriptions include short examples, a read-only resource
+  returns the format rules, and write tools return the same validator errors.
+- **This document** is the full reference.
 
 ### Review history
 
@@ -624,18 +851,29 @@ are what the FSRS optimizer learns from.
 
 ### Sibling burying
 
-Inza shows at most one new or review card per note per day. When a card is
-answered, its new and review siblings wait until the next day. Cards in their
-learning or relearning steps are exempt, because delaying them a day would break
-their short intervals. Burying only delays a card; it never changes its
-schedule.
+Each deck has three settings, as in Anki. All are off by default.
+
+| Setting | When a card is answered |
+|---|---|
+| Bury new siblings | Its new siblings wait until the next day |
+| Bury review siblings | Its review siblings wait until the next day |
+| Bury interday learning siblings | Its siblings in interday learning steps wait until the next day |
+
+Cards in learning or relearning steps shorter than one day are never buried.
+Burying only delays a card; it never changes its schedule.
 
 ### Rendering
 
 Inza provides the layout for front and back, responsive sizing, dark mode,
-audio and video controls, image sizing, code highlighting, MathML, and
-accessible labels. Hidden cloze answers are absent from the page, not merely
-invisible. Deck authors never manage layout.
+colors, audio and video controls, image sizing, code highlighting, MathML, and
+accessible labels. Hidden cloze answers are absent from the rendered card, not
+merely invisible. Deck authors never manage layout.
+
+**Autoplay** is a learner setting for each deck, on by default, as in Anki.
+When a card appears, Inza plays the audio and video visible on the front, in
+content order. On the reveal, it plays the media that becomes visible, in
+content order. A replay control and key play the media of the current side
+again.
 
 ## 12. Not in this format
 
@@ -648,17 +886,15 @@ need.
 | Markdown, TeX | Safe HTML and MathML |
 | Content roles and rendering weights | Part order and containment |
 | Per-word media anchors | Link to the part; mark the word with `<mark>` |
-| File-level defaults, per-note sub-decks | Explicit fields on each note; tags |
-| Hint fields and cloze hints | Write cues into the visible content |
+| File-level defaults, sub-decks | Explicit fields on each note; hierarchical tags |
 | Structured references | Ordinary links in content |
 | Provenance or generator metadata | Keep it in the authoring source |
-| Ellipse and polygon masks, mask groups | Rectangles |
-| "Hide all, guess one" occlusion | Hide one, guess one |
 | Media per cloze card | Note media; occlusion masks carry their own media |
-| Autoplay and player settings | Controls owned by the app |
+| Autoplay and player settings | Learner settings in the app |
 | Remote assets, URL loading | Self-contained packages |
-| ID aliases and rename tracking | Stable IDs; archived history |
-| Version or revision fields | Content comparison |
+| ID aliases and rename tracking | Stable IDs; archived history; renames suggested in the preview |
+| Deck version or revision fields | Content comparison |
+| CSS beyond color | Seven named colors in `style` |
 | Scheduling state in deck files | Stored by the reader |
 
 ## 13. Complete example
@@ -666,7 +902,7 @@ need.
 ```yaml
 # deck.yaml
 format: open-deck
-id: kaishi
+id: example/kaishi
 title: Kaishi 1.5k
 language: en
 ```
@@ -680,7 +916,7 @@ notes:
   # Parts with linked media and a reverse card.
   - id: kaishi-0002-私
     type: prompt_response
-    tags: [n5, pronoun]
+    tags: [jlpt/n5, pronoun]
     prompt:
       - html: 私
         language: ja
@@ -716,12 +952,28 @@ notes:
     type: cloze
     language: ja
     text:
-      - html: 私{{c1::は}}アンです。
+      - html: 私<span data-cloze="c1">は</span>アンです。
         media:
           - kind: audio
             src: assets/audio/watashi-sentence.mp3
             side: back
     extra: は marks the topic of the sentence.
+
+  # A typed answer with a hint and a color for grammatical gender.
+  - id: de-tisch
+    type: prompt_response
+    prompt: table
+    hint: Masculine
+    answer:
+      - html: '<span style="color: blue">der</span> Tisch'
+        language: de
+    typed: der Tisch
+
+  # A typed cloze with a cloze hint.
+  - id: rust-move
+    type: cloze
+    typed: true
+    text: Assigning a <code>String</code> to another variable <span data-cloze="c1" title="verb">moves</span> it.
 
   # A code card using HTML.
   - id: rust-borrow-scope

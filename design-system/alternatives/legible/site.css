@@ -1,0 +1,170 @@
+/* Layout of the Signal reference page. Product components live in components.css. */
+
+html { background: var(--color-bg); scroll-behavior: smooth; }
+body {
+  margin: 0; background: var(--color-bg); color: var(--color-ink);
+  font: 400 var(--text-body)/var(--leading-body) var(--font-ui);
+  -webkit-font-smoothing: antialiased; font-synthesis: none; overflow-wrap: anywhere;
+}
+::selection { background: var(--color-ink); color: var(--color-bg); }
+h1, h2, h3, p { margin: 0; }
+[data-theme] { background: var(--color-bg); color: var(--color-ink); }
+
+.wrap { max-width: var(--container); margin-inline: auto; padding-inline: 48px; }
+.skip { position: absolute; left: 16px; top: -100px; }
+.skip:focus { top: 16px; z-index: 60; }
+
+/* ── Top bar ───────────────────────────────────────────────── */
+.topbar { display: flex; align-items: center; gap: 16px; flex-wrap: wrap; padding-block: 20px; }
+.brand { display: flex; align-items: center; gap: 14px; margin-right: auto; flex-shrink: 0; color: var(--color-ink); text-decoration: none; }
+.brand__mark {
+  display: grid; place-items: center; width: 40px; height: 40px; border-radius: 12px;
+  background: var(--color-surface-3); color: var(--color-ink); font: 800 22px/1 var(--font-ui);
+}
+.brand__name { font: 700 var(--text-body)/1.2 var(--font-ui); white-space: nowrap; }
+.brand__sub { display: block; font: 400 14px/1.3 var(--font-ui); color: var(--color-ink-3); }
+.theme-toggle { min-width: 96px; }
+
+/* ── Hero ──────────────────────────────────────────────────── */
+.hero { padding-top: 72px; display: grid; gap: 24px; }
+.hero__eyebrow { font: 400 var(--text-small)/1.3 var(--font-ui); color: var(--color-ink-3); }
+.hero h1 { font: 700 clamp(44px, 6vw, 64px)/1.05 var(--font-ui); letter-spacing: -0.015em; }
+.hero__lede { max-width: 40ch; font: 400 var(--text-lead)/1.4 var(--font-ui); color: var(--color-ink-2); }
+.facts { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 32px; margin-top: 16px; }
+.fact { display: flex; flex-direction: column; gap: 8px; }
+.fact__fig { font: 700 36px/1 var(--font-mono); font-variant-numeric: tabular-nums; }
+.fact__fig small { font-size: 18px; margin-left: 4px; color: var(--color-ink-2); }
+.fact p { font: 400 var(--text-small)/1.45 var(--font-ui); color: var(--color-ink-2); max-width: 28ch; }
+
+.ways { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; margin-top: 16px; }
+.way {
+  display: flex; align-items: center; gap: 16px; min-height: 72px; padding: 14px 20px;
+  border: 1px solid var(--color-line); border-radius: var(--radius-plate); background: var(--color-surface);
+  color: var(--color-ink); text-decoration: none; transition: background-color .12s;
+}
+.way:hover { background: var(--color-surface-2); }
+.way__text { flex: 1 1 0; min-width: 0; display: flex; flex-direction: column; gap: 4px; }
+.way__name { font: 700 var(--text-body)/1.25 var(--font-ui); }
+.way__sub { font: 400 var(--text-small)/1.4 var(--font-ui); color: var(--color-ink-3); }
+
+/* ── Chapters ──────────────────────────────────────────────── */
+.chapter { padding-top: 128px; }
+.chapter__head { display: flex; flex-direction: column; gap: 12px; padding-bottom: 24px; border-bottom: 1px solid var(--color-line); }
+.chapter__head h2 { font: 700 clamp(32px, 4vw, 44px)/1.1 var(--font-ui); letter-spacing: -0.01em; overflow-wrap: normal; }
+.chapter__lede { max-width: 52ch; font: 400 var(--text-body)/1.5 var(--font-ui); color: var(--color-ink-2); }
+
+.item { padding-top: 72px; display: flex; flex-direction: column; gap: 24px; min-width: 0; }
+.item__head { display: flex; flex-direction: column; gap: 8px; }
+.item__head h3 { font: 700 var(--text-heading)/1.2 var(--font-ui); }
+.item__head p { max-width: 56ch; font: 400 var(--text-body)/1.45 var(--font-ui); color: var(--color-ink-2); }
+.item__head h3 .badge { vertical-align: middle; margin-left: 12px; }
+
+.cols { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); column-gap: 80px; }
+.cols > .item { min-width: 0; }
+.stack { display: flex; flex-direction: column; gap: 32px; min-width: 0; }
+.row { display: flex; flex-wrap: wrap; align-items: center; gap: 16px; }
+.row--end { align-items: flex-end; }
+.note { font: 400 var(--text-small)/1.45 var(--font-ui); color: var(--color-ink-2); max-width: 52ch; }
+
+/* ── Foundations: neutrals ─────────────────────────────────── */
+.swatches { display: grid; grid-template-columns: repeat(auto-fill, minmax(116px, 1fr)); gap: 32px 16px; }
+.swatch { display: flex; flex-direction: column; gap: 8px; min-width: 0; }
+.swatch__chip { height: 72px; border-radius: var(--radius-control); box-shadow: inset 0 0 0 1px var(--color-line); }
+.swatch__name { font: 700 var(--text-small)/1.3 var(--font-ui); }
+.swatch .t-meta { font-size: 14px; color: var(--color-ink-2); }
+
+/* ── Foundations: signals ──────────────────────────────────── */
+.signals { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 16px; }
+.signal { display: flex; flex-direction: column; gap: 16px; min-width: 0; }
+.signal__tile {
+  display: flex; flex-direction: column; justify-content: flex-end; gap: 8px; min-height: 120px; padding: 16px 18px;
+  border-radius: var(--radius-plate);
+}
+.signal__name { font: 700 var(--text-heading)/1.1 var(--font-ui); }
+.signal__ratio { font: 400 14px/1.3 var(--font-mono); }
+.signal--again .signal__tile { background: var(--field-again); color: var(--on-again); }
+.signal--hard .signal__tile { background: var(--field-hard); color: var(--on-hard); }
+.signal--good .signal__tile { background: var(--field-good); color: var(--on-good); }
+.signal--easy .signal__tile { background: var(--field-easy); color: var(--on-easy); }
+.signal__meta { display: flex; flex-direction: column; gap: 6px; font: 400 var(--text-small)/1.35 var(--font-ui); color: var(--color-ink-2); }
+.signal__meta strong { color: var(--color-ink); font-weight: 700; }
+.signal__tint { display: flex; align-items: center; gap: 10px; font: 700 var(--text-meta)/1.3 var(--font-mono); }
+.signal__tint i { width: 24px; height: 24px; border-radius: var(--radius-key); background: currentColor; flex-shrink: 0; }
+
+/* ── Foundations: heat ramp, themes ────────────────────────── */
+.ramp { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 8px; }
+.ramp > div { display: flex; flex-direction: column; gap: 8px; }
+.ramp i { height: 56px; border-radius: var(--radius-control); }
+.ramp .h0 { box-shadow: inset 0 0 0 1px var(--color-line); }
+
+.plates { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; }
+.plate {
+  display: flex; flex-direction: column; gap: 16px; padding: 20px; min-width: 0;
+  border: 1px solid var(--color-line-strong); border-radius: var(--radius-plate);
+}
+.plate__name { font: 700 var(--text-body)/1.2 var(--font-ui); }
+.plate__chips { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 6px; }
+.plate__chips i { height: 32px; border-radius: var(--radius-key); box-shadow: inset 0 0 0 1px var(--color-line); }
+.plate__fields { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 6px; }
+.plate__fields span { display: grid; place-items: center; height: 40px; border-radius: 10px; font: 700 16px/1 var(--font-ui); }
+.plate__text { display: flex; flex-wrap: wrap; gap: 4px 16px; font: 700 var(--text-small)/1.4 var(--font-mono); }
+
+/* ── Foundations: type ─────────────────────────────────────── */
+.type-cols { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 48px; }
+.type-col { display: flex; flex-direction: column; gap: 20px; min-width: 0; }
+.type-col__family { display: flex; flex-direction: column; gap: 2px; padding-bottom: 8px; }
+.type-col__family strong { font: 700 var(--text-body)/1.3 var(--font-ui); }
+.spec { display: flex; flex-direction: column; gap: 4px; }
+
+/* ── Foundations: space, controls, radii ───────────────────── */
+.space-scale { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 20px 24px; }
+.space-scale > div, .radii > div, .ctrl-scale > div { display: flex; flex-direction: column; gap: 10px; }
+.space-scale i { display: block; background: var(--color-ink-3); border-radius: 2px; }
+.ctrl-scale { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 16px; }
+.ctrl-scale i { display: block; width: 96px; background: var(--color-surface-2); border: 1px solid var(--color-line); border-radius: var(--radius-control); }
+.radii { display: flex; flex-wrap: wrap; gap: 24px; }
+.radii i { display: block; width: 88px; height: 88px; background: var(--color-surface-2); border: 1px solid var(--color-line); }
+
+/* ── Components: demo blocks ───────────────────────────────── */
+.counts-demo { display: flex; flex-wrap: wrap; align-items: flex-start; gap: 48px; }
+.card-pair { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 24px; }
+.card-pair figure { margin: 0; display: flex; flex-direction: column; gap: 12px; min-width: 0; }
+.card-pair figcaption { font: 700 var(--text-small)/1.3 var(--font-ui); color: var(--color-ink-2); }
+.palette-stage { display: flex; }
+
+.footer { padding-block: 128px 48px; display: flex; flex-wrap: wrap; justify-content: space-between; gap: 16px; font: 400 var(--text-small)/1.4 var(--font-ui); color: var(--color-ink-2); }
+
+/* ── Responsive ────────────────────────────────────────────── */
+@media (max-width: 1100px) {
+  .cols { grid-template-columns: minmax(0, 1fr); }
+  .signals { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .type-cols { grid-template-columns: minmax(0, 1fr); gap: 56px; }
+}
+@media (max-width: 900px) {
+  .wrap { padding-inline: 32px; }
+  .card-pair { grid-template-columns: minmax(0, 1fr); }
+  .ways, .plates { grid-template-columns: minmax(0, 1fr); }
+  .facts { grid-template-columns: minmax(0, 1fr); gap: 24px; }
+}
+@media (max-width: 600px) {
+  .wrap { padding-inline: 16px; }
+  .topbar { padding-block: 16px; gap: 8px; }
+  .topbar .btn { padding-inline: 12px; }
+  .theme-toggle { min-width: 0; }
+  .search-label, .brand__sub { display: none; }
+  .topbar { flex-wrap: nowrap; }
+  .hero { padding-top: 48px; gap: 28px; }
+  .fact__fig { font-size: 32px; }
+  .way { padding: 14px 16px; }
+  .chapter { padding-top: 96px; }
+  .item { padding-top: 56px; gap: 20px; }
+  .item__head h3 { font-size: 24px; }
+  .signals { gap: 12px; }
+  .signal__tile { min-height: 104px; padding: 14px; }
+  .signal__name { font-size: 22px; }
+  .swatches { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .ramp i { height: 44px; }
+  .counts-demo { gap: 32px; }
+  .deck-row { padding: 16px; }
+  .deck-row .counts__row > * { width: 40px; font-size: 18px; }
+}

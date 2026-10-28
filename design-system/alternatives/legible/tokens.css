@@ -1,0 +1,120 @@
+/* Inza · Signal tokens.
+   A quiet study tool: near-black (dark, default) or white (light).
+   Neutral everywhere; colour appears only as a grade or a queue.
+   Theme tokens are declared per [data-theme] so any element can carry a theme. */
+
+:root,
+[data-theme="dark"] {
+  color-scheme: dark;
+
+  /* Neutrals: the plate */
+  --color-bg: #141414;
+  --color-surface: #1b1b1b;
+  --color-surface-2: #242424;
+  --color-surface-3: #303030;
+  --color-line: #2f2f2f;
+  --color-line-strong: #5c5c5c;
+  --color-ink-3: #a3a3a3;   /* 7.3:1 on bg */
+  --color-ink-2: #d0d0d0;
+  --color-ink: #f4f4f4;
+
+  /* Signal tints: text, meters and lines on the plate */
+  --color-again: #ff7b72;   /* 8.3:1 */
+  --color-hard: #ffd23f;    /* 14.5:1 */
+  --color-good: #5ee08c;    /* 12.5:1 */
+  --color-easy: #7cbcff;    /* 10.5:1 */
+  --color-focus: #7cbcff;
+
+  /* Heat ramp: sequential ramp of good */
+  --color-heat-0: #262626;
+  --color-heat-1: #12442a;
+  --color-heat-2: #1d7a45;
+  --color-heat-3: #36b866;
+  --color-heat-4: #7aeea6;
+
+  --color-scrim: rgb(0 0 0 / 0.6);
+}
+
+[data-theme="light"] {
+  color-scheme: light;
+
+  --color-bg: #fbfbfa;
+  --color-surface: #ffffff;
+  --color-surface-2: #efefed;
+  --color-surface-3: #e3e3e0;
+  --color-line: #dededb;
+  --color-line-strong: #6b6b68;
+  --color-ink-3: #555553;   /* 7.5:1 on bg */
+  --color-ink-2: #2e2e2d;
+  --color-ink: #161616;
+
+  --color-again: #b0001b;   /* 7.3:1 */
+  --color-hard: #7a4a00;    /* 7.6:1 */
+  --color-good: #006130;    /* 7.6:1 */
+  --color-easy: #0050a8;    /* 7.7:1 */
+  --color-focus: #0050a8;
+
+  --color-heat-0: #e6e6e3;
+  --color-heat-1: #b8e3c6;
+  --color-heat-2: #6cc58e;
+  --color-heat-3: #1f8a4c;
+  --color-heat-4: #005c2e;
+
+  --color-scrim: rgb(0 0 0 / 0.32);
+}
+
+:root {
+  /* Signal fields: identical in both themes, text meets AAA (7:1) */
+  --field-again: #b0001b;  --on-again: #ffffff;  /* 7.3:1 */
+  --field-hard: #ffc72c;   --on-hard: #000000;   /* 13.5:1 */
+  --field-good: #006130;   --on-good: #ffffff;   /* 7.6:1 */
+  --field-easy: #0050a8;   --on-easy: #ffffff;   /* 7.7:1 */
+
+  /* Type: one job per family */
+  --font-ui: "Atkinson Hyperlegible Next", "Atkinson Hyperlegible", "BIZ UDPGothic", sans-serif;
+  --font-mono: "Atkinson Hyperlegible Mono", "Red Hat Mono", ui-monospace, monospace;
+  --font-card: "Literata", "BIZ UDPMincho", Georgia, serif;
+  --font-card-ja: "BIZ UDPMincho", "Literata", serif;
+
+  --text-meta: 15px;         /* mono only */
+  --text-small: 16px;
+  --text-body: 18px;
+  --text-lead: 22px;
+  --text-heading: 26px;
+  --text-title: 36px;
+  --text-figure: 48px;
+  --text-display: 64px;
+  --text-card-answer: 28px;
+  --text-card-sentence: 34px;
+  --text-card-word: 80px;
+
+  --leading-tight: 1.15;
+  --leading-body: 1.5;
+
+  /* Space: 4px base, grouping by big steps */
+  --space-1: 4px;
+  --space-2: 8px;
+  --space-3: 16px;
+  --space-4: 24px;
+  --space-5: 32px;
+  --space-6: 48px;
+  --space-7: 64px;
+  --space-8: 96px;
+  --space-9: 160px;
+
+  /* Controls: thumb-sized */
+  --control-sm: 44px;
+  --control-md: 48px;
+  --control-lg: 56px;   /* answer bar, grades */
+
+  /* Shape: soft rounded rectangles, hairline edges */
+  --radius-cell: 4px;     /* heat cell, meter segment */
+  --radius-key: 6px;      /* small chips, switch thumb */
+  --radius-control: 14px; /* buttons, fields, tabs */
+  --radius-plate: 16px;   /* panels, card */
+  --radius-pill: 999px;   /* badges */
+  --border: 1px;
+
+  --container: 1280px;
+  --container-card: 720px;
+}

@@ -1,0 +1,128 @@
+/* Inza · Stack tokens.
+   Cream first. Night is the same roles with the ink and ground swapped.
+   Quiet: hairline borders, at most a soft shadow on raised surfaces. Fills only ever mean a grade or a queue. */
+
+:root, .theme-cream {
+  color-scheme: light;
+
+  /* Ground and ink */
+  --bg: #f3ead7;          /* cream ground */
+  --surface: #fffaf0;     /* paper: cards, panels, fields */
+  --surface-2: #ece2cd;   /* sunk areas, hover, tracks */
+  --ink: #15130f;         /* text */
+  --ink-2: #3b362d;
+  --ink-3: #5f5747;
+  --line: #e0d4bb;        /* hairlines, panels */
+  --line-strong: #c9b998; /* control borders */
+  --shadow: 0 1px 2px rgb(74 56 24 / .06), 0 1px 1px rgb(74 56 24 / .04);
+  --shadow-card: 0 1px 2px rgb(74 56 24 / .05), 0 6px 20px rgb(74 56 24 / .06);
+  --shadow-overlay: 0 2px 6px rgb(74 56 24 / .08), 0 16px 40px rgb(74 56 24 / .16);
+  --on-ink: #fffaf0;      /* text on an ink fill */
+
+  /* Signals: four soft fills, ink text on all of them in both themes; -down is the pressed fill */
+  --again: #f4ab9b;  --again-down: #eb9583;   /* coral */
+  --hard: #f2d384;   --hard-down: #e8c565;    /* mustard */
+  --good: #acd9ae;   --good-down: #92cb96;    /* sage */
+  --easy: #a9cff0;   --easy-down: #8fbfe8;    /* sky */
+  --on-signal: #15130f;
+
+  /* Signal as text on ground (4.5:1 on bg, surface, surface-2) */
+  --again-text: #b02a14;
+  --hard-text: #7a5300;
+  --good-text: #176a2e;
+  --easy-text: #0b5ea8;
+
+  --queue-new: var(--easy);
+  --queue-learn: var(--again);
+  --queue-review: var(--good);
+  --focus: #0b5ea8;
+
+  /* Heat: sequential ramp of grass */
+  --heat-0: var(--surface);
+  --heat-1: #dcefd6;
+  --heat-2: #acd9ae;
+  --heat-3: #6fb57a;
+  --heat-4: #2f7a42;
+
+  --scrim: rgb(21 19 15 / .55);
+}
+
+:root[data-theme="dark"], .theme-night {
+  color-scheme: dark;
+  --bg: #121110;
+  --surface: #1d1b17;
+  --surface-2: #2b2822;
+  --ink: #f3ead7;
+  --ink-2: #d4cab4;
+  --ink-3: #a99f8a;
+  --on-ink: #121110;
+  --line: #34302a;
+  --line-strong: #4a443a;
+  --shadow: 0 1px 2px rgb(0 0 0 / .3);
+  --shadow-card: 0 1px 2px rgb(0 0 0 / .3), 0 6px 20px rgb(0 0 0 / .25);
+  --shadow-overlay: 0 2px 6px rgb(0 0 0 / .35), 0 16px 40px rgb(0 0 0 / .45);
+
+  --again: #d99485;  --again-down: #cc8070;
+  --hard: #d6b86a;   --hard-down: #c9a956;
+  --good: #8fc095;   --good-down: #7bb282;
+  --easy: #8cb7dd;   --easy-down: #78a8d2;
+
+  --again-text: #ff7a60;
+  --hard-text: #f5b700;
+  --good-text: #4fcf6e;
+  --easy-text: #62bbff;
+  --focus: #62bbff;
+
+  --heat-0: var(--surface);
+  --heat-1: #24392a;
+  --heat-2: #3c6a48;
+  --heat-3: #6fa77a;
+  --heat-4: #acd9ae;
+
+  --scrim: rgb(0 0 0 / .72);
+}
+
+:root {
+  /* Type: display for headings at modest sizes, UI for working, mono for counting, JP for the card */
+  --font-display: "Bricolage Grotesque", "Archivo", sans-serif;
+  --font-ui: "Archivo", "Helvetica Neue", sans-serif;
+  --font-mono: "DM Mono", ui-monospace, monospace;
+  --font-jp: "Zen Kaku Gothic New", "Hiragino Sans", "Noto Sans JP", sans-serif;
+
+  --t-label: 500 12px/16px var(--font-mono);      /* + uppercase, .08em */
+  --t-small: 400 14px/20px var(--font-ui);
+  --t-body: 400 16px/24px var(--font-ui);
+  --t-lead: 400 19px/28px var(--font-ui);
+  --t-heading: 600 19px/26px var(--font-display);
+  --t-title: 600 28px/34px var(--font-display);
+  --t-display: 600 40px/46px var(--font-display);
+  --t-num: 500 16px/24px var(--font-mono);
+  --t-figure: 500 24px/30px var(--font-mono);
+  --t-card-word: 700 72px/1 var(--font-jp);
+  --t-card-answer: 600 24px/32px var(--font-ui);
+  --t-card-sentence: 500 22px/34px var(--font-jp);
+
+  /* Space: 4px root, doubling steps after 16 */
+  --s-1: 4px;
+  --s-2: 8px;
+  --s-3: 12px;
+  --s-4: 16px;
+  --s-6: 24px;
+  --s-8: 32px;
+  --s-12: 48px;
+  --s-16: 64px;
+  --s-24: 96px;
+
+  /* Controls: nothing tappable under 44 */
+  --ctl-sm: 44px;
+  --ctl-md: 48px;
+  --ctl-lg: 52px;
+  --ctl-xl: 56px;
+
+  /* Shape: friendly round corners, 1px borders, no offset shadows */
+  --radius-panel: 12px;   /* slabs, panels, cards, palette */
+  --radius: 10px;         /* buttons, inputs, strips */
+  --radius-key: 6px;      /* kbd caps in prose */
+  --radius-pill: 9999px;  /* badges, stickers, tags */
+  --bw: 1px;
+}

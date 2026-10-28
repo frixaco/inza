@@ -1,0 +1,601 @@
+<!doctype html>
+<html lang="en" data-theme="light">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Inza · System design</title>
+<style>
+:root {
+  color-scheme: light;
+  --bg: light-dark(#efeeea, #171716);
+  --surface: light-dark(#fbfaf8, #222120);
+  --sunk: light-dark(#e7e5e0, #121211);
+  --hover: light-dark(#e9e7e2, #2c2b29);
+  --line: light-dark(#dedbd5, #2f2e2c);
+  --line-strong: light-dark(#cdc9c1, #45443f);
+  --ink: light-dark(#1c1b19, #eeebe4);
+  --ink-2: light-dark(#45433e, #c2beb6);
+  --ink-3: light-dark(#5f5c56, #9a968e);
+  --orange: #ff5a00;
+  --orange-ink: light-dark(#953200, #ff7a33);
+  --focus: light-dark(#d14800, #ff7a33);
+  --easy-ink: light-dark(#1a55b0, #82b8ff);
+  --good-ink: light-dark(#1d6535, #73d394);
+  --again-ink: light-dark(#a81f24, #ff8077);
+  --hard-ink: light-dark(#7a4f00, #f2c14e);
+  --shadow: light-dark(0 1px 2px #1c1b1914, 0 1px 2px #00000066);
+  --font-ui: "Space Grotesk", "Helvetica Neue", Helvetica, Arial, sans-serif;
+  --font-mono: "Space Mono", ui-monospace, Menlo, monospace;
+
+  --k-actor: var(--ink-3);
+  --k-client: var(--easy-ink);
+  --k-bind: var(--hard-ink);
+  --k-core: var(--orange-ink);
+  --k-server: var(--good-ink);
+  --k-ext: var(--again-ink);
+}
+html[data-theme="dark"] { color-scheme: dark; }
+* { box-sizing: border-box; }
+html, body { margin: 0; height: 100%; background: var(--bg); color: var(--ink); font: 14px/1.4 var(--font-ui); }
+body { display: grid; grid-template-rows: auto 1fr; overflow: hidden; }
+
+header { display: flex; align-items: center; gap: 16px; padding: 10px 16px; border-bottom: 1px solid var(--line); background: var(--surface); flex-wrap: wrap; }
+header h1 { font-size: 15px; margin: 0; font-weight: 600; display: flex; align-items: center; gap: 8px; }
+header h1 .dot { width: 10px; height: 10px; border-radius: 3px; background: var(--orange); }
+header h1 small { font-weight: 400; color: var(--ink-3); }
+.flows { display: flex; gap: 4px; flex-wrap: wrap; }
+.spacer { flex: 1; }
+button { font: inherit; color: var(--ink); background: var(--surface); border: 1px solid var(--line-strong); border-radius: 6px; padding: 4px 10px; cursor: pointer; }
+button:hover { background: var(--hover); }
+button[aria-pressed="true"] { background: var(--ink); color: var(--bg); border-color: var(--ink); }
+button:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+
+main { display: grid; grid-template-columns: 1fr 360px; min-height: 0; }
+#stage { position: relative; overflow: hidden; background:
+  radial-gradient(circle, var(--line) 1px, transparent 1.2px) 0 0 / 24px 24px, var(--bg); cursor: grab; }
+#stage.panning { cursor: grabbing; }
+#world { position: absolute; left: 0; top: 0; transform-origin: 0 0; width: 1800px; height: 960px; }
+svg#edges { position: absolute; inset: 0; width: 1800px; height: 960px; overflow: visible; pointer-events: none; }
+
+.group { position: absolute; border: 1px dashed var(--line-strong); border-radius: 12px; background: color-mix(in oklab, var(--surface), transparent 55%); cursor: pointer; }
+.group > .glabel { white-space: nowrap; position: absolute; top: 10px; left: 14px; font-size: 11px; letter-spacing: .08em; text-transform: uppercase; color: var(--ink-3); font-weight: 600; }
+.group > .glabel b { color: var(--kc); font-weight: 600; }
+.colhead { position: absolute; font-size: 11px; letter-spacing: .08em; text-transform: uppercase; color: var(--ink-3); font-weight: 600; }
+
+.node { position: absolute; background: var(--surface); border: 1px solid var(--line-strong); border-left: 4px solid var(--kc); border-radius: 8px; padding: 8px 10px; box-shadow: var(--shadow); cursor: pointer; transition: opacity .15s, box-shadow .15s, transform .15s; }
+.node:hover { box-shadow: 0 0 0 2px color-mix(in oklab, var(--kc), transparent 60%); }
+.node .t { font-weight: 600; font-size: 13.5px; }
+.node .s { font-size: 11.5px; color: var(--ink-3); font-family: var(--font-mono); margin-top: 2px; }
+.node.artifact { border-style: dashed; border-left-style: solid; }
+.node.sel, .group.sel { box-shadow: 0 0 0 2px var(--focus); }
+.node .step { position: absolute; top: -9px; right: -9px; width: 20px; height: 20px; border-radius: 50%; background: var(--orange); color: #fff; font-size: 11px; font-weight: 700; display: none; align-items: center; justify-content: center; }
+.dim .node:not(.on), .dim .group:not(.on) { opacity: .28; }
+.dim .node.on .step { display: flex; }
+.node .step:empty { display: none !important; }
+
+.edge path { fill: none; stroke: var(--line-strong); stroke-width: 1.5; }
+.edge.quiet path { stroke-dasharray: 3 4; opacity: .55; }
+.edge text { font-size: 10.5px; fill: var(--ink-3); font-family: var(--font-mono); paint-order: stroke; stroke: var(--bg); stroke-width: 4px; stroke-linejoin: round; }
+.edge .lbl { opacity: 0; transition: opacity .15s; }
+.edges-labels .edge .lbl { opacity: 1; }
+.dim .edge { opacity: .15; }
+.dim .edge.on { opacity: 1; }
+.dim .edge.on path { stroke: var(--orange); stroke-width: 2.25; stroke-dasharray: 6 5; animation: flow 0.9s linear infinite; }
+.dim .edge.on .lbl { opacity: 1; }
+.dim .edge.on text { fill: var(--orange-ink); }
+@keyframes flow { to { stroke-dashoffset: -11; } }
+marker path { fill: var(--line-strong); }
+#arrow-on path { fill: var(--orange); }
+
+aside { border-left: 1px solid var(--line); background: var(--surface); overflow: auto; padding: 16px 18px 40px; }
+aside h2 { font-size: 17px; margin: 0 0 2px; }
+aside .tech { font-family: var(--font-mono); font-size: 12px; color: var(--ink-3); margin-bottom: 12px; }
+aside h3 { font-size: 11px; letter-spacing: .08em; text-transform: uppercase; color: var(--ink-3); margin: 16px 0 6px; }
+aside ul, aside ol { margin: 0; padding-left: 18px; }
+aside li { margin: 3px 0; }
+aside code { font-family: var(--font-mono); font-size: 12px; background: var(--sunk); padding: 0 4px; border-radius: 4px; }
+aside .kind { display: inline-block; font-size: 11px; padding: 1px 6px; border-radius: 4px; border: 1px solid var(--kc); color: var(--kc); margin-bottom: 8px; }
+aside ol.steps li { margin: 6px 0; }
+aside ol.steps li::marker { color: var(--orange-ink); font-weight: 700; }
+
+.legend { position: absolute; left: 12px; bottom: 12px; display: flex; gap: 10px; flex-wrap: wrap; background: var(--surface); border: 1px solid var(--line); border-radius: 8px; padding: 6px 10px; font-size: 12px; color: var(--ink-2); }
+.legend span { display: inline-flex; align-items: center; gap: 5px; }
+.legend i { width: 10px; height: 10px; border-radius: 2px; background: var(--kc); }
+.zoom { position: absolute; right: 12px; bottom: 12px; display: flex; gap: 4px; }
+
+@media (max-width: 900px) { main { grid-template-columns: 1fr; grid-template-rows: 1fr 45%; } aside { border-left: 0; border-top: 1px solid var(--line); } }
+</style>
+</head>
+<body>
+<header>
+  <h1><span class="dot"></span>Inza <small>System design</small></h1>
+  <div class="flows" id="flows" role="toolbar" aria-label="Flows"></div>
+  <div class="spacer"></div>
+  <button id="labels" aria-pressed="false">Edge labels</button>
+  <button id="theme">Dark</button>
+</header>
+<main>
+  <div id="stage">
+    <div id="world">
+      <svg id="edges" aria-hidden="true">
+        <defs>
+          <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z"/></marker>
+          <marker id="arrow-on" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z"/></marker>
+        </defs>
+      </svg>
+    </div>
+    <div class="legend" id="legend"></div>
+    <div class="zoom">
+      <button id="zout" aria-label="Zoom out">−</button>
+      <button id="fit">Fit</button>
+      <button id="zin" aria-label="Zoom in">+</button>
+    </div>
+  </div>
+  <aside id="panel" aria-live="polite"></aside>
+</main>
+
+<script>
+const KINDS = {
+  actor: ["People and agents", "--k-actor"],
+  artifact: ["Artifact", "--k-actor"],
+  client: ["Client", "--k-client"],
+  bind: ["Binding", "--k-bind"],
+  core: ["Rust core", "--k-core"],
+  server: ["Rust server", "--k-server"],
+  ext: ["External / storage", "--k-ext"],
+};
+
+const COLS = [
+  { x: 40, t: "Who" }, { x: 290, t: "Clients" }, { x: 560, t: "Bindings" },
+];
+
+const GROUPS = [
+  { id: "core", x: 790, y: 20, w: 300, h: 660, kind: "core", title: "Rust core",
+    sub: "shared by every platform",
+    d: {
+      what: "The shared Rust core. Every client and the server run the same code, so validation, merging, rendering trees, and scheduling are identical everywhere.",
+      does: ["Deck parsing, validation, sanitizing", "Card render tree + MathML layout", "Import, export, three-way merge", "FSRS scheduling and optimization (fsrs-rs, pinned)", "Local store and sync engine"],
+      decisions: ["Rust for everything that is not UI", "Same fsrs-rs version pinned on all platforms", "No Anki code copied (AGPL)"],
+    } },
+  { id: "server", x: 1170, y: 20, w: 300, h: 740, kind: "server", title: "Rust server",
+    sub: "one binary",
+    d: {
+      what: "One Rust server with three entry points: sync, the API for web and CLI, and the remote MCP server. All call the same core operations.",
+      does: ["Verifies WorkOS JWTs through JWKS", "Stores the server replica in Postgres", "Streams changes to devices", "Serves the web app's static files"],
+      decisions: ["Deployed on Railway: one Dockerfile service", "Single binary; self-hosting = binary + Postgres + S3 + any OIDC provider", "License: AGPL server, MIT format and SDK", "No end-to-end encryption: MCP edits and search need the data"],
+    } },
+];
+
+const NODES = [
+  // Who
+  { id: "learner", x: 40, y: 80, w: 190, kind: "actor", title: "Learner", sub: "phone, tablet, desktop, web",
+    d: { what: "The person who studies. Every decision serves the learner first, then follows Anki's behaviour, then the current design.",
+      does: ["Reviews cards on any device", "Edits notes; edits are never silently lost", "Imports updated deck packages"],
+      decisions: ["Learner first, Anki behaviour second, current docs third"] } },
+  { id: "author", x: 40, y: 300, w: 190, kind: "actor", title: "Deck author", sub: "person or agent",
+    d: { what: "Writes Open Deck packages by hand or with an AI agent.",
+      does: ["Writes deck.yaml and notes/*.yaml", "Learns the format from validator errors, inza help, JSON Schema"],
+      decisions: ["Standard HTML only; no invented syntax", "Cloze: <code>&lt;span data-cloze=\"c1\" title=\"hint\"&gt;</code>", "Color: <code>style=\"color: blue\"</code>, 7 names", "Tags: <code>jlpt/n5</code>"] } },
+  { id: "package", x: 40, y: 430, w: 190, kind: "artifact", title: "Open Deck package", sub: "folder or .zip",
+    d: { what: "A transfer format: deck.yaml, notes/, assets/. Used only to create, share, and import decks. After import the account is the source of truth.",
+      does: ["Imported by every client: apps, web, CLI, and MCP", "Full snapshot, never a patch", "Load order = new-card order", "Stable deck, note, cloze, and mask IDs"],
+      decisions: ["Deck IDs are author/name", "format_version stays 1 until release", "No templates, CSS, JS, or scheduling state"] } },
+  { id: "localagent", x: 40, y: 600, w: 190, kind: "actor", title: "Local AI agent", sub: "runs shell commands",
+    d: { what: "An agent on a machine with a shell. Uses the CLI; --help is the documentation.",
+      does: ["inza deck new / check --json", "Full account control through the CLI"],
+      decisions: ["No skill files"] } },
+  { id: "cloudagent", x: 40, y: 820, w: 190, kind: "actor", title: "Cloud agent", sub: "any MCP client, anywhere",
+    d: { what: "Any MCP client, anywhere, with no local install. For example a cloud agent used from a phone. After the account is connected once, the user and the agent have full access to all of the user's decks.",
+      does: ["Connect once: OAuth sign-in through WorkOS AuthKit", "Read decks, notes, cards, due cards, history, stats", "Create, edit, delete decks, notes, tags", "Import and export packages, change settings"],
+      decisions: ["Remote MCP with current authorization spec", "Full access to all decks once connected", "Every change syncs to every device"] } },
+
+  // Clients
+  { id: "ios", x: 290, y: 40, w: 200, kind: "client", title: "iOS / iPadOS", sub: "Swift · TextKit 2",
+    d: { what: "Native Swift app with iPad layouts. Draws the core's card tree with a native painter.",
+      does: ["Native painter: TextKit 2 / attributed strings", "Ruby via CTRubyAnnotation", "Dynamic Island, widgets"],
+      decisions: ["No webviews", "Rust core through UniFFI"] } },
+  { id: "android", x: 290, y: 150, w: 200, kind: "client", title: "Android", sub: "Kotlin · Compose",
+    d: { what: "Native Kotlin app with tablet layouts.",
+      does: ["Native painter: Compose AnnotatedString + custom layout", "Widgets"],
+      decisions: ["No webviews, no React Native", "Rust core through UniFFI"] } },
+  { id: "desktop", x: 290, y: 260, w: 200, kind: "client", title: "Desktop", sub: "GPUI kit · mac/win/linux",
+    d: { what: "Native desktop app on longbridge/gpui-kit for macOS, Windows, and Linux.",
+      does: ["Native painter with GPUI elements", "macOS menu bar", "Imports deck packages"],
+      decisions: ["Linux is a full target; tested in a Linux VM until IME (fcitx5, Wayland) passes", "Links the Rust core directly"] } },
+  { id: "web", x: 290, y: 370, w: 200, kind: "client", title: "Web", sub: "TanStack Start SPA · React",
+    d: { what: "TypeScript web app. Renders sanitized HTML in the DOM and is the visual reference for the native painters.",
+      does: ["Full local-first replica: SQLite in OPFS", "Works offline", "Runs the FSRS optimizer in WASM"],
+      decisions: ["SPA mode; static files served by the Rust server", "Rust core as WASM", "Same screenshot test set as native"] } },
+  { id: "cli", x: 290, y: 560, w: 200, kind: "client", title: "inza CLI", sub: "Rust",
+    d: { what: "Full control of the account for users and agents.",
+      does: ["inza deck new / check / import / export", "inza help &lt;topic&gt;", "inza login (device authorization)"],
+      decisions: ["Help output is the documentation", "--json output for agents"] } },
+
+  // Bindings
+  { id: "uniffi", x: 560, y: 95, w: 170, kind: "bind", title: "UniFFI", sub: "Swift + Kotlin bindings",
+    d: { what: "Generates Swift and Kotlin bindings from one Rust interface, including async and callbacks.", does: ["Typed API to the core", "Callbacks for sync events and progress"], decisions: ["Chosen over a C ABI and protobuf bytes"] } },
+  { id: "crate", x: 560, y: 410, w: 170, kind: "bind", title: "Rust crate", sub: "direct link",
+    d: { what: "Desktop and CLI are Rust programs, so they link the core with no binding layer.", does: [], decisions: [] } },
+  { id: "wasm", x: 560, y: 300, w: 170, kind: "bind", title: "WASM", sub: "wasm-bindgen",
+    d: { what: "The core compiled to WebAssembly for the web app.", does: ["Validation and sanitizing", "Store, sync engine, FSRS"], decisions: ["Web produces the same results as native"] } },
+
+  // Core modules
+  { id: "parser", x: 810, y: 60, w: 260, kind: "core", title: "Deck parser + validator", sub: "strict YAML 1.2, allowlist HTML",
+    d: { what: "Reads a package and reports every problem with file, note ID, field path, and the corrected text.", does: ["Rejects unknown fields at every depth", "HTML and MathML allowlist", "Cloze spans, style colors, tag levels"], decisions: ["Errors that show the fix teach agents the format"] } },
+  { id: "cardtree", x: 810, y: 145, w: 260, kind: "core", title: "Card tree", sub: "sanitize once, typed output",
+    d: { what: "Parses sanitized HTML into a typed tree: blocks, inline spans, ruby, tables, math, media slots. Platforms never parse HTML.", does: ["Front / back visibility, side rules", "Hidden clozes absent from the tree", "Code highlight spans"], decisions: ["Native painters on iOS, Android, desktop; DOM on web"] } },
+  { id: "mathml", x: 810, y: 230, w: 260, kind: "core", title: "MathML layout", sub: "OpenType MATH",
+    d: { what: "Inza's own math layout engine. Outputs positioned glyphs and lines; each painter only draws them.", does: [], decisions: ["Same math on every platform", "Stress-tested against thousands of cards"] } },
+  { id: "merge", x: 810, y: 315, w: 260, kind: "core", title: "Import / export / merge", sub: "prepare → preview → apply",
+    d: { what: "Imports a package into the account in one transaction.", does: ["Per-field three-way merge: base, learner, package", "Conflicts default to the learner version", "Missing notes: Keep (default) or Remove", "Renames and note type changes keep history", "Import never changes scheduling"], decisions: ["Anki's import behaviour, improved per field"] } },
+  { id: "fsrs", x: 810, y: 400, w: 260, kind: "core", title: "FSRS", sub: "fsrs-rs scheduler + optimizer",
+    d: { what: "Schedules every answer and trains per-user parameters on the device.", does: ["Next interval for each grade", "Optimizer: about once a month, ~400 reviews minimum", "Sibling burying settings (off by default)"], decisions: ["Optimizer runs on every device, including web", "Sync carries the parameters"] } },
+  { id: "store", x: 810, y: 485, w: 260, kind: "core", title: "Local store", sub: "SQLite (OPFS on web)",
+    d: { what: "A full replica of the account on each device.", does: ["Notes, cards, archive, tombstones", "Review events + schedule in one transaction"], decisions: ["Local-first: instant UI, full offline study"] } },
+  { id: "syncengine", x: 810, y: 570, w: 260, kind: "core", title: "Sync engine", sub: "event log",
+    d: { what: "Sends local changes and applies remote ones.", does: ["Review events only append, never conflict", "Notes and settings merge per field: first push wins per field; a different value for the same field is a conflict, and the learner chooses", "Media content-addressed, downloaded on demand"], decisions: ["Event log, not a general CRDT", "Day boundary and timezone: one per-user setting"] } },
+
+  // Server modules
+  { id: "auth", x: 1190, y: 60, w: 260, kind: "server", title: "Auth guard", sub: "JWT via JWKS",
+    d: { what: "Verifies tokens from the configured OIDC issuer (WorkOS AuthKit). Serves MCP protected resource metadata.", does: ["Scope checks per entry point"], decisions: ["Issuer URL is a setting; WorkOS code in one module (workos crate)"] } },
+  { id: "syncep", x: 1190, y: 160, w: 260, kind: "server", title: "Sync endpoint", sub: "push / pull / stream",
+    d: { what: "Exchanges event batches with devices and streams changes so every device updates within seconds.", does: ["Validates incoming events with the core", "Push notification to wake devices"], decisions: [] } },
+  { id: "api", x: 1190, y: 260, w: 260, kind: "server", title: "API", sub: "web + CLI",
+    d: { what: "Account operations for the web app and the CLI.", does: ["Account and settings"], decisions: [] } },
+  { id: "mcp", x: 1190, y: 360, w: 260, kind: "server", title: "Remote MCP", sub: "rmcp · OAuth",
+    d: { what: "Remote access to the account from anywhere. A connected account gives the user and the agent full access to all decks.", does: ["Read: decks, notes, cards, due cards, history, stats", "Write: decks, notes, tags, settings; import, export", "Same validator and fix-it errors as the CLI"], decisions: ["Full access once connected", "Undo log and idempotency keys", "Confirmation before review history is destroyed"] } },
+  { id: "coreops", x: 1190, y: 560, w: 260, kind: "server", title: "Core operations", sub: "the same Rust core",
+    d: { what: "The server's replica logic. Sync, API, and MCP all go through it, so the server enforces the same rules as the devices.", does: [], decisions: [] } },
+  { id: "media", x: 1190, y: 670, w: 260, kind: "server", title: "Media service", sub: "content-addressed",
+    d: { what: "Stores assets by hash, so sync moves only new bytes.", does: [], decisions: [] } },
+
+  // External
+  { id: "workos", x: 1560, y: 60, w: 200, kind: "ext", title: "WorkOS AuthKit", sub: "identity + MCP auth server",
+    d: { what: "Hosted login and OAuth 2.1 authorization server.", does: ["App and web login", "MCP OAuth: PKCE, resource-bound tokens", "CLI device login", "Mobile and desktop PKCE"], decisions: ["Replaceable by any OIDC provider for self-hosting"] } },
+  { id: "postgres", x: 1560, y: 560, w: 200, kind: "ext", title: "Postgres", sub: "Railway Postgres",
+    d: { what: "Account data and the event log on the server.", does: [], decisions: ["High availability and point-in-time recovery on"] } },
+  { id: "s3", x: 1560, y: 670, w: 200, kind: "ext", title: "Object storage", sub: "Railway Bucket · S3",
+    d: { what: "Media blobs keyed by content hash.", does: ["Devices download through presigned URLs"], decisions: ["No versioning needed: content-addressed", "The server deletes unreferenced blobs (no lifecycle rules)"] } },
+];
+
+// [id, from, to, label, opts]
+const EDGES = [
+  ["e-l-ios", "learner", "ios", "study"],
+  ["e-l-and", "learner", "android", "study"],
+  ["e-l-desk", "learner", "desktop", "study"],
+  ["e-l-web", "learner", "web", "study"],
+  ["e-a-pkg", "author", "package", "writes"],
+  ["e-pkg-cli", "package", "cli", "inza deck import"],
+  ["e-pkg-desk", "package", "desktop", "import", { quiet: true }],
+  ["e-pkg-ios", "package", "ios", "import", { quiet: true }],
+  ["e-pkg-and", "package", "android", "import", { quiet: true }],
+  ["e-pkg-web", "package", "web", "import", { quiet: true }],
+  ["e-pkg-mcp", "package", "mcp", "import", { quiet: true, at: 0.15 }],
+  ["e-la-cli", "localagent", "cli", "shell"],
+  ["e-ios-u", "ios", "uniffi", "FFI"],
+  ["e-and-u", "android", "uniffi", "FFI"],
+  ["e-desk-c", "desktop", "crate", ""],
+  ["e-cli-c", "cli", "crate", ""],
+  ["e-web-w", "web", "wasm", ""],
+  ["e-u-core", "uniffi", "core", "calls"],
+  ["e-w-core", "wasm", "core", "calls"],
+  ["e-c-core", "crate", "core", "links"],
+  ["e-sync", "syncengine", "syncep", "events ⇄", { both: true }],
+  ["e-cli-api", "cli", "api", "account ops", { quiet: true }],
+  ["e-web-api", "web", "api", "account ops", { quiet: true }],
+  ["e-ca-mcp", "cloudagent", "mcp", "MCP over HTTPS", { at: 0.12 }],
+  ["e-ca-wos", "cloudagent", "workos", "OAuth sign-in", { quiet: true, at: 0.2 }],
+  ["e-cli-wos", "cli", "workos", "device login", { quiet: true }],
+  ["e-ios-wos", "ios", "workos", "PKCE login", { quiet: true }],
+  ["e-auth-wos", "auth", "workos", "JWKS"],
+  ["e-sync-auth", "syncep", "auth", "", { side: "left" }],
+  ["e-api-auth", "api", "auth", "", { side: "left" }],
+  ["e-mcp-auth", "mcp", "auth", "verify", { side: "left" }],
+  ["e-sync-ops", "syncep", "coreops", "", { side: "right" }],
+  ["e-api-ops", "api", "coreops", "", { side: "right" }],
+  ["e-mcp-ops", "mcp", "coreops", "", { side: "right" }],
+  ["e-ops-pg", "coreops", "postgres", "SQL"],
+  ["e-media-s3", "media", "s3", "blobs"],
+  ["e-sync-media", "syncep", "media", "assets", { side: "left" }],
+];
+
+const FLOWS = {
+  overview: { label: "Overview" },
+  review: { label: "Review a card",
+    nodes: ["learner", "ios", "uniffi", "core", "store", "cardtree", "mathml", "fsrs", "syncengine"],
+    edges: ["e-l-ios", "e-ios-u", "e-u-core"],
+    steps: [
+      ["learner", "The learner opens a due card on iPad."],
+      ["uniffi", "Swift asks the core for the next card through UniFFI."],
+      ["store", "The core reads the card from the local SQLite replica. No network."],
+      ["cardtree", "The core sanitizes and builds the typed card tree."],
+      ["mathml", "Math is laid out as positioned glyphs."],
+      ["ios", "The native painter draws the tree with TextKit 2. Autoplay plays front audio."],
+      ["fsrs", "The learner grades. FSRS computes the new schedule."],
+      ["syncengine", "The review event and schedule are written in one transaction and queued for sync."],
+    ] },
+  import: { label: "Import a deck",
+    nodes: ["author", "package", "cli", "crate", "core", "parser", "merge", "store", "syncengine", "syncep", "coreops", "postgres", "media", "s3"],
+    edges: ["e-a-pkg", "e-pkg-cli", "e-cli-c", "e-c-core", "e-sync", "e-sync-ops", "e-ops-pg", "e-sync-media", "e-media-s3"],
+    steps: [
+      ["author", "An author or agent writes the package."],
+      ["cli", "inza deck import runs locally."],
+      ["parser", "Prepare: validate every note and asset, report every problem with its fix."],
+      ["merge", "Preview: added, updated, conflicts, missing notes (Keep / Remove), renames."],
+      ["store", "Apply: one transaction. Scheduling and history are never changed."],
+      ["syncep", "Sync sends the change events."],
+      ["s3", "Only assets with new hashes are uploaded."],
+    ] },
+  sync: { label: "Sync devices",
+    nodes: ["syncengine", "core", "syncep", "server", "auth", "coreops", "postgres", "media", "s3", "ios", "android", "desktop", "web"],
+    edges: ["e-sync", "e-sync-auth", "e-sync-ops", "e-ops-pg", "e-sync-media", "e-media-s3"],
+    steps: [
+      ["syncengine", "A device sends its new events."],
+      ["auth", "The server verifies the JWT."],
+      ["coreops", "Reviews append. The first push of a note change wins."],
+      ["postgres", "The server replica is updated."],
+      ["syncep", "The server streams the changes to the other devices."],
+      ["media", "Devices fetch missing media by hash, on demand."],
+    ] },
+  mcp: { label: "Remote MCP access",
+    nodes: ["cloudagent", "workos", "mcp", "auth", "coreops", "postgres", "syncep", "server"],
+    edges: ["e-ca-wos", "e-ca-mcp", "e-mcp-auth", "e-auth-wos", "e-mcp-ops", "e-ops-pg", "e-sync-ops"],
+    steps: [
+      ["cloudagent", "From anywhere, for example a cloud agent on a phone, the user adds the Inza MCP URL. No install."],
+      ["workos", "The user connects the account once with AuthKit."],
+      ["mcp", "The user and the agent now have full access to all decks: read, create, edit, delete, import, export."],
+      ["auth", "Every call is checked against the token."],
+      ["coreops", "The same validator and merge rules run as on devices. The undo log records each change."],
+      ["syncep", "Every change reaches all of the user's devices in their next stream."],
+    ] },
+  login: { label: "Sign in",
+    nodes: ["ios", "cli", "cloudagent", "workos", "auth"],
+    edges: ["e-ios-wos", "e-cli-wos", "e-ca-wos", "e-auth-wos"],
+    steps: [
+      ["ios", "Apps and desktop use OAuth with PKCE."],
+      ["cli", "The CLI uses device authorization: inza login."],
+      ["cloudagent", "MCP clients use the MCP authorization flow."],
+      ["workos", "WorkOS AuthKit issues the tokens."],
+      ["auth", "The Rust server only checks JWTs through JWKS."],
+    ] },
+  optimize: { label: "Optimize FSRS",
+    nodes: ["fsrs", "store", "syncengine", "core", "web", "wasm", "syncep"],
+    edges: ["e-web-w", "e-w-core", "e-sync"],
+    steps: [
+      ["store", "The device reads the review log from its replica."],
+      ["fsrs", "fsrs-rs trains new parameters. Kept only if log loss improves."],
+      ["web", "Web runs the same code through WASM."],
+      ["syncengine", "The parameters sync like any other setting."],
+    ] },
+};
+
+const OVERVIEW = `
+  <span class="kind" style="--kc:var(--orange-ink)">Overview</span>
+  <h2>Inza</h2>
+  <div class="tech">Better Anki alternative, friendly to people and AI agents</div>
+  <p>Local-first. Every device holds a full replica and runs the same Rust core. The Rust server is one more replica with three entry points: sync, API, and MCP.</p>
+  <h3>Use case</h3>
+  <ul><li><b>Remote MCP access from anywhere.</b> Connect the account to any MCP client once. The user and the agent then have full access to all decks, with no install. Pick <i>Remote MCP access</i> above.</li></ul>
+  <h3>Key decisions</h3>
+  <ul>
+    <li>Rust everywhere except UI; TypeScript web; Swift and Kotlin mobile</li>
+    <li>Native card painters, no webviews; own MathML engine</li>
+    <li>Sync: merge per field; first push wins per field; conflicts shown to the learner, who chooses</li>
+    <li>FSRS optimizer on every device</li>
+    <li>WorkOS AuthKit; server verifies JWTs only</li>
+    <li>Railway: Rust server, Postgres, Bucket</li>
+    <li>Self-host as one binary + Postgres + S3</li>
+    <li>One release with everything. No phases.</li>
+  </ul>
+  <h3>Use</h3>
+  <ul>
+    <li>Pick a flow above to trace it step by step.</li>
+    <li>Click a box for details.</li>
+    <li>Drag or scroll to pan. Pinch or Ctrl + scroll to zoom.</li>
+  </ul>`;
+
+const world = document.getElementById("world");
+const svg = document.getElementById("edges");
+const panel = document.getElementById("panel");
+const byId = {};
+
+for (const c of COLS) {
+  const h = document.createElement("div");
+  h.className = "colhead"; h.style.left = c.x + "px"; h.style.top = "14px"; h.textContent = c.t;
+  world.appendChild(h);
+}
+const extHead = document.createElement("div");
+extHead.className = "colhead"; extHead.style.left = "1560px"; extHead.style.top = "30px"; extHead.textContent = "Services";
+world.appendChild(extHead);
+
+for (const g of GROUPS) {
+  const el = document.createElement("div");
+  el.className = "group"; el.dataset.id = g.id;
+  Object.assign(el.style, { left: g.x + "px", top: g.y + "px", width: g.w + "px", height: g.h + "px" });
+  el.style.setProperty("--kc", `var(${KINDS[g.kind][1]})`);
+  el.innerHTML = `<div class="glabel"><b>${g.title}</b> · ${g.sub}</div>`;
+  world.appendChild(el);
+  byId[g.id] = { ...g, el };
+}
+for (const n of NODES) {
+  const el = document.createElement("div");
+  el.className = "node" + (n.kind === "artifact" ? " artifact" : "");
+  el.dataset.id = n.id; el.tabIndex = 0;
+  Object.assign(el.style, { left: n.x + "px", top: n.y + "px", width: n.w + "px" });
+  el.style.setProperty("--kc", `var(${KINDS[n.kind][1]})`);
+  el.innerHTML = `<div class="t">${n.title}</div><div class="s">${n.sub}</div><span class="step"></span>`;
+  world.appendChild(el);
+  byId[n.id] = { ...n, el };
+}
+for (const n of Object.values(byId)) if (!n.h) n.h = n.el.offsetHeight;
+
+const NS = "http://www.w3.org/2000/svg";
+const edgeEls = {};
+for (const [id, a, b, label, o = {}] of EDGES) {
+  const A = byId[a], B = byId[b];
+  let p1, p2, d, mid;
+  if (o.side) {
+    const s = o.side === "left" ? -1 : 1;
+    const x = o.side === "left" ? A.x : A.x + A.w;
+    p1 = [x, A.y + A.h / 2]; p2 = [x, B.y + B.h / 2];
+    const bulge = 26 + Math.abs(p2[1] - p1[1]) * 0.08;
+    d = `M${p1} C${p1[0] + s * bulge},${p1[1]} ${p2[0] + s * bulge},${p2[1]} ${p2}`;
+    mid = [x + s * (bulge * 0.75 + 4), (p1[1] + p2[1]) / 2];
+  } else if (B.x >= A.x + A.w) {
+    p1 = [A.x + A.w, A.y + A.h / 2]; p2 = [B.x, B.y + Math.min(B.h / 2, 60)];
+    if (B.id === "core" || B.id === "server") p2 = [B.x, Math.max(B.y + 30, Math.min(B.y + B.h - 30, p1[1]))];
+    const dx = Math.max(40, (p2[0] - p1[0]) * 0.5);
+    d = `M${p1} C${p1[0] + dx},${p1[1]} ${p2[0] - dx},${p2[1]} ${p2}`;
+    mid = [(p1[0] + p2[0]) / 2, (p1[1] + p2[1]) / 2 - 6];
+  } else {
+    p1 = [A.x + A.w / 2, A.y + A.h]; p2 = [B.x + B.w / 2, B.y];
+    const dy = Math.max(20, (p2[1] - p1[1]) * 0.5);
+    d = `M${p1} C${p1[0]},${p1[1] + dy} ${p2[0]},${p2[1] - dy} ${p2}`;
+    mid = [(p1[0] + p2[0]) / 2 + 8, (p1[1] + p2[1]) / 2];
+  }
+  const g = document.createElementNS(NS, "g");
+  g.setAttribute("class", "edge" + (o.quiet ? " quiet" : ""));
+  const path = document.createElementNS(NS, "path");
+  path.setAttribute("d", d);
+  path.setAttribute("marker-end", "url(#arrow)");
+  if (o.both) path.setAttribute("marker-start", "url(#arrow)");
+  g.appendChild(path);
+  if (label) {
+    const t = document.createElementNS(NS, "text");
+    t.setAttribute("class", "lbl"); t.setAttribute("x", mid[0]); t.setAttribute("y", mid[1]);
+    t.setAttribute("text-anchor", o.side === "left" ? "end" : o.side === "right" ? "start" : "middle");
+    t.textContent = label;
+    g.appendChild(t);
+  }
+  svg.appendChild(g);
+  if (label && o.at) {
+    const pt = path.getPointAtLength(path.getTotalLength() * o.at);
+    const t = g.querySelector("text");
+    t.setAttribute("x", pt.x + 6); t.setAttribute("y", pt.y - 8); t.setAttribute("text-anchor", "start");
+  }
+  edgeEls[id] = { g, path, o };
+}
+
+// Legend
+const legend = document.getElementById("legend");
+for (const k of ["actor", "client", "bind", "core", "server", "ext"]) {
+  const s = document.createElement("span");
+  s.style.setProperty("--kc", `var(${KINDS[k][1]})`);
+  s.innerHTML = `<i></i>${KINDS[k][0]}`;
+  legend.appendChild(s);
+}
+
+// Panel
+function list(items) { return items && items.length ? `<ul>${items.map(i => `<li>${i}</li>`).join("")}</ul>` : ""; }
+function showNode(id) {
+  const n = byId[id];
+  document.querySelectorAll(".sel").forEach(e => e.classList.remove("sel"));
+  n.el.classList.add("sel");
+  panel.innerHTML = `
+    <span class="kind" style="--kc:var(${KINDS[n.kind][1]})">${KINDS[n.kind][0]}</span>
+    <h2>${n.title}</h2><div class="tech">${n.sub}</div>
+    <p>${n.d.what}</p>
+    ${n.d.does.length ? `<h3>Does</h3>${list(n.d.does)}` : ""}
+    ${n.d.decisions.length ? `<h3>Decisions</h3>${list(n.d.decisions)}` : ""}
+    ${connections(id)}`;
+}
+function connections(id) {
+  const rows = EDGES.filter(e => e[1] === id || e[2] === id).map(e => {
+    const other = byId[e[1] === id ? e[2] : e[1]];
+    const dir = e[4]?.both ? "⇄" : e[1] === id ? "→" : "←";
+    return `${dir} ${other.title}${e[3] ? ` <span style="color:var(--ink-3)">(${e[3]})</span>` : ""}`;
+  });
+  return rows.length ? `<h3>Connections</h3>${list(rows)}` : "";
+}
+
+// Flows
+let currentFlow = "overview";
+const flowBar = document.getElementById("flows");
+for (const [key, f] of Object.entries(FLOWS)) {
+  const b = document.createElement("button");
+  b.textContent = f.label; b.dataset.flow = key;
+  b.setAttribute("aria-pressed", key === "overview");
+  b.onclick = () => setFlow(key);
+  flowBar.appendChild(b);
+}
+function setFlow(key) {
+  currentFlow = key;
+  const f = FLOWS[key];
+  flowBar.querySelectorAll("button").forEach(b => b.setAttribute("aria-pressed", b.dataset.flow === key));
+  document.querySelectorAll(".on").forEach(e => e.classList.remove("on"));
+  document.querySelectorAll(".sel").forEach(e => e.classList.remove("sel"));
+  document.querySelectorAll(".step").forEach(e => e.textContent = "");
+  Object.values(edgeEls).forEach(e => { e.path.setAttribute("marker-end", "url(#arrow)"); if (e.o.both) e.path.setAttribute("marker-start", "url(#arrow)"); });
+  if (key === "overview") { world.classList.remove("dim"); panel.innerHTML = OVERVIEW; return; }
+  world.classList.add("dim");
+  f.nodes.forEach(id => byId[id].el.classList.add("on"));
+  f.edges.forEach(id => { const e = edgeEls[id]; e.g.classList.add("on"); e.path.setAttribute("marker-end", "url(#arrow-on)"); if (e.o.both) e.path.setAttribute("marker-start", "url(#arrow-on)"); });
+  f.steps.forEach(([id], i) => { const s = byId[id].el.querySelector(".step"); if (s && !s.textContent) s.textContent = i + 1; });
+  panel.innerHTML = `<span class="kind" style="--kc:var(--orange-ink)">Flow</span><h2>${f.label}</h2>
+    <ol class="steps">${f.steps.map(([id, t]) => `<li><b>${byId[id].title}.</b> ${t}</li>`).join("")}</ol>
+    <h3>Use</h3><ul><li>Click a box for details.</li><li>Pick Overview to clear.</li></ul>`;
+}
+
+world.addEventListener("click", e => {
+  const el = e.target.closest(".node, .group");
+  if (el && !moved) showNode(el.dataset.id);
+});
+world.addEventListener("keydown", e => {
+  if (e.key === "Enter" && e.target.classList.contains("node")) showNode(e.target.dataset.id);
+});
+
+// Pan and zoom
+const stage = document.getElementById("stage");
+let view = { x: 0, y: 0, k: 1 }, drag = null, moved = false;
+function apply() { world.style.transform = `translate(${view.x}px,${view.y}px) scale(${view.k})`; }
+function fit() {
+  const r = stage.getBoundingClientRect();
+  const k = Math.min(r.width / 1820, (r.height - 50) / 960, 1.4);
+  view = { k, x: (r.width - 1800 * k) / 2, y: Math.max(8, (r.height - 50 - 960 * k) / 2) };
+  apply();
+}
+function zoomAt(f, cx, cy) {
+  const k = Math.min(2.5, Math.max(0.25, view.k * f));
+  view.x = cx - (cx - view.x) * (k / view.k); view.y = cy - (cy - view.y) * (k / view.k); view.k = k; apply();
+}
+stage.addEventListener("wheel", e => {
+  e.preventDefault();
+  const r = stage.getBoundingClientRect();
+  if (e.ctrlKey || e.metaKey) zoomAt(Math.exp(-Math.max(-50, Math.min(50, e.deltaY)) * 0.01), e.clientX - r.left, e.clientY - r.top);
+  else { view.x -= e.deltaX; view.y -= e.deltaY; apply(); }
+}, { passive: false });
+stage.addEventListener("pointerdown", e => {
+  if (e.target.closest("button, .legend")) return;
+  drag = { x: e.clientX, y: e.clientY, vx: view.x, vy: view.y }; moved = false;
+});
+window.addEventListener("pointermove", e => {
+  if (!drag) return;
+  const dx = e.clientX - drag.x, dy = e.clientY - drag.y;
+  if (!moved && Math.hypot(dx, dy) > 4) { moved = true; stage.classList.add("panning"); }
+  if (moved) { view.x = drag.vx + dx; view.y = drag.vy + dy; apply(); }
+});
+window.addEventListener("pointerup", () => { drag = null; stage.classList.remove("panning"); setTimeout(() => moved = false, 0); });
+document.getElementById("fit").onclick = fit;
+document.getElementById("zin").onclick = () => { const r = stage.getBoundingClientRect(); zoomAt(1.2, r.width / 2, r.height / 2); };
+document.getElementById("zout").onclick = () => { const r = stage.getBoundingClientRect(); zoomAt(1 / 1.2, r.width / 2, r.height / 2); };
+window.addEventListener("resize", fit);
+
+// Toggles
+const labelsBtn = document.getElementById("labels");
+labelsBtn.onclick = () => { const on = world.classList.toggle("edges-labels"); labelsBtn.setAttribute("aria-pressed", on); };
+const themeBtn = document.getElementById("theme");
+themeBtn.onclick = () => {
+  const dark = document.documentElement.dataset.theme !== "dark";
+  document.documentElement.dataset.theme = dark ? "dark" : "light";
+  themeBtn.textContent = dark ? "Light" : "Dark";
+};
+
+const params = new URLSearchParams(location.hash.slice(1));
+if (params.get("theme") === "dark") themeBtn.click();
+if (params.get("labels") === "1") labelsBtn.click();
+setFlow(params.get("flow") in FLOWS ? params.get("flow") : "overview");
+if (params.get("node") in byId) showNode(params.get("node"));
+fit();
+</script>
+</body>
+</html>

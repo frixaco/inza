@@ -1,0 +1,445 @@
+<!doctype html>
+<html lang="en" data-theme="light">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <title>Inza · Design system</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@400;500;600;700&family=Space+Mono:wght@400;700&family=Zen+Kaku+Gothic+New:wght@400;500;700&display=swap">
+  <link rel="stylesheet" href="tokens.css?v=6">
+  <link rel="stylesheet" href="components.css?v=7">
+  <link rel="stylesheet" href="site.css?v=6">
+</head>
+<body>
+
+<div class="unit">
+
+<!-- ═══════════════════════ Masthead ═══════════════════════ -->
+<header class="masthead">
+  <div class="masthead__bar">
+    <span class="brand"><span class="brand__mark" aria-hidden="true"></span>Inza</span>
+    <span class="legend masthead__model">Design system · 1.0</span>
+    <button class="btn btn--ghost btn--sm" id="theme-toggle" type="button" aria-pressed="false">Dark theme</button>
+  </div>
+
+  <h1 class="masthead__title">A quiet place<br>to study.</h1>
+
+  <div class="masthead__grid">
+    <p class="manifesto">Inza is your memory, with an API. Agents write the cards; you study them. The interface stays out of the way: a calm warm-grey ground, plain buttons, and the card in the middle. Colour only ever means a grade or a queue.</p>
+
+    <dl class="keymap" aria-label="Keyboard shortcuts">
+      <div><dt><kbd class="kbd kbd--wide">Space</kbd></dt><dd>Show answer</dd></div>
+      <div><dt><kbd class="kbd">1</kbd><kbd class="kbd">2</kbd><kbd class="kbd">3</kbd><kbd class="kbd">4</kbd></dt><dd>Again · Hard · Good · Easy</dd></div>
+      <div><dt><kbd class="kbd kbd--wide" data-mod-k>⌘K</kbd></dt><dd>Command palette</dd></div>
+      <div><dt><kbd class="kbd">E</kbd><kbd class="kbd">I</kbd></dt><dd>Edit note · Import</dd></div>
+    </dl>
+
+    <ol class="rules">
+      <li><span class="legend">01</span>The card is the loudest thing on screen.</li>
+      <li><span class="legend">02</span>One primary button per screen, in ink.</li>
+      <li><span class="legend">03</span>Colour is a grade or a queue. Never decoration.</li>
+      <li><span class="legend">04</span>Orange is a small accent: brand, focus, today.</li>
+    </ol>
+  </div>
+</header>
+
+<!-- ═══════════════════════ A · Foundations ═══════════════════════ -->
+<section class="part" id="foundations" aria-labelledby="part-a">
+  <header class="part__head">
+    <span class="part__no" aria-hidden="true">A</span>
+    <h2 class="part__title" id="part-a">Foundations</h2>
+    <p class="part__note legend">Neutrals · colour · type · space · shape</p>
+  </header>
+
+  <div class="panel">
+    <!-- Neutrals -->
+    <section class="mod span-12">
+      <div class="mod__head"><span class="legend legend--ink">A.1 Neutrals</span><span class="legend">warm grey, light and dark</span></div>
+      <div class="materials">
+        <div class="mat"><i style="background:var(--bg)"></i><b>bg</b><span>#efeeea · #171716</span></div>
+        <div class="mat"><i style="background:var(--surface)"></i><b>surface</b><span>#fbfaf8 · #222120</span></div>
+        <div class="mat"><i style="background:var(--hover)"></i><b>hover</b><span>#e9e7e2 · #2c2b29</span></div>
+        <div class="mat"><i style="background:var(--sunk)"></i><b>sunk</b><span>#e7e5e0 · #121211</span></div>
+        <div class="mat"><i style="background:var(--line)"></i><b>line</b><span>#dedbd5 · #2f2e2c</span></div>
+        <div class="mat"><i style="background:var(--line-strong)"></i><b>line-strong</b><span>#cdc9c1 · #45443f</span></div>
+        <div class="mat"><i style="background:var(--ink-3)"></i><b>ink-3</b><span>#5f5c56 · #9a968e</span></div>
+        <div class="mat"><i style="background:var(--ink-2)"></i><b>ink-2</b><span>#45433e · #c2beb6</span></div>
+        <div class="mat"><i style="background:var(--ink)"></i><b>ink</b><span>#1c1b19 · #eeebe4</span></div>
+        <div class="mat"><i style="background:var(--orange)"></i><b>orange</b><span>#ff5a00 · accent</span></div>
+      </div>
+    </section>
+
+    <!-- Colour -->
+    <section class="mod span-12">
+      <div class="mod__head"><span class="legend legend--ink">A.2 Colour</span><span class="legend">one accent · four grades · text ≥ 4.5:1</span></div>
+      <div class="signals">
+        <div class="signal">
+          <span class="swatch swatch--orange">Accent</span>
+          <span class="signal__role">brand mark · focus · today</span>
+          <span class="signal__hex">#ff5a00 · never a surface</span>
+        </div>
+        <div class="signal">
+          <span class="swatch swatch--again">Again</span>
+          <span class="signal__role">grade 1 · queue learning</span>
+          <span class="signal__hex">#c1272d · text #fff · 5.8:1</span>
+        </div>
+        <div class="signal">
+          <span class="swatch swatch--hard">Hard</span>
+          <span class="signal__role">grade 2 · limits</span>
+          <span class="signal__hex">#f2b630 · text #1c1b19 · 9.4:1</span>
+        </div>
+        <div class="signal">
+          <span class="swatch swatch--good">Good</span>
+          <span class="signal__role">grade 3 · queue review</span>
+          <span class="signal__hex">#2c7a45 · text #fff · 5.3:1</span>
+        </div>
+        <div class="signal">
+          <span class="swatch swatch--easy">Easy</span>
+          <span class="signal__role">grade 4 · queue new</span>
+          <span class="signal__hex">#1d5fc4 · text #fff · 6.0:1</span>
+        </div>
+      </div>
+      <div class="inks">
+        <span class="legend">Text inks</span>
+        <span class="c-again">Again 10m</span>
+        <span class="c-hard">Hard 2d</span>
+        <span class="c-good">Good 5d</span>
+        <span class="c-easy">Easy 13d</span>
+        <span class="t-meta">on bg and surface in both themes</span>
+      </div>
+    </section>
+
+    <!-- Heat -->
+    <section class="mod span-4">
+      <div class="mod__head"><span class="legend legend--ink">A.3 Heat</span><span class="legend">heat-0 … 4</span></div>
+      <div class="ramp" aria-hidden="true"><i class="h0"></i><i class="h1"></i><i class="h2"></i><i class="h3"></i><i class="h4"></i><i class="h2 is-today"></i></div>
+      <p class="t-small">Heat is quantity, not a grade, so it is monochrome: quartiles of the learner's own non-zero days. Today gets a thin orange ring.</p>
+    </section>
+
+    <!-- Themes -->
+    <section class="mod span-8">
+      <div class="mod__head"><span class="legend legend--ink">A.4 Light and dark</span><span class="legend">same roles · light-dark()</span></div>
+      <div class="finishes">
+        <div class="finish" data-scheme="light">
+          <span class="legend">Light · default</span>
+          <div class="finish__row"><span class="btn btn--solid">Study</span><span class="btn">Edit</span></div>
+          <div class="finish__caps"><span class="swatch swatch--again swatch--mini"></span><span class="swatch swatch--hard swatch--mini"></span><span class="swatch swatch--good swatch--mini"></span><span class="swatch swatch--easy swatch--mini"></span></div>
+        </div>
+        <div class="finish" data-scheme="dark">
+          <span class="legend">Dark</span>
+          <div class="finish__row"><span class="btn btn--solid">Study</span><span class="btn">Edit</span></div>
+          <div class="finish__caps"><span class="swatch swatch--again swatch--mini"></span><span class="swatch swatch--hard swatch--mini"></span><span class="swatch swatch--good swatch--mini"></span><span class="swatch swatch--easy swatch--mini"></span></div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Type -->
+    <section class="mod span-12">
+      <div class="mod__head"><span class="legend legend--ink">A.5 Type</span><span class="legend">floor 13 · tabular numbers</span></div>
+      <div class="type">
+        <div class="type__col">
+          <span class="legend">UI · Space Grotesk</span>
+          <span class="t-display">Today</span>
+          <span class="t-title">Kaishi 1.5k</span>
+          <span class="t-heading">Bury siblings</span>
+          <span class="t-body">Nothing due. Next review in 3 h.</span>
+          <span class="t-meta">display 56 · title 28 · heading 20 · body 16 · meta 13</span>
+        </div>
+        <div class="type__col">
+          <span class="legend">Intervals, keys · Space Mono</span>
+          <span class="t-num t-num--lg">10m · 5d</span>
+          <span class="t-num">1m 10m 4d 3.2mo 1.4y</span>
+          <span class="t-meta">small and sparing: intervals and shortcuts only</span>
+        </div>
+        <div class="type__col">
+          <span class="legend">Card · Zen Kaku Gothic New</span>
+          <span class="t-card-word" lang="ja"><ruby>元気<rt>げんき</rt></ruby></span>
+          <span class="t-card-sentence" lang="ja">私はアンです。</span>
+          <span class="t-card-answer">healthy, energetic</span>
+          <span class="t-meta">word 72 · sentence 26 · answer 22 · ruby 30%</span>
+        </div>
+      </div>
+    </section>
+
+    <!-- Space -->
+    <section class="mod span-7">
+      <div class="mod__head"><span class="legend legend--ink">A.6 Space · control heights</span><span class="legend">4 px unit · phone gutter 16</span></div>
+      <div class="space">
+        <div><i style="--s:4px"></i><span>4</span></div>
+        <div><i style="--s:8px"></i><span>8</span></div>
+        <div><i style="--s:12px"></i><span>12</span></div>
+        <div><i style="--s:16px"></i><span>16</span></div>
+        <div><i style="--s:24px"></i><span>24</span></div>
+        <div><i style="--s:32px"></i><span>32</span></div>
+        <div><i style="--s:48px"></i><span>48</span></div>
+        <div><i style="--s:64px"></i><span>64</span></div>
+      </div>
+      <div class="heights">
+        <div><span class="blank" style="--h:36px"></span><span class="t-meta">sm 36<br>hit 44</span></div>
+        <div><span class="blank" style="--h:44px"></span><span class="t-meta">md 44</span></div>
+        <div><span class="blank" style="--h:52px"></span><span class="t-meta">lg 52</span></div>
+        <div><span class="blank blank--good" style="--h:56px"></span><span class="t-meta">grade 56</span></div>
+        <div><span class="blank" style="--h:60px;width:120px"></span><span class="t-meta">xl 60<br>answer bar</span></div>
+      </div>
+    </section>
+
+    <!-- Shape -->
+    <section class="mod span-5">
+      <div class="mod__head"><span class="legend legend--ink">A.7 Shape</span><span class="legend">soft corners · 1 px borders</span></div>
+      <div class="radii">
+        <div><i style="border-radius:var(--r-1)"></i><span class="t-meta">4 kbd</span></div>
+        <div><i style="border-radius:var(--r-2)"></i><span class="t-meta">8 row</span></div>
+        <div><i style="border-radius:var(--r-3)"></i><span class="t-meta">10 control</span></div>
+        <div><i style="border-radius:var(--r-4)"></i><span class="t-meta">14 card</span></div>
+        <div><i class="radii__pill" style="border-radius:var(--r-round)"></i><span class="t-meta">pill</span></div>
+      </div>
+      <p class="t-small">No bevels or raised sides. A control is a surface, a hairline border and at most a 1&thinsp;px soft shadow; pressing darkens the surface.</p>
+    </section>
+  </div>
+</section>
+
+<!-- ═══════════════════════ B · Components ═══════════════════════ -->
+<section class="part" id="components" aria-labelledby="part-b">
+  <header class="part__head">
+    <span class="part__no" aria-hidden="true">B</span>
+    <h2 class="part__title" id="part-b">Components</h2>
+    <p class="part__note legend">1–4, Space, E, I and <span data-mod-k>⌘K</span> work on this page.</p>
+  </header>
+
+  <div class="panel">
+    <!-- Button · Kbd -->
+    <section class="mod span-12">
+      <div class="mod__head"><span class="legend legend--ink">B.1 Button · Kbd</span><span class="legend">one primary per screen · shortcuts on desktop</span></div>
+      <div class="keys">
+        <div class="keys__item"><span class="hint-side"><button class="btn btn--solid" data-key="Enter" aria-keyshortcuts="Enter">Study</button><kbd class="kbd" aria-hidden="true">↵</kbd></span><span class="legend">solid</span></div>
+        <div class="keys__item"><span class="hint-side"><button class="btn" data-key="e" aria-keyshortcuts="E">Edit note</button><kbd class="kbd" aria-hidden="true">E</kbd></span><span class="legend">default</span></div>
+        <div class="keys__item"><span class="hint-side"><button class="btn btn--ghost" data-key="i" aria-keyshortcuts="I">Import</button><kbd class="kbd" aria-hidden="true">I</kbd></span><span class="legend">ghost</span></div>
+        <div class="keys__item"><span class="hint-side"><button class="btn btn--ghost is-hover" data-open-palette aria-keyshortcuts="Meta+K">Search</button><kbd class="kbd" data-mod-k aria-hidden="true">⌘K</kbd></span><span class="legend">ghost · hover</span></div>
+        <div class="keys__item"><button class="btn btn--danger" data-confirm="Delete 1,501 notes?">Delete deck</button><span class="legend">danger</span></div>
+        <div class="keys__item"><button class="btn btn--danger is-confirm" tabindex="-1">Delete 1,501 notes?</button><span class="legend">danger · armed</span></div>
+        <div class="keys__item"><button class="btn" disabled>Study</button><span class="legend">disabled</span></div>
+        <div class="keys__item"><button class="btn is-focus">Focus</button><span class="legend">focus</span></div>
+      </div>
+      <div class="keys keys--sizes">
+        <div class="keys__item"><button class="btn btn--sm">sm 36</button><span class="legend">sm</span></div>
+        <div class="keys__item"><button class="btn">md 44</button><span class="legend">md</span></div>
+        <div class="keys__item"><button class="btn btn--lg">lg 52</button><span class="legend">lg</span></div>
+        <div class="keys__item keys__item--grow"><button class="btn btn--solid btn--xl btn--answer" data-key=" " data-reveal aria-keyshortcuts="Space"><span data-reveal-label>Show answer</span><kbd class="kbd" aria-hidden="true">Space</kbd></button><span class="legend">xl 60 · the answer bar only</span></div>
+      </div>
+    </section>
+
+    <!-- Card -->
+    <section class="mod span-12">
+      <div class="mod__head"><span class="legend legend--ink">B.2 Card</span><span class="legend">Space flips the live card</span></div>
+      <div class="cards">
+        <figure class="card-demo">
+          <article class="card" data-card aria-label="Flashcard, front">
+            <header class="card__bar"><span class="legend">Kaishi 1.5k · 0312</span><span class="badge badge--new"><i class="led"></i>new</span></header>
+            <div class="card__face">
+              <p class="card__word" lang="ja"><ruby>元気<rt>げんき</rt></ruby></p>
+              <div class="card__back">
+                <p class="card__answer">healthy, energetic</p>
+                <p class="card__example"><span lang="ja">私はアンです。</span><span class="card__gloss">I am Ann.</span></p>
+              </div>
+            </div>
+          </article>
+          <button class="btn btn--solid btn--xl btn--answer" data-key=" " data-reveal aria-keyshortcuts="Space"><span data-reveal-label>Show answer</span><kbd class="kbd" aria-hidden="true">Space</kbd></button>
+          <figcaption class="legend">Front · live · press Space</figcaption>
+        </figure>
+        <figure class="card-demo">
+          <article class="card is-revealed" aria-label="Flashcard, answer shown">
+            <header class="card__bar"><span class="legend">Kaishi 1.5k · 0312</span><span class="badge badge--new"><i class="led"></i>new</span></header>
+            <div class="card__face">
+              <p class="card__word" lang="ja"><ruby>元気<rt>げんき</rt></ruby></p>
+              <div class="card__back">
+                <p class="card__answer">healthy, energetic</p>
+                <p class="card__example"><span lang="ja">私はアンです。</span><span class="card__gloss">I am Ann.</span></p>
+              </div>
+            </div>
+          </article>
+          <div class="card-demo__note"><span class="t-meta">Reading appears over the word; the face never moves, so the eye stays put.</span></div>
+          <figcaption class="legend">Revealed · reading, meaning, example</figcaption>
+        </figure>
+      </div>
+    </section>
+
+    <!-- GradeBar -->
+    <section class="mod span-7">
+      <div class="mod__head"><span class="legend legend--ink">B.3 GradeBar</span><span class="legend">four buttons · Good is primary · keys 1–4</span></div>
+      <div class="grades" role="group" aria-label="Grade">
+        <button class="grade grade--again" data-grade="1" aria-keyshortcuts="1" aria-label="Again, 10m"><span class="grade__key" aria-hidden="true">1</span><span class="grade__label">Again</span><span class="grade__ivl">10m</span></button>
+        <button class="grade grade--hard" data-grade="2" aria-keyshortcuts="2" aria-label="Hard, 2d"><span class="grade__key" aria-hidden="true">2</span><span class="grade__label">Hard</span><span class="grade__ivl">2d</span></button>
+        <button class="grade grade--good" data-grade="3" aria-keyshortcuts="3" aria-label="Good, 5d"><span class="grade__key" aria-hidden="true">3</span><span class="grade__label">Good</span><span class="grade__ivl">5d</span></button>
+        <button class="grade grade--easy" data-grade="4" aria-keyshortcuts="4" aria-label="Easy, 13d"><span class="grade__key" aria-hidden="true">4</span><span class="grade__label">Easy</span><span class="grade__ivl">13d</span></button>
+      </div>
+      <p class="t-small">Good is the answer you give most, so it is the solid, wider button. Each button shows its grade and the next interval; the pressed one fills with its grade colour. Keys 1–4 grade on desktop, where the digit sits dimmed in the corner.</p>
+    </section>
+
+    <!-- Tabs -->
+    <section class="mod span-5">
+      <div class="mod__head"><span class="legend legend--ink">B.4 Tabs</span><span class="legend">filters with counts</span></div>
+      <div class="tabs" role="tablist" aria-label="Card filter">
+        <button class="tab" role="tab" aria-selected="true">All <small class="c-ink-2">1,501</small></button>
+        <button class="tab" role="tab" aria-selected="false" tabindex="-1">New <small class="c-easy">1,214</small></button>
+        <button class="tab" role="tab" aria-selected="false" tabindex="-1">Learning <small class="c-again">8</small></button>
+        <button class="tab" role="tab" aria-selected="false" tabindex="-1">Review <small class="c-good">276</small></button>
+        <button class="tab" role="tab" aria-selected="false" tabindex="-1">Suspended <small class="c-ink-3">3</small></button>
+      </div>
+      <p class="t-small">The selected tab is underlined in ink. Arrow keys move between tabs.</p>
+    </section>
+
+    <!-- Badge · QueueCounts -->
+    <section class="mod span-5">
+      <div class="mod__head"><span class="legend legend--ink">B.5 Badge · QueueCounts</span><span class="legend">new · learning · due</span></div>
+      <div class="badges">
+        <span class="badge badge--new"><i class="led"></i>new</span>
+        <span class="badge badge--learn"><i class="led"></i>learning</span>
+        <span class="badge badge--review"><i class="led"></i>review</span>
+        <span class="badge badge--suspended">suspended</span>
+        <span class="badge badge--neutral">cloze</span>
+        <span class="badge badge--warn"><i class="led"></i>Not synced</span>
+      </div>
+      <div class="counts-demo">
+        <div class="counts">
+          <div class="counts__row counts__row--head"><span>New</span><span>Lrn</span><span>Due</span></div>
+          <div class="counts__row"><span class="c-new">18</span><span class="c-learn">6</span><span class="c-review">83</span></div>
+          <div class="counts__row"><span class="c-zero">0</span><span class="c-learn">3</span><span class="c-review">1,240</span></div>
+        </div>
+        <div class="counts counts--lg">
+          <div class="counts__row"><span class="c-new">18</span><span class="c-learn">6</span><span class="c-review is-current">83</span></div>
+          <span class="t-meta">lg · current queue framed</span>
+        </div>
+      </div>
+    </section>
+
+    <!-- Meter · Readout · DeckRow -->
+    <section class="mod span-7">
+      <div class="mod__head"><span class="legend legend--ink">B.6 Progress bar · DeckRow</span><span class="legend">always with numbers</span></div>
+      <div class="session">
+        <div class="session__head"><span class="session__count">37 <small>/ 144</small></span><span class="legend" style="flex:1">this session</span><span class="legend">~13 min</span></div>
+        <div class="meter" data-n="60" data-on="15" data-cur role="progressbar" aria-valuemin="0" aria-valuemax="144" aria-valuenow="37" aria-label="Session"></div>
+        <div class="readout">
+          <span>Again · Hard · Good · Easy</span>
+          <span class="readout__grades"><span class="c-again">4</span><span class="c-hard">2</span><span class="c-good">28</span><span class="c-easy">3</span></span>
+        </div>
+      </div>
+      <a class="deck-row" href="#components">
+        <div class="deck-row__main">
+          <div class="deck-row__text">
+            <span class="deck-row__title">Pharmacology · Antibiotics</span>
+            <span class="deck-row__sub"><strong>41 / 56</strong><span>~2 min</span></span>
+          </div>
+          <div class="counts__row"><span class="c-zero">0</span><span class="c-learn">3</span><span class="c-review">12</span></div>
+        </div>
+        <div class="meter meter--rule" data-n="48" data-on="35"></div>
+      </a>
+      <p class="t-small">DeckRow. A thin bar along the bottom shows today's progress.</p>
+    </section>
+
+    <!-- SettingRow -->
+    <section class="mod span-6">
+      <div class="mod__head"><span class="legend legend--ink">B.7 Daily limits</span><span class="badge badge--warn" id="unsaved"><i class="led"></i>Unsaved</span></div>
+      <div class="settings">
+        <div class="setting" data-usage="18" data-unit="new today">
+          <div class="setting__main">
+            <div class="setting__text">
+              <label class="setting__name" for="limit-new">New cards per day</label>
+              <span class="setting__hint">Global default 24</span>
+            </div>
+            <span class="numfield"><input id="limit-new" type="number" inputmode="numeric" min="0" max="9999" value="24"><span>/ day</span></span>
+          </div>
+          <div class="setting__usage">
+            <div class="meter meter--usage"></div>
+            <div class="readout"><span><strong></strong><span></span></span><span class="usage-left"></span></div>
+          </div>
+        </div>
+        <div class="setting" data-usage="24" data-unit="reviews today">
+          <div class="setting__main">
+            <div class="setting__text">
+              <span class="setting__name"><label for="limit-rev">Maximum reviews per day</label><span class="badge badge--neutral">Deck</span></span>
+              <span class="setting__hint">Higher means more reviews</span>
+            </div>
+            <span class="numfield"><input id="limit-rev" type="number" inputmode="numeric" min="0" max="9999" value="24"><span>/ day</span></span>
+          </div>
+          <div class="setting__usage">
+            <div class="meter meter--usage"></div>
+            <div class="readout"><span><strong></strong><span></span></span><span class="usage-left"></span></div>
+          </div>
+        </div>
+        <div class="setting setting--switch">
+          <div class="setting__text">
+            <span class="setting__name" id="bury-label">Bury siblings</span>
+            <span class="setting__hint">Show one card per note each day</span>
+          </div>
+          <button class="switch" role="switch" aria-checked="true" aria-labelledby="bury-label"></button>
+        </div>
+      </div>
+    </section>
+
+    <!-- Progress -->
+    <section class="mod span-6">
+      <div class="mod__head"><span class="legend legend--ink">B.8 Import progress</span><span class="legend">percent, size, time left</span></div>
+      <div class="progress" id="import-progress">
+        <div class="progress__head"><span class="progress__name">Importing Kaishi 1.5k</span><span class="progress__pct">44%</span></div>
+        <div class="meter meter--progress" data-n="50" data-on="22" data-cur></div>
+        <div class="readout"><span class="readout__file"><strong>182.4 / 412.0 MB</strong><span>audio/0412.mp3</span></span><span>~40 s</span></div>
+      </div>
+      <div class="progress progress--error">
+        <div class="progress__head"><span class="progress__name">Importing Genki II</span><span class="badge badge--learn"><i class="led"></i>Failed</span><span class="progress__pct">62%</span></div>
+        <div class="meter meter--progress meter--again" data-n="50" data-on="31"></div>
+        <div class="progress__error" role="alert">notes/0251-0500.yaml, note kaishi-0312: media file assets/audio/元気.mp3 is missing. Nothing was imported.</div>
+      </div>
+    </section>
+
+    <!-- ReviewHeatmap -->
+    <section class="mod span-6">
+      <div class="mod__head"><span class="legend legend--ink">B.9 ReviewHeatmap</span><span class="legend">opens scrolled to today</span></div>
+      <div class="stats">
+        <div class="stat"><span class="legend">Today</span><span class="stat__value">100</span></div>
+        <div class="stat"><span class="legend">Streak</span><span class="stat__value">38 d</span></div>
+        <div class="stat"><span class="legend">Retention</span><span class="stat__value c-good">91.4%</span></div>
+        <div class="stat"><span class="legend">Reviews</span><span class="stat__value">9,812</span></div>
+      </div>
+      <div class="heatmap"><div class="heatmap__grid" id="heatmap" role="img" aria-label="Reviews per day, last 22 weeks"></div></div>
+      <div class="heatmap__legend">
+        <span class="heatmap__scale"><span>Less</span><i class="h0"></i><i class="h1"></i><i class="h2"></i><i class="h3"></i><i class="h4"></i><span>More</span></span>
+        <span>22 weeks</span>
+      </div>
+    </section>
+
+    <!-- CommandPalette -->
+    <section class="mod span-6">
+      <div class="mod__head"><span class="legend legend--ink">B.10 CommandPalette</span><span class="legend"><span data-mod-k>⌘K</span> from anywhere</span></div>
+      <div class="palette-stage">
+        <div class="palette" data-palette data-query="kai"></div>
+      </div>
+    </section>
+  </div>
+</section>
+
+<footer class="foot">
+  <span class="legend">Inza · design system 1.0 · <a href="alternatives/" style="color:inherit">alternatives</a></span>
+  <span class="legend">Gets out of the way.</span>
+</footer>
+
+</div>
+
+<div class="scrim" id="palette-modal" hidden>
+  <div class="palette" data-palette role="dialog" aria-modal="true" aria-label="Command palette"></div>
+</div>
+
+<template id="palette-template">
+  <div class="palette__input">
+    <input type="text" spellcheck="false" autocomplete="off" placeholder="Search decks and commands" aria-label="Search" role="combobox" aria-expanded="true">
+    <kbd class="kbd">Esc</kbd>
+  </div>
+  <div class="palette__group legend">Decks</div>
+  <ul class="palette__list" role="listbox"></ul>
+  <div class="palette__foot"><span><kbd class="kbd">↑</kbd><kbd class="kbd">↓</kbd> move</span><span><kbd class="kbd">↵</kbd> run</span><span><kbd class="kbd">Esc</kbd> close</span></div>
+</template>
+
+<script src="app.js"></script>
+</body>
+</html>

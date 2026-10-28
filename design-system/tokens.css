@@ -1,0 +1,100 @@
+/* Inza design tokens.
+   A quiet study tool: one warm-grey ground, light surfaces for things you touch, ink for text.
+   Colour is reserved for grades and queues; orange is a small accent (brand, focus, today).
+   Roles keep their names in both themes through light-dark(); data-theme on <html> picks the scheme. */
+
+:root {
+  color-scheme: light;
+
+  /* Neutrals */
+  --bg: light-dark(#efeeea, #171716);          /* page ground */
+  --surface: light-dark(#fbfaf8, #222120);     /* card, buttons, inputs, palette */
+  --sunk: light-dark(#e7e5e0, #121211);        /* tracks, empty heat, demo stage */
+  --hover: light-dark(#e9e7e2, #2c2b29);       /* row and ghost hover */
+  --line: light-dark(#dedbd5, #2f2e2c);        /* dividers */
+  --line-strong: light-dark(#cdc9c1, #45443f); /* control borders */
+  --ink: light-dark(#1c1b19, #eeebe4);
+  --ink-2: light-dark(#45433e, #c2beb6);
+  --ink-3: light-dark(#5f5c56, #9a968e);
+  --shadow: light-dark(0 1px 2px #1c1b1914, 0 1px 2px #00000066);
+
+  /* Accent: orange, small and rare. Brand mark, focus ring, today. */
+  --orange: #ff5a00;
+  --orange-ink: light-dark(#953200, #ff7a33);
+  --focus: light-dark(#d14800, #ff7a33);
+
+  /* Grades: fills, their text, a pressed shade, and text-safe inks */
+  --again: light-dark(#c1272d, #c62f33);
+  --hard: light-dark(#f2b630, #e9ad27);
+  --good: light-dark(#2c7a45, #2f7f49);
+  --easy: light-dark(#1d5fc4, #2563c9);
+  --again-press: light-dark(#a01f24, #a82529);
+  --hard-press: light-dark(#dba224, #cf9719);
+  --good-press: light-dark(#21613a, #23663a);
+  --easy-press: light-dark(#174fa6, #1d52ab);
+  --on-again: #ffffff;
+  --on-hard: #1c1b19;
+  --on-good: #ffffff;
+  --on-easy: #ffffff;
+  --again-ink: light-dark(#a81f24, #ff8077);
+  --hard-ink: light-dark(#7a4f00, #f2c14e);
+  --good-ink: light-dark(#1d6535, #73d394);
+  --easy-ink: light-dark(#1a55b0, #82b8ff);
+
+  --queue-new: var(--easy-ink);
+  --queue-learn: var(--again-ink);
+  --queue-review: var(--good-ink);
+
+  /* Heat: quantity, not a grade, so monochrome */
+  --heat-0: var(--sunk);
+  --heat-1: light-dark(#cfcbc3, #3a3936);
+  --heat-2: light-dark(#a19d94, #615f59);
+  --heat-3: light-dark(#6c6861, #9a968e);
+  --heat-4: light-dark(#1c1b19, #eeebe4);
+
+  --scrim: light-dark(#1c1b1966, #000000a6);
+
+  /* Type */
+  --font-ui: "Space Grotesk", "Helvetica Neue", sans-serif;
+  --font-mono: "Space Mono", ui-monospace, monospace;
+  --font-card: "Zen Kaku Gothic New", "Space Grotesk", sans-serif;
+
+  --text-label: 13px;
+  --text-meta: 13px;
+  --text-body: 16px;
+  --text-heading: 20px;
+  --text-title: 28px;
+  --text-display: 56px;
+  --text-card-word: 72px;
+  --text-card-sentence: 26px;
+  --text-card-answer: 22px;
+
+  /* Space: 4px unit */
+  --s-1: 4px;
+  --s-2: 8px;
+  --s-3: 12px;
+  --s-4: 16px;
+  --s-6: 24px;
+  --s-8: 32px;
+  --s-12: 48px;
+  --s-16: 64px;
+
+  /* Control heights */
+  --h-sm: 36px;   /* hit area padded to 44 */
+  --h-md: 44px;
+  --h-lg: 52px;
+  --h-xl: 60px;   /* answer bar */
+  --h-grade: 56px;
+
+  /* Radii */
+  --r-1: 4px;   /* kbd, heat cells */
+  --r-2: 8px;   /* badges, rows */
+  --r-3: 10px;  /* buttons, inputs */
+  --r-4: 14px;  /* card, palette */
+  --r-round: 999px;
+
+  --ease: cubic-bezier(.2, .8, .3, 1);
+}
+
+:root[data-theme="light"] { color-scheme: light; }
+:root[data-theme="dark"] { color-scheme: dark; }
