@@ -1,0 +1,498 @@
+// !$*UTF8*$!
+{
+	archiveVersion = 1;
+	classes = {
+	};
+	objectVersion = 77;
+	objects = {
+
+/* Begin PBXBuildFile section */
+		0F3A40CE90250AD986AD8D6D /* App.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1A360431ACE6205EBF7A252C /* App.swift */; };
+		129919FEB37042D921CA2412 /* FixtureSnapshotTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = CC271FEBCDA2441385AA7DF4 /* FixtureSnapshotTests.swift */; };
+		B2500D5EC7AF51EEEEA6FF23 /* InzaCardView in Frameworks */ = {isa = PBXBuildFile; productRef = 9C88DAF612F1664E890C0816 /* InzaCardView */; };
+		B6CC95DD32EA6C9C8E7FEE30 /* Fixture.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3DCD66037DA78B7DAF3696E4 /* Fixture.swift */; };
+		C515B21E644A19F0F2D579BD /* FixtureViewController.swift in Sources */ = {isa = PBXBuildFile; fileRef = 59B8648B76AABBB7579871C9 /* FixtureViewController.swift */; };
+		F0A37AD9F4FE15B03B85218A /* GalleryViewController.swift in Sources */ = {isa = PBXBuildFile; fileRef = A07C58472F641E6090925325 /* GalleryViewController.swift */; };
+/* End PBXBuildFile section */
+
+/* Begin PBXContainerItemProxy section */
+		E833150CF4FD783C171ABC5D /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = D8F1BD9509D56691A8495095 /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = 79CEF1C5B49193630816BE68;
+			remoteInfo = Inza;
+		};
+/* End PBXContainerItemProxy section */
+
+/* Begin PBXFileReference section */
+		1A360431ACE6205EBF7A252C /* App.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = App.swift; sourceTree = "<group>"; };
+		3DCD66037DA78B7DAF3696E4 /* Fixture.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Fixture.swift; sourceTree = "<group>"; };
+		59B8648B76AABBB7579871C9 /* FixtureViewController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FixtureViewController.swift; sourceTree = "<group>"; };
+		602929D41B9364AC1B8FE15C /* InzaTests.xctest */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = wrapper.cfbundle; path = InzaTests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
+		906B791EAB0E4B2B45BC0634 /* Inza.app */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = wrapper.application; path = Inza.app; sourceTree = BUILT_PRODUCTS_DIR; };
+		A07C58472F641E6090925325 /* GalleryViewController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GalleryViewController.swift; sourceTree = "<group>"; };
+		C0F3F70C94DDF3C9CB19AAA4 /* InzaCardView */ = {isa = PBXFileReference; lastKnownFileType = folder; name = InzaCardView; path = Packages/InzaCardView; sourceTree = SOURCE_ROOT; };
+		CC271FEBCDA2441385AA7DF4 /* FixtureSnapshotTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FixtureSnapshotTests.swift; sourceTree = "<group>"; };
+/* End PBXFileReference section */
+
+/* Begin PBXFrameworksBuildPhase section */
+		B02C0AE658C64755395BF857 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				B2500D5EC7AF51EEEEA6FF23 /* InzaCardView in Frameworks */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXFrameworksBuildPhase section */
+
+/* Begin PBXGroup section */
+		1EE1348A3666C0752AA8F6E9 /* Inza */ = {
+			isa = PBXGroup;
+			children = (
+				5B2548EEE706DBB4ADE6168E /* Sources */,
+			);
+			path = Inza;
+			sourceTree = "<group>";
+		};
+		489E27523FADA6481C6A2DB9 /* InzaTests */ = {
+			isa = PBXGroup;
+			children = (
+				CC271FEBCDA2441385AA7DF4 /* FixtureSnapshotTests.swift */,
+			);
+			path = InzaTests;
+			sourceTree = "<group>";
+		};
+		579E614ECD9B3EC527A05048 /* Products */ = {
+			isa = PBXGroup;
+			children = (
+				906B791EAB0E4B2B45BC0634 /* Inza.app */,
+				602929D41B9364AC1B8FE15C /* InzaTests.xctest */,
+			);
+			name = Products;
+			sourceTree = "<group>";
+		};
+		59BDD837F86D1270CEC36AA8 = {
+			isa = PBXGroup;
+			children = (
+				1EE1348A3666C0752AA8F6E9 /* Inza */,
+				489E27523FADA6481C6A2DB9 /* InzaTests */,
+				94E0B73B49BB25FBED440EE1 /* Packages */,
+				579E614ECD9B3EC527A05048 /* Products */,
+			);
+			sourceTree = "<group>";
+		};
+		5B2548EEE706DBB4ADE6168E /* Sources */ = {
+			isa = PBXGroup;
+			children = (
+				1A360431ACE6205EBF7A252C /* App.swift */,
+				3DCD66037DA78B7DAF3696E4 /* Fixture.swift */,
+				59B8648B76AABBB7579871C9 /* FixtureViewController.swift */,
+				A07C58472F641E6090925325 /* GalleryViewController.swift */,
+			);
+			path = Sources;
+			sourceTree = "<group>";
+		};
+		94E0B73B49BB25FBED440EE1 /* Packages */ = {
+			isa = PBXGroup;
+			children = (
+				C0F3F70C94DDF3C9CB19AAA4 /* InzaCardView */,
+			);
+			path = Packages;
+			sourceTree = "<group>";
+		};
+/* End PBXGroup section */
+
+/* Begin PBXNativeTarget section */
+		79CEF1C5B49193630816BE68 /* Inza */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = DC284F88B244217365F19000 /* Build configuration list for PBXNativeTarget "Inza" */;
+			buildPhases = (
+				EABC9880CA5A5B90862A6222 /* Sources */,
+				4B14A59B8ABA6F9EE25EDCFC /* Copy card fixtures */,
+				B02C0AE658C64755395BF857 /* Frameworks */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+			);
+			name = Inza;
+			packageProductDependencies = (
+				9C88DAF612F1664E890C0816 /* InzaCardView */,
+			);
+			productName = Inza;
+			productReference = 906B791EAB0E4B2B45BC0634 /* Inza.app */;
+			productType = "com.apple.product-type.application";
+		};
+		ACB7A87F100E2B394BD23845 /* InzaTests */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = 17E44CB30B3763F385DD83A4 /* Build configuration list for PBXNativeTarget "InzaTests" */;
+			buildPhases = (
+				DF2F667F0C5785F8FFEC580B /* Sources */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+				E44BA0CEFF9962BC497CC0B3 /* PBXTargetDependency */,
+				75C60E6C2A18BDB6B60C84BA /* PBXTargetDependency */,
+			);
+			name = InzaTests;
+			packageProductDependencies = (
+			);
+			productName = InzaTests;
+			productReference = 602929D41B9364AC1B8FE15C /* InzaTests.xctest */;
+			productType = "com.apple.product-type.bundle.unit-test";
+		};
+/* End PBXNativeTarget section */
+
+/* Begin PBXProject section */
+		D8F1BD9509D56691A8495095 /* Project object */ = {
+			isa = PBXProject;
+			attributes = {
+				BuildIndependentTargetsInParallel = YES;
+				LastUpgradeCheck = 1430;
+				TargetAttributes = {
+					79CEF1C5B49193630816BE68 = {
+						DevelopmentTeam = "";
+						ProvisioningStyle = Manual;
+					};
+					ACB7A87F100E2B394BD23845 = {
+						DevelopmentTeam = "";
+						ProvisioningStyle = Manual;
+					};
+				};
+			};
+			buildConfigurationList = B426D582698F2CE212A4E80C /* Build configuration list for PBXProject "Inza" */;
+			developmentRegion = en;
+			hasScannedForEncodings = 0;
+			knownRegions = (
+				Base,
+				en,
+			);
+			mainGroup = 59BDD837F86D1270CEC36AA8;
+			minimizedProjectReferenceProxies = 1;
+			packageReferences = (
+				33F14639450765C71B3AF66B /* XCLocalSwiftPackageReference "Packages/InzaCardView" */,
+			);
+			preferredProjectObjectVersion = 77;
+			productRefGroup = 579E614ECD9B3EC527A05048 /* Products */;
+			projectDirPath = "";
+			projectRoot = "";
+			targets = (
+				79CEF1C5B49193630816BE68 /* Inza */,
+				ACB7A87F100E2B394BD23845 /* InzaTests */,
+			);
+		};
+/* End PBXProject section */
+
+/* Begin PBXShellScriptBuildPhase section */
+		4B14A59B8ABA6F9EE25EDCFC /* Copy card fixtures */ = {
+			isa = PBXShellScriptBuildPhase;
+			alwaysOutOfDate = 1;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			inputFileListPaths = (
+			);
+			inputPaths = (
+			);
+			name = "Copy card fixtures";
+			outputFileListPaths = (
+			);
+			outputPaths = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+			shellPath = /bin/sh;
+			shellScript = "set -euo pipefail\nsrc=\"${SRCROOT}/../../crates/render/fixtures/cards\"\ndst=\"${TARGET_BUILD_DIR}/${UNLOCALIZED_RESOURCES_FOLDER_PATH}/Fixtures\"\nmkdir -p \"$dst\"\nrsync -a --delete --include '*.json' --exclude '*' \"$src/\" \"$dst/\"\n";
+		};
+/* End PBXShellScriptBuildPhase section */
+
+/* Begin PBXSourcesBuildPhase section */
+		DF2F667F0C5785F8FFEC580B /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				129919FEB37042D921CA2412 /* FixtureSnapshotTests.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		EABC9880CA5A5B90862A6222 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				0F3A40CE90250AD986AD8D6D /* App.swift in Sources */,
+				B6CC95DD32EA6C9C8E7FEE30 /* Fixture.swift in Sources */,
+				C515B21E644A19F0F2D579BD /* FixtureViewController.swift in Sources */,
+				F0A37AD9F4FE15B03B85218A /* GalleryViewController.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXSourcesBuildPhase section */
+
+/* Begin PBXTargetDependency section */
+		75C60E6C2A18BDB6B60C84BA /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			productRef = "TEMP_802F8A98-5428-436B-AD3B-3D171DD11278" /* InzaCardView */;
+		};
+		E44BA0CEFF9962BC497CC0B3 /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			target = 79CEF1C5B49193630816BE68 /* Inza */;
+			targetProxy = E833150CF4FD783C171ABC5D /* PBXContainerItemProxy */;
+		};
+/* End PBXTargetDependency section */
+
+/* Begin XCBuildConfiguration section */
+		032F2887D79709CB1591AE0D /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				ASSETCATALOG_COMPILER_GENERATE_ASSET_SYMBOLS = NO;
+				CODE_SIGN_IDENTITY = "iPhone Developer";
+				ENABLE_USER_SCRIPT_SANDBOXING = NO;
+				GENERATE_INFOPLIST_FILE = NO;
+				INFOPLIST_FILE = Inza/Info.plist;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = app.inza.ios;
+				SDKROOT = iphoneos;
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Release;
+		};
+		A2D75D8C60C8AD5119B4B353 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				BUNDLE_LOADER = "$(TEST_HOST)";
+				GENERATE_INFOPLIST_FILE = YES;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+					"@loader_path/Frameworks",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = app.inza.ios.tests;
+				SDKROOT = iphoneos;
+				TARGETED_DEVICE_FAMILY = "1,2";
+				TEST_HOST = "$(BUILT_PRODUCTS_DIR)/Inza.app/$(BUNDLE_EXECUTABLE_FOLDER_PATH)/Inza";
+			};
+			name = Debug;
+		};
+		B379763B576A3E996377E078 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				CLANG_ANALYZER_NONNULL = YES;
+				CLANG_ANALYZER_NUMBER_OBJECT_CONVERSION = YES_AGGRESSIVE;
+				CLANG_CXX_LANGUAGE_STANDARD = "gnu++14";
+				CLANG_CXX_LIBRARY = "libc++";
+				CLANG_ENABLE_MODULES = YES;
+				CLANG_ENABLE_OBJC_ARC = YES;
+				CLANG_ENABLE_OBJC_WEAK = YES;
+				CLANG_WARN_BLOCK_CAPTURE_AUTORELEASING = YES;
+				CLANG_WARN_BOOL_CONVERSION = YES;
+				CLANG_WARN_COMMA = YES;
+				CLANG_WARN_CONSTANT_CONVERSION = YES;
+				CLANG_WARN_DEPRECATED_OBJC_IMPLEMENTATIONS = YES;
+				CLANG_WARN_DIRECT_OBJC_ISA_USAGE = YES_ERROR;
+				CLANG_WARN_DOCUMENTATION_COMMENTS = YES;
+				CLANG_WARN_EMPTY_BODY = YES;
+				CLANG_WARN_ENUM_CONVERSION = YES;
+				CLANG_WARN_INFINITE_RECURSION = YES;
+				CLANG_WARN_INT_CONVERSION = YES;
+				CLANG_WARN_NON_LITERAL_NULL_CONVERSION = YES;
+				CLANG_WARN_OBJC_IMPLICIT_RETAIN_SELF = YES;
+				CLANG_WARN_OBJC_LITERAL_CONVERSION = YES;
+				CLANG_WARN_OBJC_ROOT_CLASS = YES_ERROR;
+				CLANG_WARN_QUOTED_INCLUDE_IN_FRAMEWORK_HEADER = YES;
+				CLANG_WARN_RANGE_LOOP_ANALYSIS = YES;
+				CLANG_WARN_STRICT_PROTOTYPES = YES;
+				CLANG_WARN_SUSPICIOUS_MOVE = YES;
+				CLANG_WARN_UNGUARDED_AVAILABILITY = YES_AGGRESSIVE;
+				CLANG_WARN_UNREACHABLE_CODE = YES;
+				CLANG_WARN__DUPLICATE_METHOD_MATCH = YES;
+				CODE_SIGNING_REQUIRED = NO;
+				CODE_SIGN_IDENTITY = "";
+				CODE_SIGN_STYLE = Manual;
+				COPY_PHASE_STRIP = NO;
+				DEBUG_INFORMATION_FORMAT = dwarf;
+				DEVELOPMENT_TEAM = "";
+				ENABLE_STRICT_OBJC_MSGSEND = YES;
+				ENABLE_TESTABILITY = YES;
+				GCC_C_LANGUAGE_STANDARD = gnu11;
+				GCC_DYNAMIC_NO_PIC = NO;
+				GCC_NO_COMMON_BLOCKS = YES;
+				GCC_OPTIMIZATION_LEVEL = 0;
+				GCC_PREPROCESSOR_DEFINITIONS = (
+					"$(inherited)",
+					"DEBUG=1",
+				);
+				GCC_WARN_64_TO_32_BIT_CONVERSION = YES;
+				GCC_WARN_ABOUT_RETURN_TYPE = YES_ERROR;
+				GCC_WARN_UNDECLARED_SELECTOR = YES;
+				GCC_WARN_UNINITIALIZED_AUTOS = YES_AGGRESSIVE;
+				GCC_WARN_UNUSED_FUNCTION = YES;
+				GCC_WARN_UNUSED_VARIABLE = YES;
+				IPHONEOS_DEPLOYMENT_TARGET = 18.0;
+				MTL_ENABLE_DEBUG_INFO = INCLUDE_SOURCE;
+				MTL_FAST_MATH = YES;
+				ONLY_ACTIVE_ARCH = YES;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SDKROOT = iphoneos;
+				SWIFT_ACTIVE_COMPILATION_CONDITIONS = DEBUG;
+				SWIFT_OPTIMIZATION_LEVEL = "-Onone";
+				SWIFT_VERSION = 6.0;
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Debug;
+		};
+		B38CD59296F11EC71A98C232 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				ASSETCATALOG_COMPILER_GENERATE_ASSET_SYMBOLS = NO;
+				CODE_SIGN_IDENTITY = "iPhone Developer";
+				ENABLE_USER_SCRIPT_SANDBOXING = NO;
+				GENERATE_INFOPLIST_FILE = NO;
+				INFOPLIST_FILE = Inza/Info.plist;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = app.inza.ios;
+				SDKROOT = iphoneos;
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Debug;
+		};
+		BC91140468BED1AEBCA5A469 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				CLANG_ANALYZER_NONNULL = YES;
+				CLANG_ANALYZER_NUMBER_OBJECT_CONVERSION = YES_AGGRESSIVE;
+				CLANG_CXX_LANGUAGE_STANDARD = "gnu++14";
+				CLANG_CXX_LIBRARY = "libc++";
+				CLANG_ENABLE_MODULES = YES;
+				CLANG_ENABLE_OBJC_ARC = YES;
+				CLANG_ENABLE_OBJC_WEAK = YES;
+				CLANG_WARN_BLOCK_CAPTURE_AUTORELEASING = YES;
+				CLANG_WARN_BOOL_CONVERSION = YES;
+				CLANG_WARN_COMMA = YES;
+				CLANG_WARN_CONSTANT_CONVERSION = YES;
+				CLANG_WARN_DEPRECATED_OBJC_IMPLEMENTATIONS = YES;
+				CLANG_WARN_DIRECT_OBJC_ISA_USAGE = YES_ERROR;
+				CLANG_WARN_DOCUMENTATION_COMMENTS = YES;
+				CLANG_WARN_EMPTY_BODY = YES;
+				CLANG_WARN_ENUM_CONVERSION = YES;
+				CLANG_WARN_INFINITE_RECURSION = YES;
+				CLANG_WARN_INT_CONVERSION = YES;
+				CLANG_WARN_NON_LITERAL_NULL_CONVERSION = YES;
+				CLANG_WARN_OBJC_IMPLICIT_RETAIN_SELF = YES;
+				CLANG_WARN_OBJC_LITERAL_CONVERSION = YES;
+				CLANG_WARN_OBJC_ROOT_CLASS = YES_ERROR;
+				CLANG_WARN_QUOTED_INCLUDE_IN_FRAMEWORK_HEADER = YES;
+				CLANG_WARN_RANGE_LOOP_ANALYSIS = YES;
+				CLANG_WARN_STRICT_PROTOTYPES = YES;
+				CLANG_WARN_SUSPICIOUS_MOVE = YES;
+				CLANG_WARN_UNGUARDED_AVAILABILITY = YES_AGGRESSIVE;
+				CLANG_WARN_UNREACHABLE_CODE = YES;
+				CLANG_WARN__DUPLICATE_METHOD_MATCH = YES;
+				CODE_SIGNING_REQUIRED = NO;
+				CODE_SIGN_IDENTITY = "";
+				CODE_SIGN_STYLE = Manual;
+				COPY_PHASE_STRIP = NO;
+				DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym";
+				DEVELOPMENT_TEAM = "";
+				ENABLE_NS_ASSERTIONS = NO;
+				ENABLE_STRICT_OBJC_MSGSEND = YES;
+				GCC_C_LANGUAGE_STANDARD = gnu11;
+				GCC_NO_COMMON_BLOCKS = YES;
+				GCC_WARN_64_TO_32_BIT_CONVERSION = YES;
+				GCC_WARN_ABOUT_RETURN_TYPE = YES_ERROR;
+				GCC_WARN_UNDECLARED_SELECTOR = YES;
+				GCC_WARN_UNINITIALIZED_AUTOS = YES_AGGRESSIVE;
+				GCC_WARN_UNUSED_FUNCTION = YES;
+				GCC_WARN_UNUSED_VARIABLE = YES;
+				IPHONEOS_DEPLOYMENT_TARGET = 18.0;
+				MTL_ENABLE_DEBUG_INFO = NO;
+				MTL_FAST_MATH = YES;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SDKROOT = iphoneos;
+				SWIFT_COMPILATION_MODE = wholemodule;
+				SWIFT_OPTIMIZATION_LEVEL = "-O";
+				SWIFT_VERSION = 6.0;
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Release;
+		};
+		CBB24B0D45B68B0FAC344614 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				BUNDLE_LOADER = "$(TEST_HOST)";
+				GENERATE_INFOPLIST_FILE = YES;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+					"@loader_path/Frameworks",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = app.inza.ios.tests;
+				SDKROOT = iphoneos;
+				TARGETED_DEVICE_FAMILY = "1,2";
+				TEST_HOST = "$(BUILT_PRODUCTS_DIR)/Inza.app/$(BUNDLE_EXECUTABLE_FOLDER_PATH)/Inza";
+			};
+			name = Release;
+		};
+/* End XCBuildConfiguration section */
+
+/* Begin XCConfigurationList section */
+		17E44CB30B3763F385DD83A4 /* Build configuration list for PBXNativeTarget "InzaTests" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				A2D75D8C60C8AD5119B4B353 /* Debug */,
+				CBB24B0D45B68B0FAC344614 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Debug;
+		};
+		B426D582698F2CE212A4E80C /* Build configuration list for PBXProject "Inza" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				B379763B576A3E996377E078 /* Debug */,
+				BC91140468BED1AEBCA5A469 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Debug;
+		};
+		DC284F88B244217365F19000 /* Build configuration list for PBXNativeTarget "Inza" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				B38CD59296F11EC71A98C232 /* Debug */,
+				032F2887D79709CB1591AE0D /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Debug;
+		};
+/* End XCConfigurationList section */
+
+/* Begin XCLocalSwiftPackageReference section */
+		33F14639450765C71B3AF66B /* XCLocalSwiftPackageReference "Packages/InzaCardView" */ = {
+			isa = XCLocalSwiftPackageReference;
+			relativePath = Packages/InzaCardView;
+		};
+/* End XCLocalSwiftPackageReference section */
+
+/* Begin XCSwiftPackageProductDependency section */
+		9C88DAF612F1664E890C0816 /* InzaCardView */ = {
+			isa = XCSwiftPackageProductDependency;
+			productName = InzaCardView;
+		};
+		"TEMP_802F8A98-5428-436B-AD3B-3D171DD11278" /* InzaCardView */ = {
+			isa = XCSwiftPackageProductDependency;
+			productName = InzaCardView;
+		};
+/* End XCSwiftPackageProductDependency section */
+	};
+	rootObject = D8F1BD9509D56691A8495095 /* Project object */;
+}

@@ -1,0 +1,96 @@
+name: Inza
+
+options:
+  bundleIdPrefix: app.inza
+  deploymentTarget:
+    iOS: "18.0"
+  createIntermediateGroups: true
+  generateEmptyDirectories: false
+
+settings:
+  base:
+    SWIFT_VERSION: "6.0"
+    TARGETED_DEVICE_FAMILY: "1,2"
+    CODE_SIGN_STYLE: Manual
+    CODE_SIGN_IDENTITY: ""
+    CODE_SIGNING_REQUIRED: "NO"
+    DEVELOPMENT_TEAM: ""
+
+packages:
+  InzaCardView:
+    path: Packages/InzaCardView
+
+targets:
+  Inza:
+    type: application
+    platform: iOS
+    sources:
+      - path: Inza/Sources
+    postCompileScripts:
+      # The shared card fixtures (crates/render/fixtures/cards), copied into
+      # the app bundle as `Fixtures/` on every build.
+      - name: Copy card fixtures
+        basedOnDependencyAnalysis: false
+        script: |
+          set -euo pipefail
+          src="${SRCROOT}/../../crates/render/fixtures/cards"
+          dst="${TARGET_BUILD_DIR}/${UNLOCALIZED_RESOURCES_FOLDER_PATH}/Fixtures"
+          mkdir -p "$dst"
+          rsync -a --delete --include '*.json' --exclude '*' "$src/" "$dst/"
+    dependencies:
+      - package: InzaCardView
+    info:
+      path: Inza/Info.plist
+      properties:
+        CFBundleDisplayName: Inza
+        UILaunchScreen: {}
+        UIApplicationSupportsIndirectInputEvents: true
+        UISupportedInterfaceOrientations:
+          - UIInterfaceOrientationPortrait
+          - UIInterfaceOrientationLandscapeLeft
+          - UIInterfaceOrientationLandscapeRight
+        UISupportedInterfaceOrientations~ipad:
+          - UIInterfaceOrientationPortrait
+          - UIInterfaceOrientationPortraitUpsideDown
+          - UIInterfaceOrientationLandscapeLeft
+          - UIInterfaceOrientationLandscapeRight
+        UIApplicationSceneManifest:
+          UIApplicationSupportsMultipleScenes: false
+          UISceneConfigurations:
+            UIWindowSceneSessionRoleApplication:
+              - UISceneConfigurationName: Default
+                UISceneDelegateClassName: $(PRODUCT_MODULE_NAME).SceneDelegate
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: app.inza.ios
+        GENERATE_INFOPLIST_FILE: "NO"
+        ASSETCATALOG_COMPILER_GENERATE_ASSET_SYMBOLS: "NO"
+        ENABLE_USER_SCRIPT_SANDBOXING: "NO"
+
+  InzaTests:
+    type: bundle.unit-test
+    platform: iOS
+    sources:
+      - path: InzaTests
+    dependencies:
+      - target: Inza
+      # Linked into the app only; the test bundle loads it from the host.
+      - package: InzaCardView
+        link: false
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: app.inza.ios.tests
+        GENERATE_INFOPLIST_FILE: "YES"
+        TEST_HOST: $(BUILT_PRODUCTS_DIR)/Inza.app/$(BUNDLE_EXECUTABLE_FOLDER_PATH)/Inza
+        BUNDLE_LOADER: $(TEST_HOST)
+
+schemes:
+  Inza:
+    build:
+      targets:
+        Inza: all
+        InzaTests: [test]
+    test:
+      targets:
+        - InzaTests
+      gatherCoverageData: false
