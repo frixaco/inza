@@ -10,7 +10,8 @@ missing, slow, or built on hacks.
   ([DECK_DESIGN.md](DECK_DESIGN.md)).
 - Full AI agent access through a CLI and a remote MCP server.
 - Modern, native, fast, and polished UI and UX on all platforms.
-- Fast synchronization, streaming, and updates.
+- Fast synchronization, streaming, and updates
+  ([SYNC_DESIGN.md](SYNC_DESIGN.md)).
 - Platform features: Dynamic Island on iOS, widgets, macOS menu bar, and
   similar.
 
