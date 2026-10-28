@@ -1,0 +1,21 @@
+Files use YAML 1.2 with plain, JSON-compatible values. Comments are allowed.
+
+Invalid:
+  - duplicate keys, anchors (&a), aliases (*a), merge keys (<<), tags (!!str)
+  - null: omit an optional field instead of writing null or leaving it empty
+  - empty strings ("")    (an empty list such as `media: []` is fine)
+  - numbers or booleans where text is required:
+        answer: 19          # invalid: a number
+        answer: "19"        # valid
+  - any field the format does not define, at any depth (typos are errors)
+
+Quote a string that contains ": ", starts with { [ & * ! | > ' " % @ or a
+backtick, or could be read as a number or boolean (19, 1.5, true, false):
+
+  html: '<span style="color: blue">der</span> Tisch'
+
+Use a block scalar for multi-line HTML:
+
+  prompt: |
+    <p>Does this compile?</p>
+    <pre><code data-language="rust">let x = 1;</code></pre>

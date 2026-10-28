@@ -1,0 +1,16 @@
+Every package is a complete snapshot of the deck, never a patch. A note,
+cloze, mask, reverse, or asset missing from a new version has been removed.
+
+Importing a package whose deck id exists updates that deck:
+  - Notes match by note ID. New notes are added.
+  - Fields merge three ways (last import, learner, package). Learner edits
+    are kept; when both changed a field differently the preview shows a
+    conflict.
+  - Tags merge per tag. `personal` is never overwritten.
+  - For notes missing from the package the learner chooses Keep (default) or
+    Remove.
+  - An import never changes scheduling or review history.
+
+Formatting-only changes (indentation, comments, key order, quoting) are not
+changes. Every asset a note references must be in the package, even if an
+earlier version had it. See `inza help ids` for keeping IDs stable.

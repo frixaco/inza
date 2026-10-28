@@ -1,0 +1,32 @@
+{
+  "description": "Media placement: linked audio beside text, linked image and video below, a media-only part between paragraphs, note-level media with front, back, and both, personal with media. Autoplay order per side.",
+  "note": {
+    "language": "en",
+    "media": [
+      { "kind": "audio", "src": "assets/audio/note-front.mp3", "label": "Front only", "side": "front" },
+      { "kind": "image", "src": "assets/images/note.webp", "alt": "Note image" },
+      { "kind": "audio", "src": "assets/audio/note-back.mp3", "label": "Back only", "side": "back" }
+    ],
+    "personal": [
+      { "html": "My mnemonic: <em>fold, then press</em>.", "media": [ { "kind": "audio", "src": "assets/audio/mine.mp3" } ] }
+    ],
+    "body": {
+      "type": "prompt_response",
+      "prompt": [
+        {
+          "html": "How do you fold the corner?",
+          "media": [
+            { "kind": "audio", "src": "assets/audio/question.mp3", "label": "Question" },
+            { "kind": "video", "src": "assets/video/intro.mp4", "label": "Intro", "side": "front" }
+          ]
+        }
+      ],
+      "answer": [
+        { "html": "This is the finished fold.", "media": [ { "kind": "video", "src": "assets/video/fold.mp4", "label": "How to fold the corner" } ] },
+        { "media": [ { "kind": "image", "src": "assets/images/fold.webp", "alt": "The finished paper fold" } ] },
+        { "html": "Notice where the two corners meet." },
+        { "label": "Audio only", "media": [ { "kind": "audio", "src": "assets/audio/explain.mp3" } ] }
+      ]
+    }
+  }
+}

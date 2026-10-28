@@ -1,0 +1,33 @@
+occlusion: an image with regions to recall. Each mask becomes one card.
+
+  - id: knee-ligaments
+    type: occlusion
+    prompt: Name the covered ligament.          # optional, front and back
+    image:                                      # required: exactly src and alt
+      src: assets/images/knee.png
+      alt: Knee ligament diagram
+    hide: all                                   # optional: all (default) or one
+    masks:
+      - id: acl                                 # unique within the note
+        answer: Anterior cruciate ligament      # content, back
+        shapes:
+          - {kind: rect, x: 510, y: 320, w: 180, h: 70}
+      - id: meniscus
+        answer: Medial meniscus
+        shapes:
+          - {kind: ellipse, x: 300, y: 600, w: 160, h: 60}
+          - {kind: polygon, points: [[700, 610], [860, 600], [850, 660], [710, 670]]}
+    extra: Optional content for the back.
+
+Shapes, in the image's natural pixels, (0, 0) top-left:
+  rect      x, y (top-left corner), w, h (greater than zero)
+  ellipse   x, y, w, h: the bounding rectangle
+  polygon   points: at least three [x, y] pairs, not self-intersecting
+
+- The image must be a still PNG, JPEG, WebP, or GIF (or an SVG with absolute
+  width and height). Animated images are invalid.
+- A shape may extend past the edge but must overlap the image.
+- All shapes of a mask are covered and uncovered together.
+
+hide: all   front covers every mask, highlights the active one (default)
+hide: one   front covers only the active mask

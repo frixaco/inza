@@ -1,0 +1,317 @@
+[
+  {
+    "card": {
+      "front": [
+        {
+          "field": "prompt",
+          "parts": [
+            {
+              "blocks": [
+                {
+                  "inlines": [
+                    {
+                      "text": "Definite articles",
+                      "type": "text"
+                    }
+                  ],
+                  "type": "paragraph"
+                }
+              ],
+              "key": "prompt[0]",
+              "lang": "de"
+            }
+          ],
+          "type": "content"
+        }
+      ],
+      "lang": "de",
+      "note_type": "prompt_response",
+      "side": "front",
+      "variant": ""
+    },
+    "side": "front",
+    "variant": ""
+  },
+  {
+    "card": {
+      "answer": [
+        {
+          "field": "answer",
+          "parts": [
+            {
+              "blocks": [
+                {
+                  "body": [
+                    {
+                      "cells": [
+                        {
+                          "blocks": [
+                            {
+                              "inlines": [
+                                {
+                                  "text": "Nom.",
+                                  "type": "text"
+                                }
+                              ],
+                              "type": "paragraph"
+                            }
+                          ],
+                          "colspan": 1,
+                          "column": 0,
+                          "header": true,
+                          "rowspan": 1,
+                          "scope": "row"
+                        },
+                        {
+                          "blocks": [
+                            {
+                              "inlines": [
+                                {
+                                  "style": {
+                                    "color": "blue"
+                                  },
+                                  "text": "der",
+                                  "type": "text"
+                                }
+                              ],
+                              "type": "paragraph"
+                            }
+                          ],
+                          "colspan": 1,
+                          "column": 1,
+                          "header": false,
+                          "rowspan": 1
+                        },
+                        {
+                          "blocks": [
+                            {
+                              "inlines": [
+                                {
+                                  "style": {
+                                    "color": "red"
+                                  },
+                                  "text": "die",
+                                  "type": "text"
+                                }
+                              ],
+                              "type": "paragraph"
+                            }
+                          ],
+                          "colspan": 1,
+                          "column": 2,
+                          "header": false,
+                          "rowspan": 2
+                        },
+                        {
+                          "blocks": [
+                            {
+                              "inlines": [
+                                {
+                                  "style": {
+                                    "color": "green"
+                                  },
+                                  "text": "das",
+                                  "type": "text"
+                                }
+                              ],
+                              "type": "paragraph"
+                            }
+                          ],
+                          "colspan": 1,
+                          "column": 3,
+                          "header": false,
+                          "rowspan": 2
+                        }
+                      ]
+                    },
+                    {
+                      "cells": [
+                        {
+                          "blocks": [
+                            {
+                              "inlines": [
+                                {
+                                  "text": "Akk.",
+                                  "type": "text"
+                                }
+                              ],
+                              "type": "paragraph"
+                            }
+                          ],
+                          "colspan": 1,
+                          "column": 0,
+                          "header": true,
+                          "rowspan": 1,
+                          "scope": "row"
+                        },
+                        {
+                          "blocks": [
+                            {
+                              "inlines": [
+                                {
+                                  "text": "den",
+                                  "type": "text"
+                                }
+                              ],
+                              "type": "paragraph"
+                            }
+                          ],
+                          "colspan": 1,
+                          "column": 1,
+                          "header": false,
+                          "rowspan": 1
+                        }
+                      ]
+                    }
+                  ],
+                  "caption": [
+                    {
+                      "inlines": [
+                        {
+                          "text": "Nominative and accusative",
+                          "type": "text"
+                        }
+                      ],
+                      "type": "paragraph"
+                    }
+                  ],
+                  "columns": 4,
+                  "foot": [
+                    {
+                      "cells": [
+                        {
+                          "blocks": [
+                            {
+                              "inlines": [
+                                {
+                                  "text": "Plural: ",
+                                  "type": "text"
+                                },
+                                {
+                                  "style": {
+                                    "bold": true
+                                  },
+                                  "text": "die",
+                                  "type": "text"
+                                }
+                              ],
+                              "type": "paragraph"
+                            }
+                          ],
+                          "colspan": 4,
+                          "column": 0,
+                          "header": false,
+                          "rowspan": 1
+                        }
+                      ]
+                    }
+                  ],
+                  "head": [
+                    {
+                      "cells": [
+                        {
+                          "blocks": [],
+                          "colspan": 1,
+                          "column": 0,
+                          "header": true,
+                          "rowspan": 1
+                        },
+                        {
+                          "blocks": [
+                            {
+                              "inlines": [
+                                {
+                                  "text": "masc.",
+                                  "type": "text"
+                                }
+                              ],
+                              "type": "paragraph"
+                            }
+                          ],
+                          "colspan": 1,
+                          "column": 1,
+                          "header": true,
+                          "rowspan": 1,
+                          "scope": "col"
+                        },
+                        {
+                          "blocks": [
+                            {
+                              "inlines": [
+                                {
+                                  "text": "fem.",
+                                  "type": "text"
+                                }
+                              ],
+                              "type": "paragraph"
+                            }
+                          ],
+                          "colspan": 1,
+                          "column": 2,
+                          "header": true,
+                          "rowspan": 1,
+                          "scope": "col"
+                        },
+                        {
+                          "blocks": [
+                            {
+                              "inlines": [
+                                {
+                                  "text": "neut.",
+                                  "type": "text"
+                                }
+                              ],
+                              "type": "paragraph"
+                            }
+                          ],
+                          "colspan": 1,
+                          "column": 3,
+                          "header": true,
+                          "rowspan": 1,
+                          "scope": "col"
+                        }
+                      ]
+                    }
+                  ],
+                  "type": "table"
+                }
+              ],
+              "key": "answer[0]",
+              "lang": "de"
+            }
+          ],
+          "type": "content"
+        }
+      ],
+      "front": [
+        {
+          "field": "prompt",
+          "parts": [
+            {
+              "blocks": [
+                {
+                  "inlines": [
+                    {
+                      "text": "Definite articles",
+                      "type": "text"
+                    }
+                  ],
+                  "type": "paragraph"
+                }
+              ],
+              "key": "prompt[0]",
+              "lang": "de"
+            }
+          ],
+          "type": "content"
+        }
+      ],
+      "lang": "de",
+      "note_type": "prompt_response",
+      "side": "back",
+      "variant": ""
+    },
+    "side": "back",
+    "variant": ""
+  }
+]

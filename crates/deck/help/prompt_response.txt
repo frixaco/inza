@@ -1,0 +1,21 @@
+prompt_response: a question and its answer.
+
+  - id: oxygen
+    type: prompt_response
+    prompt: What is the chemical symbol for oxygen?   # required, front and back
+    answer: O                                         # required, back
+    hint: A single letter                             # optional, front, collapsed
+    typed: O                                          # optional, expected typed answer
+    reverse: The element with symbol O                # optional, adds a reverse card
+
+Cards: variant "" (forward), plus `reverse` when `reverse` is present.
+
+  Forward card: front = prompt;  back = prompt, then answer
+  Reverse card: front = reverse; back = reverse, then prompt, then answer
+
+- prompt (and reverse) must show something before the reveal: html, or
+  media whose side is front or both.
+- hint shows on the forward card only; its media cannot be side: back.
+- typed is text: the forward card's front gets a text input. The reverse
+  card has none.
+- Write reverse so it does not contain the answer.

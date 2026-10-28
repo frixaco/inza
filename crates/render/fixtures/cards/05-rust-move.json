@@ -1,0 +1,11 @@
+{
+  "description": "DECK_DESIGN §13: a typed cloze with a cloze hint, inline code.",
+  "note": {
+    "language": "en",
+    "body": {
+      "type": "cloze",
+      "typed": true,
+      "text": "Assigning a <code>String</code> to another variable <span data-cloze=\"c1\" title=\"verb\">moves</span> it."
+    }
+  }
+}

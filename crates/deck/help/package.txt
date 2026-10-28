@@ -1,0 +1,22 @@
+An Open Deck package is a directory (or a ZIP of one):
+
+  my-deck/
+    deck.yaml          required: the manifest (inza help deck)
+    notes/             one or more .yaml note files, any subdirectories
+      basics.yaml
+    assets/            every image, audio, and video file notes reference
+      images/  audio/  video/
+
+A ZIP must contain deck.yaml at its root, or exactly one top-level directory
+that contains it.
+
+Load order: note files load in lexical order of their paths (by Unicode code
+point), then notes in file order. This is the order a learner meets new
+cards. File names and boundaries carry no other meaning.
+
+Deck files describe learning content. The app owns rendering: no templates,
+CSS, JavaScript, layout settings, or scheduling state.
+
+Commands:
+  inza deck new <dir>        create a starter deck
+  inza deck check <dir>      validate; --json for machine-readable output

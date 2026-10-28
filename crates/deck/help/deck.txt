@@ -1,0 +1,15 @@
+deck.yaml describes the deck:
+
+  format: open-deck              # required, exactly `open-deck`
+  format_version: 1              # optional, the integer 1
+  id: example/kaishi             # required, an ID; use author/name
+  title: Kaishi 1.5k             # required, text
+  description: Japanese vocabulary with example sentences.   # optional
+  language: en                   # optional, a BCP 47 tag (en, ja, pt-BR)
+  license: CC BY-SA 4.0          # optional
+
+Text is a plain string with at least one non-whitespace character. It is
+shown literally and never parsed as HTML.
+
+The deck id identifies the deck across versions. Change it only to create a
+separate deck.

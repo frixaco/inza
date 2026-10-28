@@ -1,0 +1,470 @@
+[
+  {
+    "card": {
+      "front": [
+        {
+          "field": "prompt",
+          "parts": [
+            {
+              "blocks": [
+                {
+                  "inlines": [
+                    {
+                      "text": "Name the covered ligament.",
+                      "type": "text"
+                    }
+                  ],
+                  "type": "paragraph"
+                }
+              ],
+              "key": "prompt[0]",
+              "lang": "en"
+            }
+          ],
+          "type": "content"
+        },
+        {
+          "occlusion": {
+            "alt": "Knee ligament diagram",
+            "height": 900,
+            "hide": "all",
+            "key": "image",
+            "masks": [
+              {
+                "active": true,
+                "id": "acl",
+                "shapes": [
+                  {
+                    "h": 70.0,
+                    "kind": "rect",
+                    "w": 180.0,
+                    "x": 510.0,
+                    "y": 320.0
+                  }
+                ],
+                "state": "active"
+              },
+              {
+                "active": false,
+                "id": "meniscus",
+                "shapes": [
+                  {
+                    "h": 60.0,
+                    "kind": "ellipse",
+                    "w": 160.0,
+                    "x": 300.0,
+                    "y": 600.0
+                  },
+                  {
+                    "kind": "polygon",
+                    "points": [
+                      {
+                        "x": 700.0,
+                        "y": 610.0
+                      },
+                      {
+                        "x": 860.0,
+                        "y": 600.0
+                      },
+                      {
+                        "x": 850.0,
+                        "y": 660.0
+                      },
+                      {
+                        "x": 710.0,
+                        "y": 670.0
+                      }
+                    ]
+                  }
+                ],
+                "state": "covered"
+              }
+            ],
+            "src": "assets/images/knee.png",
+            "width": 1200
+          },
+          "type": "occlusion"
+        }
+      ],
+      "lang": "en",
+      "note_type": "occlusion",
+      "side": "front",
+      "variant": "acl"
+    },
+    "side": "front",
+    "variant": "acl"
+  },
+  {
+    "card": {
+      "answer": [
+        {
+          "field": "mask_answer",
+          "parts": [
+            {
+              "blocks": [
+                {
+                  "inlines": [
+                    {
+                      "text": "Anterior cruciate ligament",
+                      "type": "text"
+                    }
+                  ],
+                  "type": "paragraph"
+                }
+              ],
+              "key": "masks[acl].answer[0]",
+              "lang": "en"
+            }
+          ],
+          "type": "content"
+        },
+        {
+          "field": "extra",
+          "parts": [
+            {
+              "blocks": [
+                {
+                  "inlines": [
+                    {
+                      "text": "Both are in the knee joint.",
+                      "type": "text"
+                    }
+                  ],
+                  "type": "paragraph"
+                }
+              ],
+              "key": "extra[0]",
+              "lang": "en"
+            }
+          ],
+          "type": "content"
+        }
+      ],
+      "front": [
+        {
+          "field": "prompt",
+          "parts": [
+            {
+              "blocks": [
+                {
+                  "inlines": [
+                    {
+                      "text": "Name the covered ligament.",
+                      "type": "text"
+                    }
+                  ],
+                  "type": "paragraph"
+                }
+              ],
+              "key": "prompt[0]",
+              "lang": "en"
+            }
+          ],
+          "type": "content"
+        },
+        {
+          "occlusion": {
+            "alt": "Knee ligament diagram",
+            "height": 900,
+            "hide": "all",
+            "key": "image",
+            "masks": [
+              {
+                "active": true,
+                "id": "acl",
+                "shapes": [
+                  {
+                    "h": 70.0,
+                    "kind": "rect",
+                    "w": 180.0,
+                    "x": 510.0,
+                    "y": 320.0
+                  }
+                ],
+                "state": "uncovered"
+              },
+              {
+                "active": false,
+                "id": "meniscus",
+                "shapes": [
+                  {
+                    "h": 60.0,
+                    "kind": "ellipse",
+                    "w": 160.0,
+                    "x": 300.0,
+                    "y": 600.0
+                  },
+                  {
+                    "kind": "polygon",
+                    "points": [
+                      {
+                        "x": 700.0,
+                        "y": 610.0
+                      },
+                      {
+                        "x": 860.0,
+                        "y": 600.0
+                      },
+                      {
+                        "x": 850.0,
+                        "y": 660.0
+                      },
+                      {
+                        "x": 710.0,
+                        "y": 670.0
+                      }
+                    ]
+                  }
+                ],
+                "state": "covered"
+              }
+            ],
+            "src": "assets/images/knee.png",
+            "width": 1200
+          },
+          "type": "occlusion"
+        }
+      ],
+      "lang": "en",
+      "note_type": "occlusion",
+      "side": "back",
+      "variant": "acl"
+    },
+    "side": "back",
+    "variant": "acl"
+  },
+  {
+    "card": {
+      "front": [
+        {
+          "field": "prompt",
+          "parts": [
+            {
+              "blocks": [
+                {
+                  "inlines": [
+                    {
+                      "text": "Name the covered ligament.",
+                      "type": "text"
+                    }
+                  ],
+                  "type": "paragraph"
+                }
+              ],
+              "key": "prompt[0]",
+              "lang": "en"
+            }
+          ],
+          "type": "content"
+        },
+        {
+          "occlusion": {
+            "alt": "Knee ligament diagram",
+            "height": 900,
+            "hide": "all",
+            "key": "image",
+            "masks": [
+              {
+                "active": false,
+                "id": "acl",
+                "shapes": [
+                  {
+                    "h": 70.0,
+                    "kind": "rect",
+                    "w": 180.0,
+                    "x": 510.0,
+                    "y": 320.0
+                  }
+                ],
+                "state": "covered"
+              },
+              {
+                "active": true,
+                "id": "meniscus",
+                "shapes": [
+                  {
+                    "h": 60.0,
+                    "kind": "ellipse",
+                    "w": 160.0,
+                    "x": 300.0,
+                    "y": 600.0
+                  },
+                  {
+                    "kind": "polygon",
+                    "points": [
+                      {
+                        "x": 700.0,
+                        "y": 610.0
+                      },
+                      {
+                        "x": 860.0,
+                        "y": 600.0
+                      },
+                      {
+                        "x": 850.0,
+                        "y": 660.0
+                      },
+                      {
+                        "x": 710.0,
+                        "y": 670.0
+                      }
+                    ]
+                  }
+                ],
+                "state": "active"
+              }
+            ],
+            "src": "assets/images/knee.png",
+            "width": 1200
+          },
+          "type": "occlusion"
+        }
+      ],
+      "lang": "en",
+      "note_type": "occlusion",
+      "side": "front",
+      "variant": "meniscus"
+    },
+    "side": "front",
+    "variant": "meniscus"
+  },
+  {
+    "card": {
+      "answer": [
+        {
+          "field": "mask_answer",
+          "parts": [
+            {
+              "blocks": [
+                {
+                  "inlines": [
+                    {
+                      "text": "Medial meniscus",
+                      "type": "text"
+                    }
+                  ],
+                  "type": "paragraph"
+                }
+              ],
+              "key": "masks[meniscus].answer[0]",
+              "lang": "en"
+            }
+          ],
+          "type": "content"
+        },
+        {
+          "field": "extra",
+          "parts": [
+            {
+              "blocks": [
+                {
+                  "inlines": [
+                    {
+                      "text": "Both are in the knee joint.",
+                      "type": "text"
+                    }
+                  ],
+                  "type": "paragraph"
+                }
+              ],
+              "key": "extra[0]",
+              "lang": "en"
+            }
+          ],
+          "type": "content"
+        }
+      ],
+      "front": [
+        {
+          "field": "prompt",
+          "parts": [
+            {
+              "blocks": [
+                {
+                  "inlines": [
+                    {
+                      "text": "Name the covered ligament.",
+                      "type": "text"
+                    }
+                  ],
+                  "type": "paragraph"
+                }
+              ],
+              "key": "prompt[0]",
+              "lang": "en"
+            }
+          ],
+          "type": "content"
+        },
+        {
+          "occlusion": {
+            "alt": "Knee ligament diagram",
+            "height": 900,
+            "hide": "all",
+            "key": "image",
+            "masks": [
+              {
+                "active": false,
+                "id": "acl",
+                "shapes": [
+                  {
+                    "h": 70.0,
+                    "kind": "rect",
+                    "w": 180.0,
+                    "x": 510.0,
+                    "y": 320.0
+                  }
+                ],
+                "state": "covered"
+              },
+              {
+                "active": true,
+                "id": "meniscus",
+                "shapes": [
+                  {
+                    "h": 60.0,
+                    "kind": "ellipse",
+                    "w": 160.0,
+                    "x": 300.0,
+                    "y": 600.0
+                  },
+                  {
+                    "kind": "polygon",
+                    "points": [
+                      {
+                        "x": 700.0,
+                        "y": 610.0
+                      },
+                      {
+                        "x": 860.0,
+                        "y": 600.0
+                      },
+                      {
+                        "x": 850.0,
+                        "y": 660.0
+                      },
+                      {
+                        "x": 710.0,
+                        "y": 670.0
+                      }
+                    ]
+                  }
+                ],
+                "state": "uncovered"
+              }
+            ],
+            "src": "assets/images/knee.png",
+            "width": 1200
+          },
+          "type": "occlusion"
+        }
+      ],
+      "lang": "en",
+      "note_type": "occlusion",
+      "side": "back",
+      "variant": "meniscus"
+    },
+    "side": "back",
+    "variant": "meniscus"
+  }
+]

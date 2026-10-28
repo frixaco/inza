@@ -1,0 +1,91 @@
+[
+  {
+    "card": {
+      "front": [
+        {
+          "field": "prompt",
+          "parts": [
+            {
+              "blocks": [
+                {
+                  "inlines": [
+                    {
+                      "text": "Symbol for oxygen?",
+                      "type": "text"
+                    }
+                  ],
+                  "type": "paragraph"
+                }
+              ],
+              "key": "prompt[0]",
+              "lang": "en"
+            }
+          ],
+          "type": "content"
+        }
+      ],
+      "lang": "en",
+      "note_type": "prompt_response",
+      "side": "front",
+      "variant": ""
+    },
+    "side": "front",
+    "variant": ""
+  },
+  {
+    "card": {
+      "answer": [
+        {
+          "field": "answer",
+          "parts": [
+            {
+              "blocks": [
+                {
+                  "inlines": [
+                    {
+                      "text": "O",
+                      "type": "text"
+                    }
+                  ],
+                  "type": "paragraph"
+                }
+              ],
+              "key": "answer[0]",
+              "lang": "en"
+            }
+          ],
+          "type": "content"
+        }
+      ],
+      "front": [
+        {
+          "field": "prompt",
+          "parts": [
+            {
+              "blocks": [
+                {
+                  "inlines": [
+                    {
+                      "text": "Symbol for oxygen?",
+                      "type": "text"
+                    }
+                  ],
+                  "type": "paragraph"
+                }
+              ],
+              "key": "prompt[0]",
+              "lang": "en"
+            }
+          ],
+          "type": "content"
+        }
+      ],
+      "lang": "en",
+      "note_type": "prompt_response",
+      "side": "back",
+      "variant": ""
+    },
+    "side": "back",
+    "variant": ""
+  }
+]

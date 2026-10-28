@@ -1,0 +1,332 @@
+[
+  {
+    "card": {
+      "front": [
+        {
+          "field": "prompt",
+          "parts": [
+            {
+              "blocks": [
+                {
+                  "inlines": [
+                    {
+                      "text": "Does this compile?",
+                      "type": "text"
+                    }
+                  ],
+                  "type": "paragraph"
+                },
+                {
+                  "inlines": [
+                    {
+                      "style": {
+                        "highlight": "keyword"
+                      },
+                      "text": "let",
+                      "type": "text"
+                    },
+                    {
+                      "text": " r1 ",
+                      "type": "text"
+                    },
+                    {
+                      "style": {
+                        "highlight": "operator"
+                      },
+                      "text": "=",
+                      "type": "text"
+                    },
+                    {
+                      "text": " ",
+                      "type": "text"
+                    },
+                    {
+                      "style": {
+                        "highlight": "operator"
+                      },
+                      "text": "&",
+                      "type": "text"
+                    },
+                    {
+                      "text": "s;\n",
+                      "type": "text"
+                    },
+                    {
+                      "style": {
+                        "highlight": "keyword"
+                      },
+                      "text": "let",
+                      "type": "text"
+                    },
+                    {
+                      "text": " r2 ",
+                      "type": "text"
+                    },
+                    {
+                      "style": {
+                        "highlight": "operator"
+                      },
+                      "text": "=",
+                      "type": "text"
+                    },
+                    {
+                      "text": " ",
+                      "type": "text"
+                    },
+                    {
+                      "style": {
+                        "highlight": "operator"
+                      },
+                      "text": "&",
+                      "type": "text"
+                    },
+                    {
+                      "style": {
+                        "highlight": "keyword"
+                      },
+                      "text": "mut",
+                      "type": "text"
+                    },
+                    {
+                      "text": " s;\n",
+                      "type": "text"
+                    },
+                    {
+                      "style": {
+                        "highlight": "function"
+                      },
+                      "text": "println!",
+                      "type": "text"
+                    },
+                    {
+                      "text": "(",
+                      "type": "text"
+                    },
+                    {
+                      "style": {
+                        "highlight": "string"
+                      },
+                      "text": "\"",
+                      "type": "text"
+                    },
+                    {
+                      "style": {
+                        "highlight": "constant"
+                      },
+                      "text": "{r1}",
+                      "type": "text"
+                    },
+                    {
+                      "style": {
+                        "highlight": "string"
+                      },
+                      "text": "\"",
+                      "type": "text"
+                    },
+                    {
+                      "text": ");",
+                      "type": "text"
+                    }
+                  ],
+                  "language": "rust",
+                  "type": "code_block"
+                }
+              ],
+              "key": "prompt[0]",
+              "lang": "en"
+            }
+          ],
+          "type": "content"
+        }
+      ],
+      "lang": "en",
+      "note_type": "prompt_response",
+      "side": "front",
+      "variant": ""
+    },
+    "side": "front",
+    "variant": ""
+  },
+  {
+    "card": {
+      "answer": [
+        {
+          "field": "answer",
+          "parts": [
+            {
+              "blocks": [
+                {
+                  "inlines": [
+                    {
+                      "text": "No. ",
+                      "type": "text"
+                    },
+                    {
+                      "style": {
+                        "code": true
+                      },
+                      "text": "r1",
+                      "type": "text"
+                    },
+                    {
+                      "text": " is still used after the mutable borrow begins.",
+                      "type": "text"
+                    }
+                  ],
+                  "type": "paragraph"
+                }
+              ],
+              "key": "answer[0]",
+              "lang": "en"
+            }
+          ],
+          "type": "content"
+        }
+      ],
+      "front": [
+        {
+          "field": "prompt",
+          "parts": [
+            {
+              "blocks": [
+                {
+                  "inlines": [
+                    {
+                      "text": "Does this compile?",
+                      "type": "text"
+                    }
+                  ],
+                  "type": "paragraph"
+                },
+                {
+                  "inlines": [
+                    {
+                      "style": {
+                        "highlight": "keyword"
+                      },
+                      "text": "let",
+                      "type": "text"
+                    },
+                    {
+                      "text": " r1 ",
+                      "type": "text"
+                    },
+                    {
+                      "style": {
+                        "highlight": "operator"
+                      },
+                      "text": "=",
+                      "type": "text"
+                    },
+                    {
+                      "text": " ",
+                      "type": "text"
+                    },
+                    {
+                      "style": {
+                        "highlight": "operator"
+                      },
+                      "text": "&",
+                      "type": "text"
+                    },
+                    {
+                      "text": "s;\n",
+                      "type": "text"
+                    },
+                    {
+                      "style": {
+                        "highlight": "keyword"
+                      },
+                      "text": "let",
+                      "type": "text"
+                    },
+                    {
+                      "text": " r2 ",
+                      "type": "text"
+                    },
+                    {
+                      "style": {
+                        "highlight": "operator"
+                      },
+                      "text": "=",
+                      "type": "text"
+                    },
+                    {
+                      "text": " ",
+                      "type": "text"
+                    },
+                    {
+                      "style": {
+                        "highlight": "operator"
+                      },
+                      "text": "&",
+                      "type": "text"
+                    },
+                    {
+                      "style": {
+                        "highlight": "keyword"
+                      },
+                      "text": "mut",
+                      "type": "text"
+                    },
+                    {
+                      "text": " s;\n",
+                      "type": "text"
+                    },
+                    {
+                      "style": {
+                        "highlight": "function"
+                      },
+                      "text": "println!",
+                      "type": "text"
+                    },
+                    {
+                      "text": "(",
+                      "type": "text"
+                    },
+                    {
+                      "style": {
+                        "highlight": "string"
+                      },
+                      "text": "\"",
+                      "type": "text"
+                    },
+                    {
+                      "style": {
+                        "highlight": "constant"
+                      },
+                      "text": "{r1}",
+                      "type": "text"
+                    },
+                    {
+                      "style": {
+                        "highlight": "string"
+                      },
+                      "text": "\"",
+                      "type": "text"
+                    },
+                    {
+                      "text": ");",
+                      "type": "text"
+                    }
+                  ],
+                  "language": "rust",
+                  "type": "code_block"
+                }
+              ],
+              "key": "prompt[0]",
+              "lang": "en"
+            }
+          ],
+          "type": "content"
+        }
+      ],
+      "lang": "en",
+      "note_type": "prompt_response",
+      "side": "back",
+      "variant": ""
+    },
+    "side": "back",
+    "variant": ""
+  }
+]

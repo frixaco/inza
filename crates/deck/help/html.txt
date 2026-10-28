@@ -1,0 +1,39 @@
+HTML in a deck is a fragment, not a document. It describes meaning; the app
+decides how it looks.
+
+Allowed elements:
+  p br hr h1 h2 h3 h4 h5 h6 div span blockquote pre code
+  strong b em i u s ins del mark small sub sup kbd samp var
+  ul ol li dl dt dd table caption thead tbody tfoot tr th td
+  a ruby rt rp
+
+MathML, inside <math> only:
+  math mrow mi mn mo mtext mspace mfrac msqrt mroot
+  msub msup msubsup munder mover munderover
+  mtable mtr mtd mpadded mphantom
+
+Allowed attributes:
+  lang, dir, title             any element
+  href                         a (absolute https:, http:, or mailto: only)
+  start, reversed, type        ol
+  value                        li
+  colspan, rowspan, scope      th, td
+  data-language                code (programming language, e.g. rust)
+  display                      math (block or inline)
+  mathvariant                  MathML elements
+  data-cloze                   span, only in a cloze note's text
+  style                        span, mark: color only (inza help color)
+
+Invalid: documents, comments, class, id, other style, event handlers,
+scripts, forms, frames, objects, and img/audio/video elements. Images,
+audio, and video are media (inza help media).
+
+  <span class="hl">word</span>      invalid: no class
+  <mark>word</mark>                 valid
+
+Write &lt; for a literal < and &amp; for a literal &.
+
+Emphasis: <mark> for the text the content is about (the target word in an
+example sentence); <strong> and <em> for ordinary emphasis.
+
+  html: あなたはトム<mark>さん</mark>ですか。

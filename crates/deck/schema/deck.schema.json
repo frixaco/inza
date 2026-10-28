@@ -1,0 +1,38 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://inza.app/schema/open-deck/deck.schema.json",
+  "title": "Open Deck deck.yaml",
+  "description": "The manifest of an Open Deck package. Run `inza help deck`.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["format", "id", "title"],
+  "properties": {
+    "format": { "const": "open-deck", "description": "Always `open-deck`." },
+    "format_version": { "const": 1, "description": "The version of the specification. Default 1." },
+    "id": {
+      "$ref": "#/$defs/id",
+      "description": "Identifies the deck across versions. Use `author/name`."
+    },
+    "title": { "$ref": "#/$defs/text" },
+    "description": { "$ref": "#/$defs/text" },
+    "language": { "$ref": "#/$defs/language" },
+    "license": { "$ref": "#/$defs/text" }
+  },
+  "$defs": {
+    "id": {
+      "type": "string",
+      "minLength": 1,
+      "pattern": "^[^\\s\\p{Cc}:{}]+$"
+    },
+    "text": {
+      "type": "string",
+      "pattern": "\\S",
+      "description": "Plain text with at least one non-whitespace character. Never parsed as HTML."
+    },
+    "language": {
+      "type": "string",
+      "pattern": "^([A-Za-z]{2,3}(-[A-Za-z0-9]{1,8})*|[xX](-[A-Za-z0-9]{1,8})+)$",
+      "description": "A BCP 47 language tag such as `en`, `ja`, or `pt-BR`."
+    }
+  }
+}

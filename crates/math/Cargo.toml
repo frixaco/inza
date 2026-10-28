@@ -1,0 +1,10 @@
+[package]
+name = "inza-math"
+edition.workspace = true
+version.workspace = true
+rust-version.workspace = true
+license = "MIT"
+
+[dependencies]
+rustybuzz = "0.20"
+serde = { version = "1", features = ["derive"] }

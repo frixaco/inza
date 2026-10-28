@@ -1,0 +1,11 @@
+/target/
+/.targets/
+node_modules/
+.DS_Store
+*.xcuserstate
+xcuserdata/
+DerivedData/
+build/
+.gradle/
+local.properties
+/crates/math/gallery/*.png

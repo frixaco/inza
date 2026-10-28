@@ -1,0 +1,42 @@
+A media item references one file under assets/:
+
+  - kind: image
+    src: assets/images/knee.webp
+    alt: Front view of a knee joint      # required for images
+  - kind: audio
+    src: assets/audio/watashi.mp3
+    label: Word audio                    # optional, audio and video
+    side: back                           # optional: front, back, both (default)
+
+  - Paths start with assets/, use /, and have no `..`, backslashes, or URL
+    scheme. Remote and data: URLs are invalid. The file must be in the
+    package.
+  - Images include GIF, animated WebP, and SVG.
+  - A deck cannot make media play; autoplay is a learner setting.
+
+Where it is written decides what it belongs to:
+  - Linked media: inside a part with html. Audio controls sit next to the
+    text; images and video directly below it.
+  - Media-only part (no html): renders at its own position.
+  - Note-level `media`: its own row between the front and the answer.
+
+  answer:
+    - html: This is the finished fold.
+    - media:
+        - kind: image
+          src: assets/images/fold.webp
+          alt: The finished paper fold
+
+side: media shows only when its container is visible AND side allows it.
+Use `side: back` for audio that would give the answer away:
+
+  prompt:
+    - html: 私
+      media:
+        - kind: audio
+          src: assets/audio/watashi.mp3
+          side: back
+
+`side: front` in a field shown only after the reveal (answer, extra,
+personal, mask answer) can never show and is invalid; so is `side: back` in
+a hint.

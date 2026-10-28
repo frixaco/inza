@@ -1,0 +1,141 @@
+[
+  {
+    "card": {
+      "front": [
+        {
+          "field": "prompt",
+          "parts": [
+            {
+              "blocks": [
+                {
+                  "inlines": [
+                    {
+                      "text": "table",
+                      "type": "text"
+                    }
+                  ],
+                  "type": "paragraph"
+                }
+              ],
+              "key": "prompt[0]",
+              "lang": "en"
+            }
+          ],
+          "type": "content"
+        },
+        {
+          "collapsed": true,
+          "field": "hint",
+          "parts": [
+            {
+              "blocks": [
+                {
+                  "inlines": [
+                    {
+                      "text": "Masculine",
+                      "type": "text"
+                    }
+                  ],
+                  "type": "paragraph"
+                }
+              ],
+              "key": "hint[0]",
+              "lang": "en"
+            }
+          ],
+          "type": "content"
+        },
+        {
+          "slot": 0,
+          "type": "typed_input"
+        }
+      ],
+      "lang": "en",
+      "note_type": "prompt_response",
+      "side": "front",
+      "typed": [
+        {
+          "slot": 0
+        }
+      ],
+      "variant": ""
+    },
+    "side": "front",
+    "variant": ""
+  },
+  {
+    "card": {
+      "answer": [
+        {
+          "field": "answer",
+          "parts": [
+            {
+              "blocks": [
+                {
+                  "inlines": [
+                    {
+                      "style": {
+                        "color": "blue"
+                      },
+                      "text": "der",
+                      "type": "text"
+                    },
+                    {
+                      "text": " Tisch",
+                      "type": "text"
+                    }
+                  ],
+                  "type": "paragraph"
+                }
+              ],
+              "key": "answer[0]",
+              "lang": "de"
+            }
+          ],
+          "type": "content"
+        }
+      ],
+      "front": [
+        {
+          "field": "prompt",
+          "parts": [
+            {
+              "blocks": [
+                {
+                  "inlines": [
+                    {
+                      "text": "table",
+                      "type": "text"
+                    }
+                  ],
+                  "type": "paragraph"
+                }
+              ],
+              "key": "prompt[0]",
+              "lang": "en"
+            }
+          ],
+          "type": "content"
+        },
+        {
+          "slots": [
+            0
+          ],
+          "type": "typed_results"
+        }
+      ],
+      "lang": "en",
+      "note_type": "prompt_response",
+      "side": "back",
+      "typed": [
+        {
+          "expected": "der Tisch",
+          "slot": 0
+        }
+      ],
+      "variant": ""
+    },
+    "side": "back",
+    "variant": ""
+  }
+]

@@ -1,0 +1,315 @@
+[
+  {
+    "card": {
+      "front": [
+        {
+          "field": "prompt",
+          "parts": [
+            {
+              "blocks": [
+                {
+                  "inlines": [
+                    {
+                      "text": "perro",
+                      "type": "text"
+                    }
+                  ],
+                  "type": "paragraph"
+                }
+              ],
+              "key": "prompt[0]",
+              "lang": "es",
+              "media": [
+                {
+                  "alt": "A dog",
+                  "key": "prompt[0].media[0]",
+                  "kind": "image",
+                  "placement": "below_text",
+                  "src": "assets/images/dog.webp"
+                }
+              ]
+            }
+          ],
+          "type": "content"
+        },
+        {
+          "collapsed": true,
+          "field": "hint",
+          "parts": [
+            {
+              "blocks": [
+                {
+                  "inlines": [
+                    {
+                      "text": "Starts with ",
+                      "type": "text"
+                    },
+                    {
+                      "style": {
+                        "bold": true
+                      },
+                      "text": "p",
+                      "type": "text"
+                    }
+                  ],
+                  "type": "paragraph"
+                }
+              ],
+              "key": "hint[0]",
+              "lang": "es",
+              "media": [
+                {
+                  "key": "hint[0].media[0]",
+                  "kind": "audio",
+                  "placement": "beside_text",
+                  "src": "assets/audio/hint.mp3"
+                }
+              ]
+            }
+          ],
+          "type": "content"
+        },
+        {
+          "slot": 0,
+          "type": "typed_input"
+        }
+      ],
+      "lang": "es",
+      "note_type": "prompt_response",
+      "side": "front",
+      "typed": [
+        {
+          "slot": 0
+        }
+      ],
+      "variant": ""
+    },
+    "side": "front",
+    "variant": ""
+  },
+  {
+    "card": {
+      "answer": [
+        {
+          "field": "answer",
+          "parts": [
+            {
+              "blocks": [
+                {
+                  "inlines": [
+                    {
+                      "text": "dog",
+                      "type": "text"
+                    }
+                  ],
+                  "type": "paragraph"
+                }
+              ],
+              "key": "answer[0]",
+              "lang": "en"
+            },
+            {
+              "blocks": [
+                {
+                  "inlines": [
+                    {
+                      "text": "El perro ladra.",
+                      "type": "text"
+                    }
+                  ],
+                  "type": "paragraph"
+                }
+              ],
+              "key": "answer[1]",
+              "label": "Example",
+              "lang": "es"
+            }
+          ],
+          "type": "content"
+        }
+      ],
+      "autoplay": [
+        {
+          "key": "prompt[0].media[1]",
+          "kind": "audio",
+          "src": "assets/audio/perro.mp3"
+        }
+      ],
+      "front": [
+        {
+          "field": "prompt",
+          "parts": [
+            {
+              "blocks": [
+                {
+                  "inlines": [
+                    {
+                      "text": "perro",
+                      "type": "text"
+                    }
+                  ],
+                  "type": "paragraph"
+                }
+              ],
+              "key": "prompt[0]",
+              "lang": "es",
+              "media": [
+                {
+                  "key": "prompt[0].media[1]",
+                  "kind": "audio",
+                  "placement": "beside_text",
+                  "src": "assets/audio/perro.mp3"
+                }
+              ]
+            }
+          ],
+          "type": "content"
+        },
+        {
+          "slots": [
+            0
+          ],
+          "type": "typed_results"
+        }
+      ],
+      "lang": "es",
+      "note_type": "prompt_response",
+      "side": "back",
+      "typed": [
+        {
+          "expected": "perro",
+          "slot": 0
+        }
+      ],
+      "variant": ""
+    },
+    "side": "back",
+    "variant": ""
+  },
+  {
+    "card": {
+      "front": [
+        {
+          "field": "reverse",
+          "parts": [
+            {
+              "blocks": [
+                {
+                  "inlines": [
+                    {
+                      "text": "dog",
+                      "type": "text"
+                    }
+                  ],
+                  "type": "paragraph"
+                }
+              ],
+              "key": "reverse[0]",
+              "lang": "en"
+            }
+          ],
+          "type": "content"
+        }
+      ],
+      "lang": "es",
+      "note_type": "prompt_response",
+      "side": "front",
+      "variant": "reverse"
+    },
+    "side": "front",
+    "variant": "reverse"
+  },
+  {
+    "card": {
+      "answer": [
+        {
+          "field": "prompt",
+          "parts": [
+            {
+              "blocks": [
+                {
+                  "inlines": [
+                    {
+                      "text": "perro",
+                      "type": "text"
+                    }
+                  ],
+                  "type": "paragraph"
+                }
+              ],
+              "key": "prompt[0]",
+              "lang": "es",
+              "media": [
+                {
+                  "key": "prompt[0].media[1]",
+                  "kind": "audio",
+                  "placement": "beside_text",
+                  "src": "assets/audio/perro.mp3"
+                }
+              ]
+            }
+          ],
+          "type": "content"
+        },
+        {
+          "field": "answer",
+          "parts": [
+            {
+              "blocks": [
+                {
+                  "inlines": [
+                    {
+                      "text": "El perro ladra.",
+                      "type": "text"
+                    }
+                  ],
+                  "type": "paragraph"
+                }
+              ],
+              "key": "answer[1]",
+              "label": "Example",
+              "lang": "es"
+            }
+          ],
+          "type": "content"
+        }
+      ],
+      "autoplay": [
+        {
+          "key": "prompt[0].media[1]",
+          "kind": "audio",
+          "src": "assets/audio/perro.mp3"
+        }
+      ],
+      "front": [
+        {
+          "field": "reverse",
+          "parts": [
+            {
+              "blocks": [
+                {
+                  "inlines": [
+                    {
+                      "text": "dog",
+                      "type": "text"
+                    }
+                  ],
+                  "type": "paragraph"
+                }
+              ],
+              "key": "reverse[0]",
+              "lang": "en"
+            }
+          ],
+          "type": "content"
+        }
+      ],
+      "lang": "es",
+      "note_type": "prompt_response",
+      "side": "back",
+      "variant": "reverse"
+    },
+    "side": "back",
+    "variant": "reverse"
+  }
+]

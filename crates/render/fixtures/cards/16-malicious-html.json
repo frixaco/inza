@@ -1,0 +1,11 @@
+{
+  "description": "Hostile HTML: scripts, event handlers, images, frames, styles, SVG, comments, forms, class and id, CSS beyond color, a data-cloze outside a cloze note, and a full document. Only safe text and allowed markup remain.",
+  "note": {
+    "language": "en",
+    "body": {
+      "type": "prompt_response",
+      "prompt": "<!DOCTYPE html><html><head><title>t</title><style>body{display:none}</style></head><body><p class=\"x\" id=\"y\" onclick=\"steal()\">Safe <b onmouseover=\"x()\">text</b></p><script>alert(1)</script><img src=\"x\" onerror=\"alert(1)\"><iframe src=\"https://evil.example\">frame</iframe><svg onload=\"alert(1)\"><text>svg</text></svg><!-- comment --><form action=\"https://evil.example\"><input value=\"in\"><button>Click</button></form></body></html>",
+      "answer": "<span style=\"color: red; background-image: url(javascript:alert(1))\">red only</span> <span style=\"position: fixed; top: 0\">no style</span> <span data-cloze=\"c1\">not a cloze</span> <font color=\"red\">font</font> <object data=\"x\">object</object> <a href=\"java&#10;script:alert(1)\">encoded</a> <video src=\"v.mp4\">video</video> <math><annotation-xml encoding=\"text/html\"><script>alert(1)</script></annotation-xml><mi>x</mi></math> &lt;script&gt; stays text"
+    }
+  }
+}

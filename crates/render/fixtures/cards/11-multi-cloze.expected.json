@@ -1,0 +1,642 @@
+[
+  {
+    "card": {
+      "front": [
+        {
+          "field": "text",
+          "parts": [
+            {
+              "blocks": [
+                {
+                  "inlines": [
+                    {
+                      "cloze": "c2",
+                      "text": "[…]",
+                      "type": "cloze_hole"
+                    },
+                    {
+                      "text": " is the capital of ",
+                      "type": "text"
+                    },
+                    {
+                      "style": {
+                        "cloze": {
+                          "active": false,
+                          "cloze": "c1"
+                        }
+                      },
+                      "text": "France",
+                      "type": "text"
+                    },
+                    {
+                      "text": ".",
+                      "type": "text"
+                    }
+                  ],
+                  "type": "paragraph"
+                }
+              ],
+              "key": "text[0]",
+              "label": "Fact",
+              "lang": "en"
+            },
+            {
+              "blocks": [
+                {
+                  "inlines": [
+                    {
+                      "cloze": "c2",
+                      "text": "[…]",
+                      "type": "cloze_hole"
+                    },
+                    {
+                      "text": " lies on the ",
+                      "type": "text"
+                    },
+                    {
+                      "style": {
+                        "cloze": {
+                          "active": false,
+                          "cloze": "c3"
+                        }
+                      },
+                      "text": "Seine",
+                      "type": "text"
+                    },
+                    {
+                      "text": ".",
+                      "type": "text"
+                    }
+                  ],
+                  "type": "paragraph"
+                }
+              ],
+              "key": "text[1]",
+              "lang": "en"
+            }
+          ],
+          "type": "content"
+        }
+      ],
+      "lang": "en",
+      "note_type": "cloze",
+      "side": "front",
+      "variant": "c2"
+    },
+    "side": "front",
+    "variant": "c2"
+  },
+  {
+    "card": {
+      "answer": [
+        {
+          "field": "extra",
+          "parts": [
+            {
+              "blocks": [
+                {
+                  "inlines": [
+                    {
+                      "text": "Population about 2.1 million.",
+                      "type": "text"
+                    }
+                  ],
+                  "type": "paragraph"
+                }
+              ],
+              "key": "extra[0]",
+              "label": "Note",
+              "lang": "en"
+            }
+          ],
+          "type": "content"
+        }
+      ],
+      "front": [
+        {
+          "field": "text",
+          "parts": [
+            {
+              "blocks": [
+                {
+                  "inlines": [
+                    {
+                      "style": {
+                        "cloze": {
+                          "active": true,
+                          "cloze": "c2"
+                        }
+                      },
+                      "text": "Paris",
+                      "type": "text"
+                    },
+                    {
+                      "text": " is the capital of ",
+                      "type": "text"
+                    },
+                    {
+                      "style": {
+                        "cloze": {
+                          "active": false,
+                          "cloze": "c1"
+                        }
+                      },
+                      "text": "France",
+                      "type": "text"
+                    },
+                    {
+                      "text": ".",
+                      "type": "text"
+                    }
+                  ],
+                  "type": "paragraph"
+                }
+              ],
+              "key": "text[0]",
+              "label": "Fact",
+              "lang": "en"
+            },
+            {
+              "blocks": [
+                {
+                  "inlines": [
+                    {
+                      "style": {
+                        "cloze": {
+                          "active": true,
+                          "cloze": "c2"
+                        },
+                        "italic": true
+                      },
+                      "text": "Paris",
+                      "type": "text"
+                    },
+                    {
+                      "text": " lies on the ",
+                      "type": "text"
+                    },
+                    {
+                      "style": {
+                        "cloze": {
+                          "active": false,
+                          "cloze": "c3"
+                        }
+                      },
+                      "text": "Seine",
+                      "type": "text"
+                    },
+                    {
+                      "text": ".",
+                      "type": "text"
+                    }
+                  ],
+                  "type": "paragraph"
+                }
+              ],
+              "key": "text[1]",
+              "lang": "en"
+            }
+          ],
+          "type": "content"
+        }
+      ],
+      "lang": "en",
+      "note_type": "cloze",
+      "side": "back",
+      "variant": "c2"
+    },
+    "side": "back",
+    "variant": "c2"
+  },
+  {
+    "card": {
+      "front": [
+        {
+          "field": "text",
+          "parts": [
+            {
+              "blocks": [
+                {
+                  "inlines": [
+                    {
+                      "style": {
+                        "cloze": {
+                          "active": false,
+                          "cloze": "c2"
+                        }
+                      },
+                      "text": "Paris",
+                      "type": "text"
+                    },
+                    {
+                      "text": " is the capital of ",
+                      "type": "text"
+                    },
+                    {
+                      "cloze": "c1",
+                      "hint": "country",
+                      "text": "[country]",
+                      "type": "cloze_hole"
+                    },
+                    {
+                      "text": ".",
+                      "type": "text"
+                    }
+                  ],
+                  "type": "paragraph"
+                }
+              ],
+              "key": "text[0]",
+              "label": "Fact",
+              "lang": "en"
+            },
+            {
+              "blocks": [
+                {
+                  "inlines": [
+                    {
+                      "style": {
+                        "cloze": {
+                          "active": false,
+                          "cloze": "c2"
+                        },
+                        "italic": true
+                      },
+                      "text": "Paris",
+                      "type": "text"
+                    },
+                    {
+                      "text": " lies on the ",
+                      "type": "text"
+                    },
+                    {
+                      "style": {
+                        "cloze": {
+                          "active": false,
+                          "cloze": "c3"
+                        }
+                      },
+                      "text": "Seine",
+                      "type": "text"
+                    },
+                    {
+                      "text": ".",
+                      "type": "text"
+                    }
+                  ],
+                  "type": "paragraph"
+                }
+              ],
+              "key": "text[1]",
+              "lang": "en"
+            }
+          ],
+          "type": "content"
+        }
+      ],
+      "lang": "en",
+      "note_type": "cloze",
+      "side": "front",
+      "variant": "c1"
+    },
+    "side": "front",
+    "variant": "c1"
+  },
+  {
+    "card": {
+      "answer": [
+        {
+          "field": "extra",
+          "parts": [
+            {
+              "blocks": [
+                {
+                  "inlines": [
+                    {
+                      "text": "Population about 2.1 million.",
+                      "type": "text"
+                    }
+                  ],
+                  "type": "paragraph"
+                }
+              ],
+              "key": "extra[0]",
+              "label": "Note",
+              "lang": "en"
+            }
+          ],
+          "type": "content"
+        }
+      ],
+      "front": [
+        {
+          "field": "text",
+          "parts": [
+            {
+              "blocks": [
+                {
+                  "inlines": [
+                    {
+                      "style": {
+                        "cloze": {
+                          "active": false,
+                          "cloze": "c2"
+                        }
+                      },
+                      "text": "Paris",
+                      "type": "text"
+                    },
+                    {
+                      "text": " is the capital of ",
+                      "type": "text"
+                    },
+                    {
+                      "style": {
+                        "cloze": {
+                          "active": true,
+                          "cloze": "c1"
+                        }
+                      },
+                      "text": "France",
+                      "type": "text"
+                    },
+                    {
+                      "text": ".",
+                      "type": "text"
+                    }
+                  ],
+                  "type": "paragraph"
+                }
+              ],
+              "key": "text[0]",
+              "label": "Fact",
+              "lang": "en"
+            },
+            {
+              "blocks": [
+                {
+                  "inlines": [
+                    {
+                      "style": {
+                        "cloze": {
+                          "active": false,
+                          "cloze": "c2"
+                        },
+                        "italic": true
+                      },
+                      "text": "Paris",
+                      "type": "text"
+                    },
+                    {
+                      "text": " lies on the ",
+                      "type": "text"
+                    },
+                    {
+                      "style": {
+                        "cloze": {
+                          "active": false,
+                          "cloze": "c3"
+                        }
+                      },
+                      "text": "Seine",
+                      "type": "text"
+                    },
+                    {
+                      "text": ".",
+                      "type": "text"
+                    }
+                  ],
+                  "type": "paragraph"
+                }
+              ],
+              "key": "text[1]",
+              "lang": "en"
+            }
+          ],
+          "type": "content"
+        }
+      ],
+      "lang": "en",
+      "note_type": "cloze",
+      "side": "back",
+      "variant": "c1"
+    },
+    "side": "back",
+    "variant": "c1"
+  },
+  {
+    "card": {
+      "front": [
+        {
+          "field": "text",
+          "parts": [
+            {
+              "blocks": [
+                {
+                  "inlines": [
+                    {
+                      "style": {
+                        "cloze": {
+                          "active": false,
+                          "cloze": "c2"
+                        }
+                      },
+                      "text": "Paris",
+                      "type": "text"
+                    },
+                    {
+                      "text": " is the capital of ",
+                      "type": "text"
+                    },
+                    {
+                      "style": {
+                        "cloze": {
+                          "active": false,
+                          "cloze": "c1"
+                        }
+                      },
+                      "text": "France",
+                      "type": "text"
+                    },
+                    {
+                      "text": ".",
+                      "type": "text"
+                    }
+                  ],
+                  "type": "paragraph"
+                }
+              ],
+              "key": "text[0]",
+              "label": "Fact",
+              "lang": "en"
+            },
+            {
+              "blocks": [
+                {
+                  "inlines": [
+                    {
+                      "style": {
+                        "cloze": {
+                          "active": false,
+                          "cloze": "c2"
+                        },
+                        "italic": true
+                      },
+                      "text": "Paris",
+                      "type": "text"
+                    },
+                    {
+                      "text": " lies on the ",
+                      "type": "text"
+                    },
+                    {
+                      "cloze": "c3",
+                      "text": "[…]",
+                      "type": "cloze_hole"
+                    },
+                    {
+                      "text": ".",
+                      "type": "text"
+                    }
+                  ],
+                  "type": "paragraph"
+                }
+              ],
+              "key": "text[1]",
+              "lang": "en"
+            }
+          ],
+          "type": "content"
+        }
+      ],
+      "lang": "en",
+      "note_type": "cloze",
+      "side": "front",
+      "variant": "c3"
+    },
+    "side": "front",
+    "variant": "c3"
+  },
+  {
+    "card": {
+      "answer": [
+        {
+          "field": "extra",
+          "parts": [
+            {
+              "blocks": [
+                {
+                  "inlines": [
+                    {
+                      "text": "Population about 2.1 million.",
+                      "type": "text"
+                    }
+                  ],
+                  "type": "paragraph"
+                }
+              ],
+              "key": "extra[0]",
+              "label": "Note",
+              "lang": "en"
+            }
+          ],
+          "type": "content"
+        }
+      ],
+      "front": [
+        {
+          "field": "text",
+          "parts": [
+            {
+              "blocks": [
+                {
+                  "inlines": [
+                    {
+                      "style": {
+                        "cloze": {
+                          "active": false,
+                          "cloze": "c2"
+                        }
+                      },
+                      "text": "Paris",
+                      "type": "text"
+                    },
+                    {
+                      "text": " is the capital of ",
+                      "type": "text"
+                    },
+                    {
+                      "style": {
+                        "cloze": {
+                          "active": false,
+                          "cloze": "c1"
+                        }
+                      },
+                      "text": "France",
+                      "type": "text"
+                    },
+                    {
+                      "text": ".",
+                      "type": "text"
+                    }
+                  ],
+                  "type": "paragraph"
+                }
+              ],
+              "key": "text[0]",
+              "label": "Fact",
+              "lang": "en"
+            },
+            {
+              "blocks": [
+                {
+                  "inlines": [
+                    {
+                      "style": {
+                        "cloze": {
+                          "active": false,
+                          "cloze": "c2"
+                        },
+                        "italic": true
+                      },
+                      "text": "Paris",
+                      "type": "text"
+                    },
+                    {
+                      "text": " lies on the ",
+                      "type": "text"
+                    },
+                    {
+                      "style": {
+                        "cloze": {
+                          "active": true,
+                          "cloze": "c3"
+                        }
+                      },
+                      "text": "Seine",
+                      "type": "text"
+                    },
+                    {
+                      "text": ".",
+                      "type": "text"
+                    }
+                  ],
+                  "type": "paragraph"
+                }
+              ],
+              "key": "text[1]",
+              "lang": "en"
+            }
+          ],
+          "type": "content"
+        }
+      ],
+      "lang": "en",
+      "note_type": "cloze",
+      "side": "back",
+      "variant": "c3"
+    },
+    "side": "back",
+    "variant": "c3"
+  }
+]

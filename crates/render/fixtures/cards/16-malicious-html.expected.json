@@ -1,0 +1,120 @@
+[
+  {
+    "card": {
+      "front": [
+        {
+          "field": "prompt",
+          "parts": [
+            {
+              "blocks": [
+                {
+                  "inlines": [
+                    {
+                      "text": "Safe ",
+                      "type": "text"
+                    },
+                    {
+                      "style": {
+                        "bold": true
+                      },
+                      "text": "text",
+                      "type": "text"
+                    }
+                  ],
+                  "type": "paragraph"
+                }
+              ],
+              "key": "prompt[0]",
+              "lang": "en"
+            }
+          ],
+          "type": "content"
+        }
+      ],
+      "lang": "en",
+      "note_type": "prompt_response",
+      "side": "front",
+      "variant": ""
+    },
+    "side": "front",
+    "variant": ""
+  },
+  {
+    "card": {
+      "answer": [
+        {
+          "field": "answer",
+          "parts": [
+            {
+              "blocks": [
+                {
+                  "inlines": [
+                    {
+                      "style": {
+                        "color": "red"
+                      },
+                      "text": "red only",
+                      "type": "text"
+                    },
+                    {
+                      "text": " no style not a cloze font encoded ",
+                      "type": "text"
+                    },
+                    {
+                      "mathml": "<math><mi>x</mi></math>",
+                      "type": "math"
+                    },
+                    {
+                      "text": " <script> stays text",
+                      "type": "text"
+                    }
+                  ],
+                  "type": "paragraph"
+                }
+              ],
+              "key": "answer[0]",
+              "lang": "en"
+            }
+          ],
+          "type": "content"
+        }
+      ],
+      "front": [
+        {
+          "field": "prompt",
+          "parts": [
+            {
+              "blocks": [
+                {
+                  "inlines": [
+                    {
+                      "text": "Safe ",
+                      "type": "text"
+                    },
+                    {
+                      "style": {
+                        "bold": true
+                      },
+                      "text": "text",
+                      "type": "text"
+                    }
+                  ],
+                  "type": "paragraph"
+                }
+              ],
+              "key": "prompt[0]",
+              "lang": "en"
+            }
+          ],
+          "type": "content"
+        }
+      ],
+      "lang": "en",
+      "note_type": "prompt_response",
+      "side": "back",
+      "variant": ""
+    },
+    "side": "back",
+    "variant": ""
+  }
+]

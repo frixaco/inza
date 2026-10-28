@@ -1,0 +1,14 @@
+{
+  "description": "Language inheritance: part language over note language, lang attributes inside HTML, right-to-left text.",
+  "note": {
+    "language": "he",
+    "body": {
+      "type": "prompt_response",
+      "prompt": "שלום",
+      "answer": [
+        { "html": "Hello (<span lang=\"en-GB\">greeting</span>)", "language": "en" },
+        { "html": "<p dir=\"rtl\">שלום <bdi>עולם</bdi></p>" }
+      ]
+    }
+  }
+}

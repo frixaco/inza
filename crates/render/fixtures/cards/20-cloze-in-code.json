@@ -1,0 +1,10 @@
+{
+  "description": "A cloze inside a highlighted Python code block: the hidden answer is absent on the front, and the visible code is still highlighted.",
+  "note": {
+    "language": "en",
+    "body": {
+      "type": "cloze",
+      "text": "<p>Fill in the keyword:</p><pre><code data-language=\"python\"><span data-cloze=\"c1\">def</span> greet(name):\n    # say hello\n    return f\"Hello, {name}\" * <span data-cloze=\"c2\" title=\"number\">2</span>\n</code></pre>"
+    }
+  }
+}

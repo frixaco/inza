@@ -1,0 +1,16 @@
+Use `style` when color carries meaning, such as grammatical gender:
+
+  html: '<span style="color: blue">der</span> Tisch'
+
+  - style is allowed only on span and mark.
+  - It may set only `color` and `background-color`, each at most once.
+  - Each value is one of: red orange yellow green blue purple gray
+
+Hex, rgb(), and other names are invalid:
+
+  <span style="color: #00f">       invalid
+  <span style="color: blue">       valid
+  <mark style="background-color: yellow">    valid
+
+The value contains ": ", so quote the YAML string or use a block scalar.
+Native renderers map each name to a shade readable in light and dark mode.

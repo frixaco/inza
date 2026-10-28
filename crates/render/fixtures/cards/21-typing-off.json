@@ -1,0 +1,12 @@
+{
+  "description": "The learner setting turns typing off: a typed cloze renders holes, and no typed slots appear.",
+  "options": { "typed_answers": false },
+  "note": {
+    "language": "en",
+    "body": {
+      "type": "cloze",
+      "typed": true,
+      "text": "Assigning a <code>String</code> to another variable <span data-cloze=\"c1\" title=\"verb\">moves</span> it."
+    }
+  }
+}

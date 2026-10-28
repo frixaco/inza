@@ -1,0 +1,30 @@
+cloze: text with hidden pieces. Each cloze ID becomes one card.
+
+  - id: capital-france
+    type: cloze
+    text: The capital of France is <span data-cloze="c1" title="city">Paris</span>.
+    extra: Paris has been the capital since 987.      # optional, back
+    typed: true                                       # optional
+
+A cloze is a span with data-cloze inside the html of `text`. The value is
+the cloze ID; the span's content is the answer; an optional `title` is the
+hint.
+
+- One card per distinct cloze ID, in order of first appearance.
+- Repeating an ID puts all its occurrences on the same card.
+- Front: the card's clozes show as […] or [hint]; other clozes show their
+  answers. Back: every answer, then extra.
+- The answer must contain non-whitespace text and may contain inline HTML:
+    <span data-cloze="c1"><ruby>私<rt>わたし</rt></ruby></span>
+- The hint is plain text, at least one non-whitespace character.
+- A cloze span cannot contain another cloze span or span two parts.
+- data-cloze is valid only on span, only in a cloze note's text.
+- text must contain at least one cloze.
+- Do not renumber: a cloze added between c1 and c2 is c3.
+
+Media belongs to the note: an image appears on every card. Audio that speaks
+a hidden answer should use `side: back`. There is no `hint` field on cloze
+notes; use `title` on the span.
+
+typed: true makes each hidden occurrence a text input. The expected answer
+is the cloze's text without tags, leaving out rt and rp.

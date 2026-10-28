@@ -1,0 +1,25 @@
+A note file has exactly one field, `notes`, a list of notes:
+
+  notes:
+    - id: oxygen
+      type: prompt_response
+      prompt: What is the chemical symbol for oxygen?
+      answer: O
+
+`notes: []` is valid. There are no file-level defaults.
+
+Fields every note has:
+
+  id         required. Unique within the deck (inza help ids)
+  type       required. prompt_response, cloze, or occlusion
+  tags       optional. List of tags (inza help tags)
+  language   optional. BCP 47 tag for this note's content
+  media      optional. Media not linked to any content; shown between the
+             front and the answer (inza help media)
+  personal   optional. Content: the learner's own notes. Deck authors do not
+             write it.
+
+Each type adds its own fields:
+  inza help prompt_response
+  inza help cloze
+  inza help occlusion

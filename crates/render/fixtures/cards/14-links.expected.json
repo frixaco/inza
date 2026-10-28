@@ -1,0 +1,138 @@
+[
+  {
+    "card": {
+      "front": [
+        {
+          "field": "prompt",
+          "parts": [
+            {
+              "blocks": [
+                {
+                  "inlines": [
+                    {
+                      "text": "Where is the Rust book?",
+                      "type": "text"
+                    }
+                  ],
+                  "type": "paragraph"
+                }
+              ],
+              "key": "prompt[0]",
+              "lang": "en"
+            }
+          ],
+          "type": "content"
+        }
+      ],
+      "lang": "en",
+      "note_type": "prompt_response",
+      "side": "front",
+      "variant": ""
+    },
+    "side": "front",
+    "variant": ""
+  },
+  {
+    "card": {
+      "answer": [
+        {
+          "field": "answer",
+          "parts": [
+            {
+              "blocks": [
+                {
+                  "inlines": [
+                    {
+                      "style": {
+                        "link": "https://doc.rust-lang.org/book/",
+                        "title": "The Book"
+                      },
+                      "text": "The ",
+                      "type": "text"
+                    },
+                    {
+                      "style": {
+                        "bold": true,
+                        "link": "https://doc.rust-lang.org/book/",
+                        "title": "The Book"
+                      },
+                      "text": "Rust",
+                      "type": "text"
+                    },
+                    {
+                      "style": {
+                        "link": "https://doc.rust-lang.org/book/",
+                        "title": "The Book"
+                      },
+                      "text": " book",
+                      "type": "text"
+                    },
+                    {
+                      "text": ", ",
+                      "type": "text"
+                    },
+                    {
+                      "style": {
+                        "link": "http://example.com"
+                      },
+                      "text": "http",
+                      "type": "text"
+                    },
+                    {
+                      "text": ", ",
+                      "type": "text"
+                    },
+                    {
+                      "style": {
+                        "link": "mailto:someone@example.com"
+                      },
+                      "text": "mail",
+                      "type": "text"
+                    },
+                    {
+                      "text": ", js, data, relative, protocol-relative",
+                      "type": "text"
+                    }
+                  ],
+                  "type": "paragraph"
+                }
+              ],
+              "key": "answer[0]",
+              "lang": "en"
+            }
+          ],
+          "type": "content"
+        }
+      ],
+      "front": [
+        {
+          "field": "prompt",
+          "parts": [
+            {
+              "blocks": [
+                {
+                  "inlines": [
+                    {
+                      "text": "Where is the Rust book?",
+                      "type": "text"
+                    }
+                  ],
+                  "type": "paragraph"
+                }
+              ],
+              "key": "prompt[0]",
+              "lang": "en"
+            }
+          ],
+          "type": "content"
+        }
+      ],
+      "lang": "en",
+      "note_type": "prompt_response",
+      "side": "back",
+      "variant": ""
+    },
+    "side": "back",
+    "variant": ""
+  }
+]

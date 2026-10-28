@@ -1,0 +1,11 @@
+{
+  "description": "Ruby inside clozes (the reading is absent on the front), rp dropped, a cloze inside a ruby base, and a typed answer whose expected text leaves out rt and rp.",
+  "note": {
+    "language": "ja",
+    "body": {
+      "type": "cloze",
+      "typed": true,
+      "text": "<span data-cloze=\"c1\"><ruby>私<rt>わたし</rt></ruby></span>は<span data-cloze=\"c2\" title=\"reading\"><ruby>学生<rp>(</rp><rt>がくせい</rt><rp>)</rp></ruby></span>です。<ruby><span data-cloze=\"c3\">漢</span><rt>かん</rt>字<rt>じ</rt></ruby>"
+    }
+  }
+}

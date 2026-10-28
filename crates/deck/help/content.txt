@@ -1,0 +1,32 @@
+Every learner-facing field holds content: prompt, answer, reverse, hint,
+text, extra, personal, occlusion prompt, and mask answer.
+
+Content is an HTML string (the short form) or a list of parts:
+
+  prompt: What is ownership?
+
+  answer:
+    - label: Meaning
+      html: I (polite, general)
+    - label: Example
+      html: <mark>私</mark>はアンです。
+      language: ja
+      media:
+        - kind: audio
+          src: assets/audio/watashi-sentence.mp3
+
+`prompt: X` means `prompt: [{html: X}]`.
+
+Part fields:
+  html       safe HTML (inza help html)
+  label      text shown as a small heading
+  language   BCP 47 tag for this part
+  media      media linked to this part (inza help media)
+
+A part needs `html`, a non-empty `media` list, or both. A part with only a
+label is invalid. A content list needs at least one part.
+
+Labels are presentation only; they never change behaviour.
+
+Language is inherited from the part, then the note, then deck.yaml. A `lang`
+attribute in HTML overrides it for that element.

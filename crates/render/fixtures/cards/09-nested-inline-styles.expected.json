@@ -1,0 +1,446 @@
+[
+  {
+    "card": {
+      "front": [
+        {
+          "field": "prompt",
+          "parts": [
+            {
+              "blocks": [
+                {
+                  "inlines": [
+                    {
+                      "style": {
+                        "bold": true
+                      },
+                      "text": "bold ",
+                      "type": "text"
+                    },
+                    {
+                      "style": {
+                        "bold": true,
+                        "italic": true
+                      },
+                      "text": "both ",
+                      "type": "text"
+                    },
+                    {
+                      "style": {
+                        "bold": true,
+                        "italic": true,
+                        "underline": true
+                      },
+                      "text": "three",
+                      "type": "text"
+                    },
+                    {
+                      "text": " ",
+                      "type": "text"
+                    },
+                    {
+                      "style": {
+                        "bold": true
+                      },
+                      "text": "b",
+                      "type": "text"
+                    },
+                    {
+                      "text": " ",
+                      "type": "text"
+                    },
+                    {
+                      "style": {
+                        "italic": true
+                      },
+                      "text": "i",
+                      "type": "text"
+                    },
+                    {
+                      "text": " ",
+                      "type": "text"
+                    },
+                    {
+                      "style": {
+                        "mark": true
+                      },
+                      "text": "mark",
+                      "type": "text"
+                    },
+                    {
+                      "text": " ",
+                      "type": "text"
+                    },
+                    {
+                      "style": {
+                        "background": "green",
+                        "mark": true
+                      },
+                      "text": "green mark",
+                      "type": "text"
+                    },
+                    {
+                      "text": " ",
+                      "type": "text"
+                    },
+                    {
+                      "style": {
+                        "strike": true
+                      },
+                      "text": "strike",
+                      "type": "text"
+                    },
+                    {
+                      "text": " ",
+                      "type": "text"
+                    },
+                    {
+                      "style": {
+                        "inserted": true
+                      },
+                      "text": "ins",
+                      "type": "text"
+                    },
+                    {
+                      "text": " ",
+                      "type": "text"
+                    },
+                    {
+                      "style": {
+                        "deleted": true
+                      },
+                      "text": "del",
+                      "type": "text"
+                    },
+                    {
+                      "text": " ",
+                      "type": "text"
+                    },
+                    {
+                      "style": {
+                        "small": true
+                      },
+                      "text": "small",
+                      "type": "text"
+                    }
+                  ],
+                  "type": "paragraph"
+                }
+              ],
+              "key": "prompt[0]",
+              "lang": "en"
+            }
+          ],
+          "type": "content"
+        }
+      ],
+      "lang": "en",
+      "note_type": "prompt_response",
+      "side": "front",
+      "variant": ""
+    },
+    "side": "front",
+    "variant": ""
+  },
+  {
+    "card": {
+      "answer": [
+        {
+          "field": "answer",
+          "parts": [
+            {
+              "blocks": [
+                {
+                  "inlines": [
+                    {
+                      "text": "H",
+                      "type": "text"
+                    },
+                    {
+                      "style": {
+                        "baseline": "sub"
+                      },
+                      "text": "2",
+                      "type": "text"
+                    },
+                    {
+                      "text": "O and x",
+                      "type": "text"
+                    },
+                    {
+                      "style": {
+                        "baseline": "super"
+                      },
+                      "text": "2",
+                      "type": "text"
+                    },
+                    {
+                      "text": ", ",
+                      "type": "text"
+                    },
+                    {
+                      "style": {
+                        "kbd": true
+                      },
+                      "text": "Ctrl",
+                      "type": "text"
+                    },
+                    {
+                      "text": "+",
+                      "type": "text"
+                    },
+                    {
+                      "style": {
+                        "kbd": true
+                      },
+                      "text": "C",
+                      "type": "text"
+                    },
+                    {
+                      "text": ", ",
+                      "type": "text"
+                    },
+                    {
+                      "style": {
+                        "samp": true
+                      },
+                      "text": "output",
+                      "type": "text"
+                    },
+                    {
+                      "text": ", ",
+                      "type": "text"
+                    },
+                    {
+                      "style": {
+                        "var": true
+                      },
+                      "text": "n",
+                      "type": "text"
+                    },
+                    {
+                      "text": ", ",
+                      "type": "text"
+                    },
+                    {
+                      "style": {
+                        "code": true
+                      },
+                      "text": "code",
+                      "type": "text"
+                    },
+                    {
+                      "text": ", ",
+                      "type": "text"
+                    },
+                    {
+                      "style": {
+                        "background": "yellow",
+                        "color": "red"
+                      },
+                      "text": "red on yellow",
+                      "type": "text"
+                    },
+                    {
+                      "text": ", ",
+                      "type": "text"
+                    },
+                    {
+                      "style": {
+                        "color": "purple"
+                      },
+                      "text": "purple ",
+                      "type": "text"
+                    },
+                    {
+                      "style": {
+                        "color": "gray"
+                      },
+                      "text": "gray",
+                      "type": "text"
+                    },
+                    {
+                      "style": {
+                        "color": "purple"
+                      },
+                      "text": " purple",
+                      "type": "text"
+                    },
+                    {
+                      "text": ", ",
+                      "type": "text"
+                    },
+                    {
+                      "style": {
+                        "dir": "ltr",
+                        "lang": "ja",
+                        "title": "Japan"
+                      },
+                      "text": "日本",
+                      "type": "text"
+                    },
+                    {
+                      "text": ", ",
+                      "type": "text"
+                    },
+                    {
+                      "style": {
+                        "bold": true,
+                        "italic": true,
+                        "strike": true,
+                        "underline": true
+                      },
+                      "text": "all",
+                      "type": "text"
+                    }
+                  ],
+                  "type": "paragraph"
+                }
+              ],
+              "key": "answer[0]",
+              "lang": "en"
+            }
+          ],
+          "type": "content"
+        }
+      ],
+      "front": [
+        {
+          "field": "prompt",
+          "parts": [
+            {
+              "blocks": [
+                {
+                  "inlines": [
+                    {
+                      "style": {
+                        "bold": true
+                      },
+                      "text": "bold ",
+                      "type": "text"
+                    },
+                    {
+                      "style": {
+                        "bold": true,
+                        "italic": true
+                      },
+                      "text": "both ",
+                      "type": "text"
+                    },
+                    {
+                      "style": {
+                        "bold": true,
+                        "italic": true,
+                        "underline": true
+                      },
+                      "text": "three",
+                      "type": "text"
+                    },
+                    {
+                      "text": " ",
+                      "type": "text"
+                    },
+                    {
+                      "style": {
+                        "bold": true
+                      },
+                      "text": "b",
+                      "type": "text"
+                    },
+                    {
+                      "text": " ",
+                      "type": "text"
+                    },
+                    {
+                      "style": {
+                        "italic": true
+                      },
+                      "text": "i",
+                      "type": "text"
+                    },
+                    {
+                      "text": " ",
+                      "type": "text"
+                    },
+                    {
+                      "style": {
+                        "mark": true
+                      },
+                      "text": "mark",
+                      "type": "text"
+                    },
+                    {
+                      "text": " ",
+                      "type": "text"
+                    },
+                    {
+                      "style": {
+                        "background": "green",
+                        "mark": true
+                      },
+                      "text": "green mark",
+                      "type": "text"
+                    },
+                    {
+                      "text": " ",
+                      "type": "text"
+                    },
+                    {
+                      "style": {
+                        "strike": true
+                      },
+                      "text": "strike",
+                      "type": "text"
+                    },
+                    {
+                      "text": " ",
+                      "type": "text"
+                    },
+                    {
+                      "style": {
+                        "inserted": true
+                      },
+                      "text": "ins",
+                      "type": "text"
+                    },
+                    {
+                      "text": " ",
+                      "type": "text"
+                    },
+                    {
+                      "style": {
+                        "deleted": true
+                      },
+                      "text": "del",
+                      "type": "text"
+                    },
+                    {
+                      "text": " ",
+                      "type": "text"
+                    },
+                    {
+                      "style": {
+                        "small": true
+                      },
+                      "text": "small",
+                      "type": "text"
+                    }
+                  ],
+                  "type": "paragraph"
+                }
+              ],
+              "key": "prompt[0]",
+              "lang": "en"
+            }
+          ],
+          "type": "content"
+        }
+      ],
+      "lang": "en",
+      "note_type": "prompt_response",
+      "side": "back",
+      "variant": ""
+    },
+    "side": "back",
+    "variant": ""
+  }
+]

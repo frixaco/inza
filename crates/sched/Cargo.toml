@@ -1,0 +1,28 @@
+[package]
+name = "inza-sched"
+edition.workspace = true
+version.workspace = true
+rust-version.workspace = true
+license = "MIT"
+
+[dependencies]
+# All clients pin the same fsrs-rs version so scheduling is identical everywhere.
+fsrs = { version = "=6.6.2", default-features = false }
+# Bundled tzdb only (no system zoneinfo): every platform, including WASM, uses
+# the same time zone rules, so "today" agrees on all devices and the server.
+jiff = { version = "0.2", default-features = false, features = ["std", "tzdb-bundle-always"] }
+serde = { version = "1", features = ["derive"] }
+
+# fsrs depends on rand 0.10, which pulls getrandom 0.4. On wasm32-unknown-unknown
+# getrandom needs its `wasm_js` backend (crypto.getRandomValues) to compile.
+# Inza's own code never draws OS randomness; fuzz is seeded deterministically.
+[target.'cfg(all(target_family = "wasm", target_os = "unknown"))'.dependencies]
+getrandom = { version = "0.4", features = ["wasm_js"] }
+
+[dev-dependencies]
+serde_json = "1"
+
+# Runs tests/wasm.rs in Node: `cargo test -p inza-sched --target wasm32-unknown-unknown`
+# (needs wasm-bindgen-test-runner of the same wasm-bindgen version on PATH).
+[target.'cfg(all(target_family = "wasm", target_os = "unknown"))'.dev-dependencies]
+wasm-bindgen-test = "0.3"

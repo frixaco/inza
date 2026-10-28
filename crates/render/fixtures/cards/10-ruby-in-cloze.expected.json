@@ -1,0 +1,773 @@
+[
+  {
+    "card": {
+      "front": [
+        {
+          "field": "text",
+          "parts": [
+            {
+              "blocks": [
+                {
+                  "inlines": [
+                    {
+                      "cloze": "c1",
+                      "slot": 0,
+                      "type": "input"
+                    },
+                    {
+                      "text": "は",
+                      "type": "text"
+                    },
+                    {
+                      "annotation": [
+                        {
+                          "style": {
+                            "cloze": {
+                              "active": false,
+                              "cloze": "c2"
+                            }
+                          },
+                          "text": "がくせい",
+                          "type": "text"
+                        }
+                      ],
+                      "base": [
+                        {
+                          "style": {
+                            "cloze": {
+                              "active": false,
+                              "cloze": "c2"
+                            }
+                          },
+                          "text": "学生",
+                          "type": "text"
+                        }
+                      ],
+                      "type": "ruby"
+                    },
+                    {
+                      "text": "です。",
+                      "type": "text"
+                    },
+                    {
+                      "annotation": [
+                        {
+                          "text": "かん",
+                          "type": "text"
+                        }
+                      ],
+                      "base": [
+                        {
+                          "style": {
+                            "cloze": {
+                              "active": false,
+                              "cloze": "c3"
+                            }
+                          },
+                          "text": "漢",
+                          "type": "text"
+                        }
+                      ],
+                      "type": "ruby"
+                    },
+                    {
+                      "annotation": [
+                        {
+                          "text": "じ",
+                          "type": "text"
+                        }
+                      ],
+                      "base": [
+                        {
+                          "text": "字",
+                          "type": "text"
+                        }
+                      ],
+                      "type": "ruby"
+                    }
+                  ],
+                  "type": "paragraph"
+                }
+              ],
+              "key": "text[0]",
+              "lang": "ja"
+            }
+          ],
+          "type": "content"
+        }
+      ],
+      "lang": "ja",
+      "note_type": "cloze",
+      "side": "front",
+      "typed": [
+        {
+          "cloze": "c1",
+          "slot": 0
+        }
+      ],
+      "variant": "c1"
+    },
+    "side": "front",
+    "variant": "c1"
+  },
+  {
+    "card": {
+      "front": [
+        {
+          "field": "text",
+          "parts": [
+            {
+              "blocks": [
+                {
+                  "inlines": [
+                    {
+                      "annotation": [
+                        {
+                          "style": {
+                            "cloze": {
+                              "active": true,
+                              "cloze": "c1"
+                            }
+                          },
+                          "text": "わたし",
+                          "type": "text"
+                        }
+                      ],
+                      "base": [
+                        {
+                          "style": {
+                            "cloze": {
+                              "active": true,
+                              "cloze": "c1"
+                            }
+                          },
+                          "text": "私",
+                          "type": "text"
+                        }
+                      ],
+                      "type": "ruby"
+                    },
+                    {
+                      "text": "は",
+                      "type": "text"
+                    },
+                    {
+                      "annotation": [
+                        {
+                          "style": {
+                            "cloze": {
+                              "active": false,
+                              "cloze": "c2"
+                            }
+                          },
+                          "text": "がくせい",
+                          "type": "text"
+                        }
+                      ],
+                      "base": [
+                        {
+                          "style": {
+                            "cloze": {
+                              "active": false,
+                              "cloze": "c2"
+                            }
+                          },
+                          "text": "学生",
+                          "type": "text"
+                        }
+                      ],
+                      "type": "ruby"
+                    },
+                    {
+                      "text": "です。",
+                      "type": "text"
+                    },
+                    {
+                      "annotation": [
+                        {
+                          "text": "かん",
+                          "type": "text"
+                        }
+                      ],
+                      "base": [
+                        {
+                          "style": {
+                            "cloze": {
+                              "active": false,
+                              "cloze": "c3"
+                            }
+                          },
+                          "text": "漢",
+                          "type": "text"
+                        }
+                      ],
+                      "type": "ruby"
+                    },
+                    {
+                      "annotation": [
+                        {
+                          "text": "じ",
+                          "type": "text"
+                        }
+                      ],
+                      "base": [
+                        {
+                          "text": "字",
+                          "type": "text"
+                        }
+                      ],
+                      "type": "ruby"
+                    }
+                  ],
+                  "type": "paragraph"
+                }
+              ],
+              "key": "text[0]",
+              "lang": "ja"
+            }
+          ],
+          "type": "content"
+        },
+        {
+          "slots": [
+            0
+          ],
+          "type": "typed_results"
+        }
+      ],
+      "lang": "ja",
+      "note_type": "cloze",
+      "side": "back",
+      "typed": [
+        {
+          "cloze": "c1",
+          "expected": "私",
+          "slot": 0
+        }
+      ],
+      "variant": "c1"
+    },
+    "side": "back",
+    "variant": "c1"
+  },
+  {
+    "card": {
+      "front": [
+        {
+          "field": "text",
+          "parts": [
+            {
+              "blocks": [
+                {
+                  "inlines": [
+                    {
+                      "annotation": [
+                        {
+                          "style": {
+                            "cloze": {
+                              "active": false,
+                              "cloze": "c1"
+                            }
+                          },
+                          "text": "わたし",
+                          "type": "text"
+                        }
+                      ],
+                      "base": [
+                        {
+                          "style": {
+                            "cloze": {
+                              "active": false,
+                              "cloze": "c1"
+                            }
+                          },
+                          "text": "私",
+                          "type": "text"
+                        }
+                      ],
+                      "type": "ruby"
+                    },
+                    {
+                      "text": "は",
+                      "type": "text"
+                    },
+                    {
+                      "cloze": "c2",
+                      "placeholder": "reading",
+                      "slot": 0,
+                      "type": "input"
+                    },
+                    {
+                      "text": "です。",
+                      "type": "text"
+                    },
+                    {
+                      "annotation": [
+                        {
+                          "text": "かん",
+                          "type": "text"
+                        }
+                      ],
+                      "base": [
+                        {
+                          "style": {
+                            "cloze": {
+                              "active": false,
+                              "cloze": "c3"
+                            }
+                          },
+                          "text": "漢",
+                          "type": "text"
+                        }
+                      ],
+                      "type": "ruby"
+                    },
+                    {
+                      "annotation": [
+                        {
+                          "text": "じ",
+                          "type": "text"
+                        }
+                      ],
+                      "base": [
+                        {
+                          "text": "字",
+                          "type": "text"
+                        }
+                      ],
+                      "type": "ruby"
+                    }
+                  ],
+                  "type": "paragraph"
+                }
+              ],
+              "key": "text[0]",
+              "lang": "ja"
+            }
+          ],
+          "type": "content"
+        }
+      ],
+      "lang": "ja",
+      "note_type": "cloze",
+      "side": "front",
+      "typed": [
+        {
+          "cloze": "c2",
+          "slot": 0
+        }
+      ],
+      "variant": "c2"
+    },
+    "side": "front",
+    "variant": "c2"
+  },
+  {
+    "card": {
+      "front": [
+        {
+          "field": "text",
+          "parts": [
+            {
+              "blocks": [
+                {
+                  "inlines": [
+                    {
+                      "annotation": [
+                        {
+                          "style": {
+                            "cloze": {
+                              "active": false,
+                              "cloze": "c1"
+                            }
+                          },
+                          "text": "わたし",
+                          "type": "text"
+                        }
+                      ],
+                      "base": [
+                        {
+                          "style": {
+                            "cloze": {
+                              "active": false,
+                              "cloze": "c1"
+                            }
+                          },
+                          "text": "私",
+                          "type": "text"
+                        }
+                      ],
+                      "type": "ruby"
+                    },
+                    {
+                      "text": "は",
+                      "type": "text"
+                    },
+                    {
+                      "annotation": [
+                        {
+                          "style": {
+                            "cloze": {
+                              "active": true,
+                              "cloze": "c2"
+                            }
+                          },
+                          "text": "がくせい",
+                          "type": "text"
+                        }
+                      ],
+                      "base": [
+                        {
+                          "style": {
+                            "cloze": {
+                              "active": true,
+                              "cloze": "c2"
+                            }
+                          },
+                          "text": "学生",
+                          "type": "text"
+                        }
+                      ],
+                      "type": "ruby"
+                    },
+                    {
+                      "text": "です。",
+                      "type": "text"
+                    },
+                    {
+                      "annotation": [
+                        {
+                          "text": "かん",
+                          "type": "text"
+                        }
+                      ],
+                      "base": [
+                        {
+                          "style": {
+                            "cloze": {
+                              "active": false,
+                              "cloze": "c3"
+                            }
+                          },
+                          "text": "漢",
+                          "type": "text"
+                        }
+                      ],
+                      "type": "ruby"
+                    },
+                    {
+                      "annotation": [
+                        {
+                          "text": "じ",
+                          "type": "text"
+                        }
+                      ],
+                      "base": [
+                        {
+                          "text": "字",
+                          "type": "text"
+                        }
+                      ],
+                      "type": "ruby"
+                    }
+                  ],
+                  "type": "paragraph"
+                }
+              ],
+              "key": "text[0]",
+              "lang": "ja"
+            }
+          ],
+          "type": "content"
+        },
+        {
+          "slots": [
+            0
+          ],
+          "type": "typed_results"
+        }
+      ],
+      "lang": "ja",
+      "note_type": "cloze",
+      "side": "back",
+      "typed": [
+        {
+          "cloze": "c2",
+          "expected": "学生",
+          "slot": 0
+        }
+      ],
+      "variant": "c2"
+    },
+    "side": "back",
+    "variant": "c2"
+  },
+  {
+    "card": {
+      "front": [
+        {
+          "field": "text",
+          "parts": [
+            {
+              "blocks": [
+                {
+                  "inlines": [
+                    {
+                      "annotation": [
+                        {
+                          "style": {
+                            "cloze": {
+                              "active": false,
+                              "cloze": "c1"
+                            }
+                          },
+                          "text": "わたし",
+                          "type": "text"
+                        }
+                      ],
+                      "base": [
+                        {
+                          "style": {
+                            "cloze": {
+                              "active": false,
+                              "cloze": "c1"
+                            }
+                          },
+                          "text": "私",
+                          "type": "text"
+                        }
+                      ],
+                      "type": "ruby"
+                    },
+                    {
+                      "text": "は",
+                      "type": "text"
+                    },
+                    {
+                      "annotation": [
+                        {
+                          "style": {
+                            "cloze": {
+                              "active": false,
+                              "cloze": "c2"
+                            }
+                          },
+                          "text": "がくせい",
+                          "type": "text"
+                        }
+                      ],
+                      "base": [
+                        {
+                          "style": {
+                            "cloze": {
+                              "active": false,
+                              "cloze": "c2"
+                            }
+                          },
+                          "text": "学生",
+                          "type": "text"
+                        }
+                      ],
+                      "type": "ruby"
+                    },
+                    {
+                      "text": "です。",
+                      "type": "text"
+                    },
+                    {
+                      "annotation": [
+                        {
+                          "text": "かん",
+                          "type": "text"
+                        }
+                      ],
+                      "base": [
+                        {
+                          "cloze": "c3",
+                          "slot": 0,
+                          "type": "input"
+                        }
+                      ],
+                      "type": "ruby"
+                    },
+                    {
+                      "annotation": [
+                        {
+                          "text": "じ",
+                          "type": "text"
+                        }
+                      ],
+                      "base": [
+                        {
+                          "text": "字",
+                          "type": "text"
+                        }
+                      ],
+                      "type": "ruby"
+                    }
+                  ],
+                  "type": "paragraph"
+                }
+              ],
+              "key": "text[0]",
+              "lang": "ja"
+            }
+          ],
+          "type": "content"
+        }
+      ],
+      "lang": "ja",
+      "note_type": "cloze",
+      "side": "front",
+      "typed": [
+        {
+          "cloze": "c3",
+          "slot": 0
+        }
+      ],
+      "variant": "c3"
+    },
+    "side": "front",
+    "variant": "c3"
+  },
+  {
+    "card": {
+      "front": [
+        {
+          "field": "text",
+          "parts": [
+            {
+              "blocks": [
+                {
+                  "inlines": [
+                    {
+                      "annotation": [
+                        {
+                          "style": {
+                            "cloze": {
+                              "active": false,
+                              "cloze": "c1"
+                            }
+                          },
+                          "text": "わたし",
+                          "type": "text"
+                        }
+                      ],
+                      "base": [
+                        {
+                          "style": {
+                            "cloze": {
+                              "active": false,
+                              "cloze": "c1"
+                            }
+                          },
+                          "text": "私",
+                          "type": "text"
+                        }
+                      ],
+                      "type": "ruby"
+                    },
+                    {
+                      "text": "は",
+                      "type": "text"
+                    },
+                    {
+                      "annotation": [
+                        {
+                          "style": {
+                            "cloze": {
+                              "active": false,
+                              "cloze": "c2"
+                            }
+                          },
+                          "text": "がくせい",
+                          "type": "text"
+                        }
+                      ],
+                      "base": [
+                        {
+                          "style": {
+                            "cloze": {
+                              "active": false,
+                              "cloze": "c2"
+                            }
+                          },
+                          "text": "学生",
+                          "type": "text"
+                        }
+                      ],
+                      "type": "ruby"
+                    },
+                    {
+                      "text": "です。",
+                      "type": "text"
+                    },
+                    {
+                      "annotation": [
+                        {
+                          "text": "かん",
+                          "type": "text"
+                        }
+                      ],
+                      "base": [
+                        {
+                          "style": {
+                            "cloze": {
+                              "active": true,
+                              "cloze": "c3"
+                            }
+                          },
+                          "text": "漢",
+                          "type": "text"
+                        }
+                      ],
+                      "type": "ruby"
+                    },
+                    {
+                      "annotation": [
+                        {
+                          "text": "じ",
+                          "type": "text"
+                        }
+                      ],
+                      "base": [
+                        {
+                          "text": "字",
+                          "type": "text"
+                        }
+                      ],
+                      "type": "ruby"
+                    }
+                  ],
+                  "type": "paragraph"
+                }
+              ],
+              "key": "text[0]",
+              "lang": "ja"
+            }
+          ],
+          "type": "content"
+        },
+        {
+          "slots": [
+            0
+          ],
+          "type": "typed_results"
+        }
+      ],
+      "lang": "ja",
+      "note_type": "cloze",
+      "side": "back",
+      "typed": [
+        {
+          "cloze": "c3",
+          "expected": "漢",
+          "slot": 0
+        }
+      ],
+      "variant": "c3"
+    },
+    "side": "back",
+    "variant": "c3"
+  }
+]

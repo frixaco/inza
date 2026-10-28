@@ -1,0 +1,17 @@
+[package]
+name = "inza-render"
+edition.workspace = true
+version.workspace = true
+rust-version.workspace = true
+license = "MIT"
+
+[dependencies]
+html5ever = "0.39"
+markup5ever_rcdom = "0.39.0"
+serde = { version = "1.0.229", features = ["derive"] }
+similar = "3.2.1"
+syntect = { version = "5.3.0", default-features = false, features = ["default-syntaxes", "regex-fancy", "parsing"] }
+unicode-normalization = "0.1.26"
+
+[dev-dependencies]
+serde_json = "1.0.154"

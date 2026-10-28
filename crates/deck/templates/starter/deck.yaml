@@ -1,0 +1,7 @@
+# The deck manifest. Run `inza help deck` for every field.
+format: open-deck
+format_version: 1
+id: {{id}}
+title: {{title}}
+description: A starter deck with one example of each note type.
+language: en

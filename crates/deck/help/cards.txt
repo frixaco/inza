@@ -1,0 +1,15 @@
+A note produces cards. A card's identity is (deck id, note id, variant id):
+
+  prompt_response   "" , plus `reverse` when reverse is present
+  cloze             one per distinct cloze ID
+  occlusion         one per mask ID
+
+Cards from one note are siblings. New cards follow the load order of their
+notes; within a note: forward before reverse, clozes in order of first
+appearance, masks in list order.
+
+Scheduling and history are stored against the identity, never content or
+position: editing content keeps a card's history.
+
+Each card renders as:
+  front area → note-level media → answer area (after reveal) → personal

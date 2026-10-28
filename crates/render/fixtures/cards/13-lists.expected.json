@@ -1,0 +1,415 @@
+[
+  {
+    "card": {
+      "front": [
+        {
+          "field": "prompt",
+          "parts": [
+            {
+              "blocks": [
+                {
+                  "items": [
+                    {
+                      "blocks": [
+                        {
+                          "inlines": [
+                            {
+                              "text": "three",
+                              "type": "text"
+                            }
+                          ],
+                          "type": "paragraph"
+                        }
+                      ],
+                      "marker": "iii."
+                    },
+                    {
+                      "blocks": [
+                        {
+                          "inlines": [
+                            {
+                              "text": "four",
+                              "type": "text"
+                            }
+                          ],
+                          "type": "paragraph"
+                        },
+                        {
+                          "items": [
+                            {
+                              "blocks": [
+                                {
+                                  "inlines": [
+                                    {
+                                      "text": "nested",
+                                      "type": "text"
+                                    }
+                                  ],
+                                  "type": "paragraph"
+                                },
+                                {
+                                  "items": [
+                                    {
+                                      "blocks": [
+                                        {
+                                          "inlines": [
+                                            {
+                                              "text": "deeper",
+                                              "type": "text"
+                                            }
+                                          ],
+                                          "type": "paragraph"
+                                        }
+                                      ],
+                                      "marker": "▪"
+                                    }
+                                  ],
+                                  "ordered": false,
+                                  "type": "list"
+                                }
+                              ],
+                              "marker": "◦"
+                            }
+                          ],
+                          "ordered": false,
+                          "type": "list"
+                        }
+                      ],
+                      "marker": "iv."
+                    },
+                    {
+                      "blocks": [
+                        {
+                          "inlines": [
+                            {
+                              "text": "ten",
+                              "type": "text"
+                            }
+                          ],
+                          "type": "paragraph"
+                        }
+                      ],
+                      "marker": "x.",
+                      "value": 10
+                    },
+                    {
+                      "blocks": [
+                        {
+                          "inlines": [
+                            {
+                              "text": "eleven",
+                              "type": "text"
+                            }
+                          ],
+                          "type": "paragraph"
+                        }
+                      ],
+                      "marker": "xi."
+                    }
+                  ],
+                  "number_type": "lower_roman",
+                  "ordered": true,
+                  "start": 3,
+                  "type": "list"
+                }
+              ],
+              "key": "prompt[0]",
+              "lang": "en"
+            }
+          ],
+          "type": "content"
+        }
+      ],
+      "lang": "en",
+      "note_type": "prompt_response",
+      "side": "front",
+      "variant": ""
+    },
+    "side": "front",
+    "variant": ""
+  },
+  {
+    "card": {
+      "answer": [
+        {
+          "field": "answer",
+          "parts": [
+            {
+              "blocks": [
+                {
+                  "items": [
+                    {
+                      "blocks": [
+                        {
+                          "inlines": [
+                            {
+                              "text": "third",
+                              "type": "text"
+                            }
+                          ],
+                          "type": "paragraph"
+                        }
+                      ],
+                      "marker": "3."
+                    },
+                    {
+                      "blocks": [
+                        {
+                          "inlines": [
+                            {
+                              "text": "second",
+                              "type": "text"
+                            }
+                          ],
+                          "type": "paragraph"
+                        }
+                      ],
+                      "marker": "2."
+                    },
+                    {
+                      "blocks": [
+                        {
+                          "inlines": [
+                            {
+                              "text": "first",
+                              "type": "text"
+                            }
+                          ],
+                          "type": "paragraph"
+                        }
+                      ],
+                      "marker": "1."
+                    }
+                  ],
+                  "ordered": true,
+                  "reversed": true,
+                  "type": "list"
+                },
+                {
+                  "items": [
+                    {
+                      "blocks": [
+                        {
+                          "inlines": [
+                            {
+                              "text": "AA",
+                              "type": "text"
+                            }
+                          ],
+                          "type": "paragraph"
+                        }
+                      ],
+                      "marker": "AA."
+                    }
+                  ],
+                  "number_type": "upper_alpha",
+                  "ordered": true,
+                  "start": 27,
+                  "type": "list"
+                },
+                {
+                  "entries": [
+                    {
+                      "blocks": [
+                        {
+                          "inlines": [
+                            {
+                              "text": "borrow",
+                              "type": "text"
+                            }
+                          ],
+                          "type": "paragraph"
+                        }
+                      ],
+                      "kind": "term"
+                    },
+                    {
+                      "blocks": [
+                        {
+                          "inlines": [
+                            {
+                              "text": "A reference to a value.",
+                              "type": "text"
+                            }
+                          ],
+                          "type": "paragraph"
+                        }
+                      ],
+                      "kind": "description"
+                    },
+                    {
+                      "blocks": [
+                        {
+                          "inlines": [
+                            {
+                              "text": "move",
+                              "type": "text"
+                            }
+                          ],
+                          "type": "paragraph"
+                        }
+                      ],
+                      "kind": "term"
+                    },
+                    {
+                      "blocks": [
+                        {
+                          "inlines": [
+                            {
+                              "text": "Ownership passes.",
+                              "type": "text"
+                            }
+                          ],
+                          "type": "paragraph"
+                        },
+                        {
+                          "inlines": [
+                            {
+                              "text": "The old binding is unusable.",
+                              "type": "text"
+                            }
+                          ],
+                          "type": "paragraph"
+                        }
+                      ],
+                      "kind": "description"
+                    }
+                  ],
+                  "type": "definition_list"
+                }
+              ],
+              "key": "answer[0]",
+              "lang": "en"
+            }
+          ],
+          "type": "content"
+        }
+      ],
+      "front": [
+        {
+          "field": "prompt",
+          "parts": [
+            {
+              "blocks": [
+                {
+                  "items": [
+                    {
+                      "blocks": [
+                        {
+                          "inlines": [
+                            {
+                              "text": "three",
+                              "type": "text"
+                            }
+                          ],
+                          "type": "paragraph"
+                        }
+                      ],
+                      "marker": "iii."
+                    },
+                    {
+                      "blocks": [
+                        {
+                          "inlines": [
+                            {
+                              "text": "four",
+                              "type": "text"
+                            }
+                          ],
+                          "type": "paragraph"
+                        },
+                        {
+                          "items": [
+                            {
+                              "blocks": [
+                                {
+                                  "inlines": [
+                                    {
+                                      "text": "nested",
+                                      "type": "text"
+                                    }
+                                  ],
+                                  "type": "paragraph"
+                                },
+                                {
+                                  "items": [
+                                    {
+                                      "blocks": [
+                                        {
+                                          "inlines": [
+                                            {
+                                              "text": "deeper",
+                                              "type": "text"
+                                            }
+                                          ],
+                                          "type": "paragraph"
+                                        }
+                                      ],
+                                      "marker": "▪"
+                                    }
+                                  ],
+                                  "ordered": false,
+                                  "type": "list"
+                                }
+                              ],
+                              "marker": "◦"
+                            }
+                          ],
+                          "ordered": false,
+                          "type": "list"
+                        }
+                      ],
+                      "marker": "iv."
+                    },
+                    {
+                      "blocks": [
+                        {
+                          "inlines": [
+                            {
+                              "text": "ten",
+                              "type": "text"
+                            }
+                          ],
+                          "type": "paragraph"
+                        }
+                      ],
+                      "marker": "x.",
+                      "value": 10
+                    },
+                    {
+                      "blocks": [
+                        {
+                          "inlines": [
+                            {
+                              "text": "eleven",
+                              "type": "text"
+                            }
+                          ],
+                          "type": "paragraph"
+                        }
+                      ],
+                      "marker": "xi."
+                    }
+                  ],
+                  "number_type": "lower_roman",
+                  "ordered": true,
+                  "start": 3,
+                  "type": "list"
+                }
+              ],
+              "key": "prompt[0]",
+              "lang": "en"
+            }
+          ],
+          "type": "content"
+        }
+      ],
+      "lang": "en",
+      "note_type": "prompt_response",
+      "side": "back",
+      "variant": ""
+    },
+    "side": "back",
+    "variant": ""
+  }
+]

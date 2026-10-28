@@ -1,0 +1,425 @@
+[
+  {
+    "card": {
+      "front": [
+        {
+          "field": "prompt",
+          "parts": [
+            {
+              "blocks": [
+                {
+                  "inlines": [
+                    {
+                      "text": "私",
+                      "type": "text"
+                    }
+                  ],
+                  "type": "paragraph"
+                }
+              ],
+              "key": "prompt[0]",
+              "lang": "ja"
+            }
+          ],
+          "type": "content"
+        }
+      ],
+      "lang": "en",
+      "note_type": "prompt_response",
+      "side": "front",
+      "variant": ""
+    },
+    "side": "front",
+    "variant": ""
+  },
+  {
+    "card": {
+      "answer": [
+        {
+          "field": "answer",
+          "parts": [
+            {
+              "blocks": [
+                {
+                  "inlines": [
+                    {
+                      "text": "I (polite, general)",
+                      "type": "text"
+                    }
+                  ],
+                  "type": "paragraph"
+                }
+              ],
+              "key": "answer[0]",
+              "label": "Meaning",
+              "lang": "en"
+            },
+            {
+              "blocks": [
+                {
+                  "inlines": [
+                    {
+                      "annotation": [
+                        {
+                          "text": "わたし",
+                          "type": "text"
+                        }
+                      ],
+                      "base": [
+                        {
+                          "text": "私",
+                          "type": "text"
+                        }
+                      ],
+                      "type": "ruby"
+                    }
+                  ],
+                  "type": "paragraph"
+                }
+              ],
+              "key": "answer[1]",
+              "label": "Reading",
+              "lang": "ja"
+            },
+            {
+              "blocks": [
+                {
+                  "inlines": [
+                    {
+                      "style": {
+                        "mark": true
+                      },
+                      "text": "私",
+                      "type": "text"
+                    },
+                    {
+                      "text": "はアンです。",
+                      "type": "text"
+                    }
+                  ],
+                  "type": "paragraph"
+                }
+              ],
+              "key": "answer[2]",
+              "label": "Example",
+              "lang": "ja",
+              "media": [
+                {
+                  "key": "answer[2].media[0]",
+                  "kind": "audio",
+                  "label": "Sentence audio",
+                  "placement": "beside_text",
+                  "src": "assets/audio/watashi-sentence.mp3"
+                },
+                {
+                  "alt": "A man introducing himself to three people",
+                  "key": "answer[2].media[1]",
+                  "kind": "image",
+                  "placement": "below_text",
+                  "src": "assets/images/jikosyoukai_man.webp"
+                }
+              ]
+            },
+            {
+              "blocks": [
+                {
+                  "inlines": [
+                    {
+                      "text": "I am Ann.",
+                      "type": "text"
+                    }
+                  ],
+                  "type": "paragraph"
+                }
+              ],
+              "key": "answer[3]",
+              "label": "Translation",
+              "lang": "en"
+            },
+            {
+              "blocks": [
+                {
+                  "inlines": [
+                    {
+                      "text": "Can also be read わたくし (formal) and あたし (feminine).",
+                      "type": "text"
+                    }
+                  ],
+                  "type": "paragraph"
+                }
+              ],
+              "key": "answer[4]",
+              "label": "Notes",
+              "lang": "en"
+            }
+          ],
+          "type": "content"
+        }
+      ],
+      "autoplay": [
+        {
+          "key": "prompt[0].media[0]",
+          "kind": "audio",
+          "src": "assets/audio/watashi.mp3"
+        },
+        {
+          "key": "answer[2].media[0]",
+          "kind": "audio",
+          "src": "assets/audio/watashi-sentence.mp3"
+        }
+      ],
+      "front": [
+        {
+          "field": "prompt",
+          "parts": [
+            {
+              "blocks": [
+                {
+                  "inlines": [
+                    {
+                      "text": "私",
+                      "type": "text"
+                    }
+                  ],
+                  "type": "paragraph"
+                }
+              ],
+              "key": "prompt[0]",
+              "lang": "ja",
+              "media": [
+                {
+                  "key": "prompt[0].media[0]",
+                  "kind": "audio",
+                  "label": "Word audio",
+                  "placement": "beside_text",
+                  "src": "assets/audio/watashi.mp3"
+                }
+              ]
+            }
+          ],
+          "type": "content"
+        }
+      ],
+      "lang": "en",
+      "note_type": "prompt_response",
+      "side": "back",
+      "variant": ""
+    },
+    "side": "back",
+    "variant": ""
+  },
+  {
+    "card": {
+      "front": [
+        {
+          "field": "reverse",
+          "parts": [
+            {
+              "blocks": [
+                {
+                  "inlines": [
+                    {
+                      "text": "I (polite, general)",
+                      "type": "text"
+                    }
+                  ],
+                  "type": "paragraph"
+                }
+              ],
+              "key": "reverse[0]",
+              "lang": "en"
+            }
+          ],
+          "type": "content"
+        }
+      ],
+      "lang": "en",
+      "note_type": "prompt_response",
+      "side": "front",
+      "variant": "reverse"
+    },
+    "side": "front",
+    "variant": "reverse"
+  },
+  {
+    "card": {
+      "answer": [
+        {
+          "field": "prompt",
+          "parts": [
+            {
+              "blocks": [
+                {
+                  "inlines": [
+                    {
+                      "text": "私",
+                      "type": "text"
+                    }
+                  ],
+                  "type": "paragraph"
+                }
+              ],
+              "key": "prompt[0]",
+              "lang": "ja",
+              "media": [
+                {
+                  "key": "prompt[0].media[0]",
+                  "kind": "audio",
+                  "label": "Word audio",
+                  "placement": "beside_text",
+                  "src": "assets/audio/watashi.mp3"
+                }
+              ]
+            }
+          ],
+          "type": "content"
+        },
+        {
+          "field": "answer",
+          "parts": [
+            {
+              "blocks": [
+                {
+                  "inlines": [
+                    {
+                      "annotation": [
+                        {
+                          "text": "わたし",
+                          "type": "text"
+                        }
+                      ],
+                      "base": [
+                        {
+                          "text": "私",
+                          "type": "text"
+                        }
+                      ],
+                      "type": "ruby"
+                    }
+                  ],
+                  "type": "paragraph"
+                }
+              ],
+              "key": "answer[1]",
+              "label": "Reading",
+              "lang": "ja"
+            },
+            {
+              "blocks": [
+                {
+                  "inlines": [
+                    {
+                      "style": {
+                        "mark": true
+                      },
+                      "text": "私",
+                      "type": "text"
+                    },
+                    {
+                      "text": "はアンです。",
+                      "type": "text"
+                    }
+                  ],
+                  "type": "paragraph"
+                }
+              ],
+              "key": "answer[2]",
+              "label": "Example",
+              "lang": "ja",
+              "media": [
+                {
+                  "key": "answer[2].media[0]",
+                  "kind": "audio",
+                  "label": "Sentence audio",
+                  "placement": "beside_text",
+                  "src": "assets/audio/watashi-sentence.mp3"
+                },
+                {
+                  "alt": "A man introducing himself to three people",
+                  "key": "answer[2].media[1]",
+                  "kind": "image",
+                  "placement": "below_text",
+                  "src": "assets/images/jikosyoukai_man.webp"
+                }
+              ]
+            },
+            {
+              "blocks": [
+                {
+                  "inlines": [
+                    {
+                      "text": "I am Ann.",
+                      "type": "text"
+                    }
+                  ],
+                  "type": "paragraph"
+                }
+              ],
+              "key": "answer[3]",
+              "label": "Translation",
+              "lang": "en"
+            },
+            {
+              "blocks": [
+                {
+                  "inlines": [
+                    {
+                      "text": "Can also be read わたくし (formal) and あたし (feminine).",
+                      "type": "text"
+                    }
+                  ],
+                  "type": "paragraph"
+                }
+              ],
+              "key": "answer[4]",
+              "label": "Notes",
+              "lang": "en"
+            }
+          ],
+          "type": "content"
+        }
+      ],
+      "autoplay": [
+        {
+          "key": "prompt[0].media[0]",
+          "kind": "audio",
+          "src": "assets/audio/watashi.mp3"
+        },
+        {
+          "key": "answer[2].media[0]",
+          "kind": "audio",
+          "src": "assets/audio/watashi-sentence.mp3"
+        }
+      ],
+      "front": [
+        {
+          "field": "reverse",
+          "parts": [
+            {
+              "blocks": [
+                {
+                  "inlines": [
+                    {
+                      "text": "I (polite, general)",
+                      "type": "text"
+                    }
+                  ],
+                  "type": "paragraph"
+                }
+              ],
+              "key": "reverse[0]",
+              "lang": "en"
+            }
+          ],
+          "type": "content"
+        }
+      ],
+      "lang": "en",
+      "note_type": "prompt_response",
+      "side": "back",
+      "variant": "reverse"
+    },
+    "side": "back",
+    "variant": "reverse"
+  }
+]

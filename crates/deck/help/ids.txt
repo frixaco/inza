@@ -1,0 +1,21 @@
+An ID is a non-empty string with no whitespace, control characters, `:`,
+`{`, or `}`. IDs are case-sensitive. Any script is allowed: `kaishi-0002-私`.
+
+  deck id       unique across all decks; use author/name (tofugu/kana)
+  note id       unique within the deck
+  cloze id      unique within the note (c1 in data-cloze="c1")
+  mask id       unique within the note
+
+IDs keep review history when a deck changes. A card's identity is
+(deck id, note id, variant id).
+
+Keep them stable:
+  - Keep a note's id when you edit its content, tags, media, or file.
+  - Do not renumber clozes or masks. Adding a cloze between c1 and c2
+    makes it c3.
+  - Never reuse an ID for an unrelated task.
+  - Changing an ID is a removal plus an addition.
+  - Derive IDs from a stable key (kaishi-0002-私), not from position.
+
+Agents regenerating a deck must read the existing notes first and keep
+their IDs.

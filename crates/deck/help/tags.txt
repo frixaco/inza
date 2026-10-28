@@ -1,0 +1,12 @@
+Tags organize and filter notes. They never change rendering or which cards a
+note produces.
+
+  tags: [jlpt/n5, pronoun]
+
+  - A tag is a non-empty string without whitespace.
+  - Tags in one note must be unique.
+  - `/` separates levels. A tag includes its children: studying `jlpt`
+    includes `jlpt/n5`.
+  - No level may be empty:  jlpt/   /n5   a//b   are invalid.
+
+Use tags for chapters and sub-decks; there are no sub-decks.

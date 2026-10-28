@@ -1,0 +1,129 @@
+[
+  {
+    "card": {
+      "front": [
+        {
+          "field": "text",
+          "parts": [
+            {
+              "blocks": [
+                {
+                  "inlines": [
+                    {
+                      "text": "私",
+                      "type": "text"
+                    },
+                    {
+                      "cloze": "c1",
+                      "text": "[…]",
+                      "type": "cloze_hole"
+                    },
+                    {
+                      "text": "アンです。",
+                      "type": "text"
+                    }
+                  ],
+                  "type": "paragraph"
+                }
+              ],
+              "key": "text[0]",
+              "lang": "ja"
+            }
+          ],
+          "type": "content"
+        }
+      ],
+      "lang": "ja",
+      "note_type": "cloze",
+      "side": "front",
+      "variant": "c1"
+    },
+    "side": "front",
+    "variant": "c1"
+  },
+  {
+    "card": {
+      "answer": [
+        {
+          "field": "extra",
+          "parts": [
+            {
+              "blocks": [
+                {
+                  "inlines": [
+                    {
+                      "text": "は marks the topic of the sentence.",
+                      "type": "text"
+                    }
+                  ],
+                  "type": "paragraph"
+                }
+              ],
+              "key": "extra[0]",
+              "lang": "ja"
+            }
+          ],
+          "type": "content"
+        }
+      ],
+      "autoplay": [
+        {
+          "key": "text[0].media[0]",
+          "kind": "audio",
+          "src": "assets/audio/watashi-sentence.mp3"
+        }
+      ],
+      "front": [
+        {
+          "field": "text",
+          "parts": [
+            {
+              "blocks": [
+                {
+                  "inlines": [
+                    {
+                      "text": "私",
+                      "type": "text"
+                    },
+                    {
+                      "style": {
+                        "cloze": {
+                          "active": true,
+                          "cloze": "c1"
+                        }
+                      },
+                      "text": "は",
+                      "type": "text"
+                    },
+                    {
+                      "text": "アンです。",
+                      "type": "text"
+                    }
+                  ],
+                  "type": "paragraph"
+                }
+              ],
+              "key": "text[0]",
+              "lang": "ja",
+              "media": [
+                {
+                  "key": "text[0].media[0]",
+                  "kind": "audio",
+                  "placement": "beside_text",
+                  "src": "assets/audio/watashi-sentence.mp3"
+                }
+              ]
+            }
+          ],
+          "type": "content"
+        }
+      ],
+      "lang": "ja",
+      "note_type": "cloze",
+      "side": "back",
+      "variant": "c1"
+    },
+    "side": "back",
+    "variant": "c1"
+  }
+]
