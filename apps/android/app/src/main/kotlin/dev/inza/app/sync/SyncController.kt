@@ -8,6 +8,7 @@ import dev.inza.app.core.MediaSyncReport
 import dev.inza.app.core.userMessage
 import dev.inza.ffi.AccountStoreInterface
 import dev.inza.ffi.InzaException
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
@@ -75,6 +76,7 @@ class SyncController(
     private val scope: CoroutineScope,
     private val clock: () -> Long = System::currentTimeMillis,
     private val worker: CoroutineDispatcher = Dispatchers.IO.limitedParallelism(1),
+    private val random: Random = Random,
 ) {
     private sealed interface Trigger {
         data object Now : Trigger
@@ -145,6 +147,11 @@ class SyncController(
             if (token == null) SyncOutcome.SignInExpired else exchange(OkHttpTransport(account.serverUrl, token))
         } catch (e: java.io.IOException) {
             retry("The server could not be reached.")
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            // Anything else is a bug; it must not end the worker (and with it every later sync).
+            SyncOutcome.Failed(e.userMessage())
         }
         if (outcome !is SyncOutcome.WillRetry) backoffStep = 0
         val reached = outcome is SyncOutcome.Synced
@@ -185,7 +192,7 @@ class SyncController(
     private fun retry(message: String, afterMs: Long? = null): SyncOutcome.WillRetry {
         val cap = minOf(MAX_BACKOFF_MS, BASE_BACKOFF_MS shl backoffStep.coerceAtMost(20))
         backoffStep++
-        return SyncOutcome.WillRetry(message, clock() + (afterMs ?: Random.nextLong(cap + 1)))
+        return SyncOutcome.WillRetry(message, clock() + (afterMs ?: random.nextLong(cap + 1)))
     }
 
     /**

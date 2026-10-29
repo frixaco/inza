@@ -14,9 +14,9 @@ enum class ThemeChoice { System, Light, Dark }
 
 /**
  * What this device remembers outside the account database: the sync server,
- * the sign-in, and the theme. Tokens are encrypted with [SecretBox].
+ * the sign-in, and the theme. Tokens are encrypted with [secrets] ([SecretBox] on a device).
  */
-class Account(context: Context) {
+class Account(context: Context, private val secrets: Secrets = SecretBox) {
     private val prefs: SharedPreferences = context.getSharedPreferences("inza", Context.MODE_PRIVATE)
 
     private val sessionFlow = MutableStateFlow(loadSession())
@@ -58,8 +58,8 @@ class Account(context: Context) {
         themeFlow.value = choice
     }
 
-    internal val accessToken: String? get() = prefs.getString(ACCESS, null)?.let(SecretBox::open)
-    internal val refreshToken: String? get() = prefs.getString(REFRESH, null)?.let(SecretBox::open)
+    internal val accessToken: String? get() = prefs.getString(ACCESS, null)?.let(secrets::open)
+    internal val refreshToken: String? get() = prefs.getString(REFRESH, null)?.let(secrets::open)
     internal val tokenEndpoint: String? get() = prefs.getString(TOKEN_ENDPOINT, null)
 
     /** True when the access token runs out within a minute. */
@@ -70,8 +70,8 @@ class Account(context: Context) {
     internal fun storeTokens(tokens: Tokens, account: String?, tokenEndpoint: String?) {
         val expires = tokens.expiresInSecs?.let { System.currentTimeMillis() + it * 1000 }
         prefs.edit {
-            putString(ACCESS, SecretBox.seal(tokens.accessToken))
-            tokens.refreshToken?.let { putString(REFRESH, SecretBox.seal(it)) }
+            putString(ACCESS, secrets.seal(tokens.accessToken))
+            tokens.refreshToken?.let { putString(REFRESH, secrets.seal(it)) }
             if (tokenEndpoint != null) putString(TOKEN_ENDPOINT, tokenEndpoint)
             if (expires != null) putLong(EXPIRES, expires) else remove(EXPIRES)
             account?.let { putString(ACCOUNT, it) }
@@ -97,12 +97,12 @@ class Account(context: Context) {
 
     /** The PKCE request waiting for the browser's redirect; kept here in case the process dies meanwhile. */
     internal var pendingSignIn: String?
-        get() = prefs.getString(PENDING, null)?.let(SecretBox::open)
-        set(value) = prefs.edit { if (value == null) remove(PENDING) else putString(PENDING, SecretBox.seal(value)) }
+        get() = prefs.getString(PENDING, null)?.let(secrets::open)
+        set(value) = prefs.edit { if (value == null) remove(PENDING) else putString(PENDING, secrets.seal(value)) }
 
     private fun loadSession(): Session? {
         val account = prefs.getString(ACCOUNT, null) ?: return null
-        if (prefs.getString(ACCESS, null)?.let(SecretBox::open) == null) return null
+        if (prefs.getString(ACCESS, null)?.let(secrets::open) == null) return null
         return Session(account, prefs.getLong(EXPIRES, 0).takeIf { it > 0 })
     }
 

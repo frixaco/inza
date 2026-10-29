@@ -9,12 +9,20 @@ import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
 import javax.crypto.spec.GCMParameterSpec
 
+/** Seals secrets for storage in preferences. */
+interface Secrets {
+    fun seal(plain: String): String
+
+    /** The plain text, or null when the value cannot be opened. */
+    fun open(sealed: String): String?
+}
+
 /**
  * Encrypts secrets (tokens) for storage in preferences with an AES-GCM key
  * that never leaves the Android Keystore. A backup restored on another
  * phone cannot decrypt them, so that phone signs in again.
  */
-internal object SecretBox {
+internal object SecretBox : Secrets {
     private const val ALIAS = "inza.secrets"
     private const val TAG_BITS = 128
 
@@ -32,14 +40,14 @@ internal object SecretBox {
         return generator.generateKey()
     }
 
-    fun seal(plain: String): String {
+    override fun seal(plain: String): String {
         val cipher = Cipher.getInstance("AES/GCM/NoPadding").apply { init(Cipher.ENCRYPT_MODE, key()) }
         val sealed = cipher.iv + cipher.doFinal(plain.toByteArray())
         return Base64.encodeToString(sealed, Base64.NO_WRAP)
     }
 
     /** The plain text, or null when the value cannot be decrypted (another device's backup). */
-    fun open(sealed: String): String? = runCatching {
+    override fun open(sealed: String): String? = runCatching {
         val bytes = Base64.decode(sealed, Base64.NO_WRAP)
         val cipher = Cipher.getInstance("AES/GCM/NoPadding")
         cipher.init(Cipher.DECRYPT_MODE, key(), GCMParameterSpec(TAG_BITS, bytes, 0, 12))
