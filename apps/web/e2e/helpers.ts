@@ -1,0 +1,190 @@
+// Helpers for the end-to-end tests: deck packages on disk, devices
+// (browser contexts) and the steps every test repeats through the UI.
+
+import { mkdtempSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { dirname, join, relative } from 'node:path'
+import { crc32, deflateSync } from 'node:zlib'
+import { type Browser, type BrowserContext, type Page, expect } from '@playwright/test'
+
+/** A unique account name per test, so tests share one server. */
+export function account(prefix: string): string {
+  return `${prefix}-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 7)}`
+}
+
+/** Writes a deck package folder (DECK_DESIGN §1) and returns its path. */
+export function writeDeck(files: Record<string, string | Uint8Array>): string {
+  const dir = join(mkdtempSync(join(tmpdir(), 'inza-e2e-')), 'deck')
+  for (const [path, body] of Object.entries(files)) {
+    mkdirSync(dirname(join(dir, path)), { recursive: true })
+    writeFileSync(join(dir, path), body)
+  }
+  return dir
+}
+
+/** A ZIP (stored, no compression) of a folder, with the folder as its one
+ *  top-level directory. */
+export function zipFolder(dir: string): string {
+  const files: [string, Buffer][] = []
+  const walk = (d: string) => {
+    for (const name of readdirSync(d).sort()) {
+      const p = join(d, name)
+      if (statSync(p).isDirectory()) walk(p)
+      else files.push([`deck/${relative(dir, p)}`, readFileSync(p)])
+    }
+  }
+  walk(dir)
+  const local: Buffer[] = []
+  const central: Buffer[] = []
+  let offset = 0
+  for (const [name, data] of files) {
+    const n = Buffer.from(name)
+    const crc = crc32(data)
+    const h = Buffer.alloc(30)
+    h.writeUInt32LE(0x04034b50, 0)
+    h.writeUInt16LE(20, 4)
+    h.writeUInt16LE(0x0800, 6) // UTF-8 names
+    h.writeUInt32LE(crc, 14)
+    h.writeUInt32LE(data.length, 18)
+    h.writeUInt32LE(data.length, 22)
+    h.writeUInt16LE(n.length, 26)
+    local.push(h, n, data)
+    const c = Buffer.alloc(46)
+    c.writeUInt32LE(0x02014b50, 0)
+    c.writeUInt16LE(20, 4)
+    c.writeUInt16LE(20, 6)
+    c.writeUInt16LE(0x0800, 8)
+    c.writeUInt32LE(crc, 16)
+    c.writeUInt32LE(data.length, 20)
+    c.writeUInt32LE(data.length, 24)
+    c.writeUInt16LE(n.length, 28)
+    c.writeUInt32LE(offset, 42)
+    central.push(c, n)
+    offset += 30 + n.length + data.length
+  }
+  const cd = Buffer.concat(central)
+  const end = Buffer.alloc(22)
+  end.writeUInt32LE(0x06054b50, 0)
+  end.writeUInt16LE(files.length, 8)
+  end.writeUInt16LE(files.length, 10)
+  end.writeUInt32LE(cd.length, 12)
+  end.writeUInt32LE(offset, 16)
+  const out = join(dirname(dir), 'deck.zip')
+  writeFileSync(out, Buffer.concat([...local, cd, end]))
+  return out
+}
+
+/** A solid-colour RGB PNG of `w`×`h` pixels, so tests can check that the
+ *  real bytes arrived (the decoded size). */
+export function png(w: number, h: number, rgb: [number, number, number] = [200, 40, 40]): Buffer {
+  const chunk = (type: string, data: Buffer) => {
+    const len = Buffer.alloc(4)
+    len.writeUInt32BE(data.length)
+    const td = Buffer.concat([Buffer.from(type), data])
+    const crc = Buffer.alloc(4)
+    crc.writeUInt32BE(crc32(td))
+    return Buffer.concat([len, td, crc])
+  }
+  const ihdr = Buffer.alloc(13)
+  ihdr.writeUInt32BE(w, 0)
+  ihdr.writeUInt32BE(h, 4)
+  ihdr[8] = 8 // bit depth
+  ihdr[9] = 2 // RGB
+  const row = Buffer.concat([Buffer.from([0]), Buffer.from(Array.from({ length: w }, () => rgb).flat())])
+  const raw = Buffer.concat(Array.from({ length: h }, () => row))
+  return Buffer.concat([
+    Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
+    chunk('IHDR', ihdr),
+    chunk('IDAT', deflateSync(raw)),
+    chunk('IEND', Buffer.alloc(0)),
+  ])
+}
+
+/** A short silent WAV. */
+export function wav(ms = 200): Buffer {
+  const rate = 8000
+  const n = Math.round((rate * ms) / 1000)
+  const b = Buffer.alloc(44 + n)
+  b.write('RIFF', 0)
+  b.writeUInt32LE(36 + n, 4)
+  b.write('WAVEfmt ', 8)
+  b.writeUInt32LE(16, 16)
+  b.writeUInt16LE(1, 20)
+  b.writeUInt16LE(1, 22)
+  b.writeUInt32LE(rate, 24)
+  b.writeUInt32LE(rate, 28)
+  b.writeUInt16LE(1, 32)
+  b.writeUInt16LE(8, 34)
+  b.write('data', 36)
+  b.writeUInt32LE(n, 40)
+  b.fill(128, 44)
+  return b
+}
+
+export function manifest(id: string, title: string): string {
+  return `format: open-deck\nid: ${id}\ntitle: ${title}\n`
+}
+
+/** A device: a browser context with its own OPFS database, and one tab. */
+export async function device(browser: Browser, opts: { slowCoreMs?: number } = {}): Promise<{ ctx: BrowserContext; page: Page }> {
+  const ctx = await browser.newContext()
+  if (opts.slowCoreMs) await slowCore(ctx, opts.slowCoreMs)
+  const page = await ctx.newPage()
+  page.on('pageerror', (e) => console.error(`[page error] ${e.message}`))
+  await page.goto('/')
+  await expect(page.getByRole('heading', { name: 'Decks' })).toBeVisible()
+  return { ctx, page }
+}
+
+/** Delays every answer of the core worker by `ms` in all tabs of `ctx`
+ *  (order is kept), so input that arrives while the app waits for the core
+ *  is not a race the test can lose. Call before the first page opens. */
+export async function slowCore(ctx: BrowserContext, ms: number) {
+  await ctx.addInitScript((ms: number) => {
+    const Base = window.Worker
+    window.Worker = class extends Base {
+      set onmessage(f: ((e: MessageEvent) => void) | null) {
+        super.onmessage = f && ((e: MessageEvent) => setTimeout(() => f.call(this, e), ms))
+      }
+    }
+  }, ms)
+}
+
+/** Signs in with the dev issuer (Settings → Account and sync). Every tab
+ *  reloads and opens the account's database. */
+export async function signIn(page: Page, name: string) {
+  await page.goto('/settings')
+  await page.getByLabel('Account name').fill(name)
+  await page.getByRole('button', { name: 'Sign in' }).click()
+  await expect(page.getByText(name, { exact: true })).toBeVisible()
+  await expectSynced(page)
+}
+
+/** The top bar says Synced: nothing waits to be sent and the last sync
+ *  worked. */
+export async function expectSynced(page: Page, timeout = 15_000) {
+  await expect(page.locator('.topbar__end .badge')).toHaveText('Synced', { timeout })
+}
+
+/** Imports a package folder through the folder picker and confirms. */
+export async function importFolder(page: Page, dir: string, confirm = 'Import deck') {
+  await page.goto('/import')
+  await page.locator('input[webkitdirectory]').setInputFiles(dir)
+  await page.getByRole('button', { name: confirm }).click()
+  await expect(page.getByText(/^Imported /)).toBeVisible()
+}
+
+/** A pattern for exactly this text. */
+export const exactly = (s: string) => new RegExp(`^${s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`)
+
+/** The New, Learning and Due counts of a deck row on the deck list. */
+export async function deckCounts(page: Page, title: string): Promise<number[]> {
+  const row = page.locator('.deck-row').filter({ has: page.locator('.deck-row__title').filter({ hasText: exactly(title) }) })
+  await expect(row).toBeVisible()
+  return (await row.locator('.deck-row__main > .counts__row > span').allTextContents()).map((t) => Number(t.replace(/,/g, '')))
+}
+
+/** Text of the card's front area (`.cf-front`). */
+export function front(page: Page) {
+  return page.locator('.card .cf-front')
+}
