@@ -43,6 +43,13 @@ final class SceneDelegate: UIResponder, UIWindowSceneDelegate {
         guard let scene = scene as? UIWindowScene else { return }
         let window = UIWindow(windowScene: scene)
         window.tintColor = Palette.ink
+        // Debug and UI tests: `-uiStyle dark|light` forces the appearance
+        // (the simulator's own appearance setting is not reliable).
+        switch UserDefaults.standard.string(forKey: "uiStyle") {
+        case "dark": window.overrideUserInterfaceStyle = .dark
+        case "light": window.overrideUserInterfaceStyle = .light
+        default: break
+        }
         window.rootViewController = RootViewController()
         window.makeKeyAndVisible()
         self.window = window
@@ -55,9 +62,22 @@ final class SceneDelegate: UIResponder, UIWindowSceneDelegate {
         }
     }
 
-    func sceneWillEnterForeground(_ scene: UIScene) {
-        // SYNC §8.8: sync on return to the foreground.
-        if SyncSettings.isSignedIn { Task { _ = try? await SyncController.shared.sync() } }
+    func sceneDidBecomeActive(_ scene: UIScene) {
+        // SYNC §8.8: sync at start and on return to the foreground, then
+        // every 5 minutes while open.
+        SyncController.shared.syncSoon(after: 0)
+        SyncController.shared.startPeriodic()
+    }
+
+    func sceneDidEnterBackground(_ scene: UIScene) {
+        // SYNC §8.7: send pending changes at once when the app leaves.
+        SyncController.shared.stopPeriodic()
+        guard SyncSettings.isSignedIn else { return }
+        let task = UIApplication.shared.beginBackgroundTask(withName: "sync")
+        Task {
+            _ = try? await SyncController.shared.sync()
+            UIApplication.shared.endBackgroundTask(task)
+        }
     }
 }
 

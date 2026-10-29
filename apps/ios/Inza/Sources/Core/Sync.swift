@@ -181,12 +181,19 @@ final class NetworkStatus: @unchecked Sendable {
     private let lock = NSLock()
     private var path: NWPath?
 
+    /// Posted on the main queue when the network becomes available.
+    static let didConnect = Notification.Name("InzaNetworkDidConnect")
+
     private init() {
         monitor.pathUpdateHandler = { [weak self] path in
             guard let self else { return }
             self.lock.lock()
+            let was = self.path?.status
             self.path = path
             self.lock.unlock()
+            if path.status == .satisfied, was != nil, was != .satisfied {
+                DispatchQueue.main.async { NotificationCenter.default.post(name: Self.didConnect, object: nil) }
+            }
         }
         monitor.start(queue: DispatchQueue(label: "app.inza.network"))
     }
@@ -229,6 +236,12 @@ struct MediaStatus: Decodable {
     var missingDueSoon: Int
 }
 
+/// When and how often the app syncs (SYNC §8.7, §8.8, §9.7): at start and
+/// on return to the foreground, 2 seconds after a local change, when the
+/// network comes back, and every 5 minutes while the app is open. A failed
+/// sync retries with exponential backoff and full jitter (1 s base, 5 minute
+/// cap). One sync runs at a time; a request during a sync runs one more
+/// after it.
 @MainActor
 final class SyncController {
     static let shared = SyncController()
@@ -236,8 +249,43 @@ final class SyncController {
     private(set) var isSyncing = false
     static let didFinish = Notification.Name("InzaSyncDidFinish")
 
+    private var again = false
+    private var soon: Task<Void, Never>?
+    private var retry: Task<Void, Never>?
+    private var failures = 0
+    private var periodic: Timer?
+
     private init() {
         _ = NetworkStatus.shared
+        NotificationCenter.default.addObserver(forName: NetworkStatus.didConnect, object: nil, queue: .main) { _ in
+            MainActor.assumeIsolated { SyncController.shared.syncSoon(after: 0) }
+        }
+    }
+
+    /// Starts the 5-minute timer (the app is in the foreground).
+    func startPeriodic() {
+        periodic?.invalidate()
+        periodic = Timer.scheduledTimer(withTimeInterval: 300, repeats: true) { _ in
+            MainActor.assumeIsolated { SyncController.shared.syncSoon(after: 0) }
+        }
+    }
+
+    func stopPeriodic() {
+        periodic?.invalidate()
+        periodic = nil
+    }
+
+    /// Syncs `after` seconds from now (2 by default, the debounce after a
+    /// local change). A later call moves the time. Does nothing when signed
+    /// out.
+    func syncSoon(after delay: TimeInterval = 2) {
+        guard SyncSettings.isSignedIn else { return }
+        soon?.cancel()
+        soon = Task {
+            try? await Task.sleep(for: .seconds(delay))
+            guard !Task.isCancelled else { return }
+            _ = try? await self.sync()
+        }
     }
 
     func signIn(subject: String, server: String) async throws {
@@ -265,17 +313,26 @@ final class SyncController {
         return URLSessionTransport(base: server, token: token)
     }
 
-    /// Syncs once: events, then media (uploads, and the prefetch of cards
-    /// due soon on an unmetered network). Returns a short summary.
+    /// Syncs now: events, then media (uploads, and the prefetch of cards
+    /// due soon on an unmetered network). Returns a short summary. During
+    /// another sync it returns at once and that sync runs once more.
     @discardableResult
     func sync() async throws -> String {
         guard SyncSettings.isSignedIn else { throw SyncError.notSignedIn }
-        guard !isSyncing else { return "Sync in progress" }
+        guard !isSyncing else {
+            again = true
+            return "Syncing…"
+        }
         guard let server = URL(string: SyncSettings.serverURL) else { throw SyncError.signIn("The server URL is not valid.") }
         isSyncing = true
+        retry?.cancel()
         defer {
             isSyncing = false
             NotificationCenter.default.post(name: Self.didFinish, object: nil)
+            if again {
+                again = false
+                syncSoon(after: 0)
+            }
         }
         do {
             let token = try await validToken(server: server)
@@ -287,6 +344,8 @@ final class SyncController {
             if summary.backoff { text += " · retrying later" }
             SyncSettings.lastSync = Date()
             SyncSettings.lastResult = text
+            failures = summary.backoff ? failures + 1 : 0
+            if summary.backoff { scheduleRetry() }
             NotificationCenter.default.post(name: AppCore.didChange, object: nil)
 
             // Media after events, so the server counts the references.
@@ -300,7 +359,22 @@ final class SyncController {
             return text
         } catch {
             SyncSettings.lastResult = "Failed: \(describe(error))"
+            failures += 1
+            scheduleRetry()
             throw error
+        }
+    }
+
+    /// The next try after a failure: a random wait up to 1 s × 2^failures,
+    /// at most 5 minutes (full jitter).
+    private func scheduleRetry() {
+        let cap = min(300, pow(2, Double(min(failures, 9))))
+        let wait = Double.random(in: 0...cap)
+        retry?.cancel()
+        retry = Task {
+            try? await Task.sleep(for: .seconds(wait))
+            guard !Task.isCancelled else { return }
+            _ = try? await self.sync()
         }
     }
 }
