@@ -60,8 +60,9 @@ fn a_sync_cut_in_the_middle_loses_nothing() {
     let cards = a.cards();
     assert_eq!(cards, 3000);
     let t0 = Instant::now();
+    // About 105 s alone on a release server; more beside other tests.
     assert!(
-        a.wait(180.0, |s| unacked(s) == 0),
+        a.wait(300.0, |s| unacked(s) == 0),
         "unacked: {} ({:?})",
         unacked(&a.store()),
         a.log

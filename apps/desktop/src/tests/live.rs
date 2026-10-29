@@ -118,6 +118,13 @@ fn a_half_open_socket_is_noticed_and_replaced() {
     };
     let (a, mut b, _) = pair(&srv);
     let opened = srv.proxy.accepted();
+    let ok = |d: &Device| {
+        d.log
+            .iter()
+            .filter(|e| matches!(e, Event::Finished(Ok(()))))
+            .count()
+    };
+    let before = ok(&b);
     srv.proxy.stall();
     // The dead socket goes, a POST runs, and a new socket opens.
     let t0 = Instant::now();
@@ -127,8 +134,8 @@ fn a_half_open_socket_is_noticed_and_replaced() {
         b.log
     );
     eprintln!("half-open socket replaced after {:?}", t0.elapsed());
-    assert!(b.synced(10.0));
-    std::thread::sleep(Duration::from_millis(500));
+    // The POST, then the new socket's first round: then it gets pushes.
+    assert!(b.successes(before + 2, 10.0), "{:?}", b.log);
     let from = b.log.len();
     import(&a, &plain_deck("live/stall", "Stall", "stall", 2));
     assert!(
