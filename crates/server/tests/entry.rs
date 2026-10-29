@@ -708,3 +708,107 @@ fn entry_points_keep_accounts_apart() {
     let (st, v) = api(&ts, &alice, "/v1/api/ops/missing_media", json!({}));
     assert_eq!(st, 422, "{v}");
 }
+
+fn maintenance_at(ts: &TestServer, at: i64) {
+    let mut obj = ts.state.objects().clone();
+    ts.rt
+        .block_on(ts.state.blocking(move |mut s| {
+            inza_server::run_maintenance(&mut s, &mut obj, at)
+                .map_err(inza_sync::server::ServerError::Internal)
+        }))
+        .unwrap();
+}
+
+#[test]
+fn referenced_media_survives_gc_and_snapshots_count_as_references() {
+    const DAY: i64 = 24 * 3600 * 1000;
+    let ts = TestServer::start();
+    let tok = ts.token("alice");
+    let mut a = store();
+    a.apply_import(
+        &import::prepare_path(fixture()).unwrap(),
+        &ImportChoices::default(),
+    )
+    .unwrap();
+    sync(&mut a, &ts, &tok);
+    sync_media(&mut a, &ts, &tok, MediaDownload::None);
+    let local = blobs(&a);
+    let image = hex(&sha256(
+        &std::fs::read(fixture().join("assets/images/jikosyoukai_man.webp")).unwrap(),
+    ));
+    assert!(local.contains_key(&image));
+    let refs = |sha: &str| {
+        ts.psql(&format!(
+            "SELECT ref_count FROM media_blobs WHERE sha256 = '\\x{sha}'"
+        ))
+    };
+    let stored = |sha: &str| {
+        ts.rt
+            .block_on(ts.state.objects().exists_async(&format!("blobs/{sha}")))
+            .unwrap()
+    };
+    let readable = |sha: &str| {
+        let c = reqwest::blocking::Client::builder()
+            .redirect(reqwest::redirect::Policy::none())
+            .build()
+            .unwrap();
+        c.get(format!("{}/v1/media/{sha}", ts.url))
+            .bearer_auth(&tok)
+            .send()
+            .unwrap()
+            .status()
+            .as_u16()
+            == 302
+    };
+    // One note names the image.
+    assert_eq!(refs(&image), "1");
+
+    // Blobs that notes reference are never collected.
+    maintenance_at(&ts, now_ms() + 31 * DAY);
+    for sha in local.keys() {
+        assert!(stored(sha), "referenced blob {sha} was deleted");
+    }
+
+    // A snapshot names the image too: one more reference.
+    let snap = inza_sync::device::Transport::snapshot_info(&mut ts.transport(&tok)).unwrap();
+    assert_eq!(refs(&image), "2");
+    // The note stops naming the image. The snapshot still does, so the blob
+    // stays, and the account can still read it (a device that installs the
+    // snapshot needs it).
+    let (st, r) = api(
+        &ts,
+        &tok,
+        "/v1/api/tools/edit_note",
+        json!({"key": "example/kaishi:kaishi-0002-私", "set": {"answer": "I (polite, general)"}, "idempotency_key": "drop-image"}),
+    );
+    assert_eq!(st, 200, "{r}");
+    assert_eq!(refs(&image), "1");
+    maintenance_at(&ts, now_ms() + 31 * DAY);
+    assert!(
+        stored(&image),
+        "a blob that a retained snapshot names was deleted"
+    );
+    assert!(readable(&image));
+
+    // When the snapshot is replaced and pruned, the reference goes; the
+    // blob is deleted 30 days later, not before. (Replacement needs 1000
+    // new events; `http.rs` tests it. Here the row is marked replaced.)
+    ts.psql(&format!(
+        "UPDATE snapshots SET replaced_at = {} WHERE hash = '\\x{}'",
+        now_ms() - 2 * DAY,
+        hex(&snap.hash)
+    ));
+    maintenance_at(&ts, now_ms());
+    assert_eq!(ts.psql("SELECT count(*) FROM snapshots"), "0");
+    assert_eq!(refs(&image), "0");
+    maintenance_at(&ts, now_ms() + 29 * DAY);
+    assert!(stored(&image), "deleted before 30 days");
+    maintenance_at(&ts, now_ms() + 31 * DAY);
+    assert!(!stored(&image));
+    assert!(!readable(&image));
+    // The other blobs are still referenced and stay.
+    for sha in local.keys().filter(|s| **s != image) {
+        assert!(stored(sha), "{sha}");
+        assert!(readable(sha), "{sha}");
+    }
+}
