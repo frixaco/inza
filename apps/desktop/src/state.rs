@@ -12,6 +12,7 @@ use std::time::{Duration, SystemTime};
 
 use futures::StreamExt as _;
 use gpui_kit::*;
+use inza_core::browse::SearchQuery;
 use inza_core::sched::DueCounts;
 use inza_core::{DeckView, RecordStatus, ShownCard, Store, StudyFilter};
 
@@ -135,6 +136,10 @@ pub struct AppState {
     pub sync_status: SyncStatus,
     /// An error from reading the overview.
     pub error: Option<String>,
+    /// The overview being read off the main thread, and whether a change
+    /// came in since it started.
+    reading: Option<Task<()>>,
+    read_again: bool,
     _events: Option<Task<()>>,
 }
 
@@ -171,9 +176,14 @@ impl AppState {
             overview: Overview::default(),
             sync_status: SyncStatus::default(),
             error: None,
+            reading: None,
+            read_again: false,
             _events: events,
         };
-        state.reload(cx);
+        // The first read is on the main thread, so the deck list never
+        // opens empty.
+        let first = read_overview(&state.store);
+        state.set_overview(first, cx);
         state
     }
 
@@ -194,9 +204,33 @@ impl AppState {
         self.account().signed_in()
     }
 
-    /// Reloads the overview from the database.
+    /// Reloads the overview from the database, off the main thread: on a
+    /// large store it takes seconds, and it follows every answer. One read
+    /// at a time; changes during it read once more after it.
     pub fn reload(&mut self, cx: &mut Context<Self>) {
-        match read_overview(&mut lock(&self.store)) {
+        if self.reading.is_some() {
+            self.read_again = true;
+            return;
+        }
+        let store = self.store.clone();
+        let read = cx
+            .background_executor()
+            .spawn(async move { read_overview(&store) });
+        self.reading = Some(cx.spawn(async move |this, cx| {
+            let r = read.await;
+            this.update(cx, |this, cx| {
+                this.reading = None;
+                this.set_overview(r, cx);
+                if std::mem::take(&mut this.read_again) {
+                    this.reload(cx);
+                }
+            })
+            .ok();
+        }));
+    }
+
+    fn set_overview(&mut self, r: inza_core::Result<Overview>, cx: &mut Context<Self>) {
+        match r {
             Ok(o) => {
                 self.overview = o;
                 self.error = None;
@@ -306,10 +340,19 @@ impl AppState {
     }
 
     /// Decoded images of a side, by asset path.
-    pub fn card_images(&mut self, shown: &ShownCard) -> HashMap<String, Arc<RenderImage>> {
+    pub fn card_images(
+        &mut self,
+        shown: &ShownCard,
+        cx: &mut Context<Self>,
+    ) -> HashMap<String, Arc<RenderImage>> {
         let store = self.store.clone();
         let store = lock(&store);
-        self.images.for_card(&store, &shown.card, &shown.media)
+        let images = self.images.for_card(&store, &shown.card, &shown.media);
+        if !self.images.evicted.is_empty() {
+            // The window frees their textures when it draws next.
+            cx.notify();
+        }
+        images
     }
 
     /// Plays these assets of a side in order, stopping what plays. Assets
@@ -372,30 +415,60 @@ impl AppState {
     }
 }
 
-fn read_overview(s: &mut Store) -> inza_core::Result<Overview> {
-    let mut decks = Vec::new();
-    for deck in s.decks()? {
-        if deck.status != RecordStatus::Live {
-            continue;
+/// Each store call reads every card, so the overview makes a fixed number
+/// of them, plus one per deck answered in today, not two per deck. The
+/// lock is taken per call, so a study answer waits for one call at most.
+fn read_overview(store: &Mutex<Store>) -> inza_core::Result<Overview> {
+    let s = || lock(store);
+    let mut counts: HashMap<String, DueCounts> = s()
+        .deck_counts()?
+        .into_iter()
+        .map(|d| (d.deck_id, d.counts))
+        .collect();
+    // Cards per deck, and the decks with a card answered at some time.
+    let mut cards: HashMap<String, (u32, bool)> = HashMap::new();
+    let rows = s().search(&SearchQuery::default())?;
+    for row in rows {
+        let e = cards.entry(row.deck_id).or_default();
+        e.0 += 1;
+        e.1 |= row.reps > 0;
+    }
+    let mut decks: Vec<DeckRow> = s()
+        .decks()?
+        .into_iter()
+        .filter(|d| d.status == RecordStatus::Live)
+        .map(|deck| DeckRow {
+            counts: counts.remove(&deck.id).unwrap_or_default(),
+            cards: cards.get(&deck.id).map_or(0, |c| c.0),
+            done: 0,
+            deck,
+        })
+        .collect();
+    // Answers today, per deck: decks with answered cards first, until they
+    // add up to the total (a forgotten card has no reps but its answers
+    // still count).
+    let mut left = s().stats(&StudyFilter::default(), 1)?.reviews_today;
+    decks.sort_by_key(|r| !cards.get(&r.deck.id).is_some_and(|c| c.1));
+    for r in &mut decks {
+        if left == 0 {
+            break;
         }
         let filter = StudyFilter {
-            decks: vec![deck.id.clone()],
+            decks: vec![r.deck.id.clone()],
             tags: Vec::new(),
         };
-        let counts = s.queue(&filter)?.counts;
-        let stats = s.stats(&filter, 1)?;
-        decks.push(DeckRow {
-            deck,
-            counts,
-            done: stats.reviews_today,
-            cards: stats.total_cards,
-        });
+        r.done = s().stats(&filter, 1)?.reviews_today;
+        left = left.saturating_sub(r.done);
     }
     decks.sort_by_cached_key(|r| r.deck.title.to_lowercase());
+    // One lock per statement: a guard lives to the end of its statement.
+    let all = s().queue(&StudyFilter::default())?.counts;
+    let open_conflicts = s().conflicts(true)?.len();
+    let unacked = s().device().unacked()?;
     Ok(Overview {
         decks,
-        all: s.queue(&StudyFilter::default())?.counts,
-        open_conflicts: s.conflicts(true)?.len(),
-        unacked: s.device().unacked()?,
+        all,
+        open_conflicts,
+        unacked,
     })
 }

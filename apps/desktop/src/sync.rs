@@ -8,9 +8,19 @@
 //! - on start, on request, and when the app goes to the background or
 //!   comes back;
 //! - 2 s after the last local change (debounce);
-//! - every 5 minutes;
+//! - every 5 minutes while the live socket is closed;
 //! - after a failure, again with exponential backoff and full jitter
 //!   (1 s base, 5 minute cap), never before the server's `Retry-After`.
+//!
+//! The live socket (§8.7, live.rs) opens after a `POST /v1/sync` that
+//! reaches the server's head. While it is open, each sync round is one
+//! socket message, and the server pushes other devices' events, which the
+//! core applies when they follow the device cursor. Anything the socket
+//! cannot finish (no reply in 15 s, a snapshot, a new device ID, a repair,
+//! three rounds that leave more to do) falls back to one `POST`. When the
+//! socket fails, the next round is a `POST`, and the socket opens again
+//! after a successful one, with the same backoff; 4001 (token expired)
+//! opens it again at once.
 
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{self, RecvTimeoutError};
@@ -20,7 +30,10 @@ use std::time::{Duration, Instant};
 use futures::channel::mpsc::{UnboundedReceiver, UnboundedSender, unbounded};
 use inza_core::Store;
 
+use inza_core::sync::device::Next;
+
 use crate::account::Account;
+use crate::live::{Closed, Live, is_reply};
 use crate::net::{self, Prompt};
 use crate::state::{SyncError, SyncErrorKind, lock};
 
@@ -28,6 +41,12 @@ const DEBOUNCE: Duration = Duration::from_secs(2);
 const PERIOD: Duration = Duration::from_secs(5 * 60);
 const BACKOFF_BASE: Duration = Duration::from_secs(1);
 const BACKOFF_CAP: Duration = Duration::from_secs(5 * 60);
+/// While the live socket is open, the worker reads it this often.
+const LIVE_POLL: Duration = Duration::from_millis(20);
+/// A live request without a reply in this time falls back to POST.
+const LIVE_REPLY: Duration = Duration::from_secs(15);
+/// Socket rounds in a row that end with more to do before POST takes over.
+const MAX_LIVE_ROUNDS: u32 = 3;
 
 enum Trigger {
     Now,
@@ -102,6 +121,8 @@ pub fn start(acct: Arc<Mutex<Account>>) -> (SyncHandle, UnboundedReceiver<Event>
 /// When the next sync is due.
 #[derive(Debug)]
 struct Timer {
+    /// The live socket is open: no periodic sync (§8.8).
+    live: bool,
     /// A sync asked for: a trigger or a retry.
     due: Option<Instant>,
     /// 2 s after the last local change.
@@ -115,6 +136,7 @@ struct Timer {
 impl Timer {
     fn new(now: Instant) -> Timer {
         Timer {
+            live: false,
             due: Some(now),
             debounce: None,
             periodic: now + PERIOD,
@@ -123,14 +145,24 @@ impl Timer {
     }
 
     fn wake(&self) -> Instant {
+        let periodic = if self.live {
+            Instant::now() + PERIOD
+        } else {
+            self.periodic
+        };
         [self.due, self.debounce]
             .into_iter()
             .flatten()
-            .fold(self.periodic, Instant::min)
+            .fold(periodic, Instant::min)
     }
 
     fn now(&mut self, now: Instant) {
         self.due = Some(now);
+    }
+
+    /// A sync at `t` at the latest.
+    fn at(&mut self, t: Instant) {
+        self.due = Some(self.due.map_or(t, |d| d.min(t)));
     }
 
     /// A local change: each one restarts the debounce.
@@ -189,6 +221,23 @@ struct Worker {
     cancelled: Arc<AtomicU64>,
     /// Opened on first use, on this thread.
     store: Option<Store>,
+    /// The live socket, while it is open.
+    live: Option<Socket>,
+    /// Socket failures in a row, for its reconnect backoff.
+    live_failures: u32,
+    /// The socket opens again after a successful sync from this time.
+    live_after: Instant,
+}
+
+/// The open live socket and the request it waits for.
+struct Socket {
+    live: Live,
+    /// The reply deadline of the request in flight (one at a time, §8.5).
+    awaiting: Option<Instant>,
+    /// Rounds in a row on the socket that ended with more to do.
+    rounds: u32,
+    /// A sync was asked for while a request was in flight.
+    again: bool,
 }
 
 impl Worker {
@@ -202,6 +251,9 @@ impl Worker {
             events,
             cancelled,
             store: None,
+            live: None,
+            live_failures: 0,
+            live_after: Instant::now(),
         }
     }
 
@@ -225,7 +277,11 @@ impl Worker {
     fn run(mut self, rx: mpsc::Receiver<Trigger>) {
         let mut timer = Timer::new(Instant::now());
         loop {
-            let wait = timer.wake().saturating_duration_since(Instant::now());
+            timer.live = self.live.is_some();
+            let mut wait = timer.wake().saturating_duration_since(Instant::now());
+            if self.live.is_some() {
+                wait = wait.min(LIVE_POLL);
+            }
             match rx.recv_timeout(wait) {
                 Ok(Trigger::Now) => timer.now(Instant::now()),
                 Ok(Trigger::Changed) => timer.changed(Instant::now()),
@@ -244,22 +300,207 @@ impl Worker {
                 Err(RecvTimeoutError::Timeout) => {}
                 Err(RecvTimeoutError::Disconnected) => return,
             }
-            if !timer.take(Instant::now()) || !self.signed_in() {
+            if !self.signed_in() {
+                // Signed out: the socket belongs to the old sign-in.
+                if let Some(s) = self.live.take() {
+                    s.live.close();
+                }
                 continue;
             }
-            if !self.send(Event::Started) {
+            if !self.poll_live(&mut timer) {
                 return;
             }
-            let acct = self.acct.clone();
-            let r = self
-                .store()
-                .map_err(|e| SyncError::new(SyncErrorKind::Failed, e))
-                .and_then(|s| net::sync(&acct, s));
-            timer.finished(r.as_ref().map(|_| ()), Instant::now(), jitter());
-            if !self.send(Event::Finished(r)) {
+            timer.live = self.live.is_some();
+            if !timer.take(Instant::now()) {
+                continue;
+            }
+            if !self.round(&mut timer) {
                 return;
             }
         }
+    }
+
+    /// One sync round: a message on the live socket when it is open, else
+    /// `POST /v1/sync`. False when the app is gone.
+    fn round(&mut self, timer: &mut Timer) -> bool {
+        if let Some(s) = &mut self.live
+            && s.awaiting.is_some()
+        {
+            // One request in flight (§8.5); another round after its reply.
+            s.again = true;
+            return true;
+        }
+        if !self.send(Event::Started) {
+            return false;
+        }
+        if self.live.is_some() {
+            let req = self
+                .store()
+                .and_then(|s| s.live_request().map_err(|e| e.to_string()));
+            let sock = self.live.as_mut().expect("checked above");
+            match req.map_err(Closed::Failed).and_then(|r| sock.live.send(r)) {
+                Ok(()) => {
+                    // The reply finishes the round (poll_live).
+                    sock.awaiting = Some(Instant::now() + LIVE_REPLY);
+                    return true;
+                }
+                Err(c) => self.closed(c, timer),
+            }
+        }
+        self.post(timer)
+    }
+
+    /// `POST /v1/sync`, then the live socket if it is not open. False when
+    /// the app is gone.
+    fn post(&mut self, timer: &mut Timer) -> bool {
+        let acct = self.acct.clone();
+        let r = self
+            .store()
+            .map_err(|e| SyncError::new(SyncErrorKind::Failed, e))
+            .and_then(|s| net::sync(&acct, s));
+        timer.finished(r.as_ref().map(|_| ()), Instant::now(), jitter());
+        let done = matches!(r, Ok(true));
+        if !self.send(Event::Finished(r.map(|_| ()))) {
+            return false;
+        }
+        if done && self.live.is_none() && Instant::now() >= self.live_after {
+            self.open_live(timer);
+        }
+        true
+    }
+
+    fn open_live(&mut self, timer: &mut Timer) {
+        match net::live(&self.acct) {
+            Ok(live) => {
+                self.live = Some(Socket {
+                    live,
+                    awaiting: None,
+                    rounds: 0,
+                    again: false,
+                });
+                // The first request registers the socket; then the server
+                // pushes.
+                timer.now(Instant::now());
+            }
+            Err(c) => self.closed(c, timer),
+        }
+    }
+
+    /// The socket is gone or could not open: the next sync goes over
+    /// `POST /v1/sync`, and the socket opens again after it, with backoff.
+    fn closed(&mut self, why: Closed, timer: &mut Timer) {
+        let now = Instant::now();
+        if let Some(s) = self.live.take()
+            && s.awaiting.is_some()
+        {
+            // The request in flight has no reply: finish it over POST.
+            timer.now(now);
+        }
+        match why {
+            // 4001: open again at once, with the token that the next
+            // sync refreshes. A token the socket keeps refusing backs off.
+            Closed::TokenExpired if self.live_failures == 0 => {
+                self.live_failures = 1;
+                self.live_after = now;
+                timer.now(now);
+            }
+            why => {
+                eprintln!("inza-desktop: {why:?}");
+                self.live_failures = self.live_failures.saturating_add(1);
+                self.live_after = now + backoff_cap(self.live_failures).mul_f64(jitter());
+                timer.at(self.live_after);
+            }
+        }
+    }
+
+    /// Reads what the socket received and applies it. False when the app
+    /// is gone.
+    fn poll_live(&mut self, timer: &mut Timer) -> bool {
+        loop {
+            let Some(s) = &mut self.live else {
+                return true;
+            };
+            if s.awaiting.is_some_and(|d| Instant::now() > d) {
+                self.closed(
+                    Closed::Failed("the live socket did not answer".into()),
+                    timer,
+                );
+                return true;
+            }
+            match s.live.poll() {
+                Ok(None) => return true,
+                Ok(Some(bytes)) => {
+                    self.live_failures = 0;
+                    if !self.on_message(&bytes, timer) {
+                        return false;
+                    }
+                }
+                Err(c) => {
+                    self.closed(c, timer);
+                    return true;
+                }
+            }
+        }
+    }
+
+    /// One message from the socket: the reply to the request in flight,
+    /// or a push of other devices' events. False when the app is gone.
+    fn on_message(&mut self, bytes: &[u8], timer: &mut Timer) -> bool {
+        let reply = self.live.as_ref().is_some_and(|s| s.awaiting.is_some()) && is_reply(bytes);
+        let next = self
+            .store()
+            .and_then(|s| s.live_message(bytes).map_err(|e| e.to_string()));
+        let sock = self.live.as_mut().expect("a message comes from the socket");
+        if !reply {
+            // A push: applied when it follows the device cursor (§8.5),
+            // else one sync round fetches what it carried.
+            return match next {
+                Ok(Next::Done) => self.media_after_live(),
+                _ => {
+                    timer.now(Instant::now());
+                    true
+                }
+            };
+        }
+        sock.awaiting = None;
+        let again = std::mem::take(&mut sock.again);
+        match next {
+            Ok(Next::Done) => {
+                sock.rounds = 0;
+                timer.finished(Ok(()), Instant::now(), 0.0);
+                if again {
+                    timer.now(Instant::now());
+                }
+                self.media_after_live()
+            }
+            // More to send or to pull: another round on the socket, a few
+            // times, then POST.
+            Ok(Next::Again) if sock.rounds + 1 < MAX_LIVE_ROUNDS => {
+                sock.rounds += 1;
+                timer.now(Instant::now());
+                self.send(Event::Finished(Ok(())))
+            }
+            // A snapshot, a new device ID, a repair, a backoff, a pulled
+            // kind this version cannot read, or an error: POST handles it.
+            _ => {
+                sock.rounds = 0;
+                self.post(timer)
+            }
+        }
+    }
+
+    /// After the socket applied events: media, then the UI reloads.
+    fn media_after_live(&mut self) -> bool {
+        let acct = self.acct.clone();
+        let r = self
+            .store()
+            .map_err(|e| SyncError::new(SyncErrorKind::Failed, e))
+            .and_then(|s| net::sync_media(&acct, s));
+        if let Err(e) = &r {
+            eprintln!("inza-desktop: media: {}", e.message);
+        }
+        // A media failure does not undo the events; the next sync retries.
+        self.send(Event::Finished(Ok(())))
     }
 
     fn sign_in(&mut self, user: &str, attempt: u64) -> Result<(), String> {
@@ -271,6 +512,10 @@ impl Worker {
         let cancel = move || cancelled.load(Ordering::SeqCst) >= attempt;
         if cancel() {
             return Err(net::CANCELLED.into());
+        }
+        // A new sign-in may be another account: the old socket goes.
+        if let Some(s) = self.live.take() {
+            s.live.close();
         }
         net::login(&self.acct, user, &prompt, &cancel)
     }

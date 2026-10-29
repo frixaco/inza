@@ -105,17 +105,40 @@ impl Account {
         self.dir.join("inza.sqlite")
     }
 
+    /// Opens the database as `Store::open_path` does, but waits up to 5 s
+    /// for a lock that another connection or process holds (the sync
+    /// worker creating the store, the CLI with --data-dir), also while
+    /// opening. Setting WAL and the schema write upgrade a read lock, and
+    /// SQLite fails such an upgrade at once instead of waiting, so a busy
+    /// open is tried again.
     pub fn open_store(&self) -> Result<inza_core::Store, String> {
-        let store = inza_core::Store::open_path(self.store_path())
-            .map_err(|e| format!("open {}: {e}", self.store_path().display()))?;
-        // The UI and the sync worker share one connection behind a mutex;
-        // still wait for a lock instead of failing if another process (the
-        // CLI with --data-dir) holds one.
-        let _ = store
-            .device()
-            .connection()
-            .busy_timeout(std::time::Duration::from_secs(5));
-        Ok(store)
+        use std::time::{Duration, Instant};
+        let path = self.store_path();
+        let open = || -> inza_core::Result<inza_core::Store> {
+            let conn = rusqlite::Connection::open(&path)?;
+            conn.busy_timeout(Duration::from_secs(5))?;
+            conn.pragma_update(None, "journal_mode", "WAL")?;
+            inza_core::Store::open(
+                conn,
+                Box::new(inza_core::sync::device::SystemEnv::default()),
+            )
+        };
+        let end = Instant::now() + Duration::from_secs(5);
+        loop {
+            match open() {
+                Err(inza_core::Error::Sqlite(e))
+                    if matches!(
+                        e.sqlite_error_code(),
+                        Some(
+                            rusqlite::ErrorCode::DatabaseBusy | rusqlite::ErrorCode::DatabaseLocked
+                        )
+                    ) && Instant::now() < end =>
+                {
+                    std::thread::sleep(Duration::from_millis(50));
+                }
+                r => return r.map_err(|e| format!("open {}: {e}", path.display())),
+            }
+        }
     }
 
     pub fn save(&self) -> Result<(), String> {

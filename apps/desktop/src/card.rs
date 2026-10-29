@@ -78,6 +78,8 @@ struct Env {
     /// The direction is given (a part's language or a `dir` attribute), so
     /// paragraphs do not guess it from their first strong character.
     dir_set: bool,
+    /// Block columns this block is inside ([`MAX_NEST`]).
+    depth: u8,
 }
 
 impl Env {
@@ -190,6 +192,7 @@ pub fn face(card: &Card, ctx: &Ctx) -> AnyElement {
             align: Align::Center,
             rtl: false,
             dir_set: false,
+            depth: 0,
         };
         items.push((16.0, parts(&card.personal, &env, ctx)));
     }
@@ -206,6 +209,7 @@ fn env_for(field: Field, answer_area: bool, front_size: FrontSize, p: &Palette) 
         align: Align::Center,
         rtl: false,
         dir_set: false,
+        depth: 0,
     };
     match (field, answer_area) {
         (Field::Hint | Field::Extra, _) => Env {
@@ -487,12 +491,62 @@ fn part_view(part: &PartNode, base: &Env, ctx: &Ctx) -> AnyElement {
     stack(items).into_any_element()
 }
 
+/// Block columns nest at most this deep on screen. Deeper markup (the
+/// validator allows 64 levels of elements) shows its paragraphs, code, and
+/// math in one column, without the quote bars, list markers, and cells
+/// around them: each level is several nested elements, and GPUI lays them
+/// out recursively on the main thread, whose stack is 1 MB on Windows.
+const MAX_NEST: u8 = 8;
+
 fn blocks_col(blocks: &[Block], env: &Env, ctx: &Ctx, centered: bool) -> Div {
     let mut col = div().flex().flex_col().w_full().gap(px(env.size * 0.5));
     if centered {
         col = col.items_center();
     }
-    col.children(blocks.iter().map(|b| block(b, env, ctx, centered)))
+    let mut env = env.clone();
+    env.depth += 1;
+    if env.depth > MAX_NEST {
+        let mut leaves = Vec::new();
+        leaf_blocks(blocks, &mut leaves);
+        return col.children(leaves.into_iter().map(|b| block(b, &env, ctx, centered)));
+    }
+    col.children(blocks.iter().map(|b| block(b, &env, ctx, centered)))
+}
+
+/// The blocks inside `blocks` that hold no other blocks, in order.
+fn leaf_blocks<'a>(blocks: &'a [Block], out: &mut Vec<&'a Block>) {
+    for b in blocks {
+        match b {
+            Block::Blockquote { blocks, .. } | Block::Div { blocks, .. } => {
+                leaf_blocks(blocks, out)
+            }
+            Block::List { items, .. } => {
+                for i in items {
+                    leaf_blocks(&i.blocks, out);
+                }
+            }
+            Block::DefinitionList { entries, .. } => {
+                for e in entries {
+                    leaf_blocks(&e.blocks, out);
+                }
+            }
+            Block::Table {
+                caption,
+                head,
+                body,
+                foot,
+                ..
+            } => {
+                leaf_blocks(caption, out);
+                for row in head.iter().chain(body).chain(foot) {
+                    for cell in &row.cells {
+                        leaf_blocks(&cell.blocks, out);
+                    }
+                }
+            }
+            _ => out.push(b),
+        }
+    }
 }
 
 fn block(block: &Block, env: &Env, ctx: &Ctx, centered: bool) -> AnyElement {
@@ -673,12 +727,26 @@ fn block(block: &Block, env: &Env, ctx: &Ctx, centered: bool) -> AnyElement {
             let run = run_for(style, &e, p);
             let mut me = e.clone();
             me.align = Align::Center;
+            // Centered; wider than the card (a big matrix), it scrolls
+            // sideways like a code block.
             div()
+                .id(SharedString::from(format!("math-{:p}", block)))
+                .debug_selector(|| "math".into())
+                .flex()
                 .w_full()
-                .child(RichText::new(
-                    vec![math_item(mathml, &run, p, true)],
-                    para(&me, true),
-                ))
+                .overflow_x_scroll()
+                .child(
+                    div()
+                        .debug_selector(|| "math-content".into())
+                        .flex()
+                        .flex_none()
+                        .min_w_full()
+                        .justify_center()
+                        .child(RichText::new(
+                            vec![math_item(mathml, &run, p, true)],
+                            para(&me, false),
+                        )),
+                )
                 .into_any_element()
         }
         Block::Rule => rule(p),
@@ -881,6 +949,7 @@ fn typed_result(
         align: Align::Center,
         rtl: false,
         dir_set: false,
+        depth: 0,
     };
     let base = run_for(&Style::default(), &env, p);
     let line = |items: Vec<Item>| RichText::new(items, para(&env, true));

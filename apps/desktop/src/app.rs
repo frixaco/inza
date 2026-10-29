@@ -451,7 +451,16 @@ impl InzaApp {
             (page, _) => page.tab(),
         };
         let conflicts = self.state.read(cx).overview.open_conflicts;
-        let mut nav = div().flex().flex_1().min_w(px(0.0)).gap(px(2.0));
+        // In a narrow window the tabs scroll sideways under the brand and
+        // the end of the bar, as on web.
+        let mut nav = div()
+            .id("nav")
+            .debug_selector(|| "nav".into())
+            .flex()
+            .flex_1()
+            .min_w(px(0.0))
+            .overflow_x_scroll()
+            .gap(px(2.0));
         for (tab, label) in TABS {
             let label: SharedString = match tab {
                 Tab::Conflicts if conflicts > 0 => format!("{label} {conflicts}").into(),
@@ -479,7 +488,7 @@ impl InzaApp {
             if tab == current {
                 b = b.bg(p.hover).text_color(p.ink);
             }
-            nav = nav.child(b);
+            nav = nav.child(div().flex_none().child(b));
         }
         // The window title bar is transparent, so this bar is the title
         // bar: it moves the window and leaves room for the traffic lights.
@@ -521,6 +530,7 @@ impl InzaApp {
                 div()
                     .id("brand")
                     .flex()
+                    .flex_none()
                     .items_center()
                     .gap(px(10.0))
                     .mr(px(12.0))
@@ -538,6 +548,7 @@ impl InzaApp {
                     .id("topbar-end")
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                     .flex()
+                    .flex_none()
                     .items_center()
                     .gap(px(8.0))
                     .child(self.sync_badge(p, cx))
@@ -592,6 +603,14 @@ pub fn mod_key(k: &str) -> String {
 impl Render for InzaApp {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p = AppTheme::palette(cx);
+        // Images the cache dropped: free their textures (an image still on
+        // screen uploads again when it paints).
+        let evicted = self
+            .state
+            .update(cx, |s, _| std::mem::take(&mut s.images.evicted));
+        for img in evicted {
+            cx.drop_image(img, Some(window));
+        }
         let mut root =
             div()
                 .id("inza")

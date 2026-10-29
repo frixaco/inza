@@ -18,7 +18,7 @@ use crate::app::{Navigate, Route};
 use crate::card::{self, Ctx};
 use crate::palette::Command;
 use crate::state::{AppState, StateEvent};
-use crate::theme::{AppTheme, FONT_MONO, Palette};
+use crate::theme::{AppTheme, Palette};
 use crate::ui::{self, Badge, Btn, Size};
 
 actions!(
@@ -33,7 +33,11 @@ actions!(
         EditNote,
         Replay,
         BuryCard,
-        SuspendCard
+        SuspendCard,
+        /// Tab in a typed-answer field: the card's next field.
+        NextField,
+        /// Shift-Tab: the card's previous field.
+        PreviousField
     ]
 );
 
@@ -85,7 +89,11 @@ pub struct StudyView {
     /// `typed_slots.len()`, one per slot.
     typed: Vec<Entity<InputState>>,
     typed_slots: Vec<u32>,
+    /// A screen that cannot show a card at all.
     error: Option<String>,
+    /// A change that failed (the disk is full, another program holds the
+    /// database): the card stays, and the learner can try again.
+    notice: Option<String>,
     _subs: Vec<Subscription>,
 }
 
@@ -126,10 +134,17 @@ impl StudyView {
             typed: Vec::new(),
             typed_slots: Vec::new(),
             error: None,
+            notice: None,
             _subs: subs,
         };
         view.next(window, cx);
         view
+    }
+
+    /// The notice of a change that failed, for tests.
+    #[cfg(test)]
+    pub fn notice(&self) -> Option<&str> {
+        self.notice.as_deref()
     }
 
     pub fn is_revealed(&self) -> bool {
@@ -247,7 +262,7 @@ impl StudyView {
     fn show(&mut self, entry: Option<QueueEntry>, window: &mut Window, cx: &mut Context<Self>) {
         self.hint_open = false;
         let state = self.state.clone();
-        let shown = state.update(cx, |state, _| {
+        let shown = state.update(cx, |state, cx| {
             let mut store = state.store();
             let counts = store.queue(&self.filter).map(|q| q.counts);
             let front = entry
@@ -259,7 +274,7 @@ impl StudyView {
             let front = front?;
             let images = front
                 .as_ref()
-                .map(|f| state.card_images(f))
+                .map(|f| state.card_images(f, cx))
                 .unwrap_or_default();
             Ok::<_, inza_core::Error>((counts?, front, images))
         });
@@ -303,7 +318,7 @@ impl StudyView {
         }
         let id = card.entry.card_id.clone();
         let typed = self.typed_values(cx);
-        let revealed = self.state.update(cx, |state, _| {
+        let revealed = self.state.update(cx, |state, cx| {
             let mut store = state.store();
             let back = store.show_card(&id, Side::Back)?;
             let answers = store.preview_answers(&id)?;
@@ -322,7 +337,7 @@ impl StudyView {
                     ))
                 })
                 .collect();
-            let images = state.card_images(&back);
+            let images = state.card_images(&back, cx);
             Ok::<_, inza_core::Error>(Revealed {
                 card: back,
                 images,
@@ -332,6 +347,7 @@ impl StudyView {
         });
         match revealed {
             Ok(back) => {
+                self.notice = None;
                 let state = self.state.read(cx);
                 state.fetch_missing(&back.card);
                 let autoplay = autoplay_srcs(&back.card);
@@ -342,7 +358,7 @@ impl StudyView {
                     card.back = Some(back);
                 }
             }
-            Err(e) => self.error = Some(e.to_string()),
+            Err(e) => self.notice = Some(format!("Inza could not show the answer: {e}")),
         }
         self.focus.focus(window, cx);
         cx.notify();
@@ -357,6 +373,20 @@ impl StudyView {
             }
             _ => self.focus.focus(window, cx),
         }
+    }
+
+    /// Tab and Shift-Tab between the typed-answer fields of the card, in
+    /// slot order, round from the last to the first.
+    fn move_field(&mut self, by: isize, window: &mut Window, cx: &mut Context<Self>) {
+        let n = self.typed_slots.len();
+        if n == 0 || self.is_revealed() {
+            return;
+        }
+        let at = self.typed[..n]
+            .iter()
+            .position(|i| i.read(cx).focus_handle(cx).is_focused(window));
+        let next = at.map_or(0, |i| (i as isize + by).rem_euclid(n as isize) as usize);
+        self.typed[next].update(cx, |i, cx| i.focus(window, cx));
     }
 
     /// What each typed-answer field of the card holds, by slot.
@@ -381,6 +411,7 @@ impl StudyView {
             .answer(&entry.card_id, grade, ms, &self.filter);
         match r {
             Ok(res) => {
+                self.notice = None;
                 self.tally[grade.as_number() as usize - 1] += 1;
                 self.steps.push(Step {
                     label: "Answer",
@@ -391,7 +422,7 @@ impl StudyView {
                 self.show(res.next, window, cx);
             }
             Err(e) => {
-                self.error = Some(e.to_string());
+                self.notice = Some(format!("Inza could not save the answer: {e}"));
                 cx.notify();
             }
         }
@@ -414,6 +445,7 @@ impl StudyView {
         };
         match r {
             Ok(()) => {
+                self.notice = None;
                 self.steps.push(Step {
                     label: if suspend { "Suspend" } else { "Bury" },
                     entry,
@@ -423,7 +455,7 @@ impl StudyView {
                 self.next(window, cx);
             }
             Err(e) => {
-                self.error = Some(e.to_string());
+                self.notice = Some(format!("Inza could not set the card aside: {e}"));
                 cx.notify();
             }
         }
@@ -435,6 +467,7 @@ impl StudyView {
         let r = self.state.read(cx).store().undo();
         match r {
             Ok(label) => {
+                self.notice = None;
                 self.state.update(cx, |s, cx| s.changed(cx));
                 match self.steps.pop_if(|s| s.label == label) {
                     Some(step) => {
@@ -451,7 +484,7 @@ impl StudyView {
             }
             Err(inza_core::Error::NothingToUndo) => {}
             Err(e) => {
-                self.error = Some(e.to_string());
+                self.notice = Some(format!("Inza could not undo: {e}"));
                 cx.notify();
             }
         }
@@ -518,10 +551,10 @@ impl StudyView {
         let Some(id) = self.card_id().map(str::to_string) else {
             return;
         };
-        let reloaded = self.state.update(cx, |state, _| {
+        let reloaded = self.state.update(cx, |state, cx| {
             let front = state.store().show_card(&id, Side::Front).ok()?;
             let back = state.store().show_card(&id, Side::Back).ok()?;
-            let images = (state.card_images(&front), state.card_images(&back));
+            let images = (state.card_images(&front, cx), state.card_images(&back, cx));
             Some((front.media, back.media, images))
         });
         let (Some((front_media, back_media, (front_images, back_images))), Some(card)) =
@@ -682,77 +715,13 @@ impl StudyView {
     }
 
     fn grade_bar(&self, answers: &AllAnswers, p: &Palette, cx: &mut Context<Self>) -> Div {
-        let buttons = Grade::ALL.into_iter().map(|grade| {
-            let n = grade.as_number();
-            let (label, outcome) = match grade {
-                Grade::Again => ("Again", &answers.again),
-                Grade::Hard => ("Hard", &answers.hard),
-                Grade::Good => ("Good", &answers.good),
-                Grade::Easy => ("Easy", &answers.easy),
-            };
-            let good = grade == Grade::Good;
-            // `.grade--*`: the label tone, and the fill while pressed.
-            let (tone, fill, fill_edge, on) = match grade {
-                Grade::Again => (p.again_ink, p.again, p.again_press, p.on_again),
-                Grade::Hard => (p.hard_ink, p.hard, p.hard_press, p.on_hard),
-                Grade::Good => (p.on_good, p.good_press, p.good_press, p.on_good),
-                Grade::Easy => (p.easy_ink, p.easy, p.easy_press, p.on_easy),
-            };
-            let (face, edge, sub, hover) = if good {
-                (p.good, p.good, p.on_good, p.good_press)
-            } else {
-                (p.surface, p.line_strong, p.ink2, p.hover)
-            };
-            div()
-                .id(("grade", n as usize))
-                .relative()
-                .h(px(56.0))
-                .flex_basis(px(0.0))
-                .flex_grow(if good { 1.4 } else { 1.0 })
-                .min_w(px(0.0))
-                .px(px(6.0))
-                .flex()
-                .flex_col()
-                .items_center()
-                .justify_center()
-                .gap(px(2.0))
-                .bg(face)
-                .border_1()
-                .border_color(edge)
-                .rounded(px(10.0))
-                .shadow(card::shadow(p))
-                .text_color(tone)
-                .cursor_pointer()
-                .hover(move |s| s.bg(hover))
-                .active(move |s| s.bg(fill).border_color(fill_edge).text_color(on))
-                .child(
-                    div()
-                        .absolute()
-                        .top(px(5.0))
-                        .left(px(8.0))
-                        .font_family(FONT_MONO)
-                        .text_size(px(11.0))
-                        .text_color(sub.opacity(0.6))
-                        .child(n.to_string()),
-                )
-                .child(
-                    div()
-                        .text_size(px(16.0))
-                        .line_height(px(20.0))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .child(label),
-                )
-                .child(
-                    div()
-                        .font_family(FONT_MONO)
-                        .text_size(px(12.0))
-                        .line_height(px(16.0))
-                        .text_color(sub)
-                        .child(ui::fmt_next(&outcome.schedule)),
-                )
-                .on_click(cx.listener(move |this, _, window, cx| this.answer(grade, window, cx)))
+        let next = [&answers.again, &answers.hard, &answers.good, &answers.easy]
+            .map(|o| ui::fmt_next(&o.schedule));
+        let this = cx.entity().downgrade();
+        let on_grade: ui::OnGrade = Rc::new(move |grade, window, cx| {
+            let _ = this.update(cx, |v, cx| v.answer(grade, window, cx));
         });
-        div().flex().w_full().gap(px(8.0)).children(buttons)
+        ui::grade_bar(Some(next), on_grade, p)
     }
 }
 
@@ -781,6 +750,12 @@ impl Render for StudyView {
             )
             .on_action(cx.listener(|this, _: &Undo, window, cx| this.undo(window, cx)))
             .on_action(cx.listener(Self::edit_note))
+            .on_action(
+                cx.listener(|this, _: &NextField, window, cx| this.move_field(1, window, cx)),
+            )
+            .on_action(
+                cx.listener(|this, _: &PreviousField, window, cx| this.move_field(-1, window, cx)),
+            )
             .on_action(cx.listener(Self::replay))
             .on_action(
                 cx.listener(|this, _: &BuryCard, window, cx| this.set_aside(false, window, cx)),
@@ -877,16 +852,7 @@ impl Render for StudyView {
         // The dock: the answer bar or the grade bar, then the tools.
         let bar: AnyElement = match &card.back {
             Some(back) => self.grade_bar(&back.answers, &p, cx).into_any_element(),
-            None => ui::button("reveal", "", Btn::Solid, Size::Xl, &p)
-                .w_full()
-                .child(ui::text(
-                    "Show answer",
-                    17.0,
-                    20.0,
-                    FontWeight::SEMIBOLD,
-                    p.bg,
-                ))
-                .child(ui::kbd("Space", &p, true))
+            None => ui::reveal_button(&p)
                 .on_click(cx.listener(|this, _, window, cx| this.reveal(window, cx)))
                 .into_any_element(),
         };
@@ -915,6 +881,11 @@ impl Render for StudyView {
             .items_center()
             .child(tools_left)
             .child(ui::hint_side(undo, "Z", &p));
+        let notice = self.notice.clone().map(|n| {
+            ui::notice(Some(p.again), &p)
+                .debug_selector(|| "study-notice".into())
+                .child(ui::error_text(n, &p))
+        });
         let dock = div()
             .w_full()
             .flex()
@@ -932,6 +903,7 @@ impl Render for StudyView {
                     .flex()
                     .flex_col()
                     .gap(px(12.0))
+                    .children(notice)
                     .child(bar)
                     .child(tools),
             );

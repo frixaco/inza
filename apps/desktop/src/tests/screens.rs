@@ -397,3 +397,82 @@ fn escape_leaves_the_field_then_the_screen(cx: &mut TestAppContext) {
     h.keys("escape");
     assert_eq!(h.showing(), "decks");
 }
+
+/// The deck list reads every deck in a few store calls; each row still has
+/// the numbers of `queue` and `stats` for that deck alone, also for a deck
+/// whose answered card was forgotten (no reps, answers still count).
+#[gpui_kit::test]
+fn the_deck_list_has_each_decks_own_counts(cx: &mut TestAppContext) {
+    use inza_core::StudyFilter;
+    use inza_core::sched::Grade;
+    let mut h = open_with(
+        cx,
+        &[
+            plain_deck("test/a", "A", "a", 3),
+            plain_deck("test/b", "B", "b", 3),
+            plain_deck("test/c", "C", "c", 2),
+        ],
+    );
+    let all = StudyFilter::default();
+    h.store(|s| {
+        s.answer("test/a:a-000:", Grade::Good, 1000, &all).unwrap();
+        s.answer("test/a:a-001:", Grade::Again, 1000, &all).unwrap();
+        s.answer("test/a:a-001:", Grade::Good, 1000, &all).unwrap();
+        s.answer("test/b:b-000:", Grade::Easy, 1000, &all).unwrap();
+        s.forget(&["test/b:b-000:".to_string()], true).unwrap();
+    });
+    h.state.update(h.cx, |s, cx| s.reload(cx));
+    h.run();
+    let rows = h.state.read_with(h.cx, |s, _| {
+        s.overview
+            .decks
+            .iter()
+            .map(|r| (r.deck.id.clone(), r.counts, r.done, r.cards))
+            .collect::<Vec<_>>()
+    });
+    let want = h.store(|s| {
+        ["test/a", "test/b", "test/c"]
+            .map(|d| {
+                let f = StudyFilter {
+                    decks: vec![d.to_string()],
+                    tags: Vec::new(),
+                };
+                let st = s.stats(&f, 1).unwrap();
+                (
+                    d.to_string(),
+                    s.queue(&f).unwrap().counts,
+                    st.reviews_today,
+                    st.total_cards,
+                )
+            })
+            .to_vec()
+    });
+    assert_eq!(rows, want);
+    assert_eq!((rows[0].2, rows[1].2, rows[2].2), (3, 1, 0));
+}
+
+/// In the smallest window the tabs do not fit: they scroll sideways under
+/// the end of the bar instead of running into it.
+#[gpui_kit::test]
+fn the_tabs_scroll_in_a_narrow_window(cx: &mut TestAppContext) {
+    use gpui_kit::{ScrollDelta, ScrollEvent, point, px, size};
+    let mut h = open(cx);
+    h.cx.simulate_resize(size(px(720.0), px(560.0)));
+    h.run();
+    let nav = h.cx.debug_bounds("nav").expect("the tabs");
+    let search = h.cx.debug_bounds("button search").expect("search");
+    assert!(nav.right() <= search.left(), "{nav:?} runs into {search:?}");
+    let last = h.cx.debug_bounds("button nav-Settings").unwrap();
+    assert!(last.right() > nav.right(), "Settings fits: no test");
+    h.cx.simulate_event(ScrollEvent {
+        position: nav.center(),
+        delta: ScrollDelta::Pixels(point(px(-400.0), px(0.0))),
+        ..Default::default()
+    });
+    h.run();
+    let last = h.cx.debug_bounds("button nav-Settings").unwrap();
+    assert!(
+        nav.left() <= last.left() && last.right() <= nav.right() + px(0.5),
+        "Settings {last:?} in view of {nav:?}"
+    );
+}

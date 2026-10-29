@@ -11,6 +11,7 @@ use std::rc::Rc;
 use gpui_kit::*;
 use inza_math::{MathItem, MathLayout};
 use unicode_linebreak::{BreakOpportunity, linebreaks};
+use unicode_segmentation::UnicodeSegmentation as _;
 
 /// The style of a run of text.
 #[derive(Clone)]
@@ -89,12 +90,19 @@ impl RichText {
     }
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Brk {
     No,
+    /// Between the graphemes of a long word: used only when the word does
+    /// not fit on a line of its own (CSS `overflow-wrap: anywhere`).
+    Anywhere,
     Allowed,
     Forced,
 }
+
+/// A segment wider than this many em may break between its graphemes.
+/// Shorter words keep their shaping (joining, kerning) in one piece.
+const LONG_WORD_EM: f32 = 16.0;
 
 struct Shaped {
     line: ShapedLine,
@@ -258,6 +266,23 @@ fn prepare(items: &[Item], para: &Para, window: &Window) -> Vec<Piece> {
                         continue;
                     }
                     let shaped = shape(window, text, run);
+                    if para.wrap && shaped.width > LONG_WORD_EM * run.size {
+                        for (k, (_, g)) in text.grapheme_indices(true).enumerate() {
+                            let shaped = shape(window, g, run);
+                            let (ascent, descent) =
+                                leading(para, run.size, shaped.ascent, shaped.descent);
+                            let ws = g.trim().is_empty();
+                            pieces.push(Piece {
+                                width: shaped.width,
+                                trail: if ws { shaped.width } else { 0.0 },
+                                ascent: ascent + run.shift,
+                                descent: (descent - run.shift).max(0.0),
+                                brk: if k == 0 { brk } else { Brk::Anywhere },
+                                kind: Kind::Text(shaped),
+                            });
+                        }
+                        continue;
+                    }
                     let trimmed = text.trim_end();
                     let trail = if trimmed.len() < text.len() {
                         // Measured, not looked up by index: right-to-left
@@ -373,10 +398,11 @@ fn break_lines(pieces: &[Piece], width: Option<f32>) -> Vec<LineBox> {
     let mut start = 0;
     let mut used = 0.0;
     let mut i = 0;
+    let joined = |b: Brk| matches!(b, Brk::No | Brk::Anywhere);
     while i < pieces.len() {
         // A word: pieces up to the next break opportunity.
         let mut j = i + 1;
-        while j < pieces.len() && pieces[j].brk == Brk::No {
+        while j < pieces.len() && joined(pieces[j].brk) {
             j += 1;
         }
         let word: f32 = pieces[i..j].iter().map(|p| p.width).sum();
@@ -387,7 +413,30 @@ fn break_lines(pieces: &[Piece], width: Option<f32>) -> Vec<LineBox> {
             start = i;
             used = 0.0;
         }
-        used += word;
+        match width {
+            // Too long for a line of its own: break between graphemes.
+            Some(w)
+                if used + fit > w + 0.5
+                    && pieces[i + 1..j].iter().any(|p| p.brk == Brk::Anywhere) =>
+            {
+                let mut k = i;
+                while k < j {
+                    let mut m = k + 1;
+                    while m < j && pieces[m].brk == Brk::No {
+                        m += 1;
+                    }
+                    let part: f32 = pieces[k..m].iter().map(|p| p.width).sum();
+                    if k > start && used + part - pieces[m - 1].trail > w + 0.5 {
+                        lines.push(finish(start, k));
+                        start = k;
+                        used = 0.0;
+                    }
+                    used += part;
+                    k = m;
+                }
+            }
+            _ => used += word,
+        }
         i = j;
     }
     if start < pieces.len() {
@@ -729,5 +778,43 @@ pub fn paint_math(
                 paint_shaped(&shaped, x + t.x, top + t.y, window, cx);
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Brk, Kind, Piece, break_lines};
+
+    fn piece(width: f32, trail: f32, brk: Brk) -> Piece {
+        Piece {
+            kind: Kind::Empty,
+            width,
+            trail,
+            ascent: 1.0,
+            descent: 0.0,
+            brk,
+        }
+    }
+
+    fn lines(pieces: &[Piece], width: f32) -> Vec<(usize, usize)> {
+        break_lines(pieces, Some(width))
+            .iter()
+            .map(|l| (l.start, l.end))
+            .collect()
+    }
+
+    /// A word too long for a line of its own starts a line and breaks
+    /// between its graphemes, filling each line; one that fits on a line of
+    /// its own moves down whole.
+    #[test]
+    fn a_long_word_breaks_anywhere_only_when_it_does_not_fit() {
+        // "ab " then a 10-grapheme word of width 10 each.
+        let mut p = vec![piece(30.0, 10.0, Brk::No)];
+        p.push(piece(10.0, 0.0, Brk::Allowed));
+        p.extend((1..10).map(|_| piece(10.0, 0.0, Brk::Anywhere)));
+        assert_eq!(lines(&p, 45.0), [(0, 1), (1, 5), (5, 9), (9, 11)]);
+        // Wide enough for the word alone: no break inside it.
+        assert_eq!(lines(&p, 100.0), [(0, 1), (1, 11)]);
+        assert_eq!(lines(&p, 200.0), [(0, 11)]);
     }
 }
