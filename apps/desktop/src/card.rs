@@ -727,12 +727,26 @@ fn block(block: &Block, env: &Env, ctx: &Ctx, centered: bool) -> AnyElement {
             let run = run_for(style, &e, p);
             let mut me = e.clone();
             me.align = Align::Center;
+            // Centered; wider than the card (a big matrix), it scrolls
+            // sideways like a code block.
             div()
+                .id(SharedString::from(format!("math-{:p}", block)))
+                .debug_selector(|| "math".into())
+                .flex()
                 .w_full()
-                .child(RichText::new(
-                    vec![math_item(mathml, &run, p, true)],
-                    para(&me, true),
-                ))
+                .overflow_x_scroll()
+                .child(
+                    div()
+                        .debug_selector(|| "math-content".into())
+                        .flex()
+                        .flex_none()
+                        .min_w_full()
+                        .justify_center()
+                        .child(RichText::new(
+                            vec![math_item(mathml, &run, p, true)],
+                            para(&me, false),
+                        )),
+                )
                 .into_any_element()
         }
         Block::Rule => rule(p),

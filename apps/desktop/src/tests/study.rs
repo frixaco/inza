@@ -347,3 +347,50 @@ fn a_deeply_nested_answer_renders_without_overflowing_the_stack(cx: &mut TestApp
     seen.sort();
     assert_eq!(seen, ["stress/deep:lists:", "stress/deep:quotes:"]);
 }
+
+/// Display math wider than the card (a big matrix) starts at the card's
+/// edge and scrolls sideways inside it, instead of widening the card past
+/// the window.
+#[gpui_kit::test]
+fn wide_math_scrolls_inside_the_card(cx: &mut TestAppContext) {
+    use gpui_kit::{ScrollDelta, ScrollEvent, point, px, size};
+    let rows: String = (0..30)
+        .map(|r| {
+            let cells: String = (0..30)
+                .map(|c| format!("<mtd><mn>{}</mn></mtd>", r * 30 + c))
+                .collect();
+            format!("<mtr>{cells}</mtr>")
+        })
+        .collect();
+    let notes = format!(
+        "notes:\n  - id: matrix\n    type: prompt_response\n    prompt: Matrix\n    answer: '<p>Before.</p><math display=\"block\"><mtable>{rows}</mtable></math>'\n"
+    );
+    let mut h = open_with(
+        cx,
+        &[Pkg {
+            id: "stress/math",
+            title: "Math",
+            notes,
+        }],
+    );
+    // The narrowest window, tall enough to show the matrix above the dock.
+    h.cx.simulate_resize(size(px(720.0), px(1600.0)));
+    h.go(Route::Study(None));
+    h.keys("space");
+    let math = h.cx.debug_bounds("math").expect("the matrix");
+    let content = h.cx.debug_bounds("math-content").unwrap();
+    assert!(math.right() <= px(720.0), "{math:?} wider than the window");
+    assert_eq!(content.left(), math.left());
+    assert!(content.right() > math.right() + px(100.0));
+    h.cx.simulate_event(ScrollEvent {
+        position: math.center(),
+        delta: ScrollDelta::Pixels(point(px(-5000.0), px(0.0))),
+        ..Default::default()
+    });
+    h.run();
+    let content = h.cx.debug_bounds("math-content").unwrap();
+    assert!(
+        (content.right() - math.right()).abs() < px(1.0),
+        "scrolled to the end: {content:?} in {math:?}"
+    );
+}
