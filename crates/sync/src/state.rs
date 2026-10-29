@@ -41,6 +41,10 @@ pub trait StateStore: StateRead {
     /// Writes a record with all its fields and tags. `None` removes it (only
     /// bucket repair and snapshot install remove records).
     fn put_record(&mut self, key: &RecordKey, rec: Option<&Record>) -> Result<()>;
+    /// Writes a record that the store does not hold yet.
+    fn insert_record(&mut self, key: &RecordKey, rec: &Record) -> Result<()> {
+        self.put_record(key, Some(rec))
+    }
     /// Inserts or replaces a card event by event ID.
     fn put_card_event(&mut self, ev: &CardEvent) -> Result<()>;
     fn delete_card_event(&mut self, id: &EventId) -> Result<()>;
@@ -212,7 +216,10 @@ impl<'a> Tracked<'a> {
                 *m.entry(*h).or_default() += 1;
             }
         }
-        self.st.put_record(key, new)
+        match (old, new) {
+            (None, Some(n)) => self.st.insert_record(key, n),
+            _ => self.st.put_record(key, new),
+        }
     }
 
     pub fn set_card_event(

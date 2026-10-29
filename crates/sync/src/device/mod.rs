@@ -526,6 +526,58 @@ fn rebuild_local(c: &Connection, hooks: &Hooks, keys: Option<BTreeSet<RecordKey>
     Ok(())
 }
 
+/// The transaction of [`Device::commit`]: its own (`BEGIN IMMEDIATE`, rolled
+/// back unless committed), or the caller's.
+struct CommitTx<'a> {
+    conn: &'a Connection,
+    own: bool,
+    done: bool,
+}
+
+impl<'a> CommitTx<'a> {
+    fn begin(conn: &'a Connection) -> Result<CommitTx<'a>> {
+        let own = conn.is_autocommit();
+        if own {
+            conn.execute_batch("BEGIN IMMEDIATE")?;
+        }
+        Ok(CommitTx {
+            conn,
+            own,
+            done: false,
+        })
+    }
+
+    fn commit(mut self) -> Result<()> {
+        self.done = true;
+        if self.own
+            && let Err(e) = self.conn.execute_batch("COMMIT")
+        {
+            // SQLite may have rolled back already (a full disk); the
+            // first error is the cause.
+            if !self.conn.is_autocommit() {
+                let _ = self.conn.execute_batch("ROLLBACK");
+            }
+            return Err(e.into());
+        }
+        Ok(())
+    }
+}
+
+impl std::ops::Deref for CommitTx<'_> {
+    type Target = Connection;
+    fn deref(&self) -> &Connection {
+        self.conn
+    }
+}
+
+impl Drop for CommitTx<'_> {
+    fn drop(&mut self) {
+        if self.own && !self.done && !self.conn.is_autocommit() {
+            let _ = self.conn.execute_batch("ROLLBACK");
+        }
+    }
+}
+
 /// Result of applying pulled events.
 #[derive(Default)]
 struct PullResult {
@@ -665,8 +717,12 @@ CREATE TABLE IF NOT EXISTS media_local(
     /// validator against the local view; a refused event fails the whole
     /// commit with [`Error::Rejected`].
     ///
-    /// The commit is a savepoint, so a caller can run it inside its own
-    /// transaction together with writes to its own tables.
+    /// A caller can run it inside its own transaction together with writes
+    /// to its own tables: the commit then writes in that transaction, and
+    /// when it fails, the caller must roll the transaction back. It does not
+    /// open a savepoint: with a savepoint open, SQLite keeps every changed
+    /// page in a sub-journal, and releasing each statement journal walked
+    /// that sub-journal, so a large commit (an import) took quadratic time.
     pub fn commit(&mut self, bodies: Vec<Body>, group: bool) -> Result<Vec<EventId>> {
         if bodies.is_empty() {
             return Ok(Vec::new());
@@ -689,7 +745,7 @@ CREATE TABLE IF NOT EXISTS media_local(
             g
         });
         let ct = self.hooks.schema.card_type;
-        let tx = self.conn.savepoint()?;
+        let tx = CommitTx::begin(&self.conn)?;
         let mut st = load_state(&tx)?;
         let mut bodies = bodies;
         chain_bases(&mut bodies, st.device_id, st.next_device_seq, |t| {
