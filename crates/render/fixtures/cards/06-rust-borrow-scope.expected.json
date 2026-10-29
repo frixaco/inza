@@ -132,6 +132,7 @@
                   "type": "code_block"
                 }
               ],
+              "dir": "ltr",
               "key": "prompt[0]",
               "lang": "en"
             }
@@ -176,6 +177,7 @@
                   "type": "paragraph"
                 }
               ],
+              "dir": "ltr",
               "key": "answer[0]",
               "lang": "en"
             }
@@ -314,6 +316,7 @@
                   "type": "code_block"
                 }
               ],
+              "dir": "ltr",
               "key": "prompt[0]",
               "lang": "en"
             }

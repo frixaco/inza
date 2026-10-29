@@ -17,6 +17,7 @@
                   "type": "paragraph"
                 }
               ],
+              "dir": "ltr",
               "key": "prompt[0]",
               "lang": "en"
             }
@@ -39,6 +40,7 @@
                   "type": "paragraph"
                 }
               ],
+              "dir": "ltr",
               "key": "hint[0]",
               "lang": "en"
             }
@@ -50,6 +52,7 @@
           "type": "typed_input"
         }
       ],
+      "front_size": "word",
       "lang": "en",
       "note_type": "prompt_response",
       "side": "front",
@@ -88,6 +91,7 @@
                   "type": "paragraph"
                 }
               ],
+              "dir": "ltr",
               "key": "answer[0]",
               "lang": "de"
             }
@@ -111,6 +115,7 @@
                   "type": "paragraph"
                 }
               ],
+              "dir": "ltr",
               "key": "prompt[0]",
               "lang": "en"
             }
@@ -124,6 +129,7 @@
           "type": "typed_results"
         }
       ],
+      "front_size": "word",
       "lang": "en",
       "note_type": "prompt_response",
       "side": "back",

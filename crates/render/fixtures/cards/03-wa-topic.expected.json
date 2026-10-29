@@ -26,6 +26,7 @@
                   "type": "paragraph"
                 }
               ],
+              "dir": "ltr",
               "key": "text[0]",
               "lang": "ja"
             }
@@ -33,6 +34,7 @@
           "type": "content"
         }
       ],
+      "front_size": "sentence",
       "lang": "ja",
       "note_type": "cloze",
       "side": "front",
@@ -59,6 +61,7 @@
                   "type": "paragraph"
                 }
               ],
+              "dir": "ltr",
               "key": "extra[0]",
               "lang": "ja"
             }
@@ -103,6 +106,7 @@
                   "type": "paragraph"
                 }
               ],
+              "dir": "ltr",
               "key": "text[0]",
               "lang": "ja",
               "media": [
@@ -118,6 +122,7 @@
           "type": "content"
         }
       ],
+      "front_size": "sentence",
       "lang": "ja",
       "note_type": "cloze",
       "side": "back",

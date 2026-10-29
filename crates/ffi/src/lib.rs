@@ -1,0 +1,325 @@
+//! inza-ffi: the coarse UniFFI API of the Inza core for iOS and Android.
+//!
+//! Values cross the boundary as JSON strings in the shapes of the core's
+//! serde types (the card tree is `inza_render::Card`, the same JSON the
+//! painters already decode). The app provides HTTP through
+//! [`HttpTransport`]; the core does all sync encoding (SYNC §12).
+//!
+//! Every method of [`AccountStore`] is blocking; call it off the main
+//! thread. One store per database file.
+
+use std::sync::{Arc, Mutex, MutexGuard};
+
+use inza_core::http::{HttpClient, HttpRequest, HttpResponse, HttpTransport as CoreHttp};
+use inza_core::import::{self, PreparedImport};
+use inza_core::render::Side;
+use inza_core::{ExportOptions, ImportChoices, Store, StudyFilter, api};
+
+uniffi::setup_scaffolding!();
+
+/// Every error, with its kind (`not_found`, `invalid`, `deck`, `sync`,
+/// ...), a message, and the full error as JSON (deck format problems list
+/// each problem with its fix).
+#[derive(Debug, uniffi::Error)]
+pub enum InzaError {
+    Failed {
+        kind: String,
+        message: String,
+        json: String,
+    },
+}
+
+impl std::fmt::Display for InzaError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let InzaError::Failed { kind, message, .. } = self;
+        write!(f, "{kind}: {message}")
+    }
+}
+
+impl std::error::Error for InzaError {}
+
+impl From<inza_core::Error> for InzaError {
+    fn from(e: inza_core::Error) -> Self {
+        let j = api::error_json(&e);
+        InzaError::Failed {
+            kind: j["kind"].as_str().unwrap_or("error").to_string(),
+            message: e.to_string(),
+            json: j.to_string(),
+        }
+    }
+}
+
+fn invalid(message: impl Into<String>) -> InzaError {
+    let message = message.into();
+    InzaError::Failed {
+        kind: "invalid".into(),
+        json: serde_json::json!({"kind": "invalid", "message": message}).to_string(),
+        message,
+    }
+}
+
+type R<T> = Result<T, InzaError>;
+
+fn parse<T: serde::de::DeserializeOwned + Default>(json: &str) -> R<T> {
+    if json.trim().is_empty() {
+        return Ok(T::default());
+    }
+    serde_json::from_str(json).map_err(|e| invalid(format!("JSON argument: {e}")))
+}
+
+fn to_json<T: serde::Serialize>(v: &T) -> String {
+    serde_json::to_string(v).expect("core types serialize")
+}
+
+/// One HTTP reply from the app's HTTP stack.
+#[derive(uniffi::Record)]
+pub struct HttpReply {
+    pub status: u16,
+    pub content_type: String,
+    pub body: Vec<u8>,
+    /// `Retry-After` in milliseconds, for 429.
+    pub retry_after_ms: Option<u64>,
+    /// Set when the server could not be reached (no reply at all).
+    pub error: Option<String>,
+}
+
+/// The app's HTTP stack: one blocking request to `path` on the sync server
+/// (the app adds the base URL and the JWT). `method` is `GET` or `POST`;
+/// `content_type` is set for `POST`; `range` is a `Range` header value for
+/// snapshot downloads. Statuses 200, 204 and 206 are success.
+#[uniffi::export(foreign)]
+pub trait HttpTransport: Send + Sync {
+    fn request(
+        &self,
+        method: String,
+        path: String,
+        content_type: Option<String>,
+        range: Option<String>,
+        body: Vec<u8>,
+    ) -> HttpReply;
+}
+
+struct Foreign(Arc<dyn HttpTransport>);
+
+impl HttpClient for Foreign {
+    fn request(&mut self, req: HttpRequest) -> Result<HttpResponse, String> {
+        let r = self.0.request(
+            req.method.to_string(),
+            req.path,
+            req.content_type.map(str::to_string),
+            req.range,
+            req.body,
+        );
+        if let Some(e) = r.error {
+            return Err(e);
+        }
+        Ok(HttpResponse {
+            status: r.status,
+            content_type: r.content_type,
+            body: r.body,
+            retry_after_ms: r.retry_after_ms,
+        })
+    }
+}
+
+/// What one sync did.
+#[derive(uniffi::Record)]
+pub struct SyncSummary {
+    pub rounds: u32,
+    /// Up to date with the server.
+    pub done: bool,
+    /// Retry later with backoff (the server does not know an event kind).
+    pub backoff: bool,
+    /// A pulled event needs a newer app: ask the learner to update.
+    pub blocked: bool,
+    pub snapshots: u32,
+    pub repairs: u32,
+    /// Events still waiting for the server.
+    pub unacked: u32,
+}
+
+/// A validated, hashed package, ready for preview and apply.
+#[derive(uniffi::Object)]
+pub struct PreparedPackage {
+    inner: PreparedImport,
+}
+
+#[uniffi::export]
+impl PreparedPackage {
+    /// The package deck ID.
+    pub fn deck_id(&self) -> String {
+        self.inner.manifest.id.clone()
+    }
+
+    pub fn title(&self) -> String {
+        self.inner.manifest.title.clone()
+    }
+
+    pub fn note_count(&self) -> u32 {
+        self.inner.notes.len() as u32
+    }
+}
+
+/// Prepare an import from a deck directory or a `.zip` file. Validation
+/// problems come back as an error of kind `deck` with every problem.
+#[uniffi::export]
+pub fn prepare_import(path: String) -> R<Arc<PreparedPackage>> {
+    Ok(Arc::new(PreparedPackage {
+        inner: import::prepare_path(path)?,
+    }))
+}
+
+/// Prepare an import from ZIP bytes.
+#[uniffi::export]
+pub fn prepare_import_zip(bytes: Vec<u8>) -> R<Arc<PreparedPackage>> {
+    Ok(Arc::new(PreparedPackage {
+        inner: import::prepare_zip(&bytes)?,
+    }))
+}
+
+/// Compares a typed answer with the expected one: `TypedComparison` JSON.
+#[uniffi::export]
+pub fn compare_typed(typed: String, expected: String) -> String {
+    to_json(&inza_core::compare_typed(&typed, &expected))
+}
+
+/// Lays out MathML at a font size: `MathLayout` JSON (positioned glyphs of
+/// [`math_font`], rules, and fallback text).
+#[uniffi::export]
+pub fn math_layout(mathml: String, font_size: f32) -> R<String> {
+    let l = inza_math::layout(&mathml, font_size).map_err(|e| invalid(e.to_string()))?;
+    Ok(to_json(&l))
+}
+
+/// The bundled OpenType MATH font that math glyph IDs refer to.
+#[uniffi::export]
+pub fn math_font() -> Vec<u8> {
+    inza_math::font_data().to_vec()
+}
+
+/// One account replica on this device.
+#[derive(uniffi::Object)]
+pub struct AccountStore {
+    store: Mutex<Store>,
+}
+
+impl AccountStore {
+    fn lock(&self) -> MutexGuard<'_, Store> {
+        self.store.lock().unwrap_or_else(|p| p.into_inner())
+    }
+}
+
+#[uniffi::export]
+impl AccountStore {
+    /// Opens (or creates) the account database at `path`.
+    #[uniffi::constructor]
+    pub fn open(path: String) -> R<Arc<Self>> {
+        Ok(Arc::new(AccountStore {
+            store: Mutex::new(Store::open_path(path)?),
+        }))
+    }
+
+    /// Syncs with the server through the app's HTTP stack until up to date
+    /// (usually one request, SYNC §8.2).
+    pub fn sync(&self, http: Arc<dyn HttpTransport>) -> R<SyncSummary> {
+        let mut s = self.lock();
+        let mut t = CoreHttp::new(Foreign(http));
+        let r = s.sync(&mut t)?;
+        Ok(SyncSummary {
+            rounds: r.rounds as u32,
+            done: r.done,
+            backoff: r.backoff,
+            blocked: r.blocked,
+            snapshots: r.snapshots as u32,
+            repairs: r.repairs as u32,
+            unacked: s.device().unacked().map_err(inza_core::Error::from)? as u32,
+        })
+    }
+
+    /// The study queue (`StudyQueue` JSON) for a `StudyFilter` JSON
+    /// (`{"decks": [...], "tags": [...]}`, empty for everything).
+    pub fn study_queue(&self, filter_json: String) -> R<String> {
+        let f: StudyFilter = parse(&filter_json)?;
+        Ok(to_json(&self.lock().queue(&f)?))
+    }
+
+    /// The card ID to show next, if any.
+    pub fn next_card(&self, filter_json: String) -> R<Option<String>> {
+        let f: StudyFilter = parse(&filter_json)?;
+        Ok(self.lock().next_card(&f)?.map(|e| e.card_id))
+    }
+
+    /// Renders one side of a card: `ShownCard` JSON, whose `card` is the
+    /// card tree.
+    pub fn render_card(&self, card_id: String, back: bool) -> R<String> {
+        let side = if back { Side::Back } else { Side::Front };
+        Ok(to_json(&self.lock().show_card(&card_id, side)?))
+    }
+
+    /// The schedule each grade would give (`AllAnswers` JSON), for the
+    /// intervals on the buttons.
+    pub fn preview_answers(&self, card_id: String) -> R<String> {
+        Ok(to_json(&self.lock().preview_answers(&card_id)?))
+    }
+
+    /// Answers a card (grade 1 Again … 4 Easy): `AnswerResult` JSON with
+    /// the next card and counts.
+    pub fn answer(
+        &self,
+        card_id: String,
+        grade: u8,
+        duration_ms: u32,
+        filter_json: String,
+    ) -> R<String> {
+        let g = inza_core::sched::Grade::from_number(grade as u32)
+            .ok_or_else(|| invalid("grade is 1 to 4"))?;
+        let f: StudyFilter = parse(&filter_json)?;
+        Ok(to_json(&self.lock().answer(
+            &card_id,
+            g,
+            duration_ms,
+            &f,
+        )?))
+    }
+
+    /// Undoes the last operation; returns its label.
+    pub fn undo(&self) -> R<String> {
+        Ok(self.lock().undo()?)
+    }
+
+    /// What an import would do (`ImportPreview` JSON) under `ImportChoices`
+    /// JSON (empty: the defaults).
+    pub fn preview_import(&self, package: Arc<PreparedPackage>, choices_json: String) -> R<String> {
+        let c: ImportChoices = parse(&choices_json)?;
+        Ok(to_json(&self.lock().preview_import(&package.inner, &c)?))
+    }
+
+    /// Applies an import in one transaction: `ImportReport` JSON.
+    pub fn apply_import(&self, package: Arc<PreparedPackage>, choices_json: String) -> R<String> {
+        let c: ImportChoices = parse(&choices_json)?;
+        Ok(to_json(&self.lock().apply_import(&package.inner, &c)?))
+    }
+
+    /// Exports a deck as a ZIP package (IDs kept).
+    pub fn export_zip(&self, deck_id: String, include_personal: bool) -> R<Vec<u8>> {
+        Ok(self
+            .lock()
+            .export_zip(&deck_id, &ExportOptions { include_personal })?)
+    }
+
+    /// Stores a media blob; returns its SHA-256 (hex).
+    pub fn put_media(&self, bytes: Vec<u8>) -> R<String> {
+        Ok(self.lock().put_media(&bytes)?)
+    }
+
+    /// A media blob by SHA-256, if this device has it.
+    pub fn get_media(&self, sha256: String) -> R<Option<Vec<u8>>> {
+        Ok(self.lock().get_media(&sha256)?)
+    }
+
+    /// Any other operation of the core, by name, with JSON arguments
+    /// (see `inza_core::api`).
+    pub fn call(&self, op: String, args_json: String) -> R<String> {
+        Ok(api::call_json(&mut self.lock(), &op, &args_json)?)
+    }
+}

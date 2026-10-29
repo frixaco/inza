@@ -113,6 +113,7 @@
                   "type": "list"
                 }
               ],
+              "dir": "ltr",
               "key": "prompt[0]",
               "lang": "en"
             }
@@ -278,6 +279,7 @@
                   "type": "definition_list"
                 }
               ],
+              "dir": "ltr",
               "key": "answer[0]",
               "lang": "en"
             }
@@ -397,6 +399,7 @@
                   "type": "list"
                 }
               ],
+              "dir": "ltr",
               "key": "prompt[0]",
               "lang": "en"
             }

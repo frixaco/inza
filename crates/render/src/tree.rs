@@ -37,6 +37,10 @@ pub struct Card {
     /// The note language (inherited from the deck when the note has none).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub lang: Option<String>,
+    /// How large to draw the front content. See [`FrontSize`] for the rule.
+    /// Absent in JSON means `normal`.
+    #[serde(default, skip_serializing_if = "FrontSize::is_normal")]
+    pub front_size: FrontSize,
     /// The front area. On the back it stays visible above the answer.
     pub front: Vec<Section>,
     /// Visible note-level media, as one row.
@@ -57,6 +61,46 @@ pub struct Card {
     /// visible on the reveal. The replay control plays this list again.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub autoplay: Vec<PlayItem>,
+}
+
+/// The size role of a card's front content, decided in Rust so every
+/// painter sizes the same card the same way. The back uses the role of the
+/// front, so the front does not jump on the reveal.
+///
+/// The rule looks at the front's content sections (`prompt`, `reverse`, or
+/// the cloze `text`; the collapsed hint and typed inputs do not count) as
+/// they render on the front:
+///
+/// - `word`: not a cloze or occlusion card; exactly one part with text,
+///   no label, one paragraph with only text, ruby, and inline math (no line
+///   break, no input); the text (ruby bases only, whitespace collapsed) has
+///   at most 2 words and at most 16 characters, and does not end in
+///   sentence punctuation (`.` `!` `?` `。` `！` `？`). Examples: `私`,
+///   `table`, `der Tisch`.
+/// - `sentence`: not an occlusion card; the same shape as `word` (cloze
+///   holes and inputs allowed), at most 80 characters. Examples: `What is
+///   the chemical symbol for oxygen?`, `私[…]アンです。`.
+/// - `normal`: everything else (several parts or blocks, lists, tables,
+///   code, headings, block math, media-only fronts, occlusion).
+///
+/// Media of the part (such as a play button beside the word) does not
+/// change the role. Characters are Unicode scalar values.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FrontSize {
+    /// One word or a short term: drawn large.
+    Word,
+    /// One short sentence: drawn somewhat larger than body text.
+    Sentence,
+    /// Body text size.
+    #[default]
+    Normal,
+}
+
+impl FrontSize {
+    pub fn is_normal(&self) -> bool {
+        *self == FrontSize::Normal
+    }
 }
 
 /// A content field of a note.
@@ -103,6 +147,14 @@ pub struct PartNode {
     /// The resolved language: the part's, else the note's.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub lang: Option<String>,
+    /// The base direction of the part, from its resolved language: `rtl`
+    /// for a right-to-left script (Arabic, Hebrew, Persian, Urdu, ... or an
+    /// `Arab`/`Hebr`/... script subtag), `ltr` for any other language.
+    /// Absent when the part has no language: the painter uses the first
+    /// strong character. A `dir` attribute inside the HTML still overrides
+    /// it for its element.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dir: Option<Dir>,
     /// Empty for a media-only part.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub blocks: Vec<Block>,
@@ -140,6 +192,13 @@ pub struct MediaSlot {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub label: Option<String>,
     pub placement: MediaPlacement,
+    /// Natural width in pixels, when known (images and videos). A painter
+    /// reserves the aspect ratio before the file loads. Absent: unknown.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub width: Option<u32>,
+    /// Natural height in pixels, when known. Set together with `width`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub height: Option<u32>,
 }
 
 /// An entry of an autoplay list.

@@ -36,6 +36,7 @@
                   "type": "paragraph"
                 }
               ],
+              "dir": "ltr",
               "key": "text[0]",
               "label": "Fact",
               "lang": "en"
@@ -71,6 +72,7 @@
                   "type": "paragraph"
                 }
               ],
+              "dir": "ltr",
               "key": "text[1]",
               "lang": "en"
             }
@@ -104,6 +106,7 @@
                   "type": "paragraph"
                 }
               ],
+              "dir": "ltr",
               "key": "extra[0]",
               "label": "Note",
               "lang": "en"
@@ -152,6 +155,7 @@
                   "type": "paragraph"
                 }
               ],
+              "dir": "ltr",
               "key": "text[0]",
               "label": "Fact",
               "lang": "en"
@@ -193,6 +197,7 @@
                   "type": "paragraph"
                 }
               ],
+              "dir": "ltr",
               "key": "text[1]",
               "lang": "en"
             }
@@ -246,6 +251,7 @@
                   "type": "paragraph"
                 }
               ],
+              "dir": "ltr",
               "key": "text[0]",
               "label": "Fact",
               "lang": "en"
@@ -287,6 +293,7 @@
                   "type": "paragraph"
                 }
               ],
+              "dir": "ltr",
               "key": "text[1]",
               "lang": "en"
             }
@@ -320,6 +327,7 @@
                   "type": "paragraph"
                 }
               ],
+              "dir": "ltr",
               "key": "extra[0]",
               "label": "Note",
               "lang": "en"
@@ -368,6 +376,7 @@
                   "type": "paragraph"
                 }
               ],
+              "dir": "ltr",
               "key": "text[0]",
               "label": "Fact",
               "lang": "en"
@@ -409,6 +418,7 @@
                   "type": "paragraph"
                 }
               ],
+              "dir": "ltr",
               "key": "text[1]",
               "lang": "en"
             }
@@ -466,6 +476,7 @@
                   "type": "paragraph"
                 }
               ],
+              "dir": "ltr",
               "key": "text[0]",
               "label": "Fact",
               "lang": "en"
@@ -502,6 +513,7 @@
                   "type": "paragraph"
                 }
               ],
+              "dir": "ltr",
               "key": "text[1]",
               "lang": "en"
             }
@@ -535,6 +547,7 @@
                   "type": "paragraph"
                 }
               ],
+              "dir": "ltr",
               "key": "extra[0]",
               "label": "Note",
               "lang": "en"
@@ -583,6 +596,7 @@
                   "type": "paragraph"
                 }
               ],
+              "dir": "ltr",
               "key": "text[0]",
               "label": "Fact",
               "lang": "en"
@@ -624,6 +638,7 @@
                   "type": "paragraph"
                 }
               ],
+              "dir": "ltr",
               "key": "text[1]",
               "lang": "en"
             }

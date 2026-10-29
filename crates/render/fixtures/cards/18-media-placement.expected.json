@@ -34,6 +34,7 @@
                   "type": "paragraph"
                 }
               ],
+              "dir": "ltr",
               "key": "prompt[0]",
               "lang": "en",
               "media": [
@@ -57,6 +58,7 @@
           "type": "content"
         }
       ],
+      "front_size": "sentence",
       "lang": "en",
       "note_media": [
         {
@@ -99,6 +101,7 @@
                   "type": "paragraph"
                 }
               ],
+              "dir": "ltr",
               "key": "answer[0]",
               "lang": "en",
               "media": [
@@ -112,15 +115,18 @@
               ]
             },
             {
+              "dir": "ltr",
               "key": "answer[1]",
               "lang": "en",
               "media": [
                 {
                   "alt": "The finished paper fold",
+                  "height": 800,
                   "key": "answer[1].media[0]",
                   "kind": "image",
                   "placement": "standalone",
-                  "src": "assets/images/fold.webp"
+                  "src": "assets/images/fold.webp",
+                  "width": 1200
                 }
               ]
             },
@@ -136,10 +142,12 @@
                   "type": "paragraph"
                 }
               ],
+              "dir": "ltr",
               "key": "answer[2]",
               "lang": "en"
             },
             {
+              "dir": "ltr",
               "key": "answer[3]",
               "label": "Audio only",
               "lang": "en",
@@ -194,6 +202,7 @@
                   "type": "paragraph"
                 }
               ],
+              "dir": "ltr",
               "key": "prompt[0]",
               "lang": "en",
               "media": [
@@ -210,6 +219,7 @@
           "type": "content"
         }
       ],
+      "front_size": "sentence",
       "lang": "en",
       "note_media": [
         {
@@ -252,6 +262,7 @@
               "type": "paragraph"
             }
           ],
+          "dir": "ltr",
           "key": "personal[0]",
           "lang": "en",
           "media": [

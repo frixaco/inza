@@ -1,0 +1,20 @@
+[package]
+name = "inza-core"
+edition.workspace = true
+version.workspace = true
+rust-version.workspace = true
+license = "MIT"
+description = "Inza domain layer: records, hooks, operations, import and export, on top of inza-sync"
+
+[dependencies]
+ciborium = "0.2"
+inza-deck = { path = "../deck" }
+inza-render = { path = "../render" }
+inza-sched = { path = "../sched" }
+inza-sync = { path = "../sync" }
+# Same rusqlite as inza-sync (features unify: bundled SQLite natively,
+# sqlite-wasm-rs on wasm32-unknown-unknown).
+rusqlite = "0.41"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+unicode-normalization = "0.1.26"

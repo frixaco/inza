@@ -70,6 +70,7 @@
                   "type": "paragraph"
                 }
               ],
+              "dir": "ltr",
               "key": "masks[ka].answer[0]",
               "lang": "ja",
               "media": [
@@ -215,6 +216,7 @@
                   "type": "paragraph"
                 }
               ],
+              "dir": "ltr",
               "key": "masks[ki].answer[0]",
               "lang": "ja"
             }

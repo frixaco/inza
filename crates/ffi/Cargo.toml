@@ -1,0 +1,27 @@
+[package]
+name = "inza-ffi"
+edition.workspace = true
+version.workspace = true
+rust-version.workspace = true
+license = "MIT"
+description = "UniFFI surface of the Inza core for the iOS and Android apps"
+
+[lib]
+crate-type = ["lib", "cdylib", "staticlib"]
+name = "inza_ffi"
+
+[[bin]]
+# Generates the Swift and Kotlin bindings (gen-bindings.sh).
+name = "uniffi-bindgen"
+path = "src/bin/uniffi-bindgen.rs"
+required-features = ["bindgen"]
+
+[features]
+bindgen = ["uniffi/cli"]
+
+[dependencies]
+inza-core = { path = "../core" }
+inza-math = { path = "../math" }
+serde = "1"
+serde_json = "1"
+uniffi = "0.32"

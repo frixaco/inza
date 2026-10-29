@@ -116,6 +116,7 @@
                   "type": "code_block"
                 }
               ],
+              "dir": "ltr",
               "key": "text[0]",
               "lang": "en"
             }
@@ -254,6 +255,7 @@
                   "type": "code_block"
                 }
               ],
+              "dir": "ltr",
               "key": "text[0]",
               "lang": "en"
             }
@@ -387,6 +389,7 @@
                   "type": "code_block"
                 }
               ],
+              "dir": "ltr",
               "key": "text[0]",
               "lang": "en"
             }
@@ -525,6 +528,7 @@
                   "type": "code_block"
                 }
               ],
+              "dir": "ltr",
               "key": "text[0]",
               "lang": "en"
             }

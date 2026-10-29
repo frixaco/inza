@@ -1,0 +1,690 @@
+//! The account store: a sync [`Device`] with the core hooks, plus the core's
+//! own tables (media blobs, undo log) in the same SQLite database.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use inza_sync::device::{Device, DeviceConfig, Env, SyncReport, Transport};
+use inza_sync::event::Body;
+use inza_sync::record::{CardEvent, CardEventKind, CardState, Field, Record};
+use inza_sync::types::{EventId, RecordId, RecordKey, RecordType, Status, Version};
+use rusqlite::{Connection, OptionalExtension, params};
+use serde::{Deserialize, Serialize};
+
+use crate::codec;
+use crate::error::{Error, Result, not_found};
+use crate::hooks::core_hooks;
+use crate::model::{self, CardRecordView, DeckView, NoteView, PresetView, UserSettingsView};
+use crate::schema::{self, CARD, DECK, NOTE, PRESET, USER};
+
+/// Media status codes in the sync crate's `media_local` table.
+pub const MEDIA_PRESENT: u8 = 1;
+/// The undo log keeps this many operations.
+pub const UNDO_LIMIT: i64 = 200;
+
+/// One account replica on a device.
+pub struct Store {
+    pub(crate) device: Device,
+}
+
+/// All live (and archived, and deleted) records of one type, read in bulk.
+pub(crate) type Records = BTreeMap<RecordId, Record>;
+
+/// A live review: `(card, time, grade, state before, state after)`.
+pub(crate) type ReviewRow = (RecordId, i64, u8, Vec<u8>, Vec<u8>);
+
+impl Store {
+    /// Opens (or creates) the store in a database connection.
+    pub fn open(conn: Connection, env: Box<dyn Env>) -> Result<Store> {
+        conn.execute_batch(
+            "
+CREATE TABLE IF NOT EXISTS core_media(sha256 BLOB PRIMARY KEY NOT NULL, bytes BLOB NOT NULL) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS core_undo(
+  id INTEGER PRIMARY KEY AUTOINCREMENT, label TEXT NOT NULL, ops BLOB NOT NULL, time INTEGER NOT NULL);
+",
+        )?;
+        let device = Device::open(conn, core_hooks(), DeviceConfig::default(), env)?;
+        Ok(Store { device })
+    }
+
+    /// An in-memory store (tests, previews).
+    pub fn open_in_memory(env: Box<dyn Env>) -> Result<Store> {
+        Store::open(Connection::open_in_memory()?, env)
+    }
+
+    /// Opens a database file with the operating system's clock and entropy.
+    #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
+    pub fn open_path(path: impl AsRef<std::path::Path>) -> Result<Store> {
+        let conn = Connection::open(path)?;
+        conn.pragma_update(None, "journal_mode", "WAL")?;
+        Store::open(conn, Box::new(inza_sync::device::SystemEnv::default()))
+    }
+
+    pub fn device(&self) -> &Device {
+        &self.device
+    }
+
+    pub fn device_mut(&mut self) -> &mut Device {
+        &mut self.device
+    }
+
+    pub(crate) fn now(&mut self) -> i64 {
+        self.device.env_mut().now_ms()
+    }
+
+    pub(crate) fn random_hex(&mut self, bytes: usize) -> String {
+        let mut s = String::new();
+        while s.len() < bytes * 2 {
+            s.push_str(&format!("{:016x}", self.device.env_mut().random_u64()));
+        }
+        s.truncate(bytes * 2);
+        s
+    }
+
+    /// Commits local changes in one SQLite transaction (§5.4). With `group`,
+    /// they form one sync group (§5.3).
+    pub(crate) fn commit(&mut self, bodies: Vec<Body>, group: bool) -> Result<Vec<EventId>> {
+        if bodies.is_empty() {
+            return Ok(Vec::new());
+        }
+        let group = group && bodies.len() > 1;
+        Ok(self.device.commit(bodies, group)?)
+    }
+
+    /// Syncs with the server until up to date (§8.5).
+    pub fn sync(&mut self, t: &mut dyn Transport) -> Result<SyncReport> {
+        Ok(self.device.sync(t)?)
+    }
+
+    // ---- reads ----
+
+    pub(crate) fn record(&self, key: &RecordKey) -> Result<Option<Record>> {
+        Ok(self.device.record(key)?)
+    }
+
+    /// All records of one type from the local view, in three queries.
+    pub(crate) fn records(&self, rtype: RecordType) -> Result<Records> {
+        let c = self.device.connection();
+        let mut out: Records = BTreeMap::new();
+        {
+            let mut st = c.prepare_cached("SELECT id, status FROM l_records WHERE rtype=?1")?;
+            let rows = st.query_map(params![rtype], |r| {
+                Ok((r.get::<_, Vec<u8>>(0)?, r.get::<_, u8>(1)?))
+            })?;
+            for r in rows {
+                let (id, status) = r?;
+                let mut rec = Record::new();
+                rec.status = Status::from_u8(status).unwrap_or(Status::Live);
+                out.insert(RecordId(id), rec);
+            }
+        }
+        {
+            let mut st =
+                c.prepare_cached("SELECT id, field, value FROM l_fields WHERE rtype=?1")?;
+            let rows = st.query_map(params![rtype], |r| {
+                Ok((
+                    r.get::<_, Vec<u8>>(0)?,
+                    r.get::<_, u32>(1)?,
+                    r.get::<_, Vec<u8>>(2)?,
+                ))
+            })?;
+            for r in rows {
+                let (id, f, v) = r?;
+                if let Some(rec) = out.get_mut(&RecordId(id)) {
+                    rec.fields.insert(
+                        f,
+                        Field {
+                            value: v,
+                            version: Version::ZERO,
+                            last_event: None,
+                        },
+                    );
+                }
+            }
+        }
+        {
+            let mut st = c.prepare_cached("SELECT id, tag FROM l_tags WHERE rtype=?1")?;
+            let rows = st.query_map(params![rtype], |r| {
+                Ok((r.get::<_, Vec<u8>>(0)?, r.get::<_, String>(1)?))
+            })?;
+            for r in rows {
+                let (id, t) = r?;
+                if let Some(rec) = out.get_mut(&RecordId(id)) {
+                    rec.tags.insert(t);
+                }
+            }
+        }
+        Ok(out)
+    }
+
+    /// Derived card states of the local view, by card ID.
+    pub(crate) fn card_states(&self) -> Result<BTreeMap<RecordId, CardState>> {
+        let mut st = self
+            .device
+            .connection()
+            .prepare_cached("SELECT card, schedule, memory, answered FROM l_card_state")?;
+        let rows = st.query_map([], |r| {
+            Ok((
+                r.get::<_, Vec<u8>>(0)?,
+                r.get::<_, Option<Vec<u8>>>(1)?,
+                r.get::<_, Option<Vec<u8>>>(2)?,
+                r.get::<_, bool>(3)?,
+            ))
+        })?;
+        let mut out = BTreeMap::new();
+        for r in rows {
+            let (c, schedule, memory, answered) = r?;
+            out.insert(
+                RecordId(c),
+                CardState {
+                    schedule,
+                    memory,
+                    answered,
+                },
+            );
+        }
+        Ok(out)
+    }
+
+    /// Live reviews at or after `from_ms`: `(card, time, grade, state before,
+    /// state after)`.
+    pub(crate) fn reviews_since(&self, from_ms: i64) -> Result<Vec<ReviewRow>> {
+        let mut st = self.device.connection().prepare_cached(
+            "SELECT card, time, grade, state_before, state FROM l_card_events WHERE live=1 AND kind=0 AND time>=?1 ORDER BY time",
+        )?;
+        let rows = st.query_map(params![from_ms], |r| {
+            Ok((
+                RecordId(r.get(0)?),
+                r.get(1)?,
+                r.get(2)?,
+                r.get(3)?,
+                r.get(4)?,
+            ))
+        })?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    pub(crate) fn card_events(&self, card: &RecordId) -> Result<Vec<CardEvent>> {
+        Ok(self.device.card_events(card)?)
+    }
+
+    pub(crate) fn card_state(&self, card: &RecordId) -> Result<Option<CardState>> {
+        Ok(self.device.card_state(card)?)
+    }
+
+    /// A deck, live or archived.
+    pub fn deck(&self, id: &str) -> Result<DeckView> {
+        let key = schema::deck_key(id);
+        match self.record(&key)? {
+            Some(r) if r.status != Status::Deleted => Ok(DeckView::from_record(&key.id, &r)),
+            _ => Err(not_found(format!("deck {id}"))),
+        }
+    }
+
+    /// Every deck that is not deleted, by title.
+    pub fn decks(&self) -> Result<Vec<DeckView>> {
+        let mut v: Vec<DeckView> = self
+            .records(DECK)?
+            .iter()
+            .filter(|(_, r)| r.status != Status::Deleted)
+            .map(|(id, r)| DeckView::from_record(id, r))
+            .collect();
+        v.sort_by(|a, b| (a.title.to_lowercase(), &a.id).cmp(&(b.title.to_lowercase(), &b.id)));
+        Ok(v)
+    }
+
+    /// A note by its key `<deck>:<note>` (any status).
+    pub fn note(&self, key: &str) -> Result<NoteView> {
+        let k = RecordKey::new(NOTE, key);
+        let r = self
+            .record(&k)?
+            .ok_or_else(|| not_found(format!("note {key}")))?;
+        NoteView::from_record(&k.id, &r)
+    }
+
+    /// A card record by card ID (any status).
+    pub fn card(&self, id: &str) -> Result<CardRecordView> {
+        let k = RecordKey::new(CARD, id);
+        let r = self
+            .record(&k)?
+            .ok_or_else(|| not_found(format!("card {id}")))?;
+        Ok(CardRecordView::from_record(&k.id, &r))
+    }
+
+    /// The cards of a note, in card order (variant order of the note).
+    pub fn note_cards(&self, note_key: &str) -> Result<Vec<CardRecordView>> {
+        let n = self.note(note_key)?;
+        let mut out = Vec::new();
+        for v in n.note.variant_ids() {
+            if let Ok(c) = self.card(&schema::card_id(&n.deck_id, &n.note_id, &v)) {
+                out.push(c);
+            }
+        }
+        Ok(out)
+    }
+
+    pub fn user_settings(&self) -> Result<UserSettingsView> {
+        Ok(model::user_from(
+            self.record(&RecordKey::new(USER, schema::USER_ID))?
+                .as_ref(),
+        ))
+    }
+
+    pub fn preset(&self, id: &str) -> Result<PresetView> {
+        let rec = self.record(&RecordKey::new(PRESET, id))?;
+        Ok(model::preset_from(id, rec.as_ref(), self.fsrs_params(id)?))
+    }
+
+    /// The preset of a deck.
+    pub fn deck_preset(&self, deck: &str) -> Result<PresetView> {
+        let d = self.deck(deck)?;
+        self.preset(&d.preset)
+    }
+
+    /// The FSRS parameters stored for a preset (empty: fsrs-rs defaults).
+    pub fn fsrs_params(&self, preset: &str) -> Result<Vec<f32>> {
+        let key = RecordKey::new(inza_sync::types::FSRS_PARAMS_TYPE, preset);
+        Ok(match self.record(&key)? {
+            Some(r) => r
+                .value(0)
+                .and_then(|v| codec::dec::<Vec<f32>>(v).ok())
+                .unwrap_or_default(),
+            None => Vec::new(),
+        })
+    }
+
+    // ---- writes with bases from the local view ----
+
+    pub(crate) fn edit_body(
+        &self,
+        key: &RecordKey,
+        changes: Vec<(u32, Vec<u8>)>,
+    ) -> Result<Option<Body>> {
+        if changes.is_empty() {
+            return Ok(None);
+        }
+        Ok(Some(self.device.edit_body(key, changes)?))
+    }
+
+    // ---- media (§10, local blobs) ----
+
+    /// Stores a blob and returns its ID (SHA-256, lowercase hex).
+    pub fn put_media(&mut self, bytes: &[u8]) -> Result<String> {
+        let sha = inza_sync::types::sha256(bytes);
+        self.device.connection().execute(
+            "INSERT OR IGNORE INTO core_media(sha256, bytes) VALUES (?1, ?2)",
+            params![sha.to_vec(), bytes],
+        )?;
+        self.device.set_media(&sha, MEDIA_PRESENT)?;
+        Ok(codec::hex(&sha))
+    }
+
+    /// The bytes of a blob, if this device has them.
+    pub fn get_media(&self, sha256: &str) -> Result<Option<Vec<u8>>> {
+        let Some(h) = codec::unhex(sha256) else {
+            return Ok(None);
+        };
+        Ok(self
+            .device
+            .connection()
+            .query_row(
+                "SELECT bytes FROM core_media WHERE sha256=?1",
+                params![h.to_vec()],
+                |r| r.get(0),
+            )
+            .optional()?)
+    }
+
+    pub fn has_media(&self, sha256: &str) -> Result<bool> {
+        let Some(h) = codec::unhex(sha256) else {
+            return Ok(false);
+        };
+        Ok(self
+            .device
+            .connection()
+            .query_row(
+                "SELECT 1 FROM core_media WHERE sha256=?1",
+                params![h.to_vec()],
+                |_| Ok(()),
+            )
+            .optional()?
+            .is_some())
+    }
+
+    /// The blob of an asset path in a deck: the first live note that names
+    /// the path.
+    pub fn asset_blob(&self, deck: &str, path: &str) -> Result<Option<model::AssetRef>> {
+        for (id, r) in self.records(NOTE)? {
+            if schema::parse_note_id(&id).is_some_and(|(d, _)| d == deck)
+                && let Some(a) = model::decode_assets(r.value(schema::note::ASSETS)).remove(path)
+            {
+                return Ok(Some(a));
+            }
+        }
+        Ok(None)
+    }
+
+    /// Blob IDs that live notes reference and this device does not have
+    /// (to download on demand, §10).
+    pub fn missing_media(&self) -> Result<Vec<String>> {
+        let mut want = BTreeSet::new();
+        for r in self.records(NOTE)?.values() {
+            if r.status != Status::Deleted {
+                want.extend(
+                    model::decode_assets(r.value(schema::note::ASSETS))
+                        .into_values()
+                        .map(|a| a.sha256),
+                );
+            }
+        }
+        let mut out = Vec::new();
+        for s in want {
+            if !self.has_media(&s)? {
+                out.push(s);
+            }
+        }
+        Ok(out)
+    }
+
+    // ---- derived card data ----
+
+    /// The FSRS memory state of a card with its preset's parameters (§7):
+    /// a replay of its live reviews since the last reset. With the default
+    /// parameters this is the replay hook's stored result.
+    pub fn memory_state(
+        &self,
+        card_id: &str,
+        params: &[f32],
+    ) -> Result<Option<inza_sched::MemoryState>> {
+        let id = RecordId::from(card_id);
+        let state = self.card_state(&id)?;
+        if params.is_empty()
+            && let Some(m) = state
+                .as_ref()
+                .and_then(|s| s.memory.as_deref())
+                .and_then(codec::decode_memory)
+        {
+            return Ok(Some(m));
+        }
+        let mut events: Vec<CardEvent> = self
+            .card_events(&id)?
+            .into_iter()
+            .filter(|e| e.live)
+            .collect();
+        events.sort_by_key(|e| e.order_key());
+        let start = events
+            .iter()
+            .rposition(|e| matches!(e.kind, CardEventKind::Schedule(op) if op.resets_memory()))
+            .map_or(0, |i| i + 1);
+        let reviews = crate::hooks::sched_reviews(
+            events[start..]
+                .iter()
+                .filter(|e| e.kind == CardEventKind::Review)
+                .map(|e| (e.grade, e.state.as_slice(), e.time)),
+        );
+        let replayed = inza_sched::replay_memory(&reviews, &crate::hooks::utc_boundary(), params)?;
+        Ok(replayed.or_else(|| {
+            state
+                .and_then(|s| s.schedule)
+                .and_then(|b| codec::decode_schedule(&b).ok())
+                .and_then(|s| s.memory)
+        }))
+    }
+
+    /// The current schedule of a card: the stored state of its winning
+    /// event (§7), else new at its position.
+    pub(crate) fn schedule_of(
+        &self,
+        card: &CardRecordView,
+        state: Option<&CardState>,
+    ) -> inza_sched::Schedule {
+        state
+            .and_then(|s| s.schedule.as_deref())
+            .and_then(|b| codec::decode_schedule(b).ok())
+            .unwrap_or_else(|| inza_sched::Schedule::new(card.position))
+    }
+
+    // ---- undo log ----
+
+    pub(crate) fn push_undo(&mut self, label: &str, ops: &[UndoOp]) -> Result<()> {
+        if ops.is_empty() {
+            return Ok(());
+        }
+        let now = self.now();
+        let c = self.device.connection();
+        c.execute(
+            "INSERT INTO core_undo(label, ops, time) VALUES (?1, ?2, ?3)",
+            params![label, codec::enc(ops), now],
+        )?;
+        c.execute(
+            "DELETE FROM core_undo WHERE id <= (SELECT MAX(id) FROM core_undo) - ?1",
+            params![UNDO_LIMIT],
+        )?;
+        Ok(())
+    }
+
+    /// The label of the operation that [`Store::undo`] would undo.
+    pub fn undo_label(&self) -> Result<Option<String>> {
+        Ok(self
+            .device
+            .connection()
+            .query_row(
+                "SELECT label FROM core_undo ORDER BY id DESC LIMIT 1",
+                [],
+                |r| r.get(0),
+            )
+            .optional()?)
+    }
+
+    /// Commits `bodies` and records how to undo them.
+    pub(crate) fn commit_undoable(
+        &mut self,
+        label: &str,
+        bodies: Vec<Body>,
+        group: bool,
+    ) -> Result<Vec<EventId>> {
+        let mut keys = BTreeSet::new();
+        for b in &bodies {
+            if let Some(k) = body_key(b) {
+                keys.insert(k);
+            }
+        }
+        let mut before = BTreeMap::new();
+        for k in &keys {
+            before.insert(k.clone(), self.record(k)?);
+        }
+        let mut sched_before = BTreeMap::new();
+        for b in &bodies {
+            if let Body::ScheduleSet { card, .. } = b {
+                let st = self.card_state(card)?;
+                sched_before.insert(card.clone(), st.and_then(|s| s.schedule));
+            }
+        }
+        let card_ids: Vec<Option<RecordId>> = bodies
+            .iter()
+            .map(|b| match b {
+                Body::Review { card, .. } => Some(card.clone()),
+                _ => None,
+            })
+            .collect();
+        let ids = self.commit(bodies, group)?;
+        let mut ops = Vec::new();
+        for (id, card) in ids.iter().zip(&card_ids) {
+            if card.is_some() {
+                ops.push(UndoOp::Review {
+                    device: id.device.0.to_vec(),
+                    seq: id.seq,
+                });
+            }
+        }
+        for (card, sched) in sched_before {
+            let pos = self
+                .record(&RecordKey {
+                    rtype: CARD,
+                    id: card.clone(),
+                })?
+                .map(|r| CardRecordView::from_record(&card, &r).position)
+                .unwrap_or(0);
+            let state =
+                sched.unwrap_or_else(|| codec::encode_schedule(&inza_sched::Schedule::new(pos)));
+            ops.push(UndoOp::Schedule {
+                card: card.0,
+                state,
+            });
+        }
+        for (k, b) in before {
+            let after = self.record(&k)?;
+            if let Some(op) = inverse(&k, b.as_ref(), after.as_ref()) {
+                ops.push(op);
+            }
+        }
+        self.push_undo(label, &ops)?;
+        Ok(ids)
+    }
+
+    /// Undoes the last undoable operation and returns its label.
+    pub fn undo(&mut self) -> Result<String> {
+        let row: Option<(i64, String, Vec<u8>)> = self
+            .device
+            .connection()
+            .query_row(
+                "SELECT id, label, ops FROM core_undo ORDER BY id DESC LIMIT 1",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .optional()?;
+        let Some((id, label, ops)) = row else {
+            return Err(Error::NothingToUndo);
+        };
+        let ops: Vec<UndoOp> = codec::dec(&ops)?;
+        let mut bodies = Vec::new();
+        for op in ops {
+            match op {
+                UndoOp::Review { device, seq } => {
+                    let d = inza_sync::types::DeviceId::from_slice(&device)
+                        .ok_or_else(|| Error::Decode("undo device".into()))?;
+                    bodies.push(Body::ReviewUndo {
+                        review: EventId::new(d, seq),
+                    });
+                }
+                UndoOp::Schedule { card, state } => bodies.push(Body::ScheduleSet {
+                    card: RecordId(card),
+                    op: inza_sync::event::ScheduleOp::SetDueDate,
+                    state,
+                }),
+                UndoOp::Record {
+                    rtype,
+                    id,
+                    fields,
+                    add,
+                    remove,
+                    status,
+                } => {
+                    let key = RecordKey {
+                        rtype,
+                        id: RecordId(id),
+                    };
+                    let Some(rec) = self.record(&key)? else {
+                        continue;
+                    };
+                    let status_body = status
+                        .and_then(Status::from_u8)
+                        .filter(|s| *s != rec.status)
+                        .map(|s| match s {
+                            Status::Live => inza_sync::builder::restore(&key, &rec),
+                            Status::Archived => inza_sync::builder::archive(&key, &rec),
+                            Status::Deleted => inza_sync::builder::delete(&key, &rec),
+                        });
+                    let live_first = matches!(status.and_then(Status::from_u8), Some(Status::Live));
+                    if live_first && let Some(b) = status_body.clone() {
+                        bodies.push(b);
+                    }
+                    if let Some(b) = self.edit_body(&key, fields)? {
+                        bodies.push(b);
+                    }
+                    if !add.is_empty() || !remove.is_empty() {
+                        bodies.push(Body::TagsChange {
+                            key: key.clone(),
+                            add,
+                            remove,
+                        });
+                    }
+                    if !live_first && let Some(b) = status_body {
+                        bodies.push(b);
+                    }
+                }
+            }
+        }
+        self.commit(bodies, true)?;
+        self.device
+            .connection()
+            .execute("DELETE FROM core_undo WHERE id=?1", params![id])?;
+        Ok(label)
+    }
+}
+
+/// How to undo one part of an operation.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub(crate) enum UndoOp {
+    /// `review_undo` of an own review.
+    Review { device: Vec<u8>, seq: u64 },
+    /// Put back a card's schedule state.
+    Schedule { card: Vec<u8>, state: Vec<u8> },
+    /// Put back fields, tags, and status of a record.
+    Record {
+        rtype: u16,
+        id: Vec<u8>,
+        fields: Vec<(u32, Vec<u8>)>,
+        add: Vec<String>,
+        remove: Vec<String>,
+        status: Option<u8>,
+    },
+}
+
+fn body_key(b: &Body) -> Option<RecordKey> {
+    match b {
+        Body::RecordCreate { key, .. }
+        | Body::RecordEdit { key, .. }
+        | Body::RecordDelete { key, .. }
+        | Body::RecordArchive { key, .. }
+        | Body::RecordRestore { key, .. }
+        | Body::TagsChange { key, .. } => Some(key.clone()),
+        _ => None,
+    }
+}
+
+fn inverse(key: &RecordKey, before: Option<&Record>, after: Option<&Record>) -> Option<UndoOp> {
+    let after = after?;
+    let Some(before) = before else {
+        // Created: undo deletes it.
+        return Some(UndoOp::Record {
+            rtype: key.rtype,
+            id: key.id.0.clone(),
+            fields: Vec::new(),
+            add: Vec::new(),
+            remove: Vec::new(),
+            status: Some(Status::Deleted as u8),
+        });
+    };
+    let mut fields = Vec::new();
+    for (f, v) in &after.fields {
+        match before.fields.get(f) {
+            Some(b) if b.value == v.value => {}
+            Some(b) => fields.push((*f, b.value.clone())),
+            None => fields.push((*f, model::cleared(&v.value, *f))),
+        }
+    }
+    let add: Vec<String> = before.tags.difference(&after.tags).cloned().collect();
+    let remove: Vec<String> = after.tags.difference(&before.tags).cloned().collect();
+    let status = (before.status != after.status).then_some(before.status as u8);
+    if fields.is_empty() && add.is_empty() && remove.is_empty() && status.is_none() {
+        return None;
+    }
+    Some(UndoOp::Record {
+        rtype: key.rtype,
+        id: key.id.0.clone(),
+        fields,
+        add,
+        remove,
+        status,
+    })
+}

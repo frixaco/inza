@@ -38,6 +38,7 @@
                   "type": "paragraph"
                 }
               ],
+              "dir": "ltr",
               "key": "text[0]",
               "lang": "en"
             }
@@ -45,6 +46,7 @@
           "type": "content"
         }
       ],
+      "front_size": "sentence",
       "lang": "en",
       "note_type": "cloze",
       "side": "front",
@@ -102,6 +104,7 @@
                   "type": "paragraph"
                 }
               ],
+              "dir": "ltr",
               "key": "text[0]",
               "lang": "en"
             }
@@ -115,6 +118,7 @@
           "type": "typed_results"
         }
       ],
+      "front_size": "sentence",
       "lang": "en",
       "note_type": "cloze",
       "side": "back",

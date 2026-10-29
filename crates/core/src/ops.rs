@@ -1,0 +1,898 @@
+//! Deck, note, tag, and settings operations. Every entry point (apps, web,
+//! CLI, MCP, API) calls these; each one is one commit on the local view.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use inza_deck as deck;
+use inza_sync::event::Body;
+use inza_sync::record::Record;
+use inza_sync::types::{RecordId, RecordKey, Status};
+use serde::{Deserialize, Serialize};
+
+use crate::codec::{NULL, enc};
+use crate::error::{Error, Result, invalid, not_found};
+use crate::model::{self, AssetRef, Assets, CardRecordView, PresetView, UserSettingsView};
+use crate::schema::{
+    self, CARD, DECK, NOTE, NOTE_TYPE, PRESET, USER, card as cf, deck as df, note as nf,
+};
+use crate::store::Store;
+
+/// Changes to a deck's metadata. `None` leaves a field as it is; for the
+/// optional fields, `Some(None)` clears them.
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub struct DeckEdit {
+    #[serde(default)]
+    pub title: Option<String>,
+    #[serde(default)]
+    pub description: Option<Option<String>>,
+    #[serde(default)]
+    pub language: Option<Option<String>>,
+    #[serde(default)]
+    pub license: Option<Option<String>>,
+    #[serde(default)]
+    pub preset: Option<String>,
+}
+
+/// Every asset path a note's media names, including the occlusion image.
+pub fn note_media_srcs(n: &deck::Note) -> BTreeSet<String> {
+    let mut out = BTreeSet::new();
+    let mut c = |x: &deck::Content| {
+        for p in x {
+            for m in &p.media {
+                out.insert(m.src.clone());
+            }
+        }
+    };
+    match &n.body {
+        deck::NoteBody::PromptResponse(p) => {
+            c(&p.prompt);
+            c(&p.answer);
+            if let Some(x) = &p.hint {
+                c(x);
+            }
+            if let Some(x) = &p.reverse {
+                c(x);
+            }
+        }
+        deck::NoteBody::Cloze(z) => {
+            c(&z.text);
+            if let Some(x) = &z.extra {
+                c(x);
+            }
+        }
+        deck::NoteBody::Occlusion(o) => {
+            if let Some(x) = &o.prompt {
+                c(x);
+            }
+            for m in &o.masks {
+                c(&m.answer);
+            }
+            if let Some(x) = &o.extra {
+                c(x);
+            }
+        }
+    }
+    if let Some(p) = &n.personal {
+        c(p);
+    }
+    for m in &n.media {
+        out.insert(m.src.clone());
+    }
+    if let deck::NoteBody::Occlusion(o) = &n.body {
+        out.insert(o.image.src.clone());
+    }
+    out
+}
+
+/// What [`Store::plan_cards`] does with a note's cards.
+pub(crate) struct CardPlan<'a> {
+    pub deck: &'a str,
+    pub note: &'a str,
+    /// The variants the note produces now, in card order.
+    pub variants: Vec<String>,
+    /// New-card positions by variant. With `reposition`, existing new cards
+    /// move to these positions too (an import: new-card order follows the
+    /// package).
+    pub positions: BTreeMap<String, u32>,
+    pub reposition: bool,
+    /// Old variant → new variant: move scheduling and history
+    /// (`card_remap`), then delete the old card.
+    pub remap: BTreeMap<String, String>,
+    /// The note is gone (removed or deleted): every card follows the
+    /// removed-card rule.
+    pub removed: bool,
+}
+
+/// What happened to the cards of a note, for previews and reports.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CardChanges {
+    pub new: Vec<String>,
+    pub kept: Vec<String>,
+    pub restored: Vec<String>,
+    pub archived: Vec<String>,
+    pub deleted: Vec<String>,
+    /// `(old card, new card)` pairs that move scheduling and history.
+    pub remapped: Vec<(String, String)>,
+}
+
+impl Store {
+    /// The card records of a note, by variant.
+    pub(crate) fn cards_of_note(
+        &self,
+        deck: &str,
+        note: &str,
+        cards: &crate::store::Records,
+    ) -> BTreeMap<String, (RecordId, Record)> {
+        let prefix = format!("{deck}:{note}:");
+        cards
+            .range(RecordId(prefix.clone().into_bytes())..)
+            .take_while(|(id, _)| id.0.starts_with(prefix.as_bytes()))
+            .map(|(id, r)| {
+                (
+                    schema::id_str(id)[prefix.len()..].to_string(),
+                    (id.clone(), r.clone()),
+                )
+            })
+            .collect()
+    }
+
+    pub(crate) fn answered(&self, card: &RecordId) -> Result<bool> {
+        Ok(self.card_state(card)?.is_some_and(|s| s.answered))
+    }
+
+    /// The next new-card position in a deck: after every existing card.
+    pub(crate) fn next_position(&self, deck: &str, cards: &crate::store::Records) -> u32 {
+        let prefix = format!("{deck}:");
+        cards
+            .range(RecordId(prefix.clone().into_bytes())..)
+            .take_while(|(id, _)| id.0.starts_with(prefix.as_bytes()))
+            .map(|(id, r)| CardRecordView::from_record(id, r).position + 1)
+            .max()
+            .unwrap_or(0)
+    }
+
+    /// The card events that bring a note's cards in line with its variants
+    /// (DECK §11 Cards): new cards, kept cards, archived cards restored,
+    /// removed cards archived if answered and deleted if not.
+    pub(crate) fn plan_cards(
+        &self,
+        plan: &CardPlan<'_>,
+        cards: &crate::store::Records,
+        out: &mut Vec<Body>,
+    ) -> Result<CardChanges> {
+        let existing = self.cards_of_note(plan.deck, plan.note, cards);
+        let mut ch = CardChanges::default();
+        let wanted: BTreeSet<&str> = if plan.removed {
+            BTreeSet::new()
+        } else {
+            plan.variants.iter().map(String::as_str).collect()
+        };
+        let mut creates = Vec::new();
+        let mut later = Vec::new();
+        for v in &plan.variants {
+            if plan.removed {
+                break;
+            }
+            let id = schema::card_id(plan.deck, plan.note, v);
+            let key = RecordKey::new(CARD, id.as_str());
+            let pos = plan.positions.get(v).copied().unwrap_or(0);
+            match existing.get(v) {
+                None => {
+                    creates.push(Body::RecordCreate {
+                        key,
+                        fields: model::card_fields(plan.deck, plan.note, v, pos),
+                        tags: Vec::new(),
+                    });
+                    ch.new.push(id);
+                }
+                Some((_, rec)) => {
+                    let view = CardRecordView::from_record(&key.id, rec);
+                    if rec.status != Status::Live {
+                        creates.push(inza_sync::builder::restore(&key, rec));
+                        ch.restored.push(id.clone());
+                    } else {
+                        ch.kept.push(id.clone());
+                    }
+                    let unanswered = !self.answered(&key.id)?;
+                    let move_it = (plan.reposition && view.position != pos && unanswered)
+                        || rec.status == Status::Deleted;
+                    if move_it
+                        && let Some(b) = self.edit_body(&key, vec![(cf::POSITION, enc(&pos))])?
+                    {
+                        later.push(b);
+                    }
+                }
+            }
+        }
+        out.extend(creates);
+        out.extend(later);
+        for (old, new) in &plan.remap {
+            if !wanted.contains(new.as_str()) {
+                continue;
+            }
+            let old_id = schema::card_id(plan.deck, plan.note, old);
+            if existing
+                .get(old)
+                .is_some_and(|(_, r)| r.status != Status::Deleted)
+            {
+                out.push(Body::CardRemap {
+                    old: RecordId::from(old_id.as_str()),
+                    new: RecordId::from(schema::card_id(plan.deck, plan.note, new)),
+                });
+                ch.remapped
+                    .push((old_id, schema::card_id(plan.deck, plan.note, new)));
+            }
+        }
+        for (v, (id, rec)) in &existing {
+            if wanted.contains(v.as_str()) || rec.status != Status::Live {
+                continue;
+            }
+            let key = RecordKey {
+                rtype: CARD,
+                id: id.clone(),
+            };
+            let remapped = plan
+                .remap
+                .get(v)
+                .is_some_and(|n| wanted.contains(n.as_str()));
+            if !remapped && self.answered(id)? {
+                out.push(inza_sync::builder::archive(&key, rec));
+                ch.archived.push(schema::id_str(id));
+            } else {
+                out.push(inza_sync::builder::delete(&key, rec));
+                ch.deleted.push(schema::id_str(id));
+            }
+        }
+        Ok(ch)
+    }
+
+    /// The asset map of a note: each media path gets its blob from `given`,
+    /// else from `existing`, else from another note of the deck.
+    pub(crate) fn resolve_assets(
+        &self,
+        deck_id: &str,
+        n: &deck::Note,
+        given: &Assets,
+        existing: &Assets,
+    ) -> Result<Assets> {
+        let mut out = Assets::new();
+        for src in note_media_srcs(n) {
+            let a = match given.get(&src).or_else(|| existing.get(&src)) {
+                Some(a) => a.clone(),
+                None => self.asset_blob(deck_id, &src)?.ok_or_else(|| {
+                    invalid(format!(
+                        "asset `{src}` is unknown: store it with put_media and pass it in `assets`"
+                    ))
+                })?,
+            };
+            out.insert(src, a);
+        }
+        Ok(out)
+    }
+
+    /// Stores a media file and describes it (natural size for images).
+    pub fn add_asset(&mut self, bytes: &[u8]) -> Result<AssetRef> {
+        let sha256 = self.put_media(bytes)?;
+        let info = deck::image_info(bytes);
+        Ok(AssetRef {
+            sha256,
+            width: info.map(|i| i.width),
+            height: info.map(|i| i.height),
+        })
+    }
+
+    fn check_note(n: &deck::Note) -> Result<()> {
+        let problems = deck::validate_note(n, None);
+        if problems.is_empty() {
+            Ok(())
+        } else {
+            Err(Error::Deck(deck::Report { problems }))
+        }
+    }
+
+    fn live_deck(&self, id: &str) -> Result<model::DeckView> {
+        let d = self.deck(id)?;
+        if d.status != model::RecordStatus::Live {
+            return Err(invalid(format!("deck {id} is archived")));
+        }
+        Ok(d)
+    }
+
+    // ---- decks ----
+
+    /// Creates an empty deck. Without an ID, one is generated.
+    pub fn create_deck(&mut self, id: Option<&str>, title: &str) -> Result<String> {
+        if title.trim().is_empty() {
+            return Err(invalid("a deck needs a title"));
+        }
+        let id = match id {
+            Some(i) => i.to_string(),
+            None => format!("local/{}", self.random_hex(8)),
+        };
+        if !valid_id(&id) {
+            return Err(invalid(format!(
+                "deck ID `{id}` must have no whitespace, `:`, `{{`, or `}}`"
+            )));
+        }
+        if self.record(&schema::deck_key(&id))?.is_some() {
+            return Err(invalid(format!("deck {id} already exists")));
+        }
+        let m = deck::Manifest {
+            id: id.clone(),
+            title: title.to_string(),
+            ..Default::default()
+        };
+        let body = Body::RecordCreate {
+            key: schema::deck_key(&id),
+            fields: model::deck_fields(&m, None, schema::DEFAULT_PRESET),
+            tags: Vec::new(),
+        };
+        self.commit_undoable("Create deck", vec![body], false)?;
+        Ok(id)
+    }
+
+    pub fn edit_deck(&mut self, id: &str, e: &DeckEdit) -> Result<()> {
+        self.deck(id)?;
+        let mut ch = Vec::new();
+        if let Some(t) = &e.title {
+            if t.trim().is_empty() {
+                return Err(invalid("a deck needs a title"));
+            }
+            ch.push((df::TITLE, enc(t)));
+        }
+        for (f, v) in [
+            (df::DESCRIPTION, &e.description),
+            (df::LANGUAGE, &e.language),
+            (df::LICENSE, &e.license),
+        ] {
+            if let Some(v) = v {
+                ch.push((f, crate::codec::enc_opt(v.as_ref())));
+            }
+        }
+        if let Some(p) = &e.preset {
+            ch.push((df::PRESET, enc(p)));
+        }
+        let key = schema::deck_key(id);
+        let rec = self.record(&key)?.ok_or_else(|| not_found(id))?;
+        let ch: Vec<_> = ch
+            .into_iter()
+            .filter(|(f, v)| rec.value(*f).unwrap_or(&NULL) != v.as_slice())
+            .collect();
+        if let Some(b) = self.edit_body(&key, ch)? {
+            self.commit_undoable("Edit deck", vec![b], false)?;
+        }
+        Ok(())
+    }
+
+    /// Deletes a deck with its notes. Answered cards are archived, the
+    /// others deleted (DECK §11 Source of truth, Deletes).
+    pub fn delete_deck(&mut self, id: &str) -> Result<()> {
+        let key = schema::deck_key(id);
+        let rec = self
+            .record(&key)?
+            .filter(|r| r.status != Status::Deleted)
+            .ok_or_else(|| not_found(id))?;
+        let mut bodies = Vec::new();
+        let cards = self.records(CARD)?;
+        let prefix = format!("{id}:");
+        for (nid, n) in self.records(NOTE)? {
+            if !nid.0.starts_with(prefix.as_bytes()) || n.status == Status::Deleted {
+                continue;
+            }
+            let (_, note) = schema::parse_note_id(&nid).unwrap_or_default();
+            let plan = CardPlan {
+                deck: id,
+                note: &note,
+                variants: Vec::new(),
+                positions: BTreeMap::new(),
+                reposition: false,
+                remap: BTreeMap::new(),
+                removed: true,
+            };
+            self.plan_cards(&plan, &cards, &mut bodies)?;
+            bodies.push(inza_sync::builder::delete(
+                &RecordKey {
+                    rtype: NOTE,
+                    id: nid.clone(),
+                },
+                &n,
+            ));
+        }
+        bodies.push(inza_sync::builder::delete(&key, &rec));
+        self.commit_undoable("Delete deck", bodies, true)?;
+        Ok(())
+    }
+
+    /// Archives a deck: it leaves study and counts; notes and cards are kept.
+    pub fn archive_deck(&mut self, id: &str) -> Result<()> {
+        let key = schema::deck_key(id);
+        let rec = self.record(&key)?.ok_or_else(|| not_found(id))?;
+        self.commit_undoable(
+            "Archive deck",
+            vec![inza_sync::builder::archive(&key, &rec)],
+            false,
+        )?;
+        Ok(())
+    }
+
+    pub fn restore_deck(&mut self, id: &str) -> Result<()> {
+        let key = schema::deck_key(id);
+        let rec = self.record(&key)?.ok_or_else(|| not_found(id))?;
+        self.commit_undoable(
+            "Restore deck",
+            vec![inza_sync::builder::restore(&key, &rec)],
+            false,
+        )?;
+        Ok(())
+    }
+
+    // ---- notes ----
+
+    /// Creates a note in a deck. An empty `note.id` gets a generated ID. The
+    /// note's cards are placed after the deck's existing cards.
+    pub fn create_note(
+        &mut self,
+        deck_id: &str,
+        mut n: deck::Note,
+        assets: &Assets,
+    ) -> Result<String> {
+        self.live_deck(deck_id)?;
+        if n.id.is_empty() {
+            n.id = format!("n-{}", self.random_hex(8));
+        }
+        Self::check_note(&n)?;
+        let key = schema::note_key(deck_id, &n.id);
+        if self.record(&key)?.is_some() {
+            return Err(invalid(format!(
+                "note {} already exists in deck {deck_id} (a deleted note keeps its ID)",
+                n.id
+            )));
+        }
+        let assets = self.resolve_assets(deck_id, &n, assets, &Assets::new())?;
+        let mut fields: Vec<_> = model::note_content_fields(&n).into_iter().collect();
+        fields.push((nf::ASSETS, model::encode_assets(&assets)));
+        let mut tags = n.tags.clone();
+        tags.sort();
+        tags.dedup();
+        let mut bodies = vec![Body::RecordCreate {
+            key: key.clone(),
+            fields,
+            tags,
+        }];
+        let cards = self.records(CARD)?;
+        let start = self.next_position(deck_id, &cards);
+        let variants = n.variant_ids();
+        let positions = variants
+            .iter()
+            .enumerate()
+            .map(|(i, v)| (v.clone(), start + i as u32))
+            .collect();
+        let plan = CardPlan {
+            deck: deck_id,
+            note: &n.id,
+            variants,
+            positions,
+            reposition: false,
+            remap: BTreeMap::new(),
+            removed: false,
+        };
+        self.plan_cards(&plan, &cards, &mut bodies)?;
+        self.commit_undoable("Add note", bodies, true)?;
+        Ok(schema::id_str(&key.id))
+    }
+
+    /// Replaces a note's content and tags (a learner edit). New variants get
+    /// cards; removed variants follow the card rules. When the note type
+    /// changes, `remap` maps old variants to new ones; without an entry,
+    /// equal variant IDs map to each other.
+    pub fn edit_note(
+        &mut self,
+        key: &str,
+        mut n: deck::Note,
+        assets: &Assets,
+        remap: &BTreeMap<String, String>,
+    ) -> Result<CardChanges> {
+        let k = RecordKey::new(NOTE, key);
+        let rec = self
+            .record(&k)?
+            .ok_or_else(|| not_found(format!("note {key}")))?;
+        if rec.status == Status::Deleted {
+            return Err(invalid(format!("note {key} is deleted")));
+        }
+        let (deck_id, note_id) = schema::parse_note_id(&k.id).ok_or_else(|| invalid("note key"))?;
+        n.id = note_id.clone();
+        Self::check_note(&n)?;
+        let old = model::note_from_fields(&note_id, &rec, &rec.tags)?;
+        let existing = model::decode_assets(rec.value(nf::ASSETS));
+        let assets = self.resolve_assets(&deck_id, &n, assets, &existing)?;
+        let mut changes = model::content_changes(&rec, &model::note_content_fields(&n));
+        if assets != existing {
+            changes.push((nf::ASSETS, model::encode_assets(&assets)));
+        }
+        let mut bodies = Vec::new();
+        bodies.extend(self.edit_body(&k, changes)?);
+        let new_tags: BTreeSet<String> = n.tags.iter().cloned().collect();
+        let add: Vec<String> = new_tags.difference(&rec.tags).cloned().collect();
+        let remove: Vec<String> = rec.tags.difference(&new_tags).cloned().collect();
+        if !add.is_empty() || !remove.is_empty() {
+            bodies.push(Body::TagsChange {
+                key: k.clone(),
+                add,
+                remove,
+            });
+        }
+        let ch = if rec.status == Status::Live {
+            let cards = self.records(CARD)?;
+            let start = self.next_position(&deck_id, &cards);
+            let variants = n.variant_ids();
+            let positions = variants
+                .iter()
+                .enumerate()
+                .map(|(i, v)| (v.clone(), start + i as u32))
+                .collect();
+            let remap = if old.note_type() != n.note_type() {
+                remap.clone()
+            } else {
+                BTreeMap::new()
+            };
+            let plan = CardPlan {
+                deck: &deck_id,
+                note: &note_id,
+                variants,
+                positions,
+                reposition: false,
+                remap,
+                removed: false,
+            };
+            self.plan_cards(&plan, &cards, &mut bodies)?
+        } else {
+            CardChanges::default()
+        };
+        self.commit_undoable("Edit note", bodies, true)?;
+        Ok(ch)
+    }
+
+    /// Deletes a note. Inza keeps its ID (a tombstone), so a later import
+    /// does not add it back without asking; answered cards are archived.
+    pub fn delete_note(&mut self, key: &str) -> Result<CardChanges> {
+        self.remove_note(key, Status::Deleted, "Delete note")
+    }
+
+    /// Moves a note to the deck's archive with its last content.
+    pub fn archive_note(&mut self, key: &str) -> Result<CardChanges> {
+        self.remove_note(key, Status::Archived, "Archive note")
+    }
+
+    fn remove_note(&mut self, key: &str, to: Status, label: &str) -> Result<CardChanges> {
+        let k = RecordKey::new(NOTE, key);
+        let rec = self
+            .record(&k)?
+            .filter(|r| r.status != Status::Deleted)
+            .ok_or_else(|| not_found(format!("note {key}")))?;
+        let (deck_id, note_id) = schema::parse_note_id(&k.id).ok_or_else(|| invalid("note key"))?;
+        let cards = self.records(CARD)?;
+        let mut bodies = Vec::new();
+        let plan = CardPlan {
+            deck: &deck_id,
+            note: &note_id,
+            variants: Vec::new(),
+            positions: BTreeMap::new(),
+            reposition: false,
+            remap: BTreeMap::new(),
+            removed: true,
+        };
+        let ch = self.plan_cards(&plan, &cards, &mut bodies)?;
+        bodies.push(match to {
+            Status::Deleted => inza_sync::builder::delete(&k, &rec),
+            _ => inza_sync::builder::archive(&k, &rec),
+        });
+        self.commit_undoable(label, bodies, true)?;
+        Ok(ch)
+    }
+
+    /// Restores an archived (or deleted) note; its cards come back with
+    /// their scheduling and history.
+    pub fn restore_note(&mut self, key: &str) -> Result<CardChanges> {
+        let k = RecordKey::new(NOTE, key);
+        let rec = self
+            .record(&k)?
+            .ok_or_else(|| not_found(format!("note {key}")))?;
+        let (deck_id, note_id) = schema::parse_note_id(&k.id).ok_or_else(|| invalid("note key"))?;
+        let n = model::note_from_fields(&note_id, &rec, &rec.tags)?;
+        let cards = self.records(CARD)?;
+        let start = self.next_position(&deck_id, &cards);
+        let variants = n.variant_ids();
+        let positions = variants
+            .iter()
+            .enumerate()
+            .map(|(i, v)| (v.clone(), start + i as u32))
+            .collect();
+        let mut bodies = vec![inza_sync::builder::restore(&k, &rec)];
+        let plan = CardPlan {
+            deck: &deck_id,
+            note: &note_id,
+            variants,
+            positions,
+            reposition: false,
+            remap: BTreeMap::new(),
+            removed: false,
+        };
+        let ch = self.plan_cards(&plan, &cards, &mut bodies)?;
+        self.commit_undoable("Restore note", bodies, true)?;
+        Ok(ch)
+    }
+
+    // ---- tags ----
+
+    /// Adds and removes tags on notes (sets: never a conflict, §4).
+    pub fn change_tags(
+        &mut self,
+        note_keys: &[String],
+        add: &[String],
+        remove: &[String],
+    ) -> Result<()> {
+        for t in add {
+            if !valid_tag(t) {
+                return Err(invalid(format!(
+                    "tag `{t}`: no whitespace, no empty level (`a//b`, `a/`)"
+                )));
+            }
+        }
+        let mut bodies = Vec::new();
+        for key in note_keys {
+            let k = RecordKey::new(NOTE, key.as_str());
+            let rec = self
+                .record(&k)?
+                .ok_or_else(|| not_found(format!("note {key}")))?;
+            let a: Vec<String> = add
+                .iter()
+                .filter(|t| !rec.tags.contains(*t))
+                .cloned()
+                .collect();
+            let r: Vec<String> = remove
+                .iter()
+                .filter(|t| rec.tags.contains(*t) && !add.contains(t))
+                .cloned()
+                .collect();
+            if !a.is_empty() || !r.is_empty() {
+                bodies.push(Body::TagsChange {
+                    key: k,
+                    add: a,
+                    remove: r,
+                });
+            }
+        }
+        self.commit_undoable("Change tags", bodies, true)?;
+        Ok(())
+    }
+
+    /// Renames a tag and its children (`jlpt` → `japanese/jlpt` renames
+    /// `jlpt/n5` too).
+    pub fn rename_tag(&mut self, from: &str, to: &str) -> Result<usize> {
+        if !valid_tag(to) {
+            return Err(invalid(format!(
+                "tag `{to}`: no whitespace, no empty level"
+            )));
+        }
+        let mut bodies = Vec::new();
+        for (id, rec) in self.records(NOTE)? {
+            if rec.status == Status::Deleted {
+                continue;
+            }
+            let mut add = Vec::new();
+            let mut remove = Vec::new();
+            for t in &rec.tags {
+                let renamed = if t == from {
+                    Some(to.to_string())
+                } else {
+                    t.strip_prefix(from)
+                        .and_then(|rest| rest.strip_prefix('/'))
+                        .map(|rest| format!("{to}/{rest}"))
+                };
+                if let Some(n) = renamed {
+                    remove.push(t.clone());
+                    if !rec.tags.contains(&n) {
+                        add.push(n);
+                    }
+                }
+            }
+            if !remove.is_empty() {
+                bodies.push(Body::TagsChange {
+                    key: RecordKey { rtype: NOTE, id },
+                    add,
+                    remove,
+                });
+            }
+        }
+        let n = bodies.len();
+        self.commit_undoable("Rename tag", bodies, true)?;
+        Ok(n)
+    }
+
+    /// Every tag on live notes with its note count, sorted.
+    pub fn tags(&self) -> Result<Vec<(String, u32)>> {
+        let mut m: BTreeMap<String, u32> = BTreeMap::new();
+        for rec in self.records(NOTE)?.values() {
+            if rec.status == Status::Live {
+                for t in &rec.tags {
+                    *m.entry(t.clone()).or_default() += 1;
+                }
+            }
+        }
+        Ok(m.into_iter().collect())
+    }
+
+    // ---- settings ----
+
+    /// Stores the per-user settings (day boundary, timezone, limits, ...).
+    pub fn set_user_settings(&mut self, u: &UserSettingsView) -> Result<()> {
+        inza_sched::day_context(&u.settings.day_boundary(), 0)?;
+        let key = RecordKey::new(USER, schema::USER_ID);
+        let body = match self.record(&key)? {
+            None => Body::RecordCreate {
+                key,
+                fields: model::user_fields(u),
+                tags: Vec::new(),
+            },
+            Some(rec) => {
+                let ch: Vec<_> = model::user_fields(u)
+                    .into_iter()
+                    .filter(|(f, v)| rec.value(*f) != Some(v.as_slice()))
+                    .collect();
+                match self.edit_body(&key, ch)? {
+                    Some(b) => b,
+                    None => return Ok(()),
+                }
+            }
+        };
+        self.commit_undoable("Change settings", vec![body], false)?;
+        Ok(())
+    }
+
+    /// Stores a preset's options (not its FSRS parameters, see
+    /// [`Store::set_fsrs_params`]).
+    pub fn set_preset(&mut self, p: &PresetView) -> Result<()> {
+        if !(0.7..=0.99).contains(&p.preset.desired_retention) {
+            return Err(invalid("desired retention must be 0.70 to 0.99"));
+        }
+        let key = RecordKey::new(PRESET, p.id.as_str());
+        let body = match self.record(&key)? {
+            None => Body::RecordCreate {
+                key,
+                fields: model::preset_fields(p),
+                tags: Vec::new(),
+            },
+            Some(rec) => {
+                let ch: Vec<_> = model::preset_fields(p)
+                    .into_iter()
+                    .filter(|(f, v)| rec.value(*f) != Some(v.as_slice()))
+                    .collect();
+                match self.edit_body(&key, ch)? {
+                    Some(b) => b,
+                    None => return Ok(()),
+                }
+            }
+        };
+        self.commit_undoable("Change deck options", vec![body], false)?;
+        Ok(())
+    }
+
+    /// Stores FSRS parameters for a preset (`fsrs_params_set`, with the
+    /// pinned fsrs-rs version).
+    pub fn set_fsrs_params(&mut self, preset: &str, params: &[f32]) -> Result<()> {
+        if params.iter().any(|p| !p.is_finite()) {
+            return Err(invalid("FSRS parameters must be finite"));
+        }
+        let body = Body::FsrsParamsSet {
+            preset: RecordId::from(preset),
+            params: enc(params),
+            fsrs_version: inza_sched::FSRS_VERSION.to_string(),
+        };
+        self.commit(vec![body], false)?;
+        Ok(())
+    }
+
+    /// The learner's display names of a note type and its fields.
+    pub fn note_type_names(&self, note_type: &str) -> Result<(String, BTreeMap<String, String>)> {
+        let rec = self.record(&RecordKey::new(NOTE_TYPE, note_type))?;
+        let name = rec.as_ref().and_then(|r| {
+            crate::codec::dec_opt::<String>(r.value(schema::note_type::NAME))
+                .ok()
+                .flatten()
+        });
+        let fields = rec
+            .as_ref()
+            .and_then(|r| {
+                crate::codec::dec_opt::<BTreeMap<String, String>>(
+                    r.value(schema::note_type::FIELD_NAMES),
+                )
+                .ok()
+                .flatten()
+            })
+            .unwrap_or_default();
+        Ok((name.unwrap_or_else(|| note_type.replace('_', " ")), fields))
+    }
+
+    /// Renames a note type or its fields for display (a `record_edit` on the
+    /// note type record; never a schema change).
+    pub fn set_note_type_names(
+        &mut self,
+        note_type: &str,
+        name: &str,
+        fields: &BTreeMap<String, String>,
+    ) -> Result<()> {
+        deck::NoteType::parse(note_type)
+            .ok_or_else(|| invalid(format!("unknown note type {note_type}")))?;
+        let key = RecordKey::new(NOTE_TYPE, note_type);
+        let vals = vec![
+            (schema::note_type::NAME, enc(name)),
+            (schema::note_type::FIELD_NAMES, enc(fields)),
+        ];
+        let body = match self.record(&key)? {
+            None => Body::RecordCreate {
+                key,
+                fields: vals,
+                tags: Vec::new(),
+            },
+            Some(_) => match self.edit_body(&key, vals)? {
+                Some(b) => b,
+                None => return Ok(()),
+            },
+        };
+        self.commit(vec![body], false)?;
+        Ok(())
+    }
+
+    /// Notes of a deck, live and archived, in new-card order.
+    pub fn deck_notes(
+        &self,
+        deck_id: &str,
+        include_archived: bool,
+    ) -> Result<Vec<model::NoteView>> {
+        let prefix = format!("{deck_id}:");
+        let cards = self.records(CARD)?;
+        let mut first_pos: BTreeMap<String, u32> = BTreeMap::new();
+        for (id, r) in cards
+            .range(RecordId(prefix.clone().into_bytes())..)
+            .take_while(|(id, _)| id.0.starts_with(prefix.as_bytes()))
+        {
+            let c = CardRecordView::from_record(id, r);
+            let e = first_pos.entry(c.note_id.clone()).or_insert(u32::MAX);
+            *e = (*e).min(c.position);
+        }
+        let mut out = Vec::new();
+        for (id, r) in self.records(NOTE)? {
+            if !id.0.starts_with(prefix.as_bytes()) {
+                continue;
+            }
+            if r.status == Status::Deleted || (!include_archived && r.status == Status::Archived) {
+                continue;
+            }
+            out.push(model::NoteView::from_record(&id, &r)?);
+        }
+        out.sort_by_key(|n| {
+            (
+                first_pos.get(&n.note_id).copied().unwrap_or(u32::MAX),
+                n.note_id.clone(),
+            )
+        });
+        Ok(out)
+    }
+
+    pub(crate) fn deck_records_exist(&self, id: &str) -> Result<Option<Record>> {
+        self.record(&RecordKey::new(DECK, id))
+    }
+}
+
+/// A valid deck, note, mask, or cloze ID (DECK §5).
+pub fn valid_id(s: &str) -> bool {
+    !s.is_empty()
+        && !s
+            .chars()
+            .any(|c| c.is_whitespace() || c.is_control() || matches!(c, ':' | '{' | '}'))
+}
+
+/// A valid hierarchical tag (DECK §3).
+pub fn valid_tag(t: &str) -> bool {
+    !t.is_empty() && !t.chars().any(char::is_whitespace) && !t.split('/').any(str::is_empty)
+}

@@ -55,6 +55,7 @@
                   "type": "math"
                 }
               ],
+              "dir": "ltr",
               "key": "text[0]",
               "lang": "en"
             }
@@ -136,6 +137,7 @@
                   "type": "math"
                 }
               ],
+              "dir": "ltr",
               "key": "text[0]",
               "lang": "en"
             }

@@ -106,6 +106,7 @@
                   "type": "rule"
                 }
               ],
+              "dir": "ltr",
               "key": "prompt[0]",
               "lang": "en"
             }
@@ -200,6 +201,7 @@
                   "type": "paragraph"
                 }
               ],
+              "dir": "ltr",
               "key": "answer[0]",
               "lang": "en"
             }
@@ -312,6 +314,7 @@
                   "type": "rule"
                 }
               ],
+              "dir": "ltr",
               "key": "prompt[0]",
               "lang": "en"
             }

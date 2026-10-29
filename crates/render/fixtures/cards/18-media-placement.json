@@ -23,7 +23,7 @@
       ],
       "answer": [
         { "html": "This is the finished fold.", "media": [ { "kind": "video", "src": "assets/video/fold.mp4", "label": "How to fold the corner" } ] },
-        { "media": [ { "kind": "image", "src": "assets/images/fold.webp", "alt": "The finished paper fold" } ] },
+        { "media": [ { "kind": "image", "src": "assets/images/fold.webp", "alt": "The finished paper fold", "width": 1200, "height": 800 } ] },
         { "html": "Notice where the two corners meet." },
         { "label": "Audio only", "media": [ { "kind": "audio", "src": "assets/audio/explain.mp3" } ] }
       ]

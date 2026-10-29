@@ -9,8 +9,8 @@ use crate::build::{Builder, ClozeMode};
 use crate::input::{Content, Hide, Media, MediaKind, MediaSide, Note, NoteBody};
 use crate::sanitize::{SafeNode, sanitize, serialize};
 use crate::tree::{
-    Card, Field, MaskNode, MaskState, MediaPlacement, MediaSlot, NoteType, OcclusionNode, PartNode,
-    PlayItem, Section, Side, TypedSlot,
+    Block, Card, Dir, Field, FrontSize, Inline, MaskNode, MaskState, MediaPlacement, MediaSlot,
+    NoteType, OcclusionNode, PartNode, PlayItem, Section, Side, TypedSlot,
 };
 
 /// Learner settings that change how a card renders.
@@ -106,11 +106,15 @@ pub fn render_card(
     }
     let mut card = assemble(note, variant, side, options);
     let front_keys: HashSet<String> = match side {
-        Side::Front => HashSet::new(),
-        Side::Back => playable(&assemble(note, variant, Side::Front, options))
-            .into_iter()
-            .map(|item| item.key)
-            .collect(),
+        Side::Front => {
+            card.front_size = front_size(&card);
+            HashSet::new()
+        }
+        Side::Back => {
+            let front = assemble(note, variant, Side::Front, options);
+            card.front_size = front_size(&front);
+            playable(&front).into_iter().map(|item| item.key).collect()
+        }
     };
     card.autoplay = playable(&card)
         .into_iter()
@@ -314,6 +318,7 @@ fn assemble(note: &Note, variant: &str, side: Side, options: &RenderOptions) -> 
         variant: variant.to_string(),
         side,
         lang: note.language.clone(),
+        front_size: FrontSize::Normal,
         front,
         note_media,
         answer,
@@ -370,10 +375,12 @@ impl Assembler<'_> {
             if blocks.is_empty() && media.is_empty() {
                 continue;
             }
+            let lang = part.language.clone().or_else(|| self.note.language.clone());
             out.push(PartNode {
                 key: part_key,
                 label: part.label.clone(),
-                lang: part.language.clone().or_else(|| self.note.language.clone()),
+                dir: lang.as_deref().map(lang_dir),
+                lang,
                 blocks,
                 media,
             });
@@ -398,7 +405,115 @@ fn media_slot(key: String, media: &Media, placement: MediaPlacement) -> MediaSlo
         alt: media.alt.clone(),
         label: media.label.clone(),
         placement,
+        width: media.width,
+        height: media.height,
     }
+}
+
+/// The base direction of a BCP 47 language tag: `rtl` for right-to-left
+/// scripts (by script subtag, else by primary language), else `ltr`.
+pub(crate) fn lang_dir(lang: &str) -> Dir {
+    const RTL_SCRIPTS: [&str; 10] = [
+        "arab", "hebr", "thaa", "syrc", "nkoo", "adlm", "rohg", "mand", "samr", "yezi",
+    ];
+    const RTL_LANGS: [&str; 16] = [
+        "ar", "arc", "ckb", "dv", "fa", "he", "iw", "ks", "ku-arab", "ps", "sd", "syr", "ug", "ur",
+        "yi", "nqo",
+    ];
+    let lower = lang.to_ascii_lowercase();
+    let mut subtags = lower.split(['-', '_']);
+    let primary = subtags.next().unwrap_or("");
+    for sub in subtags {
+        if sub.len() == 4 && sub.chars().all(|c| c.is_ascii_alphabetic()) {
+            return if RTL_SCRIPTS.contains(&sub) {
+                Dir::Rtl
+            } else {
+                Dir::Ltr
+            };
+        }
+    }
+    if RTL_LANGS.contains(&primary) {
+        Dir::Rtl
+    } else {
+        Dir::Ltr
+    }
+}
+
+/// The [`FrontSize`] role of a rendered front (rule in its doc).
+fn front_size(front: &Card) -> FrontSize {
+    if front.note_type == NoteType::Occlusion {
+        return FrontSize::Normal;
+    }
+    let mut text_parts = Vec::new();
+    for section in &front.front {
+        match section {
+            Section::Content {
+                collapsed: false,
+                parts,
+                field: Field::Prompt | Field::Reverse | Field::Text,
+            } => text_parts.extend(parts.iter()),
+            Section::Content { .. } | Section::TypedInput { .. } | Section::TypedResults { .. } => {
+            }
+            Section::Occlusion { .. } => return FrontSize::Normal,
+        }
+    }
+    let [part] = text_parts.as_slice() else {
+        return FrontSize::Normal;
+    };
+    if part.label.is_some() {
+        return FrontSize::Normal;
+    }
+    let [Block::Paragraph { inlines, .. }] = part.blocks.as_slice() else {
+        return FrontSize::Normal;
+    };
+    let mut text = String::new();
+    let mut has_input = false;
+    if !flat_text(inlines, &mut text, &mut has_input) {
+        return FrontSize::Normal;
+    }
+    let collapsed = text.split_whitespace().collect::<Vec<_>>();
+    let chars: usize = collapsed.iter().map(|w| w.chars().count()).sum::<usize>()
+        + collapsed.len().saturating_sub(1);
+    let ends_sentence = collapsed
+        .last()
+        .and_then(|w| w.chars().last())
+        .is_some_and(|c| matches!(c, '.' | '!' | '?' | '。' | '！' | '？'));
+    if front.note_type != NoteType::Cloze
+        && !has_input
+        && !collapsed.is_empty()
+        && collapsed.len() <= 2
+        && chars <= 16
+        && !ends_sentence
+    {
+        FrontSize::Word
+    } else if chars <= 80 && (!collapsed.is_empty() || has_input) {
+        FrontSize::Sentence
+    } else {
+        FrontSize::Normal
+    }
+}
+
+/// Appends the visible text of inline content. False for content that is
+/// not a simple run of text (a line break).
+fn flat_text(inlines: &[Inline], out: &mut String, has_input: &mut bool) -> bool {
+    for inline in inlines {
+        match inline {
+            Inline::Text { text, .. } => out.push_str(text),
+            Inline::Ruby { base, .. } => {
+                if !flat_text(base, out, has_input) {
+                    return false;
+                }
+            }
+            Inline::Math { .. } => out.push('x'),
+            Inline::ClozeHole { text, .. } => out.push_str(text),
+            Inline::Input { .. } => {
+                *has_input = true;
+                out.push_str("___");
+            }
+            Inline::LineBreak => return false,
+        }
+    }
+    true
 }
 
 /// HTML compared by what it renders: sanitized and serialized, trimmed.
@@ -406,4 +521,78 @@ fn normalized_html(html: &str) -> String {
     let mut out = String::new();
     serialize(&sanitize(html, false), &mut out);
     out.trim().to_string()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::input::{Cloze, PromptResponse};
+
+    fn pr(prompt: &str) -> Note {
+        Note {
+            language: Some("en".into()),
+            media: Vec::new(),
+            personal: None,
+            body: NoteBody::PromptResponse(PromptResponse {
+                prompt: Content::html(prompt),
+                answer: Content::html("x"),
+                hint: None,
+                typed: None,
+                reverse: None,
+            }),
+        }
+    }
+
+    fn size(note: &Note, variant: &str, side: Side) -> FrontSize {
+        render_card(note, variant, side, &RenderOptions::default())
+            .unwrap()
+            .front_size
+    }
+
+    #[test]
+    fn front_size_rule() {
+        for (html, want) in [
+            ("私", FrontSize::Word),
+            ("der Tisch", FrontSize::Word),
+            ("<ruby>私<rt>わたし</rt></ruby>", FrontSize::Word),
+            ("Symbol for oxygen?", FrontSize::Sentence),
+            ("a very long word list", FrontSize::Sentence),
+            ("one two three", FrontSize::Sentence),
+            ("<p>One.</p><p>Two.</p>", FrontSize::Normal),
+            ("a<br>b", FrontSize::Normal),
+            (&"x ".repeat(50), FrontSize::Normal),
+            ("<ul><li>a</li></ul>", FrontSize::Normal),
+        ] {
+            let note = pr(html);
+            assert_eq!(size(&note, "", Side::Front), want, "{html}");
+            assert_eq!(size(&note, "", Side::Back), want, "back: {html}");
+        }
+        let cloze = Note {
+            language: None,
+            media: Vec::new(),
+            personal: None,
+            body: NoteBody::Cloze(Cloze {
+                text: Content::html(r#"<span data-cloze="c1">word</span>"#),
+                extra: None,
+                typed: false,
+            }),
+        };
+        assert_eq!(size(&cloze, "c1", Side::Front), FrontSize::Sentence);
+        assert_eq!(size(&cloze, "c1", Side::Back), FrontSize::Sentence);
+    }
+
+    #[test]
+    fn part_direction_from_language() {
+        assert_eq!(lang_dir("ar"), Dir::Rtl);
+        assert_eq!(lang_dir("he-IL"), Dir::Rtl);
+        assert_eq!(lang_dir("az-Arab"), Dir::Rtl);
+        assert_eq!(lang_dir("sd-Deva"), Dir::Ltr);
+        assert_eq!(lang_dir("en"), Dir::Ltr);
+        assert_eq!(lang_dir("ja"), Dir::Ltr);
+        let card = render_card(&pr("x"), "", Side::Front, &RenderOptions::default()).unwrap();
+        let Section::Content { parts, .. } = &card.front[0] else {
+            panic!()
+        };
+        assert_eq!(parts[0].dir, Some(Dir::Ltr));
+    }
 }

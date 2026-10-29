@@ -1,0 +1,201 @@
+//! Two devices and the in-memory sync server with the core hooks: both edit
+//! and review offline, sync, and converge (SYNC_DESIGN §6, §7, §14).
+
+use std::path::Path;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicI64, Ordering};
+
+use inza_core::browse::FieldChoice;
+use inza_core::deck;
+use inza_core::import;
+use inza_core::sched::Grade;
+use inza_core::sync::server::{MemServerStore, Server, ServerConfig};
+use inza_core::sync::sim::{DirectTransport, TestEnv};
+use inza_core::sync::types::{AccountId, Epoch};
+use inza_core::{ImportChoices, Store, StudyFilter, core_hooks, schema};
+
+const T0: i64 = 1_767_268_800_000;
+
+fn sync(s: &mut Store, server: &mut Server<MemServerStore>, now: i64) {
+    let mut t = DirectTransport {
+        server,
+        account: AccountId("acct".into()),
+        now,
+    };
+    let rep = s.sync(&mut t).unwrap();
+    assert!(rep.done, "{rep:?}");
+}
+
+fn prompt_response(n: &deck::Note) -> &deck::PromptResponse {
+    match &n.body {
+        deck::NoteBody::PromptResponse(p) => p,
+        _ => panic!("not prompt_response"),
+    }
+}
+
+fn set_answer(s: &mut Store, key: &str, html: &str) {
+    let mut n = s.note(key).unwrap().note;
+    if let deck::NoteBody::PromptResponse(p) = &mut n.body {
+        p.answer = vec![deck::Part::html(html)];
+    }
+    s.edit_note(key, n, &Default::default(), &Default::default())
+        .unwrap();
+}
+
+#[test]
+fn two_devices_edit_review_and_converge() {
+    let clock = Arc::new(AtomicI64::new(T0));
+    let mut server = Server::new(
+        MemServerStore::new(schema::CARD, Epoch([1; 16])),
+        core_hooks(),
+        ServerConfig::default(),
+    );
+    let mut a = Store::open_in_memory(TestEnv::new(clock.clone(), 1)).unwrap();
+    let mut b = Store::open_in_memory(TestEnv::new(clock.clone(), 2)).unwrap();
+
+    // A imports the deck (one group) and syncs; B gets it.
+    let files =
+        deck::load_dir(Path::new(env!("CARGO_MANIFEST_DIR")).join("../deck/tests/fixtures/kaishi"))
+            .unwrap();
+    let p = import::prepare(&files).unwrap();
+    a.apply_import(&p, &ImportChoices::default()).unwrap();
+    sync(&mut a, &mut server, T0);
+    sync(&mut b, &mut server, T0);
+    assert!(
+        a.device().rejections().unwrap().is_empty(),
+        "{:?}",
+        a.device().rejections()
+    );
+    assert_eq!(b.deck_notes("example/kaishi", false).unwrap().len(), 6);
+    // B has the records but not the blobs yet (downloaded on demand).
+    let blobs: std::collections::BTreeSet<&String> = p.assets.values().map(|a| &a.sha256).collect();
+    assert_eq!(b.missing_media().unwrap().len(), blobs.len());
+    assert!(a.missing_media().unwrap().is_empty());
+
+    // Offline: both review the same card; A edits the prompt, B the answer
+    // of another note (different fields merge); both edit the oxygen answer
+    // (a conflict); tags change on both sides (sets never conflict).
+    let all = StudyFilter::default();
+    clock.store(T0 + 60_000, Ordering::Relaxed);
+    a.answer("example/kaishi:oxygen:", Grade::Good, 2_000, &all)
+        .unwrap();
+    clock.store(T0 + 120_000, Ordering::Relaxed);
+    b.answer("example/kaishi:oxygen:", Grade::Again, 2_000, &all)
+        .unwrap();
+    let mut de = a.note("example/kaishi:de-tisch").unwrap().note;
+    if let deck::NoteBody::PromptResponse(p) = &mut de.body {
+        p.prompt = vec![deck::Part::html("the table")];
+    }
+    a.edit_note(
+        "example/kaishi:de-tisch",
+        de,
+        &Default::default(),
+        &Default::default(),
+    )
+    .unwrap();
+    set_answer(&mut b, "example/kaishi:de-tisch", "der Tisch (m.)");
+    set_answer(&mut a, "example/kaishi:oxygen", "O from A");
+    set_answer(&mut b, "example/kaishi:oxygen", "O from B");
+    a.change_tags(&["example/kaishi:oxygen".into()], &["chem".into()], &[])
+        .unwrap();
+    b.change_tags(&["example/kaishi:oxygen".into()], &["element".into()], &[])
+        .unwrap();
+
+    let now = T0 + 180_000;
+    sync(&mut a, &mut server, now);
+    sync(&mut b, &mut server, now);
+    sync(&mut a, &mut server, now);
+
+    // Converged: equal confirmed digests, local views equal confirmed state.
+    assert_eq!(
+        a.device().confirmed_digest().unwrap(),
+        b.device().confirmed_digest().unwrap()
+    );
+    assert_eq!(a.device().check_local_view().unwrap(), None);
+    assert_eq!(b.device().check_local_view().unwrap(), None);
+    for s in [&a, &b] {
+        let de = s.note("example/kaishi:de-tisch").unwrap().note;
+        let p = prompt_response(&de);
+        assert_eq!(p.prompt[0].html.as_deref(), Some("the table"));
+        assert_eq!(p.answer[0].html.as_deref(), Some("der Tisch (m.)"));
+        let ox = s.note("example/kaishi:oxygen").unwrap().note;
+        // First push wins on the server: A synced first.
+        assert_eq!(
+            prompt_response(&ox).answer[0].html.as_deref(),
+            Some("O from A")
+        );
+        assert_eq!(ox.tags, vec!["chem".to_string(), "element".to_string()]);
+        // Both reviews are kept; the schedule is from the later one (B's Again).
+        let h = s.card_history("example/kaishi:oxygen:").unwrap();
+        assert_eq!(h.len(), 2);
+        assert!(h.iter().all(|r| r.3));
+    }
+    let ca = a.conflicts(true).unwrap();
+    let cb = b.conflicts(true).unwrap();
+    assert_eq!(ca, cb);
+    assert_eq!(ca.len(), 1, "{ca:#?}");
+    assert_eq!(ca[0].record_id, "example/kaishi:oxygen");
+    let answer_field = ca[0]
+        .fields
+        .iter()
+        .find(|f| f.name == "answer")
+        .expect("answer conflict");
+    assert!(answer_field.proposed.to_string().contains("O from B"));
+    // FSRS memory: replayed from both devices' reviews, the same on both;
+    // a replay with explicit parameters goes through the same days.
+    let card = "example/kaishi:oxygen:";
+    let ma = a.memory_state(card, &[]).unwrap().expect("memory state");
+    assert_eq!(Some(ma), b.memory_state(card, &[]).unwrap());
+    let explicit = a
+        .memory_state(card, &inza_core::sched::default_parameters())
+        .unwrap()
+        .unwrap();
+    assert!((explicit.stability - ma.stability).abs() < 1e-4);
+    let qa = a.queue(&all).unwrap();
+    let qb = b.queue(&all).unwrap();
+    assert_eq!(qa, qb);
+
+    // B resolves the conflict with its own version; both converge on it.
+    let choices = [(answer_field.field_id, FieldChoice::Proposed)].into();
+    b.resolve_conflict(&ca[0].id, &choices, false).unwrap();
+    sync(&mut b, &mut server, now + 1);
+    sync(&mut a, &mut server, now + 1);
+    for s in [&a, &b] {
+        assert!(s.conflicts(true).unwrap().is_empty());
+        let ox = s.note("example/kaishi:oxygen").unwrap().note;
+        assert_eq!(
+            prompt_response(&ox).answer[0].html.as_deref(),
+            Some("O from B")
+        );
+    }
+    assert_eq!(
+        a.device().confirmed_digest().unwrap(),
+        b.device().confirmed_digest().unwrap()
+    );
+
+    // An invalid note edit is rejected by the server's core validator, and
+    // every device sees it in its issues list.
+    let k = inza_core::sync::types::RecordKey::new(schema::NOTE, "example/kaishi:oxygen");
+    let bad = vec![deck::Part::html(r#"<img src="x">"#)];
+    let body = a
+        .device()
+        .edit_body(
+            &k,
+            vec![(schema::note::ANSWER, inza_core::codec::enc(&bad))],
+        )
+        .unwrap();
+    a.device_mut().commit(vec![body], false).unwrap();
+    sync(&mut a, &mut server, now + 2);
+    sync(&mut b, &mut server, now + 2);
+    assert_eq!(a.device().rejections().unwrap().len(), 1);
+    assert_eq!(b.device().rejections().unwrap().len(), 1);
+    let ox = a.note("example/kaishi:oxygen").unwrap().note;
+    assert_eq!(
+        prompt_response(&ox).answer[0].html.as_deref(),
+        Some("O from B")
+    );
+    assert_eq!(
+        a.device().confirmed_digest().unwrap(),
+        b.device().confirmed_digest().unwrap()
+    );
+}

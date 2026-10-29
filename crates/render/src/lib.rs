@@ -34,8 +34,9 @@ pub use input::{
 pub use sanitize::sanitize_html;
 pub use tree::{
     Baseline, Block, BlockAttrs, Card, CellScope, ClozeMark, DefinitionEntry, DefinitionKind, Dir,
-    Field, Inline, ListItem, MaskNode, MaskState, MediaPlacement, MediaSlot, NoteType, NumberType,
-    OcclusionNode, PartNode, PlayItem, Section, Side, Style, TableCell, TableRow, TypedSlot,
+    Field, FrontSize, Inline, ListItem, MaskNode, MaskState, MediaPlacement, MediaSlot, NoteType,
+    NumberType, OcclusionNode, PartNode, PlayItem, Section, Side, Style, TableCell, TableRow,
+    TypedSlot,
 };
 pub use typed::{DiffKind, DiffSegment, TypedComparison, compare_typed};
 

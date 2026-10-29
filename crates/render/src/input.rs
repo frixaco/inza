@@ -46,6 +46,13 @@ pub struct Media {
     pub label: Option<String>,
     #[serde(default, skip_serializing_if = "is_default")]
     pub side: MediaSide,
+    /// Natural width in pixels of an image or video, when the core knows it
+    /// (it reads image headers on import). Passed through to the slot.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub width: Option<u32>,
+    /// Natural height in pixels, with `width`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub height: Option<u32>,
 }
 
 /// One part of a content field (DECK_DESIGN §4).
