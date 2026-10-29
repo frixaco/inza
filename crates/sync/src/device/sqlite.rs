@@ -342,17 +342,25 @@ impl StateRead for SqliteState<'_> {
 
 impl StateStore for SqliteState<'_> {
     fn put_record(&mut self, key: &RecordKey, rec: Option<&Record>) -> Result<()> {
-        let b = key.bucket();
         let c = self.conn;
         c.prepare_cached(&self.sql("DELETE FROM {p}fields WHERE rtype=?1 AND id=?2"))?
             .execute(params![key.rtype, key.id.0])?;
         c.prepare_cached(&self.sql("DELETE FROM {p}tags WHERE rtype=?1 AND id=?2"))?
             .execute(params![key.rtype, key.id.0])?;
-        let Some(r) = rec else {
-            c.prepare_cached(&self.sql("DELETE FROM {p}records WHERE rtype=?1 AND id=?2"))?
-                .execute(params![key.rtype, key.id.0])?;
-            return Ok(());
-        };
+        match rec {
+            Some(r) => self.insert_record(key, r),
+            None => {
+                c.prepare_cached(&self.sql("DELETE FROM {p}records WHERE rtype=?1 AND id=?2"))?
+                    .execute(params![key.rtype, key.id.0])?;
+                Ok(())
+            }
+        }
+    }
+
+    /// No fields or tags to remove first.
+    fn insert_record(&mut self, key: &RecordKey, r: &Record) -> Result<()> {
+        let b = key.bucket();
+        let c = self.conn;
         let (v, ve) = ver_cols(&r.version);
         c.prepare_cached(&self.sql(
             "INSERT OR REPLACE INTO {p}records(rtype, id, bucket, status, ver, ver_ev, last_ev) VALUES (?1,?2,?3,?4,?5,?6,?7)",
