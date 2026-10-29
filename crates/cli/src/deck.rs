@@ -185,6 +185,92 @@ fn new(cx: &mut Ctx, dir: &Path, id: Option<String>, title: Option<String>, forc
     Ok(())
 }
 
+/// Loads a package folder or ZIP, after checking that reading it is
+/// safe: only regular files and folders, and no symbolic link that leads
+/// out of the package (DECK_DESIGN §11: an asset outside `assets/` is
+/// invalid). Else a hostile package could make an import wait forever on a
+/// FIFO or `/dev/zero`, or copy a file such as `~/.ssh/id_ed25519` into the
+/// account, where sync sends it to the server.
+fn load_package(path: &Path) -> Result<format::Files, format::Report> {
+    let problem = |file: Option<String>, message: String| format::Problem {
+        code: format::ErrorCode::PackageUnreadable,
+        file,
+        note_id: None,
+        note_index: None,
+        field: None,
+        line: None,
+        column: None,
+        message,
+        fix: None,
+    };
+    let report = |problems| format::Report { problems };
+    let meta = std::fs::metadata(path).map_err(|e| {
+        report(vec![problem(
+            None,
+            format!("`{}` cannot be read: {e}.", path.display()),
+        )])
+    })?;
+    if meta.is_dir() {
+        let root = std::fs::canonicalize(path).map_err(|e| {
+            report(vec![problem(
+                None,
+                format!("`{}` cannot be read: {e}.", path.display()),
+            )])
+        })?;
+        let mut problems = Vec::new();
+        let mut stack = vec![root.clone()];
+        while let Some(dir) = stack.pop() {
+            // Unreadable folders and entries: the loader reports them.
+            let Ok(entries) = std::fs::read_dir(&dir) else {
+                continue;
+            };
+            for entry in entries.flatten() {
+                let p = entry.path();
+                let rel = p.strip_prefix(&root).unwrap_or(&p).display().to_string();
+                let Ok(ft) = entry.file_type() else { continue };
+                let target = if ft.is_symlink() {
+                    match std::fs::canonicalize(&p) {
+                        Ok(t) if !t.starts_with(&root) => {
+                            problems.push(problem(
+                                Some(rel.clone()),
+                                format!(
+                                    "`{rel}` is a link to `{}`, outside the package. Copy the file into the package instead.",
+                                    t.display()
+                                ),
+                            ));
+                            continue;
+                        }
+                        Ok(t) => std::fs::metadata(t).map(|m| m.file_type()).ok(),
+                        Err(_) => None,
+                    }
+                } else {
+                    Some(ft)
+                };
+                match target {
+                    Some(t) if t.is_dir() && !ft.is_symlink() => stack.push(p),
+                    Some(t) if !(t.is_dir() || t.is_file()) => problems.push(problem(
+                        Some(rel.clone()),
+                        format!("`{rel}` is not a regular file (a pipe, socket, or device)."),
+                    )),
+                    _ => {}
+                }
+            }
+        }
+        if !problems.is_empty() {
+            return Err(report(problems));
+        }
+    } else if !meta.is_file() {
+        return Err(report(vec![problem(
+            None,
+            format!(
+                "`{}` is not a deck folder or a ZIP file (a pipe, socket, or device).",
+                path.display()
+            ),
+        )]));
+    }
+    format::load_path(path)
+}
+
 /// Validates a package. Problems are the command's result, not an error:
 /// they print on stdout, and the exit status is 1.
 fn check(cx: &Ctx, path: &Path) -> ExitCode {
@@ -197,7 +283,7 @@ fn check(cx: &Ctx, path: &Path) -> ExitCode {
         cards: Option<usize>,
         problems: Vec<format::Problem>,
     }
-    let result = format::load_path(path).and_then(|files| format::read_package(&files));
+    let result = load_package(path).and_then(|files| format::read_package(&files));
     let r = match result {
         Ok(p) => Check {
             valid: true,
@@ -238,7 +324,7 @@ fn check(cx: &Ctx, path: &Path) -> ExitCode {
 }
 
 fn import(cx: &mut Ctx, path: &Path, ch: &ImportChoices, preview_only: bool, yes: bool) -> Result {
-    let prepared = inza_core::import::prepare_path(path)?;
+    let prepared = inza_core::import::prepare(&load_package(path)?)?;
     let mut s = cx.store()?;
     let preview = s.preview_import(&prepared, ch)?;
     #[derive(Serialize)]

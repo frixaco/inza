@@ -107,6 +107,13 @@ impl Source {
         let mut out = Assets::new();
         for src in inza_core::ops::note_media_srcs(note) {
             let path = self.dir.join(&src);
+            // A pipe or device would block the read, or never end.
+            if std::fs::metadata(&path).is_ok_and(|m| !m.is_file()) {
+                return Err(Error::usage(format!(
+                    "{}: not a regular file",
+                    path.display()
+                )));
+            }
             match std::fs::read(&path) {
                 Ok(bytes) => {
                     out.insert(src, s.add_asset(&bytes)?);
