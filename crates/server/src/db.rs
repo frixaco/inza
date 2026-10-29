@@ -1392,6 +1392,26 @@ impl PgMediaIndex {
         .map(|_| ())
     }
 
+    /// Restarts the delete delay of a blob with no reference (§10), because
+    /// a commit stores its bytes again. It waits for a running
+    /// [`PgMediaIndex::collect_blob`] of the blob, which holds the row lock:
+    /// after it, the blob is either kept 30 more days or already deleted
+    /// (and the caller stores it again). Without it, a commit could see the
+    /// blob, the collection delete it, and the commit then record a stored
+    /// blob that is gone.
+    pub fn touch(&self, sha: &Hash, now: i64) -> Result<()> {
+        run(
+            &self.rt,
+            query::<Postgres>(
+                "UPDATE media_blobs SET zero_since = $2 WHERE sha256 = $1 AND ref_count = 0",
+            )
+            .bind(sha.to_vec())
+            .bind(now)
+            .execute(&self.pool),
+        )
+        .map(|_| ())
+    }
+
     /// Blobs with no reference since `before` or earlier (GC candidates).
     pub fn unreferenced_since(&self, before: i64) -> Result<Vec<Hash>> {
         let rows: Vec<Vec<u8>> = run(

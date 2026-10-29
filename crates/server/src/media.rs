@@ -87,9 +87,15 @@ pub async fn missing(
 ///   object never fills memory, and it fails the hash check;
 /// - `copy_if_absent` stores the bytes that `get` returned and the commit
 ///   checked, not what the staging key holds by then. So a wrong file never
-///   becomes a blob.
+///   becomes a blob. First it restarts the blob's delete delay
+///   ([`PgMediaIndex::touch`]), so that the blob is not collected while the
+///   commit records it as stored.
 struct CommitStore<'a> {
     obj: &'a mut S3Store,
+    idx: PgMediaIndex,
+    now: i64,
+    /// SHA-256 per staging key.
+    shas: &'a HashMap<String, Hash>,
     /// Declared size per staging key.
     sizes: HashMap<String, u64>,
     /// The bytes that `get` returned, per staging key.
@@ -124,6 +130,9 @@ impl ObjectStore for CommitStore<'_> {
         let bytes = self.read.remove(from).ok_or_else(|| {
             inza_sync::Error::Storage(format!("commit: {from} was not read before the copy"))
         })?;
+        if let Some(sha) = self.shas.get(from) {
+            self.idx.touch(sha, self.now)?;
+        }
         self.obj.put_if_absent(to, bytes)
     }
 
@@ -180,18 +189,16 @@ pub async fn commit(
                     sizes.insert(key.clone(), up.size);
                 }
             }
+            let now = now_ms();
             let mut store = CommitStore {
                 obj: &mut obj,
+                idx: idx.clone(),
+                now,
+                shas: &shas,
                 sizes,
                 read: HashMap::new(),
             };
-            let r = storage(media::commit(
-                &mut idx,
-                &mut store,
-                &c.account,
-                &req,
-                now_ms(),
-            ))?;
+            let r = storage(media::commit(&mut idx, &mut store, &c.account, &req, now))?;
             // The account showed that it has these bytes: it may read the blob.
             for (key, res) in &r.results {
                 if *res == CommitResult::Stored

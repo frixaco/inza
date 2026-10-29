@@ -1713,6 +1713,71 @@ fn multipart_upload_continues_after_a_failure() {
             )
             .unwrap()
     );
+    // A blob that has had no reference for 31 days, and that another
+    // account commits now: the commit restarts the delete delay, so the
+    // blob is not collected under the account that just stored it.
+    let old = b"an old unreferenced file".to_vec();
+    let up = |tok: &str| {
+        let r: MissingResponse = ts
+            .call(
+                tok,
+                "/v1/media/missing",
+                &MissingRequest {
+                    items: vec![(sha256(&old), old.len() as u64)],
+                },
+            )
+            .unwrap();
+        let MissingItem::Upload {
+            staging_key,
+            plan: UploadPlan::Single { url },
+        } = &r.items[0].1
+        else {
+            panic!("{r:?}")
+        };
+        assert!(
+            ts.http
+                .put(url)
+                .body(old.clone())
+                .send()
+                .unwrap()
+                .status()
+                .is_success()
+        );
+        let c: CommitResponse = ts
+            .call(
+                tok,
+                "/v1/media/commit",
+                &CommitRequest {
+                    staging_keys: vec![staging_key.clone()],
+                },
+            )
+            .unwrap();
+        assert_eq!(c.results[0].1, CommitResult::Stored);
+    };
+    up(&tok);
+    ts.psql(&format!(
+        "UPDATE media_blobs SET zero_since = {} WHERE sha256 = '\\x{}'",
+        now_ms() - 31 * 24 * 3600 * 1000,
+        hex(&sha256(&old))
+    ));
+    up(&ts.token("parts-other"));
+    maintenance_at(&ts, now_ms());
+    assert!(
+        ts.rt
+            .block_on(
+                ts.state
+                    .objects()
+                    .exists_async(&format!("blobs/{}", hex(&sha256(&old))))
+            )
+            .unwrap()
+    );
+    assert_eq!(
+        ts.psql(&format!(
+            "SELECT count(*) FROM media_blobs WHERE sha256 = '\\x{}' AND size IS NOT NULL",
+            hex(&sha256(&old))
+        )),
+        "1"
+    );
 }
 
 type WsStream =
