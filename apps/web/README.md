@@ -23,6 +23,8 @@ as they are; `src/styles.css` only adds app layout.
 bun install
 bun run wasm          # builds crates/wasm/pkg (needs llvm-ar; see crates/wasm/build-pkg.sh)
 bun run dev           # http://localhost:3000
+bun run test          # unit tests (bun test)
+bun run typecheck
 ```
 
 The dev server proxies `/v1`, `/.well-known` and `/dev-issuer` to
