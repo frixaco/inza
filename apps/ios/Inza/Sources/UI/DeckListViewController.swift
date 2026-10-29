@@ -11,13 +11,13 @@ final class DeckListViewController: UITableViewController, UIDocumentPickerDeleg
     struct Row: Hashable {
         var deck: DeckInfo
         var counts: DueCounts
-        /// Answers today.
-        var done: Int
-        /// Cards in the deck (archived ones excluded).
-        var cards: Int
+        /// Answers today; nil until `withProgress` reads it.
+        var done: Int?
+        /// Cards in the deck (archived ones excluded); nil until read.
+        var cards: Int?
     }
 
-    private var rows: [Row] = []
+    private(set) var rows: [Row] = []
     private var all = DueCounts.zero
     private var openConflicts = 0
     private let empty = UIStackView()
@@ -104,7 +104,7 @@ final class DeckListViewController: UITableViewController, UIDocumentPickerDeleg
         let counts = decks.isEmpty ? [:] : try await core.deckCounts()
         let old = Dictionary(known.map { ($0.deck.id, $0) }, uniquingKeysWith: { a, _ in a })
         return decks.map { d in
-            Row(deck: d, counts: counts[d.id] ?? .zero, done: old[d.id]?.done ?? 0, cards: old[d.id]?.cards ?? 0)
+            Row(deck: d, counts: counts[d.id] ?? .zero, done: old[d.id]?.done, cards: old[d.id]?.cards)
         }
     }
 
@@ -169,6 +169,9 @@ final class DeckListViewController: UITableViewController, UIDocumentPickerDeleg
             for path in visible {
                 (tableView.cellForRow(at: path) as? DeckCell)?.configure(rows[path.row])
             }
+            // The progress text can take more lines (accessibility sizes):
+            // measure the rows again, or the counts get squeezed to nothing.
+            UIView.performWithoutAnimation { tableView.performBatchUpdates(nil) }
         } else {
             tableView.reloadData()
         }
@@ -516,15 +519,24 @@ private final class DeckCell: UITableViewCell {
     func configure(_ row: DeckListViewController.Row) {
         let c = row.counts
         title.text = row.deck.title
-        let today = row.done + c.total
-        let sub = NSMutableAttributedString(string: "\(row.done.formatted()) / \(today.formatted())",
-                                            attributes: [.font: UIFontMetrics(forTextStyle: .footnote).scaledFont(for: CardFonts.ui(13, weight: 600).monospacedDigits, compatibleWith: traitCollection), .foregroundColor: Palette.ink2])
-        sub.append(NSAttributedString(string: "   \(row.cards.formatted()) card\(row.cards == 1 ? "" : "s")",
+        let font = UIFontMetrics(forTextStyle: .footnote).scaledFont(for: CardFonts.ui(13, weight: 600).monospacedDigits, compatibleWith: traitCollection)
+        let queues = "\(c.new) new, \(c.learning) learning, \(c.review) to review."
+        counts.set(c)
+        accessibilityLabel = row.deck.title
+        guard let done = row.done, let cards = row.cards else {
+            // Not read yet: a dash, not a wrong "0 cards".
+            self.sub.attributedText = NSAttributedString(string: "–", attributes: [.font: font, .foregroundColor: Palette.ink3])
+            meter.fraction = 0
+            accessibilityValue = queues
+            return
+        }
+        let today = done + c.total
+        let sub = NSMutableAttributedString(string: "\(done.formatted()) / \(today.formatted())",
+                                            attributes: [.font: font, .foregroundColor: Palette.ink2])
+        sub.append(NSAttributedString(string: "   \(cards.formatted()) card\(cards == 1 ? "" : "s")",
                                       attributes: [.foregroundColor: Palette.ink3]))
         self.sub.attributedText = sub
-        counts.set(c)
-        meter.fraction = today == 0 ? 0 : CGFloat(row.done) / CGFloat(today)
-        accessibilityLabel = row.deck.title
-        accessibilityValue = "\(c.new) new, \(c.learning) learning, \(c.review) to review. \(row.done) of \(today) done today. \(row.cards) card\(row.cards == 1 ? "" : "s")."
+        meter.fraction = today == 0 ? 0 : CGFloat(done) / CGFloat(today)
+        accessibilityValue = "\(queues) \(done) of \(today) done today. \(cards) card\(cards == 1 ? "" : "s")."
     }
 }

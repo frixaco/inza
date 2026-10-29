@@ -82,7 +82,11 @@ final class StressTests: XCTestCase {
         let one = try await time("deck list counts, deck_counts", limit: 10) { try await core.deckCounts() }
         XCTAssertEqual(one, perDeck, "deck_counts gives the same numbers")
         let rows = try await time("deck list rows on screen (decks, deck_counts)", limit: 3) { try await DeckListViewController.rows(core) }
-        _ = try await time("deck list progress filled in (stats per deck)", limit: 20) { try await DeckListViewController.withProgress(rows, core) }
+        // Before the progress is read the rows show no card count (they
+        // said "0 cards" for seconds before pass 3).
+        XCTAssertEqual(rows.compactMap(\.cards), [])
+        let full = try await time("deck list progress filled in (stats per deck)", limit: 20) { try await DeckListViewController.withProgress(rows, core) }
+        XCTAssertEqual(full.compactMap(\.cards).reduce(0, +), Self.big + 9 * 50)
     }
 
     /// Reloads asked for in a row (pushes, answers) run as one more

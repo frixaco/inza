@@ -1,6 +1,7 @@
 // The deck list at the largest accessibility text size: no label is cut
 // (the title wrapped to "Twenty thous…" and the New/Lrn/Due legend broke
-// into one letter per line before pass 3).
+// into one letter per line before pass 3; when the progress filled in, the
+// rows kept their old height and the counts were squeezed to 0 pt).
 
 import UIKit
 import XCTest
@@ -54,7 +55,7 @@ final class DynamicTypeTests: XCTestCase {
         window.rootViewController = nav
         window.isHidden = false
         defer { window.isHidden = true }
-        await eventually("the rows load", timeout: 30) { !list.loading && list.tableView.numberOfRows(inSection: 0) == 2 }
+        await eventually("the rows and their progress load", timeout: 30) { !list.loading && list.tableView.numberOfRows(inSection: 0) == 2 && list.rows.allSatisfy { $0.cards != nil } }
         list.tableView.layoutIfNeeded()
         await settle()
         list.tableView.layoutIfNeeded()

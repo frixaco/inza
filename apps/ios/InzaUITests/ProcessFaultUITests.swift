@@ -52,7 +52,7 @@ final class ProcessFaultUITests: XCTestCase {
             XCTAssertTrue(again.navigationBars["Decks"].waitForExistence(timeout: 15))
             let row = bigRow(again)
             if row.waitForExistence(timeout: 3) {
-                XCTAssertTrue((row.value as? String)?.hasSuffix("\(notes) cards.") ?? false, "a whole deck: \(row.value ?? "")")
+                waitUntil(60, "a whole deck") { (row.value as? String)?.hasSuffix("\(notes) cards.") ?? false }
                 outcomes.append("whole")
             } else {
                 XCTAssertTrue(again.buttons["Add the sample deck"].exists, "no deck at all")
@@ -67,7 +67,8 @@ final class ProcessFaultUITests: XCTestCase {
         let app = launch(reset: false, outcomes.last == "whole" ? [] : ["-importPath", deck.path])
         let row = bigRow(app)
         XCTAssertTrue(row.waitForExistence(timeout: 120))
-        XCTAssertTrue((row.value as? String)?.hasSuffix("\(notes) cards.") ?? false)
+        // The card count shows when the deck list has read it.
+        waitUntil(60, "the whole deck") { (row.value as? String)?.hasSuffix("\(notes) cards.") ?? false }
         app.terminate()
     }
 
