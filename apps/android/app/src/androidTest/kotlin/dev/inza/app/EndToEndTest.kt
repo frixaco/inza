@@ -176,6 +176,7 @@ class EndToEndTest {
             nodes.fetchSemanticsNodes().isNotEmpty() && distinctColors(nodes[0].captureToImage().asAndroidBitmap()) > 200
         }
         save(compose.onRoot().captureToImage().asAndroidBitmap(), "picture-card")
+        assertEquals("one node says the alt text", 1, compose.onAllNodes(alt, useUnmergedTree = true).fetchSemanticsNodes().size)
 
         compose.onNodeWithText("Show answer").performClick()
         waitFor("Good").performClick()

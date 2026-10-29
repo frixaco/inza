@@ -23,6 +23,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -38,10 +39,8 @@ import dev.inza.cardview.theme.InzaFonts
 import dev.inza.cardview.theme.InzaTokens
 import dev.inza.cardview.theme.LocalInzaColors
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import java.io.File
-import kotlin.coroutines.resume
 
 private sealed interface Loaded<out T> {
     data object Loading : Loaded<Nothing>
@@ -91,7 +90,8 @@ class CardMediaRenderer(
                 else -> when (val image = rememberImage(slot.src)) {
                     Loaded.Loading -> Pending(null)
                     Loaded.Missing -> Pending(slot.alt)
-                    is Loaded.Ready -> ImageContent(image.value, slot.alt, ContentScale.Fit)
+                    // The slot carries the alt text (cardview MediaView); the picture adds no second copy.
+                    is Loaded.Ready -> ImageContent(image.value, ContentScale.Fit)
                 }
             }
         }
@@ -104,7 +104,7 @@ class CardMediaRenderer(
                 Loaded.Loading -> Pending(null)
                 Loaded.Missing -> Pending(node.alt)
                 // The masks are placed in the image's natural pixels, so the picture fills the box exactly.
-                is Loaded.Ready -> ImageContent(image.value, null, ContentScale.FillBounds)
+                is Loaded.Ready -> ImageContent(image.value, ContentScale.FillBounds)
             }
         }
     }
@@ -142,16 +142,20 @@ class CardMediaRenderer(
         )
         DisposableEffect(view) {
             val v = view ?: return@DisposableEffect onDispose {}
+            var done = false
+            v.setOnCompletionListener { done = true }
+            v.setOnErrorListener { _, _, _ -> done = true; true }
             val handle = object : VideoHandle {
-                override suspend fun playToEnd() = suspendCancellableCoroutine { cont ->
-                    v.setOnCompletionListener { if (cont.isActive) cont.resume(Unit) }
-                    v.setOnErrorListener { _, _, _ -> if (cont.isActive) cont.resume(Unit); true }
-                    cont.invokeOnCancellation { v.pause() }
+                override fun start() {
+                    done = false
                     v.seekTo(0)
                     v.start()
                 }
 
                 override fun pause() = v.pause()
+                override val ended: Boolean get() = done
+                override val positionMs: Long get() = v.currentPosition.toLong()
+                override val durationMs: Long? get() = v.duration.takeIf { it > 0 }?.toLong()
             }
             playback.register(key, handle)
             onDispose { playback.unregister(key, handle) }
@@ -160,17 +164,17 @@ class CardMediaRenderer(
 }
 
 @Composable
-private fun ImageContent(image: DecodedImage, description: String?, scale: ContentScale) {
+private fun ImageContent(image: DecodedImage, scale: ContentScale) {
     when (image) {
         is DecodedImage.Still -> {
             val bitmap = remember(image) { image.bitmap.asImageBitmap() }
-            Image(bitmap, contentDescription = description, modifier = Modifier.fillMaxSize(), contentScale = scale)
+            Image(bitmap, contentDescription = null, modifier = Modifier.fillMaxSize(), contentScale = scale)
         }
         is DecodedImage.Animated -> AndroidView(
             factory = { context ->
                 ImageView(context).apply {
                     scaleType = if (scale == ContentScale.FillBounds) ImageView.ScaleType.FIT_XY else ImageView.ScaleType.FIT_CENTER
-                    contentDescription = description
+                    importantForAccessibility = android.view.View.IMPORTANT_FOR_ACCESSIBILITY_NO
                     setImageDrawable(image.drawable)
                     image.drawable.start()
                 }
@@ -195,6 +199,8 @@ private fun Pending(caption: String?) {
             Column(Modifier.padding(16.dp), horizontalAlignment = Alignment.CenterHorizontally) {
                 BasicText(
                     caption,
+                    // The slot around it already says this to accessibility services.
+                    Modifier.clearAndSetSemantics {},
                     style = TextStyle(fontFamily = InzaFonts.ui, fontSize = 14.sp, lineHeight = 20.sp, color = colors.ink2, textAlign = TextAlign.Center),
                     maxLines = 3,
                     overflow = TextOverflow.Ellipsis,
