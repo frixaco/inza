@@ -1,0 +1,367 @@
+// When the app syncs and what it does after a failure (SYNC §8.7, §8.8,
+// §9.6, §9.7): the debounce, one sync at a time, the retry backoff, the
+// server's Retry-After, a refused token, an old app, no network, and one
+// account per device. The clock is manual; the core's sync is a fake,
+// except where a test sends real HTTP to a stub.
+
+import XCTest
+@testable import Inza
+
+/// A fake core sync: counts calls, runs `behavior`.
+@MainActor
+final class FakeEngine {
+    private(set) var calls = 0
+    /// Each call's `Task.isCancelled` at its end.
+    private(set) var cancelledAtEnd: [Bool] = []
+    var behavior: (URLSessionTransport) async throws -> SyncSummary = { _ in doneSummary() }
+
+    var engine: SyncEngine {
+        SyncEngine(
+            events: { t in try await self.run(t) },
+            media: { _, _ in emptyMediaReport })
+    }
+
+    private func run(_ t: URLSessionTransport) async throws -> SyncSummary {
+        calls += 1
+        defer { cancelledAtEnd.append(Task.isCancelled) }
+        return try await behavior(t)
+    }
+}
+
+/// Holds a sync open until the test opens it.
+@MainActor
+final class Gate {
+    private var waiting: [CheckedContinuation<Void, Never>] = []
+    private var isOpen = false
+    private(set) var waiters = 0
+
+    func wait() async {
+        if isOpen { return }
+        waiters += 1
+        await withCheckedContinuation { waiting.append($0) }
+    }
+
+    func open() {
+        isOpen = true
+        waiting.forEach { $0.resume() }
+        waiting = []
+    }
+}
+
+struct NoReply: Error {}
+
+@MainActor
+final class SyncControllerTests: XCTestCase {
+    private var dir: URL!
+    private var settings: SyncSettings!
+    private var clock: ManualClock!
+    private var fake: FakeEngine!
+    private var controller: SyncController!
+
+    override func setUp() async throws {
+        dir = try temporaryDirectory()
+        settings = isolatedSettings()
+        settings.signInForTest(server: "http://localhost:18499", account: "me")
+        clock = ManualClock()
+        fake = FakeEngine()
+        controller = make(configuration: .ephemeral, engine: fake.engine)
+        StubProtocol.reset()
+    }
+
+    override func tearDown() async throws {
+        controller = nil
+        settings.destroy()
+        StubProtocol.reset()
+        try? FileManager.default.removeItem(at: dir)
+    }
+
+    private func make(configuration: URLSessionConfiguration, engine: SyncEngine?) -> SyncController {
+        let c = SyncController(core: makeCore(in: dir), settings: settings, configuration: configuration, engine: engine)
+        let clock = clock!
+        c.sleep = { try await clock.sleep($0) }
+        c.random = { $0.upperBound }
+        return c
+    }
+
+    // MARK: Triggers
+
+    /// Three local changes in a row give one sync, 2 s after the last one.
+    func testLocalChangesDebounceIntoOneSync() async {
+        controller.syncSoon()
+        controller.syncSoon()
+        controller.syncSoon()
+        await settle()
+        XCTAssertEqual(clock.pending, [SyncController.debounce], "a later change moves the time; earlier waits end")
+        XCTAssertEqual(fake.calls, 0)
+        clock.fire()
+        await eventually("one sync") { fake.calls == 1 }
+        await settle()
+        XCTAssertEqual(fake.calls, 1)
+    }
+
+    /// A sync asked for while one runs runs once more after it, however
+    /// many times it was asked.
+    func testRequestsDuringASyncRunOneMoreSync() async throws {
+        let gate = Gate()
+        fake.behavior = { _ in await gate.wait(); return doneSummary() }
+        let first = Task { try await controller.sync() }
+        await eventually("the first sync runs") { gate.waiters == 1 }
+        let second = try await controller.sync()
+        let third = try await controller.sync()
+        XCTAssertEqual([second, third], ["Syncing…", "Syncing…"])
+        gate.open()
+        _ = try await first.value
+        await eventually("one more sync") { fake.calls == 2 }
+        await settle()
+        XCTAssertEqual(fake.calls, 2)
+    }
+
+    /// A local change during a sync moves the debounce timer; it must not
+    /// cancel the sync that runs (a cancelled sync drops its token request
+    /// and media step).
+    func testNewChangeDoesNotCancelTheRunningSync() async {
+        let gate = Gate()
+        fake.behavior = { _ in await gate.wait(); return doneSummary() }
+        controller.syncSoon(after: 0)
+        await eventually("the sync runs") { gate.waiters == 1 }
+        controller.syncSoon()
+        await settle()
+        gate.open()
+        await eventually("the sync ends") { fake.cancelledAtEnd.count == 1 }
+        XCTAssertEqual(fake.cancelledAtEnd, [false])
+    }
+
+    func testNetworkReturnSyncsAtOnce() async {
+        NotificationCenter.default.post(name: NetworkStatus.didConnect, object: nil)
+        await eventually("a sync") { fake.calls == 1 }
+    }
+
+    func testEveryFiveMinutesWhileOpen() async {
+        controller.startPeriodic()
+        await settle()
+        XCTAssertEqual(clock.pending, [300])
+        clock.fire(300)
+        await eventually("a sync") { fake.calls == 1 }
+        await eventually("the next wait") { clock.pending == [300] }
+        controller.stopPeriodic()
+        await settle()
+        XCTAssertEqual(clock.pending, [])
+    }
+
+    func testSignedOutNeverSyncs() async {
+        settings.signOut()
+        controller.syncSoon(after: 0)
+        NotificationCenter.default.post(name: NetworkStatus.didConnect, object: nil)
+        await settle()
+        XCTAssertEqual(fake.calls, 0)
+        do {
+            try await controller.sync()
+            XCTFail("synced while signed out")
+        } catch {
+            XCTAssertEqual(error as? SyncError, .notSignedIn)
+        }
+    }
+
+    // MARK: Backoff
+
+    /// SYNC §9.7: full jitter with a 1 s base and a 5 minute cap.
+    func testBackoffFormula() {
+        let top: (ClosedRange<Double>) -> Double = { $0.upperBound }
+        let bottom: (ClosedRange<Double>) -> Double = { $0.lowerBound }
+        XCTAssertEqual(SyncController.backoff(failures: 1, retryAfter: nil, random: top), 1, "the first retry waits at most the base")
+        XCTAssertEqual(SyncController.backoff(failures: 2, retryAfter: nil, random: top), 2)
+        XCTAssertEqual(SyncController.backoff(failures: 9, retryAfter: nil, random: top), 256)
+        XCTAssertEqual(SyncController.backoff(failures: 10, retryAfter: nil, random: top), 300)
+        XCTAssertEqual(SyncController.backoff(failures: 5000, retryAfter: nil, random: top), 300)
+        XCTAssertEqual(SyncController.backoff(failures: 3, retryAfter: nil, random: bottom), 0, "full jitter starts at 0")
+        XCTAssertEqual(SyncController.backoff(failures: 1, retryAfter: 120, random: top), 120, "never before Retry-After")
+        XCTAssertEqual(SyncController.backoff(failures: 10, retryAfter: 30, random: top), 300)
+    }
+
+    /// Failures retry by themselves with a growing wait; a success stops
+    /// the retries and starts the count again.
+    func testFailuresRetryWithGrowingWaitsUntilASuccess() async throws {
+        var fail = true
+        fake.behavior = { _ in if fail { throw NoReply() }; return doneSummary() }
+        do { try await controller.sync() } catch {}
+        var waits: [TimeInterval] = []
+        for _ in 0..<10 {
+            guard let wait = controller.retryWait else { return XCTFail("no retry after a failure") }
+            waits.append(wait)
+            let calls = fake.calls
+            await eventually("the retry waits") { clock.pending == [wait] }
+            clock.fire(wait)
+            await eventually("the retry runs") { fake.calls == calls + 1 }
+            await eventually("the retry ends") { !controller.isSyncing }
+        }
+        XCTAssertEqual(waits, [1, 2, 4, 8, 16, 32, 64, 128, 256, 300])
+        fail = false
+        let wait = try XCTUnwrap(controller.retryWait)
+        clock.fire(wait)
+        await eventually("the last retry succeeds") { controller.failures == 0 }
+        await settle()
+        XCTAssertNil(controller.retryWait)
+        XCTAssertEqual(clock.pending, [])
+    }
+
+    // MARK: Server answers (real HTTP to a stub, through the core)
+
+    /// A stubbed sync endpoint and dev issuer; the fake engine sends one
+    /// request through the transport, like the core does.
+    private func stubbed(_ sync: @escaping (URLRequest) throws -> StubProtocol.Response) -> SyncController {
+        StubProtocol.handler = { request in
+            if request.url?.path == "/dev-issuer/token" { return .json(["access_token": "fresh", "expires_in": 3600]) }
+            return try sync(request)
+        }
+        fake.behavior = { t in
+            let reply = await Task.detached {
+                t.request(method: "POST", path: "/v1/sync", contentType: "application/vnd.inza.sync+cbor", range: nil, body: Data())
+            }.value
+            guard reply.status == 200 else { throw InzaError.Failed(kind: "sync", message: "sync: http status \(reply.status)", json: "{}") }
+            return doneSummary()
+        }
+        return make(configuration: StubProtocol.configuration(), engine: fake.engine)
+    }
+
+    /// 401: the token is renewed once and the sync goes on.
+    func testRefusedTokenIsRenewedOnce() async throws {
+        let c = stubbed { $0.bearer == "fresh" ? StubProtocol.Response() : StubProtocol.Response(status: 401) }
+        let text = try await c.sync()
+        XCTAssertEqual(text, "Up to date")
+        XCTAssertEqual(settings.credential?.accessToken, "fresh")
+        XCTAssertEqual(StubProtocol.requests.map { $0.url?.path ?? "" }, ["/v1/sync", "/dev-issuer/token", "/v1/sync"])
+    }
+
+    /// A token refused twice needs a new sign-in: no retry loop.
+    func testTokenRefusedAgainAsksForSignIn() async throws {
+        let c = stubbed { _ in StubProtocol.Response(status: 401) }
+        do {
+            try await c.sync()
+            XCTFail("synced with a refused token")
+        } catch {
+            XCTAssertEqual(error as? SyncError, .signInRefused)
+        }
+        XCTAssertNil(c.retryWait)
+        XCTAssertEqual(settings.lastResult, SyncError.signInRefused.errorDescription)
+    }
+
+    /// 426 (SYNC §9.6): ask for an update and keep the changes; no retry.
+    func testOldAppIsAskedToUpdate() async throws {
+        let c = stubbed { _ in StubProtocol.Response(status: 426) }
+        do {
+            try await c.sync()
+            XCTFail("synced on 426")
+        } catch {
+            XCTAssertEqual(error as? SyncError, .updateRequired)
+        }
+        XCTAssertNil(c.retryWait)
+    }
+
+    /// 429 with Retry-After: the retry waits at least that long.
+    func testBusyServerRetryAfterIsHonored() async throws {
+        let c = stubbed { _ in StubProtocol.Response(status: 429, headers: ["Retry-After": "120"]) }
+        do { try await c.sync() } catch {}
+        XCTAssertEqual(c.retryWait, 120)
+        XCTAssertEqual(settings.lastResult, "The server is busy · retrying later")
+    }
+
+    // MARK: Offline (the real core)
+
+    /// No network: the sync fails as offline and retries; the review stays
+    /// in the outbox and study goes on.
+    func testOfflineKeepsTheReviewAndRetries() async throws {
+        let core = makeCore(in: dir)
+        let deck = try await importSample(into: core)
+        let card = try await core.queue(decks: [deck]).main[0].cardId
+        _ = try await core.answer(card: card, grade: 3, durationMs: 1000, decks: [deck])
+        StubProtocol.handler = { _ in throw URLError(.notConnectedToInternet) }
+        let c = SyncController(core: core, settings: settings, configuration: StubProtocol.configuration())
+        let clock = clock!
+        c.sleep = { try await clock.sleep($0) }
+        c.random = { $0.upperBound }
+        do {
+            try await c.sync()
+            XCTFail("synced offline")
+        } catch {
+            XCTAssertEqual(error as? SyncError, .offline)
+        }
+        XCTAssertEqual(settings.lastResult, SyncError.offline.errorDescription)
+        XCTAssertEqual(c.retryWait, 1)
+        XCTAssertFalse(StubProtocol.requests.isEmpty, "the core tried the server")
+        let counts = try await core.queue(decks: [deck]).counts
+        XCTAssertEqual(counts.new, 6)
+        XCTAssertEqual(counts.learning, 1, "the review is still on the device")
+    }
+
+    // MARK: One account per device
+
+    /// A database that synced with one account never syncs with another.
+    func testDatabaseOfAnotherAccountDoesNotSync() async throws {
+        settings.boundAccount = SyncSettings.key(server: "http://localhost:18499", account: "anna")
+        do {
+            try await controller.sync()
+            XCTFail("synced another account's data")
+        } catch {
+            XCTAssertEqual(error as? SyncError, .otherAccount("anna on localhost:18499"))
+        }
+        XCTAssertEqual(fake.calls, 0)
+        XCTAssertNil(controller.retryWait)
+    }
+
+    /// The first successful sync binds the database to the account.
+    func testFirstSyncBindsTheDatabase() async throws {
+        XCTAssertNil(settings.boundAccount)
+        try await controller.sync()
+        XCTAssertEqual(settings.boundAccount, SyncSettings.key(server: "http://localhost:18499", account: "me"))
+    }
+
+    /// Signing in as another account asks first; replacing empties the
+    /// database and forgets the old account.
+    func testSignInAsAnotherAccountReplacesLocalData() async throws {
+        let core = makeCore(in: dir)
+        _ = try await importSample(into: core)
+        let c = SyncController(core: core, settings: settings)
+        settings.boundAccount = SyncSettings.key(server: "http://localhost:18499", account: "me")
+        let other = SignIn(server: URL(string: "http://localhost:18499")!, account: "anna", method: .dev,
+                           credential: Credential(accessToken: "a", expires: .distantFuture))
+        XCTAssertEqual(c.otherAccount(than: other), "me on localhost:18499")
+        do {
+            try await c.complete(other)
+            XCTFail("signed in over another account's data")
+        } catch {
+            XCTAssertEqual(error as? SyncError, .otherAccount("me on localhost:18499"))
+        }
+        XCTAssertEqual(settings.account, "me", "nothing changed")
+        let before = try await core.decks()
+        XCTAssertEqual(before.count, 1)
+
+        try await c.complete(other, replacingLocalData: true)
+        XCTAssertEqual(settings.account, "anna")
+        XCTAssertNil(settings.boundAccount)
+        let after = try await core.decks()
+        XCTAssertEqual(after.count, 0, "the old account's decks left the device")
+    }
+
+    /// The same account signs in again with no question.
+    func testSameAccountSignsInAgain() {
+        settings.boundAccount = SyncSettings.key(server: "http://localhost:18499", account: "me")
+        let same = SignIn(server: URL(string: "http://localhost:18499")!, account: "me", method: .dev,
+                          credential: Credential(accessToken: "a", expires: .distantFuture))
+        XCTAssertNil(controller.otherAccount(than: same))
+    }
+
+    // MARK: Settings
+
+    /// Earlier builds stored `{token, expires}` in the keychain: still a
+    /// sign-in, and no token stays in user defaults.
+    func testEarlierTokenFormatStillSignsIn() throws {
+        let expires = Date(timeIntervalSince1970: 2_000_000_000)
+        struct Old: Encodable { var token: String; var expires: Date }
+        settings.keychain.set(try JSONEncoder().encode(Old(token: "old-token", expires: expires)), for: "token")
+        settings.defaults.set("leaked", forKey: "sync.token")
+        XCTAssertEqual(settings.credential?.accessToken, "old-token")
+        XCTAssertEqual(settings.credential?.expires, expires)
+        XCTAssertNil(settings.defaults.object(forKey: "sync.token"))
+        XCTAssertEqual(settings.method, .dev, "earlier builds had only the dev issuer")
+    }
+}

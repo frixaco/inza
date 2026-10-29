@@ -64,31 +64,37 @@ final class SettingsViewController: ScrollingFormViewController, UITextFieldDele
     }
 
     func textFieldDidEndEditing(_ textField: UITextField) {
-        if textField === serverField, let text = textField.text, !text.isEmpty { SyncSettings.serverURL = text }
+        if textField === serverField, let text = textField.text, !text.isEmpty { sync.serverURL = text }
     }
+
+    private var sync: SyncSettings { SyncController.shared.settings }
 
     private func render() {
         clear()
         // Account and sync.
-        let server = labeled("Server", field(serverField, placeholder: "https://…", text: SyncSettings.serverURL))
+        let server = labeled("Server", field(serverField, placeholder: "https://…", text: sync.serverURL))
         serverField.keyboardType = .URL
+        serverField.accessibilityLabel = "Server"
         var account: [UIView] = [server]
-        if let subject = SyncSettings.subject {
+        if let name = sync.account {
             let signOut = InzaButton("Sign out", kind: .ghost, size: .sm) { [weak self] in
-                SyncSettings.signOut()
+                self?.sync.signOut()
                 self?.render()
             }
-            account.append(settingRow("Signed in", hint: "\(subject) · development sign-in", control: signOut))
-            let sync = InzaButton("Sync now", kind: .solid, size: .md) { [weak self] in self?.syncNow() }
-            var hint = SyncSettings.lastResult ?? "Not synced yet"
-            if let last = SyncSettings.lastSync {
+            let how = sync.method == .dev ? "development sign-in" : (URL(string: sync.serverURL)?.host ?? sync.serverURL)
+            account.append(settingRow("Signed in", hint: "\(name) · \(how)", control: signOut))
+            let syncButton = InzaButton("Sync now", kind: .solid, size: .md) { [weak self] in self?.syncNow() }
+            var hint = sync.lastResult ?? "Not synced yet"
+            if let last = sync.lastSync {
                 hint += " · \(last.formatted(date: .omitted, time: .shortened))"
             }
-            account.append(settingRow("Sync", hint: hint, control: sync))
+            account.append(settingRow("Sync", hint: hint, control: syncButton))
         } else {
-            account.append(labeled("Account (dev issuer)", field(subjectField, placeholder: "Any name, such as me", text: subjectField.text)))
+            let name = labeled("Account name · development servers only", field(subjectField, placeholder: "Any name, such as me", text: subjectField.text))
+            subjectField.accessibilityLabel = "Account name"
+            account.append(name)
             let signIn = InzaButton("Sign in", kind: .solid, size: .md) { [weak self] in self?.signIn() }
-            account.append(settingRow("Development sign-in", hint: "Mints a token at /dev-issuer/token on a local server.", control: signIn))
+            account.append(settingRow("Sign in", hint: "Opens the server's sign-in page. A development server signs in the account name.", control: signIn))
         }
         addSection("Sync", account)
         status.text = nil
@@ -108,7 +114,7 @@ final class SettingsViewController: ScrollingFormViewController, UITextFieldDele
                     : "\(m.missingDueSoon) for cards due in the next 7 days. They download on Wi-Fi, or when a card shows them.",
                     control: count(m.missing)),
             ]
-            if let last = SyncSettings.lastMedia { rows.append(settingRow("Last media sync", hint: last)) }
+            if let last = sync.lastMedia { rows.append(settingRow("Last media sync", hint: last)) }
             addSection("Media", rows)
         }
 
@@ -209,24 +215,52 @@ final class SettingsViewController: ScrollingFormViewController, UITextFieldDele
 
     private func signIn() {
         view.endEditing(true)
-        let subject = (subjectField.text ?? "").trimmingCharacters(in: .whitespaces)
-        guard !subject.isEmpty else {
-            status.text = "Enter an account name."
-            return
-        }
-        let server = serverField.text ?? SyncSettings.serverURL
+        let server = serverField.text ?? sync.serverURL
+        let name = subjectField.text
         status.text = "Signing in…"
         status.textColor = TextStyle.small.color
         Task {
             do {
-                try await SyncController.shared.signIn(subject: subject, server: server)
-                render()
-                syncNow()
+                let signIn = try await SyncController.shared.authenticate(server: server, account: name)
+                if let other = SyncController.shared.otherAccount(than: signIn) {
+                    confirmReplace(other: other, with: signIn)
+                } else {
+                    try await finish(signIn, replacing: false)
+                }
             } catch {
-                status.text = describe(error)
-                status.textColor = Palette.againInk
+                showStatus(error)
             }
         }
+    }
+
+    /// This device holds another account's decks: they leave the device
+    /// before the new account syncs (SYNC: sync never crosses accounts).
+    private func confirmReplace(other: String, with signIn: SignIn) {
+        let alert = UIAlertController(
+            title: "Replace the decks on this device?",
+            message: "This device holds the decks of \(other). Signing in as \(signIn.account) removes them from this device. They stay in that account on its server; changes that did not sync yet are lost.",
+            preferredStyle: .alert)
+        alert.addAction(UIAlertAction(title: "Cancel", style: .cancel) { [weak self] _ in
+            self?.status.text = "Not signed in. The decks of \(other) stay on this device."
+        })
+        alert.addAction(UIAlertAction(title: "Replace", style: .destructive) { [weak self] _ in
+            Task { [weak self] in
+                do { try await self?.finish(signIn, replacing: true) } catch { self?.showStatus(error) }
+            }
+        })
+        present(alert, animated: true)
+    }
+
+    private func finish(_ signIn: SignIn, replacing: Bool) async throws {
+        try await SyncController.shared.complete(signIn, replacingLocalData: replacing)
+        settings = try? await AppCore.shared.userSettings()
+        render()
+        syncNow()
+    }
+
+    private func showStatus(_ error: Error) {
+        status.text = describe(error)
+        status.textColor = Palette.againInk
     }
 
     private func syncNow() {

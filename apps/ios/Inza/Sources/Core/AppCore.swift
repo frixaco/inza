@@ -50,6 +50,23 @@ final class AppCore: @unchecked Sendable {
         }
     }
 
+    /// Closes the store and deletes its database: this device then holds an
+    /// empty account.
+    func reset() async throws {
+        try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
+            queue.async {
+                self.opened = nil
+                self.openError = nil
+                continuation.resume(with: Result {
+                    for suffix in ["", "-wal", "-shm"] {
+                        let file = URL(fileURLWithPath: self.url.path + suffix)
+                        if FileManager.default.fileExists(atPath: file.path) { try FileManager.default.removeItem(at: file) }
+                    }
+                })
+            }
+        }
+    }
+
     /// Runs `body` on the core queue.
     func run<T: Sendable>(_ body: @escaping @Sendable (AccountStore) throws -> T) async throws -> T {
         try await withCheckedThrowingContinuation { continuation in

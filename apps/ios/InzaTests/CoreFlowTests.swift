@@ -175,7 +175,7 @@ final class CoreFlowTests: XCTestCase {
         guard let server = ProcessInfo.processInfo.environment["INZA_SYNC_SERVER"].flatMap(URL.init(string:)) else {
             throw XCTSkip("set INZA_SYNC_SERVER to run against a server")
         }
-        let (token, _) = try await DevIssuerAuth(subject: "ios-test-\(UUID().uuidString)").token(server: server)
+        let token = try await devToken(server, "ios-test-\(UUID().uuidString)")
         let transport = URLSessionTransport(base: server, token: token)
 
         let deck = try await importSample()
@@ -203,7 +203,7 @@ final class CoreFlowTests: XCTestCase {
         guard let server = ProcessInfo.processInfo.environment["INZA_SYNC_SERVER"].flatMap(URL.init(string:)) else {
             throw XCTSkip("set INZA_SYNC_SERVER to run against a server")
         }
-        let (token, _) = try await DevIssuerAuth(subject: "ios-media-\(UUID().uuidString)").token(server: server)
+        let token = try await devToken(server, "ios-media-\(UUID().uuidString)")
         let transport = URLSessionTransport(base: server, token: token)
         func status(_ store: AppCore) async throws -> MediaStatus {
             try AppCore.decode(MediaStatus.self, try await store.run { try $0.mediaStatus() })
@@ -265,7 +265,7 @@ final class CoreFlowTests: XCTestCase {
         guard let server = ProcessInfo.processInfo.environment["INZA_SYNC_SERVER"].flatMap(URL.init(string:)) else {
             throw XCTSkip("set INZA_SYNC_SERVER to run against a server")
         }
-        let (token, _) = try await DevIssuerAuth(subject: "ios-conflict-\(UUID().uuidString)").token(server: server)
+        let token = try await devToken(server, "ios-conflict-\(UUID().uuidString)")
         let transport = URLSessionTransport(base: server, token: token)
         let key = "example/kaishi:oxygen"
         func edit(_ store: AppCore, prompt: String) async throws {
@@ -312,18 +312,6 @@ final class CoreFlowTests: XCTestCase {
             let left = try await store.call("issues", as: Issues.self).conflicts
             XCTAssertTrue(left.isEmpty, "\(left)")
         }
-    }
-
-    func testTokenIsInTheKeychain() {
-        let saved = SyncSettings.token
-        defer { SyncSettings.token = saved }
-        let expires = Date(timeIntervalSince1970: 2_000_000_000)
-        SyncSettings.token = ("test-token", expires)
-        XCTAssertEqual(SyncSettings.token?.token, "test-token")
-        XCTAssertEqual(SyncSettings.token?.expires, expires)
-        XCTAssertNil(UserDefaults.standard.object(forKey: "sync.token"))
-        SyncSettings.token = nil
-        XCTAssertNil(SyncSettings.token)
     }
 
     func testSampleMediaIsStored() async throws {

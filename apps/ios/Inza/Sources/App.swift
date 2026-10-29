@@ -8,7 +8,7 @@ final class AppDelegate: UIResponder, UIApplicationDelegate {
         if UserDefaults.standard.bool(forKey: "resetAccount") {
             let dir = AppCore.databaseURL.deletingLastPathComponent()
             try? FileManager.default.removeItem(at: dir)
-            SyncSettings.signOut()
+            SyncSettings.standard.forgetDevice()
         }
         // Debug and UI tests: `-devSignIn <sub> -server <url>` signs in with
         // the dev issuer and syncs at launch.
@@ -72,7 +72,7 @@ final class SceneDelegate: UIResponder, UIWindowSceneDelegate {
     func sceneDidEnterBackground(_ scene: UIScene) {
         // SYNC §8.7: send pending changes at once when the app leaves.
         SyncController.shared.stopPeriodic()
-        guard SyncSettings.isSignedIn else { return }
+        guard SyncSettings.standard.isSignedIn else { return }
         let task = UIApplication.shared.beginBackgroundTask(withName: "sync")
         Task {
             _ = try? await SyncController.shared.sync()

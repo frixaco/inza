@@ -125,7 +125,7 @@ final class DeckListViewController: UITableViewController, UIDocumentPickerDeleg
 
     private func pullToRefresh() {
         Task {
-            if SyncSettings.isSignedIn { _ = try? await SyncController.shared.sync() }
+            if SyncSettings.standard.isSignedIn { _ = try? await SyncController.shared.sync() }
             reload()
             refreshControl?.endRefreshing()
         }
