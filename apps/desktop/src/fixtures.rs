@@ -38,7 +38,9 @@ impl Fixture {
 pub fn fixtures_dir() -> PathBuf {
     match std::env::var_os("INZA_FIXTURES") {
         Some(dir) => PathBuf::from(dir),
-        None => PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../crates/render/fixtures/cards"),
+        None => {
+            PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../crates/render/fixtures/cards")
+        }
     }
 }
 
@@ -49,9 +51,9 @@ pub fn load() -> Vec<Fixture> {
         Ok(entries) => entries
             .filter_map(|e| e.ok().map(|e| e.path()))
             .filter(|p| {
-                p.file_name().and_then(|n| n.to_str()).is_some_and(|n| {
-                    n.ends_with(".json") && !n.ends_with(".expected.json")
-                })
+                p.file_name()
+                    .and_then(|n| n.to_str())
+                    .is_some_and(|n| n.ends_with(".json") && !n.ends_with(".expected.json"))
             })
             .collect(),
         Err(err) => {

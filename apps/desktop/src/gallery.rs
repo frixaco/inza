@@ -53,17 +53,26 @@ impl Gallery {
         }
     }
 
-    fn select(&mut self, index: usize, variant: usize, window: &mut Window, cx: &mut Context<Self>) {
+    fn select(
+        &mut self,
+        index: usize,
+        variant: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         self.selected = index;
         self.variant = variant;
         self.revealed = false;
         self.hint_open = false;
-        self.input.update(cx, |input, cx| input.set_value("", window, cx));
+        self.input
+            .update(cx, |input, cx| input.set_value("", window, cx));
         cx.notify();
     }
 
     fn next_card(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(fixture) = self.fixtures.get(self.selected) else { return };
+        let Some(fixture) = self.fixtures.get(self.selected) else {
+            return;
+        };
         if self.variant + 1 < fixture.variants.len() {
             self.select(self.selected, self.variant + 1, window, cx);
         } else {
@@ -119,8 +128,15 @@ impl Gallery {
             }
             "up" | "k" => self.select(self.selected.saturating_sub(1), 0, window, cx),
             "right" | "left" => {
-                let n = self.fixtures.get(self.selected).map_or(1, |f| f.variants.len().max(1));
-                let v = if key == "right" { (self.variant + 1) % n } else { (self.variant + n - 1) % n };
+                let n = self
+                    .fixtures
+                    .get(self.selected)
+                    .map_or(1, |f| f.variants.len().max(1));
+                let v = if key == "right" {
+                    (self.variant + 1) % n
+                } else {
+                    (self.variant + n - 1) % n
+                };
                 self.select(self.selected, v, window, cx);
             }
             "t" => {
@@ -149,7 +165,11 @@ impl Gallery {
                         .font_family(FONT_UI)
                         .text_size(px(15.0))
                         .line_height(px(20.0))
-                        .font_weight(if selected { FontWeight::SEMIBOLD } else { FontWeight::MEDIUM })
+                        .font_weight(if selected {
+                            FontWeight::SEMIBOLD
+                        } else {
+                            FontWeight::MEDIUM
+                        })
                         .text_color(p.ink)
                         .child(f.name.clone()),
                 )
@@ -163,7 +183,11 @@ impl Gallery {
                         .child(f.description.clone()),
                 )
                 .on_click(cx.listener(move |this, _, window, cx| this.select(i, 0, window, cx)));
-            row = if selected { row.bg(p.hover) } else { row.hover(|s| s.bg(p.hover)) };
+            row = if selected {
+                row.bg(p.hover)
+            } else {
+                row.hover(|s| s.bg(p.hover))
+            };
             row
         });
         div()
@@ -191,7 +215,10 @@ impl Gallery {
                             .text_color(p.ink)
                             .child("Inza"),
                     )
-                    .child(legend(format!("Card fixtures · {}", self.fixtures.len()), p)),
+                    .child(legend(
+                        format!("Card fixtures · {}", self.fixtures.len()),
+                        p,
+                    )),
             )
             .child(
                 div()
@@ -211,7 +238,11 @@ impl Gallery {
     fn tabs(&self, fixture: &Fixture, p: &Palette, cx: &mut Context<Self>) -> impl IntoElement {
         let tabs = fixture.variants.iter().enumerate().map(|(i, v)| {
             let selected = i == self.variant;
-            let label = if v.is_empty() { "default".to_string() } else { v.clone() };
+            let label = if v.is_empty() {
+                "default".to_string()
+            } else {
+                v.clone()
+            };
             div()
                 .id(("variant", i))
                 .h(px(44.0))
@@ -231,7 +262,12 @@ impl Gallery {
                     this.select(s, i, window, cx)
                 }))
         });
-        div().flex().flex_row().border_b_1().border_color(p.line).children(tabs)
+        div()
+            .flex()
+            .flex_row()
+            .border_b_1()
+            .border_color(p.line)
+            .children(tabs)
     }
 }
 
@@ -245,8 +281,16 @@ fn kbd(text: &'static str, p: &Palette, on_solid: bool) -> Div {
         .justify_center()
         .rounded(px(4.0))
         .border_1()
-        .border_color(if on_solid { p.bg.opacity(0.45) } else { p.line_strong })
-        .bg(if on_solid { transparent_black() } else { p.surface })
+        .border_color(if on_solid {
+            p.bg.opacity(0.45)
+        } else {
+            p.line_strong
+        })
+        .bg(if on_solid {
+            transparent_black()
+        } else {
+            p.surface
+        })
         .font_family(FONT_MONO)
         .text_size(px(12.0))
         .text_color(if on_solid { p.bg } else { p.ink3 })
@@ -307,7 +351,12 @@ fn grade_bar(p: &Palette, cx: &mut Context<Gallery>) -> impl IntoElement {
         }
         b
     });
-    div().flex().flex_row().w_full().gap(px(8.0)).children(buttons)
+    div()
+        .flex()
+        .flex_row()
+        .w_full()
+        .gap(px(8.0))
+        .children(buttons)
 }
 
 impl Render for Gallery {
@@ -348,13 +397,21 @@ impl Render for Gallery {
             }));
 
         if let Some(fixture) = fixtures.get(self.selected) {
-            let variant = fixture.variants.get(self.variant).cloned().unwrap_or_default();
+            let variant = fixture
+                .variants
+                .get(self.variant)
+                .cloned()
+                .unwrap_or_default();
             let front = fixture.render(&variant, Side::Front);
             let back = fixture.render(&variant, Side::Back);
             let title = format!(
                 "{} · {}",
                 fixture.name,
-                if variant.is_empty() { "default" } else { &variant }
+                if variant.is_empty() {
+                    "default"
+                } else {
+                    &variant
+                }
             );
             let this = cx.entity().downgrade();
             let toggle: card::Toggle = Rc::new(move |_, cx| {
@@ -425,12 +482,13 @@ impl Render for Gallery {
                     .child(legend(caption, &p))
                     .children(card)
             };
-            let front_card = front
-                .as_ref()
-                .map(|c| card::chrome(title.clone(), c, card::face(c, &ctx_front), &p).into_any_element());
+            let front_card = front.as_ref().map(|c| {
+                card::chrome(title.clone(), c, card::face(c, &ctx_front), &p).into_any_element()
+            });
             let back_card = if self.revealed {
-                back.as_ref()
-                    .map(|c| card::chrome(title.clone(), c, card::face(c, &ctx_back), &p).into_any_element())
+                back.as_ref().map(|c| {
+                    card::chrome(title.clone(), c, card::face(c, &ctx_back), &p).into_any_element()
+                })
             } else {
                 Some(
                     div()
@@ -493,11 +551,17 @@ impl Render for Gallery {
                 .child(bar);
             if let Some(g) = self.last_grade {
                 footer = footer.child(legend(
-                    format!("Last grade: {} · ↑ ↓ fixture · ← → card", GRADES[g as usize - 1]),
+                    format!(
+                        "Last grade: {} · ↑ ↓ fixture · ← → card",
+                        GRADES[g as usize - 1]
+                    ),
                     &p,
                 ));
             } else {
-                footer = footer.child(legend("Space shows the answer · 1–4 grade · ↑ ↓ fixture · ← → card", &p));
+                footer = footer.child(legend(
+                    "Space shows the answer · 1–4 grade · ↑ ↓ fixture · ← → card",
+                    &p,
+                ));
             }
             main = main.child(footer);
         }
