@@ -1,7 +1,7 @@
 import { useNavigate } from '@tanstack/react-router'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { core } from '../core/client'
-import type { DeckView, StudyQueue } from '../core/types'
+import type { DeckCounts, DeckView } from '../core/types'
 import { fmtInt } from '../lib/format'
 import { useUndoLabel } from '../core/hooks'
 import { getTheme, setTheme } from '../lib/theme'
@@ -29,12 +29,12 @@ export function Palette({ onClose, onUndo }: { onClose: () => void; onUndo: () =
     input.current?.focus()
     let live = true
     ;(async () => {
-      const ds = (await core.call<DeckView[]>('decks')).filter((d) => d.status === 'live')
-      const out = []
-      for (const d of ds) {
-        const c = (await core.run<StudyQueue>('queue', { filter: { decks: [d.id] } })).counts
-        out.push({ d, left: c.new + c.learning + c.review, counts: `${c.new} · ${c.learning} · ${c.review}` })
-      }
+      const [ds, all] = await Promise.all([core.call<DeckView[]>('decks'), core.call<DeckCounts[]>('deck_counts')])
+      const byDeck = new Map(all.map((c) => [c.deck_id, c.counts]))
+      const out = ds.filter((d) => d.status === 'live').map((d) => {
+        const c = byDeck.get(d.id) ?? { new: 0, learning: 0, review: 0 }
+        return { d, left: c.new + c.learning + c.review, counts: `${c.new} · ${c.learning} · ${c.review}` }
+      })
       if (live) setDecks(out)
     })().catch(() => {})
     return () => {

@@ -4,7 +4,7 @@ import appCss from '../styles.css?url'
 import { themeBootScript } from '../lib/theme'
 import { core } from '../core/client'
 import { screenUndo, useSyncStatus } from '../core/hooks'
-import { ago, fmtInt, modK } from '../lib/format'
+import { ago, fatalText, fmtInt, modK } from '../lib/format'
 import { errorMessage } from '../core/client'
 import { Palette } from '../components/Palette'
 
@@ -166,7 +166,7 @@ function Fatal() {
   return (
     <div className="main" style={{ flex: 'none', paddingBottom: 0 }}>
       <div className="notice notice--error" role="alert">
-        <span className="error-text">Inza cannot open its database in this browser: {core.fatal.message}</span>
+        <span className="error-text">{fatalText(core.fatal.message)}</span>
       </div>
     </div>
   )

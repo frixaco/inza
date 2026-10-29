@@ -126,8 +126,8 @@ export function manifest(id: string, title: string): string {
 }
 
 /** A device: a browser context with its own OPFS database, and one tab. */
-export async function device(browser: Browser, opts: { slowCoreMs?: number } = {}): Promise<{ ctx: BrowserContext; page: Page }> {
-  const ctx = await browser.newContext()
+export async function device(browser: Browser, opts: { slowCoreMs?: number; baseURL?: string } = {}): Promise<{ ctx: BrowserContext; page: Page }> {
+  const ctx = await browser.newContext(opts.baseURL ? { baseURL: opts.baseURL } : {})
   if (opts.slowCoreMs) await slowCore(ctx, opts.slowCoreMs)
   const page = await ctx.newPage()
   page.on('pageerror', (e) => console.error(`[page error] ${e.message}`))
@@ -170,8 +170,12 @@ export async function expectSynced(page: Page, timeout = 15_000) {
 export async function importFolder(page: Page, dir: string, confirm = 'Import deck') {
   await page.goto('/import')
   await page.locator('input[webkitdirectory]').setInputFiles(dir)
-  await page.getByRole('button', { name: confirm }).click()
-  await expect(page.getByText(/^Imported /)).toBeVisible()
+  // A package with problems fails here, with them, not at the timeout.
+  const button = page.getByRole('button', { name: confirm })
+  await expect(button.or(page.locator('.notice--error'))).toBeVisible({ timeout: 120_000 })
+  if (!(await button.isVisible())) throw new Error(`import refused: ${await page.locator('.notice--error').innerText()}`)
+  await button.click()
+  await expect(page.getByText(/^Imported /)).toBeVisible({ timeout: 120_000 })
 }
 
 /** A pattern for exactly this text. */

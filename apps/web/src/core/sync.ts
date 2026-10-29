@@ -21,6 +21,10 @@ const PERIOD_MS = 5 * 60_000
 const LIVE_REPLY_MS = 15_000
 /** Socket rounds in a row that do not finish before a POST takes over. */
 const MAX_LIVE_ROUNDS = 3
+/** A socket that brought nothing for this long gets a round of its own: a
+ *  half-open socket (nothing comes back) then falls back to POST, so the
+ *  device does not wait for pushes that never arrive. */
+const HEARTBEAT_MS = 60_000
 
 /** Runs one operation in the core worker. */
 export type WorkerCall = (op: string, args?: Record<string, unknown>, transfer?: Transferable[]) => Promise<WorkerResponse>
@@ -78,6 +82,8 @@ export class SyncLoop {
    *  `timeout` / `closed`. Only one sync request is in flight (§8.5). */
   private reply: ((next: string) => void) | null = null
   private liveRounds = 0
+  /** When the socket last brought a message. */
+  private heard = 0
   /** No sync before this time (backoff, Retry-After; Infinity after 426). */
   private notBefore = 0
 
@@ -91,6 +97,7 @@ export class SyncLoop {
   ) {
     this.status = { state: account ? 'syncing' : 'signed_out', lastSync: null, unacked: 0 }
     setInterval(() => !this.live && this.soon(0), PERIOD_MS)
+    setInterval(() => this.live && !this.running && Date.now() - this.heard > HEARTBEAT_MS && this.soon(0), HEARTBEAT_MS / 4)
   }
 
   /** True while the live socket is open; the 5-minute poll pauses. */
@@ -149,8 +156,10 @@ export class SyncLoop {
       return
     }
     this.running = true
+    // A socket round with no local change (a push follow-up, the
+    // heartbeat) does not show as syncing: it may wait for an answer.
+    if (this.dirty || !this.live) this.set({ ...this.status, state: 'syncing', message: undefined })
     this.dirty = false
-    this.set({ ...this.status, state: 'syncing', message: undefined })
     let ok = false
     try {
       ok = await this.once()
@@ -276,10 +285,14 @@ export class SyncLoop {
     ws.binaryType = 'arraybuffer'
     this.ws = ws
     // The first request registers the socket; then the server pushes.
-    ws.onopen = () => this.soon(0)
+    ws.onopen = () => {
+      this.heard = Date.now()
+      this.soon(0)
+    }
     ws.onmessage = async (e: MessageEvent<ArrayBuffer>) => {
       if (!(e.data instanceof ArrayBuffer)) return
       this.wsFailures = 0
+      this.heard = Date.now()
       // Read before the bytes move to the worker.
       const answer = this.reply && liveReply(new Uint8Array(e.data)) !== false ? this.reply : null
       const r = await this.worker('liveMessage', { bytes: e.data }, [e.data])

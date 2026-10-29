@@ -2,7 +2,7 @@ import { Link, createFileRoute, useNavigate } from '@tanstack/react-router'
 import { type ReactNode, useEffect, useRef, useState } from 'react'
 import { core, CoreCallError } from '../core/client'
 import type { CoreError, ImportChoices, ImportPreview, MissingChoice, Pick, PreparedInfo } from '../core/types'
-import { contentText, fmtBytes, fmtInt } from '../lib/format'
+import { contentText, fmtBytes, fmtInt, tooLargeText } from '../lib/format'
 
 export const Route = createFileRoute('/import')({ component: Import })
 
@@ -22,7 +22,9 @@ const changed = (p: ImportPreview) =>
     || u.conflicts.some((c) => c.chosen === 'package'))
 
 function errOf(e: unknown): CoreError {
-  return e instanceof CoreCallError ? e.core : { kind: 'internal', message: String((e as Error)?.message ?? e) }
+  const err: CoreError = e instanceof CoreCallError ? e.core : { kind: 'internal', message: String((e as Error)?.message ?? e) }
+  const big = tooLargeText(err.message)
+  return big ? { ...err, message: big.replace('nothing was saved', 'nothing was imported') } : err
 }
 
 /** A file of a package with its path from the picked or dropped folder. */

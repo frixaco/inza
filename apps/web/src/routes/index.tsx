@@ -2,7 +2,7 @@ import { Link, createFileRoute, useNavigate } from '@tanstack/react-router'
 import { useEffect } from 'react'
 import { core } from '../core/client'
 import { useCore } from '../core/hooks'
-import type { DeckView, DueCounts, StudyQueue } from '../core/types'
+import type { DeckCounts, DeckView, DueCounts } from '../core/types'
 import { fmtInt } from '../lib/format'
 
 export const Route = createFileRoute('/')({ component: Decks })
@@ -29,21 +29,27 @@ function Meter({ done, left }: { done: number; left: number }) {
 
 async function loadDecks(): Promise<{ rows: DeckRowData[]; all: DueCounts }> {
   const decks = (await core.call<DeckView[]>('decks')).filter((d) => d.status === 'live')
-  const rows: DeckRowData[] = []
-  for (const deck of decks) {
-    const filter = { decks: [deck.id] }
-    const q = await core.run<StudyQueue>('queue', { filter })
-    const st = await core.call<{ reviews_today: number; total_cards: number }>('stats', { filter, days: 1 })
-    rows.push({
-      deck,
-      counts: q.counts,
-      total: q.counts.new + q.counts.learning + q.counts.review,
-      done: st.reviews_today,
-      cards: st.total_cards,
-    })
-  }
+  // The counts of every deck in one call. Today's answers and the card
+  // count have no such call yet, so they still come from one stats call
+  // per deck (days: 0, no forecast).
+  const [counts, stats] = await Promise.all([
+    core.call<DeckCounts[]>('deck_counts'),
+    Promise.all(decks.map((d) => core.call<{ reviews_today: number; total_cards: number }>('stats', { filter: { decks: [d.id] }, days: 0 }))),
+  ])
+  const byDeck = new Map(counts.map((c) => [c.deck_id, c.counts]))
+  const rows = decks.map((deck, i): DeckRowData => {
+    const c = byDeck.get(deck.id) ?? { new: 0, learning: 0, review: 0 }
+    return { deck, counts: c, total: c.new + c.learning + c.review, done: stats[i].reviews_today, cards: stats[i].total_cards }
+  })
   rows.sort((a, b) => a.deck.title.localeCompare(b.deck.title))
-  const all = (await core.run<StudyQueue>('queue', { filter: {} })).counts
+  // Something is due in all decks exactly when something is due in one
+  // (the user limits apply to each deck's counts too); only that is shown.
+  const all = { new: 0, learning: 0, review: 0 }
+  for (const r of rows) {
+    all.new += r.counts.new
+    all.learning += r.counts.learning
+    all.review += r.counts.review
+  }
   return { rows, all }
 }
 

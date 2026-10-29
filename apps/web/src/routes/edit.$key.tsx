@@ -4,7 +4,7 @@ import { core, CoreCallError, errorMessage } from '../core/client'
 import { useCore } from '../core/hooks'
 import type { CoreError, Note, NoteView, Part } from '../core/types'
 import { nextClozeId } from '../lib/cloze'
-import { fmtInt, isMac } from '../lib/format'
+import { fmtInt, isMac, tooLargeText } from '../lib/format'
 
 export const Route = createFileRoute('/edit/$key')({ component: Edit })
 
@@ -123,7 +123,9 @@ function Edit() {
       ].filter(Boolean)
       setResult(said.length ? `Saved: ${said.join(', ')}.` : 'Saved.')
     } catch (e) {
-      setError(e instanceof CoreCallError ? e.core : { kind: 'internal', message: errorMessage(e) })
+      const err = e instanceof CoreCallError ? e.core : { kind: 'internal', message: errorMessage(e) }
+      const big = tooLargeText(err.message)
+      setError(big ? { ...err, message: big.replace('A note is', 'This note is') } : err)
     } finally {
       setBusy(false)
     }
@@ -229,6 +231,8 @@ function Edit() {
       <div className="stack" style={{ gap: 20 }}>
         {(FIELDS[note.type] ?? []).map(({ field, label, hint, required }) => {
           const parts = (note[field] as Part[] | undefined) ?? [{}]
+          // An archived note is read-only: an empty optional field shows nothing.
+          if (archived && !required && !parts.some((p) => (p.html ?? '').trim() || p.media?.length)) return null
           return parts.map((p, i) => {
             const id = `f-${field}-${i}`
             return (
@@ -237,7 +241,7 @@ function Edit() {
                   <label htmlFor={id} className="setting__name">
                     {label}{parts.length > 1 ? ` · ${p.label ?? `part ${i + 1}`}` : p.label ? ` · ${p.label}` : ''}
                   </label>
-                  {!required ? <span className="t-meta">Optional</span> : null}
+                  {!required && !archived ? <span className="t-meta">Optional</span> : null}
                   {field === 'text' && note.type === 'cloze' && !archived ? (
                     <button type="button" className="btn btn--sm editor-field__tool" onMouseDown={(e) => e.preventDefault()} onClick={() => makeCloze(i)}>Make cloze</button>
                   ) : null}
@@ -261,7 +265,7 @@ function Edit() {
             )
           })
         })}
-        {note.type === 'prompt_response' ? (
+        {note.type === 'prompt_response' && (!archived || (typeof note.typed === 'string' && note.typed.trim())) ? (
           <div className="editor-field">
             <div className="editor-field__head">
               <label htmlFor="f-typed" className="setting__name">Typed answer</label>
@@ -273,12 +277,12 @@ function Edit() {
             </label>
           </div>
         ) : null}
-        <div className="editor-field">
+        {archived && !tags.trim() ? null : <div className="editor-field">
           <div className="editor-field__head"><label htmlFor="f-tags" className="setting__name">Tags</label><span className="t-meta">Optional</span></div>
           <span className="setting__hint">Separated by spaces. Use / for levels, such as jlpt/n5</span>
           <label className="field"><input id="f-tags" readOnly={archived} value={tags} spellCheck={false} onChange={(e) => { setResult(null); setTags(e.target.value) }} /></label>
-        </div>
-        <p className="t-small">Fields take plain text or simple HTML: <span className="mono">&lt;b&gt;</span>, <span className="mono">&lt;mark&gt;</span>, <span className="mono">&lt;ruby&gt;</span>, lists, tables and MathML. Inza rejects anything else and says how to fix it.</p>
+        </div>}
+        {archived ? null : <p className="t-small">Fields take plain text or simple HTML: <span className="mono">&lt;b&gt;</span>, <span className="mono">&lt;mark&gt;</span>, <span className="mono">&lt;ruby&gt;</span>, lists, tables and MathML. Inza rejects anything else and says how to fix it.</p>}
 
         <div className="row editor-actions">
           {archived ? null : (

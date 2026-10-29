@@ -52,6 +52,9 @@ test('codeChallenge is the base64url SHA-256 of the verifier (RFC 7636 S256)', a
 describe('isWrite', () => {
   test('reads do not schedule a sync', () => {
     expect(isWrite('call', { op: 'search' })).toBe(false)
+    // A read counted as a write announces a change, and a page that loads
+    // it again on every change never stops loading (the deck list).
+    expect(isWrite('call', { op: 'deck_counts' })).toBe(false)
     expect(isWrite('previewImport', {})).toBe(false)
     expect(isWrite('render', {})).toBe(false)
   })

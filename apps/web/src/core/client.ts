@@ -12,6 +12,15 @@ import { SyncLoop } from './sync'
 
 const TAB = crypto.randomUUID()
 
+/** True when a failed write looks like a full storage: SQLite's own
+ *  errors for it (after one, SQLite has already rolled back, so the core's
+ *  rollback fails), or a quota that is (nearly) used up. */
+async function storageFull(message: string): Promise<boolean> {
+  if (/QuotaExceeded|disk is full|SQLITE_FULL|disk I\/O error|cannot rollback - no transaction is active/i.test(message)) return true
+  const e = await navigator.storage?.estimate?.().catch(() => null)
+  return !!e && e.quota != null && e.usage != null && e.quota - e.usage < 1 << 20
+}
+
 export class CoreCallError extends Error {
   constructor(public core: CoreFailure) {
     super(core.message)
@@ -97,6 +106,7 @@ class Core {
     this.status = this.fatal ? { state: 'error', lastSync: null, unacked: 0, message: 'The database is not open.' } : this.sync.status
     this.notifyStatus()
     this.announceLeader()
+    if (this.fatal) this.reopen()
     // Requests this tab sent to a previous holder: reads run here; writes
     // may already have run there, so they fail instead of running twice.
     for (const [id, w] of this.waiting) {
@@ -124,6 +134,25 @@ class Core {
     }
   }
 
+  /** The database did not open (often: another tab, perhaps of an older
+   *  Inza without the lock, still holds its files). Try again until it
+   *  opens; then every page loads again. */
+  private async reopen() {
+    for (;;) {
+      await new Promise((ok) => setTimeout(ok, 3_000))
+      const r = await this.toWorker('open', { name: databaseName() })
+      if (!r.ok) continue
+      this.fatal = null
+      this.ready = Promise.resolve()
+      this.status = this.sync!.status
+      this.notifyStatus()
+      this.announceLeader()
+      this.announce(['open'])
+      this.sync!.soon(0)
+      return
+    }
+  }
+
   private announceLeader() {
     this.post({ type: 'leader', tab: TAB, status: this.status, fatal: this.fatal })
   }
@@ -144,6 +173,11 @@ class Core {
     if (op === 'fetchMedia' && !(await this.sync!.authorize())) return { id: 0, ok: true, value: null }
     const transfer = Object.values(args).filter((v): v is ArrayBuffer => v instanceof ArrayBuffer)
     const r = await this.toWorker(op, args, transfer)
+    if (!r.ok && isWrite(op, args) && (await storageFull(r.error.message))) {
+      // The core's error for a full disk does not say so (it reports the
+      // failed rollback); the learner needs to know why.
+      return { ...r, error: { ...r.error, kind: 'storage_full', message: `Inza could not write to this browser's storage, most likely because it is full, so the change was not saved. Free some space (other sites' data, or close private windows) and try again. (${r.error.message})` } }
+    }
     if (r.ok && isWrite(op, args)) {
       this.announce([opName(op, args)])
       this.sync!.changed()

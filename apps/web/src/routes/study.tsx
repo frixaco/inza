@@ -307,7 +307,7 @@ function Study() {
 
         <article className={`card${revealed ? ' is-revealed' : ''}`} aria-label={revealed ? 'Flashcard, answer shown' : 'Flashcard, front'} aria-live="polite">
           <header className="card__bar">
-            <span className="legend">{shown.deck_title}</span>
+            <span className="legend">{shown.deck_title} · {shown.note_key.slice(shown.note_key.indexOf(':') + 1)}</span>
             <span className={`badge ${badgeCls}`}><i className="led" />{badgeText}</span>
           </header>
           <div className="card__face">

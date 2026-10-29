@@ -44,6 +44,15 @@ bun run e2e           # builds the app, starts the server on :8090, runs e2e/
 
 Ports and the server binary are variables; see `playwright.config.ts`.
 
+| Spec | Covers |
+|---|---|
+| `fault.spec.ts` | The network drops after the server stored a push, a slow network, HTTP 429, 503 and 426, the live socket closes or goes half-open (both ways), the server restarts (the test starts its own server on `18320 +` worker index), uploads and downloads cut in transit or with wrong bytes, offline across a closed tab. |
+| `storage.spec.ts` | Six tabs at once, the tab that holds the database closes during a write, the storage quota is full (CDP `Storage.overrideQuotaForOrigin`), an old tab holds the database files. |
+| `stress.spec.ts` | 30 decks; a deck of 20 000 notes (`STRESS_NOTES`); heavy cards (big and deep HTML and MathML, odd Unicode). Numbers print as `[numbers]` lines. |
+| `fuzz.spec.ts` | Broken packages through the ZIP picker (`FUZZ_SEED`, `FUZZ_CASES`); a note over the 512 KiB event limit. |
+
+Stress and fuzz are the project `stress`; it runs after the others. `--project e2e` skips it; `--project stress --no-deps` runs it alone.
+
 The dev server proxies `/v1`, `/.well-known` and `/dev-issuer` to
 `INZA_SERVER` (default `http://localhost:8080`). The app works without a
 server. Sync starts after **Settings → Sign in**. With a server that runs the
