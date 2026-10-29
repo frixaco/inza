@@ -806,11 +806,12 @@ final class SelectButton: UIButton {
         })
     }
 
-    /// A pick from a menu of any shape (submenus); the button shows `title`.
-    convenience init(title: String, menu: UIMenu) {
+    /// A pick on another screen (a long list): the button shows `title`
+    /// and sends `.primaryActionTriggered`.
+    convenience init(title: String) {
         self.init(style: ())
         configuration?.title = title
-        self.menu = menu
+        showsMenuAsPrimaryAction = false
     }
 
     private init(style: Void) {

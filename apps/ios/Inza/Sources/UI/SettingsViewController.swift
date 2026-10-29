@@ -142,11 +142,10 @@ final class SettingsViewController: ScrollingFormViewController, UITextFieldDele
             let hourControl = UIStackView(arrangedSubviews: [hourLabel, hour])
             hourControl.spacing = 12
             hourControl.alignment = .center
-            let zone = SelectButton(title: settings.timezone, menu: Self.timezoneMenu(selected: settings.timezone) { [weak self] id in
-                self?.settings?.timezone = id
-                self?.save()
-                self?.render()
-            })
+            let zone = SelectButton(title: settings.timezone)
+            zone.accessibilityLabel = "Time zone"
+            zone.accessibilityValue = settings.timezone
+            zone.addAction(UIAction { [weak self] _ in self?.pickTimeZone() }, for: .primaryActionTriggered)
             let device = TimeZone.current.identifier
             addSection("Study", [
                 settingRow("Typed answers", hint: "Type the answer on cards that ask for it", control: typed),
@@ -170,26 +169,15 @@ final class SettingsViewController: ScrollingFormViewController, UITextFieldDele
         column.addArrangedSubview(about)
     }
 
-    /// The device's zone first, then every zone in submenus by region
-    /// (`Europe/Berlin` under Europe).
-    private static func timezoneMenu(selected: String, onPick: @escaping (String) -> Void) -> UIMenu {
-        func action(_ id: String, title: String? = nil) -> UIAction {
-            UIAction(title: title ?? id, state: id == selected ? .on : .off) { _ in onPick(id) }
+    private func pickTimeZone() {
+        guard let current = settings?.timezone else { return }
+        let picker = TimeZonePickerViewController(selected: current) { [weak self] id in
+            guard let self, id != current else { return }
+            self.settings?.timezone = id
+            self.save()
+            self.render()
         }
-        let device = TimeZone.current.identifier
-        var regions: [String: [String]] = [:]
-        for id in TimeZone.knownTimeZoneIdentifiers {
-            regions[String(id.split(separator: "/").first ?? Substring(id)), default: []].append(id)
-        }
-        let groups = regions.keys.sorted().map { region in
-            let ids = regions[region]!
-            return ids.count == 1 ? action(ids[0]) as UIMenuElement
-                : UIMenu(title: region, children: ids.sorted().map { action($0) })
-        }
-        return UIMenu(children: [
-            UIMenu(options: .displayInline, children: [action(device, title: "This device · \(device)"), action("UTC")]),
-            UIMenu(options: .displayInline, children: groups),
-        ])
+        navigationController?.pushViewController(picker, animated: true)
     }
 
     private func labeled(_ name: String, _ control: UIView) -> UIView {
