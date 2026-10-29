@@ -121,6 +121,17 @@ class Core(private val store: AccountStore) {
         SyncResult(s.rounds.toInt(), s.done, s.backoff, s.blocked, s.unacked.toInt())
     }
 
+    /** Media sync after [sync]: upload what the server lacks, then download per [download] (`none`, `due_soon`). */
+    suspend fun syncMedia(http: dev.inza.ffi.HttpTransport, download: String): MediaSyncReport = run {
+        val options = buildJsonObject { put("download", download) }.toString()
+        AppJson.decodeFromString(MediaSyncReport.serializer(), syncMedia(http, options))
+    }
+
+    /** One blob on demand: local bytes, else a checked download; null while the server has no copy. */
+    suspend fun fetchMedia(http: dev.inza.ffi.HttpTransport, sha256: String): ByteArray? = run { fetchMedia(http, sha256) }
+
+    suspend fun mediaStatus(): MediaStatus = run { AppJson.decodeFromString(MediaStatus.serializer(), mediaStatus()) }
+
     companion object {
         fun open(context: Context): Core {
             val dir = File(context.filesDir, "account").apply { mkdirs() }

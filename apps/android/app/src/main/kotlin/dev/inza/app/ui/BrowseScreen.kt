@@ -33,7 +33,6 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import dev.inza.app.core.CardRow
 import dev.inza.app.core.ShownCard
-import dev.inza.app.core.StoreMediaRenderer
 import dev.inza.app.core.daysLabel
 import dev.inza.app.core.userMessage
 import dev.inza.cardview.CardSurface
@@ -150,7 +149,7 @@ private fun CardPreview(services: Services, row: CardRow) {
         val s = shown ?: return@Column
         T("${s.deckTitle} · ${row.reps} reviews · ${row.lapses} lapses", Type.meta, c.ink3)
         Spacer(Modifier.height(8.dp))
-        val hooks = remember(s) { CardViewHooks(media = StoreMediaRenderer(services.core, s.media), math = services.math, comparer = services.previewHooks.comparer) }
+        val hooks = remember(s) { CardViewHooks(media = services.mediaRenderer(s.media), math = services.math, comparer = services.previewHooks.comparer) }
         CardSurface(Modifier.fillMaxWidth()) { CardView(s.card, Modifier.fillMaxWidth(), hooks = hooks) }
     }
 }

@@ -231,6 +231,7 @@ dependencies {
     implementation(libs.androidx.activity.compose)
     implementation(libs.kotlinx.serialization.json)
     implementation(libs.kotlinx.coroutines.android)
+    implementation(libs.okhttp)
     // UniFFI's Kotlin bindings call the native library through JNA.
     implementation("${libs.jna.get()}@aar")
     implementation(libs.compose.ui.tooling.preview)

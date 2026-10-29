@@ -23,8 +23,6 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
 import dev.inza.app.core.DeckView
 import dev.inza.app.core.DueCounts
-import dev.inza.app.core.UrlConnectionTransport
-import dev.inza.app.core.describe
 import dev.inza.app.core.userMessage
 import dev.inza.cardview.theme.LocalInzaColors
 import kotlinx.coroutines.launch
@@ -72,14 +70,11 @@ fun HomeScreen(services: Services, nav: Nav, onImport: () -> Unit, selectedDeck:
                 scope.launch {
                     state = state.copy(syncing = true, syncStatus = "Syncing…")
                     val status = try {
-                        val r = services.core.sync(UrlConnectionTransport(services.settings.serverUrl, services.settings.token))
-                        services.settings.lastSyncMs = System.currentTimeMillis()
-                        r.describe()
+                        services.syncNow()
                     } catch (e: Exception) {
                         "Sync failed: ${e.userMessage()}"
                     }
                     state = state.copy(syncing = false, syncStatus = status)
-                    services.changed()
                 }
             }
         },

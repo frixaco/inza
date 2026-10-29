@@ -278,6 +278,27 @@ data class ConflictEntry(
     val open: Boolean = true,
 )
 
+/** `MediaSyncReport` (crates/core/src/media.rs). */
+@Serializable
+data class MediaSyncReport(
+    val uploaded: Int = 0,
+    @SerialName("already_on_server") val alreadyOnServer: Int = 0,
+    @SerialName("too_large") val tooLarge: List<String> = emptyList(),
+    @SerialName("upload_failed") val uploadFailed: List<String> = emptyList(),
+    val downloaded: Int = 0,
+    val unavailable: List<String> = emptyList(),
+    @SerialName("download_failed") val downloadFailed: List<String> = emptyList(),
+)
+
+/** `MediaStatus`: local media counts. */
+@Serializable
+data class MediaStatus(
+    val local: Int = 0,
+    @SerialName("pending_upload") val pendingUpload: Int = 0,
+    val missing: Int = 0,
+    @SerialName("missing_due_soon") val missingDueSoon: Int = 0,
+)
+
 @Serializable
 data class SyncResult(val rounds: Int, val done: Boolean, val backoff: Boolean, val blocked: Boolean, val unacked: Int)
 

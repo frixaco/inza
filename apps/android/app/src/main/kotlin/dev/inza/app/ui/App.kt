@@ -5,6 +5,8 @@ import android.graphics.Color
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
 import androidx.activity.enableEdgeToEdge
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
 import android.net.Uri
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
@@ -31,9 +33,15 @@ import dev.inza.app.Fixture
 import dev.inza.app.FixtureGallery
 import dev.inza.app.core.AppSettings
 import dev.inza.app.core.AudioPlayer
+import dev.inza.app.core.MediaInfo
+import dev.inza.app.core.MediaSource
+import dev.inza.app.core.StoreMediaRenderer
 import dev.inza.app.core.Core
 import dev.inza.app.core.CoreMathEngine
 import dev.inza.app.core.CoreTypedComparer
+import dev.inza.app.core.OkHttpTransport
+import dev.inza.app.core.describe
+import dev.inza.app.core.userMessage
 import dev.inza.cardview.CardViewHooks
 import dev.inza.cardview.GlyphMathPainter
 import dev.inza.cardview.MathPainter
@@ -43,7 +51,12 @@ import dev.inza.cardview.theme.LocalInzaColors
 /** What every screen uses: the account, settings, math, audio. */
 class Services(val context: Context, val core: Core, val settings: AppSettings) {
     val math: MathPainter = GlyphMathPainter(CoreMathEngine)
-    val player = AudioPlayer(context, core)
+    /** Media bytes: local, else fetched on demand while signed in. */
+    val mediaSource = MediaSource(core) { if (settings.token != null) http() else null }
+    val player = AudioPlayer(context, mediaSource)
+
+    /** The image renderer for one shown card's media. */
+    fun mediaRenderer(media: Map<String, MediaInfo>) = StoreMediaRenderer(mediaSource, media) { revision }
 
     /** Bumped after a change (import, sync, study), so lists load again. */
     var revision by mutableIntStateOf(0)
@@ -53,6 +66,39 @@ class Services(val context: Context, val core: Core, val settings: AppSettings) 
 
     fun changed() {
         revision++
+    }
+
+    /** The core's HTTP callback for the current server and token. */
+    fun http(): OkHttpTransport = OkHttpTransport(settings.serverUrl, settings.token)
+
+    /**
+     * Syncs the account, then media (SYNC §10): uploads always; downloads of
+     * cards due soon only on an unmetered network. Returns a status line.
+     */
+    suspend fun syncNow(): String {
+        val http = http()
+        val result = core.sync(http)
+        settings.lastSyncMs = System.currentTimeMillis()
+        val media = runCatching { core.syncMedia(http, if (unmetered()) "due_soon" else "none") }
+        changed()
+        val status = result.describe()
+        return media.fold(
+            onSuccess = { r ->
+                val parts = listOfNotNull(
+                    r.uploaded.takeIf { it > 0 }?.let { "$it media uploaded" },
+                    r.downloaded.takeIf { it > 0 }?.let { "$it downloaded" },
+                    (r.uploadFailed.size + r.downloadFailed.size).takeIf { it > 0 }?.let { "$it media failed" },
+                )
+                if (parts.isEmpty()) status else "$status ${parts.joinToString(", ")}."
+            },
+            onFailure = { "$status Media sync failed: ${it.userMessage()}" },
+        )
+    }
+
+    private fun unmetered(): Boolean {
+        val cm = context.getSystemService(ConnectivityManager::class.java) ?: return false
+        val caps = cm.getNetworkCapabilities(cm.activeNetwork) ?: return false
+        return caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED)
     }
 
     /** Painter hooks for card previews outside study (browse, gallery). */

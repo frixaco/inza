@@ -16,6 +16,7 @@ import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import dev.inza.cardview.MediaRenderer
+import dev.inza.ffi.HttpTransport
 import dev.inza.cardview.PlaceholderMediaRenderer
 import dev.inza.cardview.model.MediaSlot
 import dev.inza.cardview.model.OcclusionNode
@@ -26,18 +27,43 @@ import kotlinx.coroutines.withContext
 import java.io.File
 
 /**
- * Images and occlusion pictures from this device's media store. The card
- * names assets by path; the shown card maps each path to its blob. A blob
- * that is not on the device yet keeps the native placeholder.
+ * Media bytes for a shown card: from this device's store, or, when the
+ * blob is not here yet, fetched on demand from the server (`fetch_media`,
+ * SYNC §10). [http] is null when signed out: then only local blobs show.
  */
-class StoreMediaRenderer(private val core: Core, private val media: Map<String, MediaInfo>) : MediaRenderer {
+class MediaSource(private val core: Core, private val http: () -> HttpTransport?) {
+    /** The bytes, or null to keep the placeholder (not on the server yet, offline, signed out). */
+    suspend fun bytes(info: MediaInfo): ByteArray? = try {
+        if (info.available) {
+            core.media(info.sha256)
+        } else {
+            http()?.let { core.fetchMedia(it, info.sha256) }
+        }
+    } catch (e: Exception) {
+        null
+    }
+}
+
+/**
+ * Images and occlusion pictures of a shown card. The card names assets by
+ * path; the shown card maps each path to its blob. A blob that is not on
+ * the device keeps the native placeholder while it is fetched; [revision]
+ * changes after each sync, which retries a fetch that found nothing.
+ */
+class StoreMediaRenderer(
+    private val source: MediaSource,
+    private val media: Map<String, MediaInfo>,
+    private val revision: () -> Int,
+) : MediaRenderer {
     @Composable
     private fun rememberImage(src: String): ImageBitmap? {
         val info = media[src]
-        val image by produceState<ImageBitmap?>(null, info?.sha256) {
-            if (info == null || !info.available) return@produceState
-            value = withContext(Dispatchers.IO) {
-                core.media(info.sha256)?.let { BitmapFactory.decodeByteArray(it, 0, it.size)?.asImageBitmap() }
+        val retry = if (info?.available == false) revision() else 0
+        val image by produceState<ImageBitmap?>(null, info?.sha256, retry) {
+            if (info == null) return@produceState
+            val bytes = source.bytes(info) ?: return@produceState
+            value = withContext(Dispatchers.Default) {
+                BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.asImageBitmap()
             }
         }
         return image
@@ -67,14 +93,14 @@ class StoreMediaRenderer(private val core: Core, private val media: Map<String, 
 }
 
 /** Plays a card's audio and video sound, one item after another. */
-class AudioPlayer(private val context: Context, private val core: Core) {
+class AudioPlayer(private val context: Context, private val source: MediaSource) {
     private var player: MediaPlayer? = null
     private var queue: ArrayDeque<File> = ArrayDeque()
 
     /** Stops what is playing and plays [items] in order. */
     suspend fun play(items: List<PlayItem>, media: Map<String, MediaInfo>) {
         stop()
-        val files = items.mapNotNull { item -> media[item.src]?.takeIf { it.available }?.let { file(it.sha256, item.src) } }
+        val files = items.mapNotNull { item -> media[item.src]?.let { file(it, item.src) } }
         queue = ArrayDeque(files)
         withContext(Dispatchers.Main) { next() }
     }
@@ -82,14 +108,13 @@ class AudioPlayer(private val context: Context, private val core: Core) {
     suspend fun play(slot: MediaSlot, media: Map<String, MediaInfo>) =
         play(listOf(PlayItem(slot.key, slot.kind, slot.src)), media)
 
-    private suspend fun file(sha: String, src: String): File? = withContext(Dispatchers.IO) {
+    /** A cache file for MediaPlayer; a blob not on the device is fetched first (null: not available yet). */
+    private suspend fun file(info: MediaInfo, src: String): File? {
         val dir = File(context.cacheDir, "media").apply { mkdirs() }
-        val f = File(dir, sha + "." + src.substringAfterLast('.', "bin"))
-        if (!f.exists()) {
-            val bytes = core.media(sha) ?: return@withContext null
-            f.writeBytes(bytes)
-        }
-        f
+        val f = File(dir, info.sha256 + "." + src.substringAfterLast('.', "bin"))
+        if (f.exists()) return f
+        val bytes = source.bytes(info) ?: return null
+        return withContext(Dispatchers.IO) { f.apply { writeBytes(bytes) } }
     }
 
     private fun next() {

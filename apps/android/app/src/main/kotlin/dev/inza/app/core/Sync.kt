@@ -13,7 +13,12 @@ import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.long
 import kotlinx.serialization.json.put
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.MediaType.Companion.toMediaTypeOrNull
+import okhttp3.RequestBody.Companion.toRequestBody
 import java.io.IOException
+import java.util.concurrent.TimeUnit
 import java.net.HttpURLConnection
 import java.net.URL
 import java.security.MessageDigest
@@ -126,49 +131,55 @@ class WorkOsPkceAuth(private val authorizeUrl: String, private val clientId: Str
     }
 }
 
+/** One OkHttp client for the whole app: thread-safe, with a shared connection pool. */
+val SharedHttp: OkHttpClient = OkHttpClient.Builder()
+    .connectTimeout(15, TimeUnit.SECONDS)
+    .readTimeout(60, TimeUnit.SECONDS)
+    .writeTimeout(60, TimeUnit.SECONDS)
+    .build()
+
 /**
- * The core's HTTP callback over HttpURLConnection: one blocking request to
- * the sync server with the bearer token. The core does all sync encoding.
+ * The core's HTTP callback over OkHttp. A `path` on the sync server gets
+ * the base URL and the bearer token. An absolute `http(s)://` path is a
+ * presigned object-store URL (SYNC §10): sent unchanged, without the token;
+ * a `PUT` uploads the body with no Content-Type. The core calls media
+ * transfers from up to 6 threads at once; this class keeps no mutable
+ * state and OkHttp is thread-safe.
  */
-class UrlConnectionTransport(private val baseUrl: String, private val token: String?) : HttpTransport {
+class OkHttpTransport(private val baseUrl: String, private val token: String?) : HttpTransport {
     override fun request(method: String, path: String, contentType: String?, range: String?, body: ByteArray): HttpReply {
-        val conn = try {
-            URL(baseUrl + path).openConnection() as HttpURLConnection
-        } catch (e: Exception) {
-            return failure(e)
+        val absolute = path.startsWith("https://") || path.startsWith("http://")
+        val request = try {
+            val builder = Request.Builder().url(if (absolute) path else baseUrl + path)
+            if (!absolute) token?.let { builder.header("Authorization", "Bearer $it") }
+            range?.let { builder.header("Range", it) }
+            when (method) {
+                "GET" -> builder.get()
+                "POST" -> builder.post(body.toRequestBody(contentType?.toMediaTypeOrNull()))
+                // A presigned upload: the signature does not cover a Content-Type, so send none.
+                "PUT" -> builder.put(body.toRequestBody(null))
+                else -> return failure("unsupported method $method")
+            }
+            builder.build()
+        } catch (e: IllegalArgumentException) {
+            return failure(e.message ?: "invalid URL")
         }
         return try {
-            conn.requestMethod = method
-            conn.connectTimeout = 15_000
-            conn.readTimeout = 60_000
-            conn.instanceFollowRedirects = true
-            token?.let { conn.setRequestProperty("Authorization", "Bearer $it") }
-            range?.let { conn.setRequestProperty("Range", it) }
-            if (method == "POST") {
-                conn.doOutput = true
-                conn.setRequestProperty("Content-Type", contentType ?: "application/octet-stream")
-                conn.setFixedLengthStreamingMode(body.size)
-                conn.outputStream.use { it.write(body) }
+            SharedHttp.newCall(request).execute().use { r ->
+                HttpReply(
+                    status = r.code.toUShort(),
+                    contentType = r.header("Content-Type").orEmpty(),
+                    body = r.body?.bytes() ?: ByteArray(0),
+                    retryAfterMs = r.header("Retry-After")?.trim()?.toLongOrNull()?.let { (it * 1000).toULong() },
+                    error = null,
+                )
             }
-            val status = conn.responseCode
-            val stream = if (status >= 400) conn.errorStream else conn.inputStream
-            val bytes = stream?.use { it.readBytes() } ?: ByteArray(0)
-            val retryAfter = conn.getHeaderField("Retry-After")?.trim()?.toLongOrNull()?.let { it * 1000 }
-            HttpReply(
-                status = status.toUShort(),
-                contentType = conn.contentType.orEmpty(),
-                body = bytes,
-                retryAfterMs = retryAfter?.toULong(),
-                error = null,
-            )
-        } catch (e: Exception) {
-            failure(e)
-        } finally {
-            conn.disconnect()
+        } catch (e: IOException) {
+            failure(e.message ?: e.javaClass.simpleName)
         }
     }
 
-    private fun failure(e: Exception) = HttpReply(0u, "", ByteArray(0), null, e.message ?: e.javaClass.simpleName)
+    private fun failure(message: String) = HttpReply(0u, "", ByteArray(0), null, message)
 }
 
 /** A short status line for the last sync. */

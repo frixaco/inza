@@ -23,9 +23,8 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import dev.inza.app.core.DevIssuerAuth
-import dev.inza.app.core.UrlConnectionTransport
+import dev.inza.app.core.MediaStatus
 import dev.inza.app.core.WorkOsPkceAuth
-import dev.inza.app.core.describe
 import dev.inza.app.core.userMessage
 import dev.inza.cardview.theme.LocalInzaColors
 import kotlinx.coroutines.launch
@@ -44,7 +43,9 @@ fun SettingsScreen(services: Services, onBack: () -> Unit, onGallery: () -> Unit
     var busy by remember { mutableStateOf(false) }
     var typed by remember { mutableStateOf<Boolean?>(null) }
     var theme by remember { mutableStateOf(settings.theme) }
+    var mediaStatus by remember { mutableStateOf<MediaStatus?>(null) }
     LaunchedEffect(Unit) {
+        mediaStatus = runCatching { services.core.mediaStatus() }.getOrNull()
         typed = runCatching { services.core.userSettings()["typed_answers"]?.jsonPrimitive?.booleanOrNull }.getOrNull()
     }
     fun work(block: suspend () -> String) {
@@ -86,10 +87,7 @@ fun SettingsScreen(services: Services, onBack: () -> Unit, onGallery: () -> Unit
                         SettingRow("Sync now", status ?: "Changes sync in one round trip.") {
                             Btn(if (busy) "Syncing…" else "Sync", {
                                 work {
-                                    val r = services.core.sync(UrlConnectionTransport(settings.serverUrl, settings.token))
-                                    settings.lastSyncMs = System.currentTimeMillis()
-                                    services.changed()
-                                    r.describe()
+                                    services.syncNow().also { mediaStatus = runCatching { services.core.mediaStatus() }.getOrNull() }
                                 }
                             }, kind = BtnKind.Solid, size = BtnSize.Sm, enabled = !busy)
                         }
@@ -103,9 +101,9 @@ fun SettingsScreen(services: Services, onBack: () -> Unit, onGallery: () -> Unit
                                     work {
                                         DevIssuerAuth.signIn(settings, subject.trim())
                                         signedIn = settings.subject
-                                        val r = services.core.sync(UrlConnectionTransport(settings.serverUrl, settings.token))
-                                        services.changed()
-                                        "Signed in. " + r.describe()
+                                        val status = services.syncNow()
+                                        mediaStatus = runCatching { services.core.mediaStatus() }.getOrNull()
+                                        "Signed in. $status"
                                     }
                                 }, kind = BtnKind.Solid, enabled = subject.isNotBlank() && !busy)
                             }
@@ -116,6 +114,24 @@ fun SettingsScreen(services: Services, onBack: () -> Unit, onGallery: () -> Unit
                             Btn("Sign in", { WorkOsPkceAuth.configured?.begin() }, size = BtnSize.Sm, enabled = WorkOsPkceAuth.configured != null)
                         }
                     }
+                }
+
+                Heading("Media")
+                Panel {
+                    val m = mediaStatus
+                    SettingRow(
+                        "On this device",
+                        if (m == null) "…" else "${m.local} files · ${m.pendingUpload} waiting to upload",
+                    )
+                    Divider()
+                    SettingRow(
+                        "Not downloaded",
+                        when {
+                            m == null -> "…"
+                            m.missing == 0 -> "Every file your cards use is on this device."
+                            else -> "${m.missing} files, ${m.missingDueSoon} for cards due this week. Downloaded on Wi-Fi after a sync, or when a card shows them."
+                        },
+                    )
                 }
 
                 Heading("Study")

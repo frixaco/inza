@@ -40,7 +40,6 @@ import androidx.compose.ui.unit.dp
 import dev.inza.app.core.CoreTypedComparer
 import dev.inza.app.core.DueCounts
 import dev.inza.app.core.ShownCard
-import dev.inza.app.core.StoreMediaRenderer
 import dev.inza.app.core.intervalLabel
 import dev.inza.app.core.userMessage
 import dev.inza.cardview.CardSurface
@@ -157,7 +156,7 @@ fun StudyScreen(services: Services, deckId: String, title: String, onBack: (() -
     val shown = session.shown
     val hooks = remember(shown) {
         CardViewHooks(
-            media = if (shown != null) StoreMediaRenderer(services.core, shown.media) else dev.inza.cardview.PlaceholderMediaRenderer,
+            media = if (shown != null) services.mediaRenderer(shown.media) else dev.inza.cardview.PlaceholderMediaRenderer,
             math = services.math,
             onPlay = { slot -> scope.launch { shown?.let { services.player.play(slot, it.media) } } },
             comparer = CoreTypedComparer,
