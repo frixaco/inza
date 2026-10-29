@@ -123,6 +123,8 @@ pub fn open_with<'a>(cx: &'a mut TestAppContext, decks: &[Pkg]) -> Harness<'a> {
     let state = cx.new(|cx| AppState::new(store, acct, false, cx));
     let s = state.clone();
     let (app, cx) = cx.add_window_view(|window, cx| InzaApp::new(s, window, cx));
+    // The first read of the overview.
+    cx.run_until_parked();
     Harness {
         app,
         state,

@@ -55,6 +55,8 @@ pub struct Overview {
     pub open_conflicts: usize,
     /// Local changes the server has not confirmed.
     pub unacked: usize,
+    /// False until the first read finishes.
+    pub loaded: bool,
 }
 
 impl Overview {
@@ -180,10 +182,9 @@ impl AppState {
             read_again: false,
             _events: events,
         };
-        // The first read is on the main thread, so the deck list never
-        // opens empty.
-        let first = read_overview(&state.store);
-        state.set_overview(first, cx);
+        // Off the main thread too: on a large store it takes seconds, and
+        // the window opens at once. The deck list waits for it.
+        state.reload(cx);
         state
     }
 
@@ -470,5 +471,6 @@ fn read_overview(store: &Mutex<Store>) -> inza_core::Result<Overview> {
         all,
         open_conflicts,
         unacked,
+        loaded: true,
     })
 }
