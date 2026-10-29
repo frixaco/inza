@@ -155,7 +155,9 @@ test('first load: bytes, wasm, time to the deck list (empty account, no cache)',
     if (new URL(req.url()).pathname.endsWith('.wasm')) wasmRequests++
     const path = new URL(req.url()).pathname
     const kind = path.endsWith('.wasm') ? 'wasm' : path.endsWith('.js') ? 'js' : path.endsWith('.css') ? 'css' : /\.woff2?$/.test(path) ? 'font' : 'other'
-    bytes[kind] = (bytes[kind] ?? 0) + s.responseBodySize + s.responseHeadersSize
+    // The page's own downloads, apart from the service worker's precache.
+    const key = `${req.serviceWorker() ? 'service worker precache' : 'page'}, ${kind}`
+    bytes[key] = (bytes[key] ?? 0) + s.responseBodySize + s.responseHeadersSize
   }
   ctx.on('requestfinished', onDone)
   await page.goto('/')
