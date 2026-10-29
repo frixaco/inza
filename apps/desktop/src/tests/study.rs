@@ -6,6 +6,7 @@ use inza_core::StateFilter;
 use inza_core::sched::Phase;
 
 use super::{Pkg, keys_deck, open, open_with, plain_deck};
+use crate::account::Account;
 use crate::app::Route;
 
 #[gpui_kit::test]
@@ -201,4 +202,76 @@ fn an_edit_from_study_shows_on_the_card_and_undo_reverts_it(cx: &mut TestAppCont
     assert_eq!(h.prompt("test/keys:tisch"), "table");
     assert_eq!(h.card(), (card, false, [0, 0, 1, 0]), "the answer stays");
     assert!(!study.read_with(h.cx, |s, _| s.front_json().contains("a table")));
+}
+
+/// Another program holds the database (SQLite's lock), or the disk is
+/// full: the answer fails, the card stays on screen with a notice instead
+/// of the session ending, and the same grade works once the lock or the
+/// space is back.
+#[gpui_kit::test]
+fn a_locked_store_or_a_full_disk_keeps_the_card_and_answers_again(cx: &mut TestAppContext) {
+    let mut h = open_with(cx, &[plain_deck("test/many", "Many", "many", 80)]);
+    // Wait a little for the lock, not the app's 5 s.
+    h.store(|s| {
+        s.device()
+            .connection()
+            .busy_timeout(std::time::Duration::from_millis(50))
+            .unwrap()
+    });
+    h.go(Route::Study(None));
+    h.keys("space");
+    let (card, _, _) = h.card();
+    let other = Account::open(h.dir.0.join("account"))
+        .unwrap()
+        .open_store()
+        .unwrap();
+    other
+        .device()
+        .connection()
+        .execute_batch("BEGIN EXCLUSIVE")
+        .unwrap();
+    h.keys("3");
+    let study = h.study();
+    let notice = study.read_with(h.cx, |s, _| s.notice().map(str::to_string));
+    assert!(
+        notice.as_deref().is_some_and(|n| n.contains("locked")),
+        "{notice:?}"
+    );
+    assert_eq!(h.card(), (card.clone(), true, [0; 4]), "the card stays");
+    assert!(h.drawn("study-notice"));
+    other.device().connection().execute_batch("COMMIT").unwrap();
+    h.keys("3");
+    assert_eq!(h.card().2, [0, 0, 1, 0]);
+    assert!(!h.drawn("study-notice"));
+
+    // A full disk: SQLite may not grow the file by a page.
+    h.store(|s| {
+        let c = s.device().connection();
+        let pages: i64 = c.query_row("PRAGMA page_count", [], |r| r.get(0)).unwrap();
+        c.pragma_update(None, "max_page_count", pages).unwrap();
+    });
+    let mut failed = false;
+    for _ in 0..70 {
+        if !h.card().1 {
+            h.keys("space");
+        }
+        h.keys("3");
+        if study.read_with(h.cx, |s, _| s.notice().is_some()) {
+            failed = true;
+            break;
+        }
+    }
+    assert!(failed, "no write failed");
+    let (stuck, revealed, _) = h.card();
+    assert!(revealed && stuck.is_some(), "the card stays");
+    h.store(|s| {
+        s.device()
+            .connection()
+            .pragma_update(None, "max_page_count", 1 << 30)
+            .unwrap()
+    });
+    let before = h.card().2;
+    h.keys("3");
+    assert_eq!(h.card().2[2], before[2] + 1, "answers again");
+    assert!(!h.drawn("study-notice"));
 }

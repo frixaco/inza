@@ -85,7 +85,11 @@ pub struct StudyView {
     /// `typed_slots.len()`, one per slot.
     typed: Vec<Entity<InputState>>,
     typed_slots: Vec<u32>,
+    /// A screen that cannot show a card at all.
     error: Option<String>,
+    /// A change that failed (the disk is full, another program holds the
+    /// database): the card stays, and the learner can try again.
+    notice: Option<String>,
     _subs: Vec<Subscription>,
 }
 
@@ -126,10 +130,17 @@ impl StudyView {
             typed: Vec::new(),
             typed_slots: Vec::new(),
             error: None,
+            notice: None,
             _subs: subs,
         };
         view.next(window, cx);
         view
+    }
+
+    /// The notice of a change that failed, for tests.
+    #[cfg(test)]
+    pub fn notice(&self) -> Option<&str> {
+        self.notice.as_deref()
     }
 
     pub fn is_revealed(&self) -> bool {
@@ -332,6 +343,7 @@ impl StudyView {
         });
         match revealed {
             Ok(back) => {
+                self.notice = None;
                 let state = self.state.read(cx);
                 state.fetch_missing(&back.card);
                 let autoplay = autoplay_srcs(&back.card);
@@ -342,7 +354,7 @@ impl StudyView {
                     card.back = Some(back);
                 }
             }
-            Err(e) => self.error = Some(e.to_string()),
+            Err(e) => self.notice = Some(format!("Inza could not show the answer: {e}")),
         }
         self.focus.focus(window, cx);
         cx.notify();
@@ -381,6 +393,7 @@ impl StudyView {
             .answer(&entry.card_id, grade, ms, &self.filter);
         match r {
             Ok(res) => {
+                self.notice = None;
                 self.tally[grade.as_number() as usize - 1] += 1;
                 self.steps.push(Step {
                     label: "Answer",
@@ -391,7 +404,7 @@ impl StudyView {
                 self.show(res.next, window, cx);
             }
             Err(e) => {
-                self.error = Some(e.to_string());
+                self.notice = Some(format!("Inza could not save the answer: {e}"));
                 cx.notify();
             }
         }
@@ -414,6 +427,7 @@ impl StudyView {
         };
         match r {
             Ok(()) => {
+                self.notice = None;
                 self.steps.push(Step {
                     label: if suspend { "Suspend" } else { "Bury" },
                     entry,
@@ -423,7 +437,7 @@ impl StudyView {
                 self.next(window, cx);
             }
             Err(e) => {
-                self.error = Some(e.to_string());
+                self.notice = Some(format!("Inza could not set the card aside: {e}"));
                 cx.notify();
             }
         }
@@ -435,6 +449,7 @@ impl StudyView {
         let r = self.state.read(cx).store().undo();
         match r {
             Ok(label) => {
+                self.notice = None;
                 self.state.update(cx, |s, cx| s.changed(cx));
                 match self.steps.pop_if(|s| s.label == label) {
                     Some(step) => {
@@ -451,7 +466,7 @@ impl StudyView {
             }
             Err(inza_core::Error::NothingToUndo) => {}
             Err(e) => {
-                self.error = Some(e.to_string());
+                self.notice = Some(format!("Inza could not undo: {e}"));
                 cx.notify();
             }
         }
@@ -915,6 +930,11 @@ impl Render for StudyView {
             .items_center()
             .child(tools_left)
             .child(ui::hint_side(undo, "Z", &p));
+        let notice = self.notice.clone().map(|n| {
+            ui::notice(Some(p.again), &p)
+                .debug_selector(|| "study-notice".into())
+                .child(ui::error_text(n, &p))
+        });
         let dock = div()
             .w_full()
             .flex()
@@ -932,6 +952,7 @@ impl Render for StudyView {
                     .flex()
                     .flex_col()
                     .gap(px(12.0))
+                    .children(notice)
                     .child(bar)
                     .child(tools),
             );
