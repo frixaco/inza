@@ -21,8 +21,8 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import dev.inza.cardview.model.Block
+import dev.inza.cardview.model.FrontSize
 import dev.inza.cardview.model.Field
-import dev.inza.cardview.model.Inline
 import dev.inza.cardview.model.MediaKind
 import dev.inza.cardview.model.MediaPlacement
 import dev.inza.cardview.model.PartNode
@@ -60,7 +60,12 @@ private fun ContentSection(section: Section.Content, area: Area) {
     }
 }
 
-/** The text style of a content field, from tokens.css (card word, sentence, answer). */
+/**
+ * The text style of a content field, from tokens.css. The front's size role
+ * comes from the core (`Card.front_size`), so every painter agrees; the
+ * front area keeps it on the back, so the front does not jump on the reveal.
+ * `normal` uses the card answer size, the card's body text.
+ */
 private fun contentStyle(env: PaintEnv, area: Area, section: Section.Content): TextStyle {
     val colors = env.colors
     val base = TextStyle(
@@ -71,38 +76,22 @@ private fun contentStyle(env: PaintEnv, area: Area, section: Section.Content): T
     return when {
         section.field == Field.Extra || section.field == Field.Hint ->
             base.copy(fontSize = InzaTokens.textBody, lineHeight = 24.sp, color = colors.ink2)
-        area == Area.Front && isWord(section) ->
-            base.copy(fontSize = InzaTokens.textCardWord, lineHeight = 83.sp, fontWeight = FontWeight.Medium)
-        area == Area.Front ->
-            base.copy(fontSize = InzaTokens.textCardSentence, lineHeight = 38.sp)
+        area == Area.Front -> when (env.card.frontSize) {
+            FrontSize.Word -> base.copy(fontSize = InzaTokens.textCardWord, lineHeight = 83.sp, fontWeight = FontWeight.Medium)
+            FrontSize.Sentence -> base.copy(fontSize = InzaTokens.textCardSentence, lineHeight = 38.sp)
+            FrontSize.Normal -> base.copy(fontSize = InzaTokens.textCardAnswer, lineHeight = 30.sp)
+        }
         else ->
             base.copy(fontSize = InzaTokens.textCardAnswer, lineHeight = 30.sp, fontWeight = FontWeight.Medium)
     }
 }
 
-/** A single short word on the front, such as 私 or perro: drawn at the card word size. */
-private fun isWord(section: Section.Content): Boolean {
-    val part = section.parts.singleOrNull() ?: return false
-    val block = part.blocks.singleOrNull() as? Block.Paragraph ?: return false
-    if (block.inlines.any { it !is Inline.Text && it !is Inline.Ruby }) return false
-    val text = buildString {
-        for (inline in block.inlines) when (inline) {
-            is Inline.Text -> append(inline.text)
-            is Inline.Ruby -> inline.base.filterIsInstance<Inline.Text>().forEach { append(it.text) }
-            else -> {}
-        }
-    }.trim()
-    return text.isNotEmpty() &&
-        text.codePointCount(0, text.length) <= 6 &&
-        text.none { it.isWhitespace() || it in SENTENCE_MARKS }
-}
-
-private const val SENTENCE_MARKS = "。、．，！？.,!?;:"
-
 @Composable
 internal fun PartView(part: PartNode, areaStyle: TextStyle) {
     val style = part.lang?.let { areaStyle.copy(localeList = LocaleList(it)) } ?: areaStyle
     val centered = isCentered(part.blocks)
+    // The part's base direction (from its language); `dir` attributes inside still override it.
+    val ctx = BlockCtx(style, centered, part.dir)
     val beside = part.media.filter { it.placement == MediaPlacement.BesideText }
     val below = part.media.filter { it.placement != MediaPlacement.BesideText }
     Column(
@@ -113,7 +102,7 @@ internal fun PartView(part: PartNode, areaStyle: TextStyle) {
         part.label?.let { PartLabel(it) }
         if (part.blocks.isNotEmpty()) {
             val blocks = @Composable { mod: Modifier ->
-                BlocksView(part.blocks, BlockCtx(style, centered), mod)
+                Directional(part.dir) { BlocksView(part.blocks, ctx, mod) }
             }
             if (beside.isEmpty()) {
                 blocks(Modifier)

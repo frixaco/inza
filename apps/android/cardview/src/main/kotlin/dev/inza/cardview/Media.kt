@@ -140,11 +140,20 @@ private fun MediaCaption(text: String, color: Color, mono: Boolean = false, alig
     )
 }
 
-/** An image or video in place: images at 4:3, videos at 16:9, until the asset gives its size. */
+/**
+ * An image or video in place, at the natural aspect ratio the core reports;
+ * without one, images at 4:3 and videos at 16:9.
+ */
 @Composable
 internal fun MediaView(slot: MediaSlot) {
     val env = LocalPaintEnv.current
-    val ratio = if (slot.kind == MediaKind.Video) 16f / 9f else 4f / 3f
+    val w = slot.width
+    val h = slot.height
+    val ratio = when {
+        w != null && h != null && w > 0 && h > 0 -> w.toFloat() / h
+        slot.kind == MediaKind.Video -> 16f / 9f
+        else -> 4f / 3f
+    }
     val description = when (slot.kind) {
         MediaKind.Image -> slot.alt ?: "Image"
         else -> slot.label ?: "Video"

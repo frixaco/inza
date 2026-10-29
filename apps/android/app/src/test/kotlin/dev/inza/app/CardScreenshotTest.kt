@@ -14,6 +14,7 @@ import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.unit.dp
 import com.github.takahirom.roborazzi.captureRoboImage
+import dev.inza.cardview.CardViewHooks
 import dev.inza.cardview.theme.InzaTheme
 import dev.inza.cardview.theme.LocalInzaColors
 import org.junit.Assert.assertTrue
@@ -24,6 +25,9 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 import java.io.File
+
+/** The painter's hooks on the JVM: placeholder math and media, the fake typed comparison. */
+val testHooks = CardViewHooks(comparer = FakeTypedComparer)
 
 /**
  * One PNG per fixture, card side, and theme, from the expected trees in
@@ -61,7 +65,7 @@ class CardScreenshotTest {
                         .background(LocalInzaColors.current.bg)
                         .padding(16.dp),
                 ) {
-                    FixtureCard(fixture.name, side, Modifier.fillMaxWidth())
+                    FixtureCard(fixture.name, side, testHooks, Modifier.fillMaxWidth())
                 }
             }
         }
@@ -93,7 +97,7 @@ class GalleryScreenshotTest {
         val fixtures = dir.listFiles { f -> f.name.endsWith(".expected.json") }!!.sortedBy { it.name }
             .map { parseFixture(it.name.removeSuffix(".expected.json"), it.readText()) }
         var dark by mutableStateOf(false)
-        compose.setContent { FixtureGallery(fixtures, dark, onToggleTheme = {}) }
+        compose.setContent { FixtureGallery(fixtures, dark, onToggleTheme = {}, hooks = testHooks) }
         val out = File("build/outputs/roborazzi/gallery").apply { mkdirs() }
         for (d in listOf(false, true)) {
             dark = d

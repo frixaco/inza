@@ -1,0 +1,8 @@
+# uniffi-bindgen config for the generated Kotlin bindings of crates/ffi.
+[crates.inza_ffi.bindings.kotlin]
+package_name = "dev.inza.ffi"
+
+# `InzaError::Failed { message }` would clash with `Throwable.message` in
+# Kotlin; the field is positional on the wire, so only the Kotlin name changes.
+[crates.inza_ffi.bindings.kotlin.rename]
+"InzaError.Failed.message" = "detail"

@@ -43,11 +43,9 @@ import dev.inza.cardview.theme.InzaTheme
 import dev.inza.cardview.theme.InzaTokens
 import dev.inza.cardview.theme.LocalInzaColors
 
-private val galleryHooks = CardViewHooks(comparer = PreviewTypedComparer)
-
 /** One rendered side in the design system's card, with a caption. */
 @Composable
-fun FixtureCard(fixture: String, side: RenderedSide, modifier: Modifier = Modifier) {
+fun FixtureCard(fixture: String, side: RenderedSide, hooks: CardViewHooks, modifier: Modifier = Modifier) {
     val colors = LocalInzaColors.current
     val state = remember(side) {
         CardViewState(typed = if (side.side == Side.Back) demoTyped(side.card) else emptyMap())
@@ -59,14 +57,17 @@ fun FixtureCard(fixture: String, side: RenderedSide, modifier: Modifier = Modifi
             style = TextStyle(fontFamily = InzaFonts.ui, fontWeight = FontWeight.Medium, fontSize = InzaTokens.textLabel, lineHeight = 18.sp, color = colors.ink3),
         )
         CardSurface(Modifier.fillMaxWidth(), minHeight = 200.dp) {
-            CardView(side.card, Modifier.fillMaxWidth(), state = state, hooks = galleryHooks)
+            CardView(side.card, Modifier.fillMaxWidth(), state = state, hooks = hooks)
         }
     }
 }
 
-/** Every fixture card, front and back, side by side when there is room (tablets). */
+/**
+ * Every fixture card, front and back, side by side when there is room
+ * (tablets). The app passes the core's math and typed comparison in [hooks].
+ */
 @Composable
-fun FixtureGallery(fixtures: List<Fixture>, dark: Boolean, onToggleTheme: () -> Unit) {
+fun FixtureGallery(fixtures: List<Fixture>, dark: Boolean, onToggleTheme: () -> Unit, hooks: CardViewHooks) {
     InzaTheme(dark) {
         val colors = LocalInzaColors.current
         val insets = WindowInsets.safeDrawing.asPaddingValues()
@@ -115,10 +116,10 @@ fun FixtureGallery(fixtures: List<Fixture>, dark: Boolean, onToggleTheme: () -> 
                         for ((variant, sides) in fixture.sides.groupBy { it.variant }) {
                             if (wide) {
                                 Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
-                                    for (side in sides) FixtureCard(fixture.name, side, Modifier.weight(1f))
+                                    for (side in sides) FixtureCard(fixture.name, side, hooks, Modifier.weight(1f))
                                 }
                             } else {
-                                for (side in sides) FixtureCard(fixture.name, side, Modifier.fillMaxWidth())
+                                for (side in sides) FixtureCard(fixture.name, side, hooks, Modifier.fillMaxWidth())
                             }
                         }
                         Spacer(Modifier.height(8.dp))

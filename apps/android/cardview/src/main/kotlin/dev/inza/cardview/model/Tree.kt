@@ -40,6 +40,8 @@ data class Card(
     val variant: String,
     val side: Side,
     val lang: String? = null,
+    /** How large to draw the front content; the back keeps the front's role. */
+    @SerialName("front_size") val frontSize: FrontSize = FrontSize.Normal,
     val front: List<Section>,
     @SerialName("note_media") val noteMedia: List<MediaSlot> = emptyList(),
     val answer: List<Section> = emptyList(),
@@ -47,6 +49,14 @@ data class Card(
     val typed: List<TypedSlot> = emptyList(),
     val autoplay: List<PlayItem> = emptyList(),
 )
+
+/** The size role of the front content (`FrontSize` in tree.rs), decided by the core. */
+@Serializable
+enum class FrontSize {
+    @SerialName("word") Word,
+    @SerialName("sentence") Sentence,
+    @SerialName("normal") Normal,
+}
 
 @Serializable
 enum class Field {
@@ -87,6 +97,8 @@ data class PartNode(
     val key: String,
     val label: String? = null,
     val lang: String? = null,
+    /** The base direction from the part's language; absent: first strong character. */
+    val dir: Dir? = null,
     val blocks: List<Block> = emptyList(),
     val media: List<MediaSlot> = emptyList(),
 )
@@ -114,6 +126,9 @@ data class MediaSlot(
     val alt: String? = null,
     val label: String? = null,
     val placement: MediaPlacement,
+    /** Natural size in px, when known, so the painter reserves the aspect ratio. */
+    val width: Int? = null,
+    val height: Int? = null,
 )
 
 @Serializable

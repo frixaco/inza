@@ -119,6 +119,7 @@ fun CardView(
 fun CardSurface(
     modifier: Modifier = Modifier,
     minHeight: Dp = 360.dp,
+    contentAlignment: Alignment = Alignment.Center,
     content: @Composable () -> Unit,
 ) {
     val colors = LocalInzaColors.current
@@ -130,7 +131,7 @@ fun CardSurface(
             .border(1.dp, colors.line, shape)
             .heightIn(min = minHeight)
             .padding(start = 24.dp, end = 24.dp, top = 24.dp, bottom = 40.dp),
-        contentAlignment = Alignment.Center,
+        contentAlignment = contentAlignment,
     ) {
         content()
     }

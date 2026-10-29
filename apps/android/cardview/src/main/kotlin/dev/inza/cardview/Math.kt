@@ -41,8 +41,10 @@ class MathMetrics(
  * measures sanitized MathML at the surrounding text size and draws the
  * positioned glyphs it produced.
  *
- * Inline math sits in a text placeholder, centered on the text, so
- * [MathMetrics.baselinePx] is not used for inline alignment yet.
+ * Inline math sits in a text placeholder centered on the text
+ * (`TextCenter`). A painter that aligns on the baseline makes the box tall
+ * enough that [MathMetrics.baselinePx] falls on the text baseline
+ * ([GlyphMathPainter]).
  */
 interface MathPainter {
     fun measure(mathml: String, display: Boolean, style: TextStyle, density: Density, measurer: TextMeasurer): MathMetrics

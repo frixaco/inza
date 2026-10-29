@@ -183,7 +183,7 @@ private fun BlockView(block: Block, parent: BlockCtx) {
 
 /** Lays out content right to left for `dir="rtl"`, so markers and bars mirror. */
 @Composable
-private fun Directional(dir: Dir?, content: @Composable () -> Unit) {
+internal fun Directional(dir: Dir?, content: @Composable () -> Unit) {
     when (dir) {
         Dir.Rtl -> CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Rtl, content = content)
         Dir.Ltr -> CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr, content = content)

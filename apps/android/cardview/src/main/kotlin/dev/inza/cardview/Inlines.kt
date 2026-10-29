@@ -214,11 +214,12 @@ internal class InlineBuilder(private val env: PaintEnv, private val style: TextS
     private fun math(math: Inline.Math) {
         val metrics = env.hooks.math.measure(math.mathml, display = false, style = style, env = env)
         val color = math.style.color?.let { colorShades(it, env.colors.dark).text }
+        // Centered on the text; the painter sizes the box so the formula's baseline is the text baseline.
         placeholder(
             alternate = "math",
             widthPx = metrics.widthPx,
             heightPx = metrics.heightPx,
-            align = PlaceholderVerticalAlign.TextBottom,
+            align = PlaceholderVerticalAlign.TextCenter,
         ) {
             env.hooks.math.Draw(math.mathml, display = false, metrics = metrics, style = style, color = color)
         }

@@ -1,11 +1,21 @@
 import org.gradle.api.DefaultTask
 import org.gradle.api.file.Directory
 import org.gradle.api.file.DirectoryProperty
+import org.gradle.api.file.RegularFileProperty
+import org.gradle.api.provider.ListProperty
+import org.gradle.api.provider.Property
+import org.gradle.api.tasks.Input
 import org.gradle.api.tasks.InputDirectory
+import org.gradle.api.tasks.InputFile
+import org.gradle.api.tasks.Internal
 import org.gradle.api.tasks.OutputDirectory
 import org.gradle.api.tasks.PathSensitive
 import org.gradle.api.tasks.PathSensitivity
 import org.gradle.api.tasks.TaskAction
+import org.gradle.process.ExecOperations
+import java.util.zip.ZipEntry
+import java.util.zip.ZipOutputStream
+import javax.inject.Inject
 
 plugins {
     alias(libs.plugins.android.application)
@@ -38,15 +48,120 @@ abstract class CopyCardFixtures : DefaultTask() {
     }
 }
 
-val cardFixtures: Directory = rootProject.layout.projectDirectory.dir("../../crates/render/fixtures/cards")
+/** Packs the DECK_DESIGN §13 example deck as `sample/<name>.zip` in the app's assets ("Try a sample deck"). */
+abstract class ZipSampleDeck : DefaultTask() {
+    @get:InputDirectory
+    @get:PathSensitive(PathSensitivity.RELATIVE)
+    abstract val deckDir: DirectoryProperty
+
+    @get:OutputDirectory
+    abstract val outputDir: DirectoryProperty
+
+    @TaskAction
+    fun zip() {
+        val root = deckDir.get().asFile
+        val out = outputDir.get().asFile.resolve("sample")
+        out.deleteRecursively()
+        out.mkdirs()
+        ZipOutputStream(out.resolve("${root.name}.zip").outputStream()).use { zip ->
+            root.walkTopDown().filter { it.isFile }.sortedBy { it.relativeTo(root).invariantSeparatorsPath }.forEach { file ->
+                // deck.yaml at the archive root (DECK_DESIGN §1); fixed times keep the zip reproducible.
+                zip.putNextEntry(ZipEntry(file.relativeTo(root).invariantSeparatorsPath).apply { time = 0L })
+                file.inputStream().use { it.copyTo(zip) }
+                zip.closeEntry()
+            }
+        }
+    }
+}
+
+/**
+ * Builds inza-ffi (crates/ffi) for Android with cargo-ndk into
+ * `<outputDir>/<abi>/libinza_ffi.so`. Cargo tracks its own inputs, so the
+ * task always runs; an unchanged library leaves packaging up to date.
+ */
+abstract class CargoNdkBuild @Inject constructor(private val exec: ExecOperations) : DefaultTask() {
+    @get:Input abstract val abis: ListProperty<String>
+    @get:Input abstract val platform: Property<Int>
+    @get:Input abstract val cargo: Property<String>
+    @get:Internal abstract val repoDir: DirectoryProperty
+    @get:Internal abstract val ndkDir: DirectoryProperty
+    @get:Internal abstract val cargoTargetDir: Property<String>
+    @get:Internal abstract val jobs: Property<String>
+
+    @get:OutputDirectory
+    abstract val outputDir: DirectoryProperty
+
+    @TaskAction
+    fun build() {
+        val args = mutableListOf(cargo.get(), "ndk")
+        for (abi in abis.get()) args += listOf("-t", abi)
+        args += listOf("-P", platform.get().toString(), "-o", outputDir.get().asFile.absolutePath)
+        args += listOf("build", "-p", "inza-ffi", "--lib", "--release")
+        exec.exec {
+            commandLine(args)
+            workingDir = repoDir.get().asFile
+            environment("ANDROID_NDK_HOME", ndkDir.get().asFile.absolutePath)
+            environment("CARGO_TARGET_DIR", cargoTargetDir.get())
+            environment("CARGO_BUILD_JOBS", jobs.get())
+        }
+    }
+}
+
+/** Generates the UniFFI Kotlin bindings from the built library (library mode). */
+abstract class UniffiKotlinBindings @Inject constructor(private val exec: ExecOperations) : DefaultTask() {
+    @get:InputDirectory
+    @get:PathSensitive(PathSensitivity.RELATIVE)
+    abstract val libsDir: DirectoryProperty
+
+    @get:InputFile
+    @get:PathSensitive(PathSensitivity.NONE)
+    abstract val config: RegularFileProperty
+
+    @get:Input abstract val cargo: Property<String>
+    @get:Internal abstract val repoDir: DirectoryProperty
+    @get:Internal abstract val cargoTargetDir: Property<String>
+    @get:Internal abstract val jobs: Property<String>
+
+    @get:OutputDirectory
+    abstract val outputDir: DirectoryProperty
+
+    @TaskAction
+    fun generate() {
+        val library = libsDir.get().asFile.walkTopDown().first { it.name == "libinza_ffi.so" }
+        val out = outputDir.get().asFile
+        out.deleteRecursively()
+        exec.exec {
+            commandLine(
+                cargo.get(), "run", "-q", "-p", "inza-ffi", "--features", "bindgen", "--bin", "uniffi-bindgen", "--",
+                "generate", "--library", library.absolutePath, "--language", "kotlin", "--no-format",
+                "--config", config.get().asFile.absolutePath, "--out-dir", out.absolutePath,
+            )
+            workingDir = repoDir.get().asFile
+            environment("CARGO_TARGET_DIR", cargoTargetDir.get())
+            environment("CARGO_BUILD_JOBS", jobs.get())
+        }
+    }
+}
+
+val repo: Directory = rootProject.layout.projectDirectory.dir("../..")
+val cardFixtures: Directory = repo.dir("crates/render/fixtures/cards")
+val sampleDeck: Directory = repo.dir("crates/deck/tests/fixtures/kaishi")
+val minSdkVersion = 28
+
+// -Pinza.abis=arm64-v8a limits the native build; -Pinza.cargo=/path/to/cargo picks cargo.
+val rustAbis = providers.gradleProperty("inza.abis").orElse("arm64-v8a,x86_64").map { it.split(',').map(String::trim) }
+val cargoBin = providers.gradleProperty("inza.cargo").orElse("cargo")
+val cargoTarget = providers.environmentVariable("CARGO_TARGET_DIR").orElse(repo.dir(".targets/android").asFile.absolutePath)
+val cargoJobs = providers.environmentVariable("CARGO_BUILD_JOBS").orElse("4")
 
 android {
     namespace = "dev.inza.app"
     compileSdk = 36
+    ndkVersion = "28.2.13676358"
 
     defaultConfig {
         applicationId = "dev.inza.app"
-        minSdk = 28
+        minSdk = minSdkVersion
         targetSdk = 36
         versionCode = 1
         versionName = "0.1.0"
@@ -73,11 +188,40 @@ android {
 }
 
 androidComponents {
+    val ndkDirectory = sdkComponents.ndkDirectory
     onVariants { variant ->
-        val copy = tasks.register<CopyCardFixtures>("copy${variant.name.replaceFirstChar { it.uppercase() }}CardFixtures") {
+        val name = variant.name.replaceFirstChar { it.uppercase() }
+        val copy = tasks.register<CopyCardFixtures>("copy${name}CardFixtures") {
             fixturesDir.set(cardFixtures)
         }
         variant.sources.assets?.addGeneratedSourceDirectory(copy, CopyCardFixtures::outputDir)
+
+        val sample = tasks.register<ZipSampleDeck>("zip${name}SampleDeck") {
+            deckDir.set(sampleDeck)
+        }
+        variant.sources.assets?.addGeneratedSourceDirectory(sample, ZipSampleDeck::outputDir)
+
+        val rust = tasks.register<CargoNdkBuild>("cargoNdk$name") {
+            abis.set(rustAbis)
+            platform.set(minSdkVersion)
+            cargo.set(cargoBin)
+            repoDir.set(repo)
+            ndkDir.set(ndkDirectory)
+            cargoTargetDir.set(cargoTarget)
+            jobs.set(cargoJobs)
+            doNotTrackState("cargo tracks the Rust inputs itself")
+        }
+        variant.sources.jniLibs?.addGeneratedSourceDirectory(rust, CargoNdkBuild::outputDir)
+
+        val bindings = tasks.register<UniffiKotlinBindings>("uniffiBindings$name") {
+            libsDir.set(rust.flatMap { it.outputDir })
+            config.set(layout.projectDirectory.file("uniffi.toml"))
+            cargo.set(cargoBin)
+            repoDir.set(repo)
+            cargoTargetDir.set(cargoTarget)
+            jobs.set(cargoJobs)
+        }
+        variant.sources.kotlin?.addGeneratedSourceDirectory(bindings, UniffiKotlinBindings::outputDir)
     }
 }
 
@@ -86,6 +230,9 @@ dependencies {
     implementation(platform(libs.compose.bom))
     implementation(libs.androidx.activity.compose)
     implementation(libs.kotlinx.serialization.json)
+    implementation(libs.kotlinx.coroutines.android)
+    // UniFFI's Kotlin bindings call the native library through JNA.
+    implementation("${libs.jna.get()}@aar")
     implementation(libs.compose.ui.tooling.preview)
     debugImplementation(libs.compose.ui.tooling)
     debugImplementation(libs.compose.ui.test.manifest)
