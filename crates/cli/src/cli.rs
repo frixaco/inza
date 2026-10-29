@@ -117,7 +117,7 @@ Examples:
         #[command(subcommand)]
         command: NoteCmd,
     },
-    /// List, show, suspend, bury, reschedule, and reposition cards.
+    /// List, show, suspend, bury, reschedule, and reposition cards; delete history.
     #[command(after_long_help = "\
 Examples:
   inza card list --deck me/kana --state due
@@ -678,17 +678,35 @@ Examples:
     /// Make cards review cards, due in some days.
     #[command(
         name = "set-due",
-        after_long_help = "Examples:\n  inza card set-due 'me/chem:oxygen:' --days 0\n  inza card set-due me/kana:a: me/kana:i: --days 3-7 --reset-interval"
+        after_long_help = "Examples:\n  inza card set-due 'me/chem:oxygen:' --days 0\n  inza card set-due me/kana:a: me/kana:i: --days 3-7\n  inza card set-due me/kana:a: --days '5!'"
     )]
     SetDue {
         #[arg(required = true)]
         cards: Vec<String>,
-        /// Days from today: `0` is today; `3-7` picks a day in the range.
-        #[arg(long, value_name = "N|MIN-MAX")]
+        /// Days from today, as in Anki: `0` is today, `1` tomorrow, `3-7` a
+        /// day in the range for each card; a `!` suffix (`5!`, `3-7!`) also
+        /// sets the interval to the delay.
+        #[arg(long, value_name = "N|MIN-MAX[!]", allow_hyphen_values = true)]
         days: String,
-        /// Also set the interval to the new delay.
+        /// Also set the interval to the new delay (the same as `!`).
         #[arg(long)]
         reset_interval: bool,
+    },
+    /// Delete the review history of cards permanently.
+    #[command(
+        name = "delete-history",
+        long_about = "\
+Deletes every answer and schedule change of the cards, on every device after
+`inza sync`. The cards become new again. This cannot be undone, so it needs
+--yes. To make a card new and keep its history, use `inza card forget`.",
+        after_long_help = "Examples:\n  inza card delete-history 'me/chem:oxygen:' --yes"
+    )]
+    DeleteHistory {
+        #[arg(required = true)]
+        cards: Vec<String>,
+        /// Confirm the delete.
+        #[arg(long, short = 'y')]
+        yes: bool,
     },
     /// Give new cards new positions in the new-card order.
     #[command(

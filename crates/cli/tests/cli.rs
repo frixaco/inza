@@ -636,9 +636,35 @@ fn card_filters_and_schedule_changes() {
         strings(&e.ok(&["card", "list", "--state", "due"]), "card_id"),
         ["me/p:a:"]
     );
-    for bad in ["7-3", "x", "3-"] {
+    for bad in ["x", "3-", "-1", "1 - 2", "99999999"] {
         e.err(&["card", "set-due", "me/p:a:", "--days", bad], "usage");
     }
+    // `!` also sets the interval to the delay; a reversed range is the
+    // same range, as in Anki.
+    e.ok(&["card", "set-due", "me/p:b:", "--days", "5!"]);
+    let rows = e.ok(&["card", "list", "--state", "review"]);
+    assert_eq!(card(&rows, "me/p:b:")["interval_days"], 5, "{rows}");
+    let today = day("me/p:a:");
+    e.ok(&["card", "set-due", "me/p:b:", "--days", "9-8"]);
+    let rows = e.ok(&["card", "list", "--state", "review"]);
+    let b_day = card(&rows, "me/p:b:")["due"]["day"].as_i64().unwrap();
+    assert!((today + 8..=today + 9).contains(&b_day), "{rows}");
+
+    // delete-history: only with --yes; the card is new, with no answers.
+    e.ok(&["study", "--card", "me/p:z:c1", "--grade", "good"]);
+    e.err(&["card", "delete-history", "me/p:z:c1"], "usage");
+    assert_eq!(e.ok(&["card", "history", "me/p:z:c1"])[0]["grade"], "good");
+    e.err(
+        &["card", "delete-history", "me/p:nope:", "--yes"],
+        "not_found",
+    );
+    e.ok(&["card", "delete-history", "me/p:z:c1", "--yes"]);
+    assert_eq!(
+        e.ok(&["card", "history", "me/p:z:c1"]),
+        Value::Array(vec![])
+    );
+    let rows = e.ok(&["card", "list", "--state", "new"]);
+    assert_eq!(card(&rows, "me/p:z:c1")["due"]["kind"], "new");
 
     // forget: new again, at the end of the new cards; history stays.
     e.ok(&["study", "--card", "me/p:a:", "--grade", "again"]);
