@@ -311,3 +311,28 @@ fn a_locked_store_or_a_full_disk_keeps_the_card_and_answers_again(cx: &mut TestA
     assert_eq!(h.card().2[2], before[2] + 1, "answers again");
     assert!(!h.drawn("study-notice"));
 }
+
+/// Sixty nested quotes are valid (the validator allows 64 levels) and used
+/// to overflow the stack while GPUI laid the answer out.
+#[gpui_kit::test]
+fn a_deeply_nested_answer_renders_without_overflowing_the_stack(cx: &mut TestAppContext) {
+    let quotes = format!("{}deep{}", "<blockquote>".repeat(60), "</blockquote>".repeat(60));
+    let lists = format!("{}deep{}", "<ul><li>".repeat(30), "</li></ul>".repeat(30));
+    let notes = format!(
+        "notes:\n  - id: quotes\n    type: prompt_response\n    prompt: Quotes\n    answer: '{quotes}'\n  - id: lists\n    type: prompt_response\n    prompt: Lists\n    answer: '{lists}'\n"
+    );
+    let mut h = open_with(cx, &[Pkg { id: "stress/deep", title: "Deep", notes }]);
+    h.go(Route::Study(None));
+    let mut seen = Vec::new();
+    for _ in 0..2 {
+        h.keys("space");
+        h.run();
+        let (id, revealed, _) = h.card();
+        assert!(revealed);
+        seen.push(id.expect("a card"));
+        h.keys("3");
+        h.run();
+    }
+    seen.sort();
+    assert_eq!(seen, ["stress/deep:lists:", "stress/deep:quotes:"]);
+}
