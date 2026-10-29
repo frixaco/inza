@@ -186,6 +186,63 @@ final class CoreFlowTests: XCTestCase {
         XCTAssertEqual(missingOnC, 1)
     }
 
+    /// Two devices edit one field differently (SYNC §6.1): the second push
+    /// makes a conflict. The conflicts screen's resolution, with a new value
+    /// written by the learner, reaches the first device and closes the
+    /// conflict on both. Needs `TEST_RUNNER_INZA_SYNC_SERVER`.
+    func testConflictResolvedWithNewValueThroughServer() async throws {
+        guard let server = ProcessInfo.processInfo.environment["INZA_SYNC_SERVER"].flatMap(URL.init(string:)) else {
+            throw XCTSkip("set INZA_SYNC_SERVER to run against a server")
+        }
+        let (token, _) = try await DevIssuerAuth(subject: "ios-conflict-\(UUID().uuidString)").token(server: server)
+        let transport = URLSessionTransport(base: server, token: token)
+        let key = "example/kaishi:oxygen"
+        func edit(_ store: AppCore, prompt: String) async throws {
+            let view = try await store.call("note", ["key": key], as: JSONValue.self)
+            var note = try XCTUnwrap(view["note"])
+            note["prompt"] = [["html": .string(prompt)]]
+            try await store.perform("edit_note", ["key": key, "note": note])
+        }
+        func prompt(_ store: AppCore) async throws -> String? {
+            try await store.call("note", ["key": key], as: JSONValue.self)["note"]?["prompt"]?.editableHTML
+        }
+        struct Issues: Decodable { var conflicts: [ConflictEntry] }
+
+        _ = try await importSample()
+        _ = try await core.run { try $0.sync(http: transport) }
+        let b = AppCore(url: dir.appendingPathComponent("b.sqlite"))
+        _ = try await b.run { try $0.sync(http: transport) }
+
+        try await edit(core, prompt: "O?")
+        try await edit(b, prompt: "Oxygen symbol?")
+        _ = try await core.run { try $0.sync(http: transport) }
+        _ = try await b.run { try $0.sync(http: transport) }
+
+        let open = try await b.call("issues", as: Issues.self).conflicts
+        let conflict = try XCTUnwrap(open.first, "the second edit made a conflict")
+        XCTAssertEqual(open.count, 1)
+        XCTAssertEqual(conflict.kind, "field")
+        let field = try XCTUnwrap(conflict.fields.first { $0.name == "prompt" })
+        XCTAssertEqual(field.current.editableHTML, "O?", "the server kept the first push")
+        XCTAssertEqual(field.proposed.editableHTML, "Oxygen symbol?")
+
+        var resolution = ConflictResolution()
+        XCTAssertFalse(resolution.isComplete(conflict))
+        for f in conflict.fields { resolution.picks[f.fieldId] = .current }
+        resolution.picks[field.fieldId] = .html(" Symbol of oxygen?\n")
+        XCTAssertTrue(resolution.isComplete(conflict))
+        try await b.perform("resolve_conflict", resolution.arguments(id: conflict.id))
+        _ = try await b.run { try $0.sync(http: transport) }
+        _ = try await core.run { try $0.sync(http: transport) }
+
+        for store in [core!, b] {
+            let text = try await prompt(store)
+            XCTAssertEqual(text, "Symbol of oxygen?")
+            let left = try await store.call("issues", as: Issues.self).conflicts
+            XCTAssertTrue(left.isEmpty, "\(left)")
+        }
+    }
+
     func testTokenIsInTheKeychain() {
         let saved = SyncSettings.token
         defer { SyncSettings.token = saved }

@@ -374,7 +374,7 @@ final class Badge: UILabel {
 
 /// A surface with a 1px line border and 10pt corners (`.deck-row`, form
 /// groups), holding rows separated by 1px lines.
-final class Panel: UIView {
+class Panel: UIView {
     let stack = UIStackView()
 
     init(rows: [UIView] = [], inset: UIEdgeInsets = UIEdgeInsets(top: 0, left: 16, bottom: 0, right: 16)) {

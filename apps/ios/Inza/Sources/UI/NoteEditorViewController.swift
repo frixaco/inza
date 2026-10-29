@@ -19,7 +19,7 @@ final class NoteEditorViewController: ScrollingFormViewController {
     var onSaved: (() -> Void)?
 
     /// Content fields per note type in DECK §8 order; true: required.
-    static let fields: [String: [(String, Bool)]] = [
+    nonisolated static let fields: [String: [(String, Bool)]] = [
         "prompt_response": [("prompt", true), ("answer", true), ("hint", false), ("reverse", false), ("personal", false)],
         "cloze": [("text", true), ("extra", false), ("personal", false)],
         "occlusion": [("prompt", false), ("extra", false), ("personal", false)],

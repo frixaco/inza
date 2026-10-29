@@ -215,4 +215,41 @@ final class StudyFlowUITests: XCTestCase {
             app.terminate()
         }
     }
+
+    /// The conflicts screen with one open field conflict: pick the other
+    /// device's version, then resolve. Needs a server with the dev issuer
+    /// and an account that has one open conflict on the sample deck's
+    /// oxygen note (two CLI devices that edit its prompt):
+    /// `TEST_RUNNER_INZA_SYNC_SERVER` and `TEST_RUNNER_INZA_CONFLICT_ACCOUNT`.
+    /// Skipped otherwise. It resolves the conflict, so each run needs a new
+    /// account.
+    @MainActor
+    func testResolveConflict() throws {
+        let env = ProcessInfo.processInfo.environment
+        guard let server = env["INZA_SYNC_SERVER"], let account = env["INZA_CONFLICT_ACCOUNT"] else {
+            throw XCTSkip("set INZA_SYNC_SERVER and INZA_CONFLICT_ACCOUNT")
+        }
+        let app = XCUIApplication()
+        let appearance = env["INZA_APPEARANCE"] ?? "light"
+        app.launchArguments = ["-resetAccount", "YES", "-devSignIn", account, "-server", server, "-uiStyle", appearance]
+        app.launch()
+
+        let issues = app.buttons["1 sync issue to resolve"]
+        XCTAssertTrue(issues.waitForExistence(timeout: 30))
+        shot(app, "20-deck-list-issue", appearance)
+        issues.tap()
+
+        let resolve = app.buttons["Keep chosen versions"]
+        XCTAssertTrue(resolve.waitForExistence(timeout: 10))
+        XCTAssertFalse(resolve.isEnabled, "every field needs a choice")
+        let other = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Other device'")).firstMatch
+        XCTAssertTrue(other.exists)
+        other.tap()
+        XCTAssertTrue(resolve.isEnabled)
+        shot(app, "21-conflict-chosen", appearance)
+        resolve.tap()
+
+        XCTAssertTrue(app.staticTexts["No conflicts"].waitForExistence(timeout: 10))
+        shot(app, "22-conflicts-resolved", appearance)
+    }
 }
