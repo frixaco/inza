@@ -40,7 +40,7 @@ use inza_sync::outcome::Outcome;
 use inza_sync::protocol::{EventResult, Message, RepairReport, SyncRequest, SyncResponse};
 use inza_sync::server::live::end_cursor;
 use inza_sync::server::{Server, ServerConfig, ServerError, ServerStore, ServerTx};
-use inza_sync::types::{AccountId, DeviceId, EventId, Hash, RecordKey, Seq};
+use inza_sync::types::{AccountId, DeviceId, EventId, Hash, Seq};
 use inza_sync::wire::{self, CONTENT_TYPE_CBOR, CONTENT_TYPE_CBOR_ZSTD};
 use serde::Deserialize;
 use sqlx_core::query::query;
@@ -217,8 +217,14 @@ impl AppState {
         let st = self.clone();
         detached(async move {
             let a = account.clone();
+            let card_type = st.inner.hooks.card_type();
             let (out, head) = st
                 .blocking(move |mut s| {
+                    let mut keys = Vec::new();
+                    for b in &bodies {
+                        crate::db::body_keys(b, card_type, &mut keys);
+                    }
+                    s.store.prefetch(keys);
                     let out = s.write(&a, bodies, group, now_ms())?;
                     let head = s.store.begin(&a, false)?.account()?.head_seq;
                     Ok((out, head))
@@ -262,7 +268,8 @@ impl AppState {
                     if let Some(t) = timing {
                         s.store.set_timing(t);
                     }
-                    s.store.prefetch(batch_keys(&req.batch, card_type));
+                    s.store
+                        .prefetch(crate::db::batch_keys(&req.batch, card_type));
                     s.handle_sync(&a, &req, now_ms())
                 })
                 .await?;
@@ -365,35 +372,6 @@ async fn detached<T: Send + 'static>(
             "task failed: {e}"
         ))))
     })
-}
-
-/// The records that the events of a batch name: their targets and cards.
-/// Events that do not decode name nothing (the sync logic rejects them).
-fn batch_keys(batch: &[Vec<u8>], card_type: inza_sync::types::RecordType) -> Vec<RecordKey> {
-    let card = |c: &inza_sync::types::RecordId| RecordKey {
-        rtype: card_type,
-        id: c.clone(),
-    };
-    let mut keys = Vec::new();
-    for b in batch {
-        let Ok(ev) = inza_sync::event::Event::decode(b) else {
-            continue;
-        };
-        match &ev.body {
-            EventBody::RecordCreate { key, .. }
-            | EventBody::RecordEdit { key, .. }
-            | EventBody::RecordDelete { key, .. }
-            | EventBody::RecordArchive { key, .. }
-            | EventBody::RecordRestore { key, .. }
-            | EventBody::TagsChange { key, .. } => keys.push(key.clone()),
-            EventBody::Review { card: c, .. } | EventBody::ScheduleSet { card: c, .. } => {
-                keys.push(card(c))
-            }
-            EventBody::CardRemap { old, new } => keys.extend([card(old), card(new)]),
-            _ => {}
-        }
-    }
-    keys
 }
 
 /// A token bucket per account for sync requests (§9.7). The sync logic

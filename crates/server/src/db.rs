@@ -34,12 +34,13 @@ use inza_sync::types::{
     Status, Version,
 };
 use sqlx_core::migrate::{Migration, MigrationType, Migrator};
+use sqlx_core::pool::PoolConnection;
 use sqlx_core::query::query;
 use sqlx_core::query_scalar::query_scalar;
 use sqlx_core::row::Row;
 use sqlx_core::sql_str::{AssertSqlSafe, SqlSafeStr};
-use sqlx_core::transaction::Transaction;
-use sqlx_postgres::{PgPool, PgPoolOptions, PgRow, Postgres};
+use sqlx_core::transaction::TransactionManager;
+use sqlx_postgres::{PgPool, PgPoolOptions, PgRow, PgTransactionManager, Postgres};
 use tokio::runtime::Handle;
 
 /// The embedded migrations (`crates/server/migrations`).
@@ -71,6 +72,16 @@ pub fn migrator() -> Migrator {
                 "snapshots",
                 include_str!("../migrations/0004_snapshots.sql"),
             ),
+            m(
+                5,
+                "events group id",
+                include_str!("../migrations/0005_events_group_id.sql"),
+            ),
+            m(
+                6,
+                "events group end",
+                include_str!("../migrations/0006_events_group_end.sql"),
+            ),
         ]),
         ..Migrator::DEFAULT
     }
@@ -82,8 +93,11 @@ pub async fn connect(url: &str, max_connections: u32) -> std::result::Result<PgP
     let mut wait = std::time::Duration::from_millis(250);
     let mut last = None;
     for _ in 0..12 {
+        // One more: the LISTEN task of the live channel takes a pooled
+        // connection and keeps it (`PgListener::connect_with`), so requests
+        // get `max_connections`.
         match PgPoolOptions::new()
-            .max_connections(max_connections)
+            .max_connections(max_connections + 1)
             .connect(url)
             .await
         {
@@ -269,13 +283,53 @@ fn account_from(r: &PgRow) -> Result<AccountRow> {
     })
 }
 
+/// The records that the events of a batch name: their targets and cards.
+/// Events that do not decode name nothing (the sync logic rejects them).
+pub fn batch_keys<B: AsRef<[u8]>>(batch: &[B], card_type: RecordType) -> Vec<RecordKey> {
+    let mut keys = Vec::new();
+    for b in batch {
+        if let Ok(ev) = inza_sync::event::Event::decode(b.as_ref()) {
+            body_keys(&ev.body, card_type, &mut keys);
+        }
+    }
+    keys
+}
+
+/// The records that one event body names.
+pub fn body_keys(body: &inza_sync::event::Body, card_type: RecordType, keys: &mut Vec<RecordKey>) {
+    use inza_sync::event::Body as B;
+    let card = |c: &RecordId| RecordKey {
+        rtype: card_type,
+        id: c.clone(),
+    };
+    match body {
+        B::RecordCreate { key, .. }
+        | B::RecordEdit { key, .. }
+        | B::RecordDelete { key, .. }
+        | B::RecordArchive { key, .. }
+        | B::RecordRestore { key, .. }
+        | B::TagsChange { key, .. } => keys.push(key.clone()),
+        B::Review { card: c, .. } | B::ScheduleSet { card: c, .. } => keys.push(card(c)),
+        B::CardRemap { old, new } => keys.extend([card(old), card(new)]),
+        _ => {}
+    }
+}
+
 /// One statement with bound arguments.
 pub type PgQuery<'q> = sqlx_core::query::Query<'q, Postgres, sqlx_postgres::PgArguments>;
 
 const ACCOUNT_COLS: &str = "epoch, head_seq, log_horizon, event_count, jumps";
 
+/// A pooled connection that a [`PgStore`] keeps between its calls.
+type Slot = Arc<std::sync::Mutex<Option<PoolConnection<Postgres>>>>;
+
 /// Postgres server storage. Cheap to clone (a pool handle).
-#[derive(Clone)]
+///
+/// One store keeps the connection of its last call and uses it for the
+/// next one: a sync request reads the epoch, writes in one transaction and
+/// reads in another (§8.3), all on one connection from the pool instead of
+/// three. A clone starts without a connection; dropping the store returns
+/// it to the pool.
 pub struct PgStore {
     pub pool: PgPool,
     rt: Rt,
@@ -283,6 +337,31 @@ pub struct PgStore {
     /// Records that the next write transaction reads in one statement
     /// when it starts ([`PgStore::prefetch`]).
     prefetch: Vec<RecordKey>,
+    held: Slot,
+}
+
+impl Drop for PgStore {
+    fn drop(&mut self) {
+        // The kept connection goes back to the pool, which needs the
+        // runtime context; the caller may be a plain thread.
+        let kept = self.held.lock().unwrap().take();
+        if let Some(c) = kept {
+            let _g = self.rt.handle.enter();
+            drop(c);
+        }
+    }
+}
+
+impl Clone for PgStore {
+    fn clone(&self) -> PgStore {
+        PgStore {
+            pool: self.pool.clone(),
+            rt: self.rt.clone(),
+            card_type: self.card_type,
+            prefetch: self.prefetch.clone(),
+            held: Slot::default(),
+        }
+    }
 }
 
 impl PgStore {
@@ -298,6 +377,16 @@ impl PgStore {
             },
             card_type,
             prefetch: Vec::new(),
+            held: Slot::default(),
+        }
+    }
+
+    /// The kept connection, or one from the pool.
+    async fn acquire(&self) -> std::result::Result<PoolConnection<Postgres>, sqlx_core::Error> {
+        let kept = self.held.lock().unwrap().take();
+        match kept {
+            Some(c) => Ok(c),
+            None => timed(&self.rt.timing, Wait::Pool, self.pool.acquire()).await,
         }
     }
 
@@ -419,10 +508,11 @@ impl ServerStore for PgStore {
     type Tx<'a> = PgTx;
 
     fn current_epoch(&mut self) -> Result<Epoch> {
-        let timing = self.rt.timing.clone();
         run(&self.rt, async {
-            let mut c = timed(&timing, Wait::Pool, self.pool.acquire()).await?;
-            current_epoch(&mut *c).await
+            let mut c = self.acquire().await?;
+            let e = current_epoch(&mut *c).await?;
+            *self.held.lock().unwrap() = Some(c);
+            Ok(e)
         })
     }
 
@@ -430,38 +520,48 @@ impl ServerStore for PgStore {
         let rt = self.rt.clone();
         let account = account.0.clone();
         let timing = rt.timing.clone();
-        let (tx, row) = run(&rt, async {
-            let conn = timed(&timing, Wait::Pool, self.pool.acquire()).await?;
+        let (conn, row) = run(&rt, async {
+            let mut conn = self.acquire().await?;
             if write {
-                let mut tx = Transaction::begin(conn, None).await?;
-                query::<Postgres>(
-                    "INSERT INTO accounts (account_id, jumps, created_at) VALUES ($1, $2, $3) ON CONFLICT DO NOTHING",
-                )
-                .bind(&account)
-                .bind(jumps_to_bytes(&[]))
-                .bind(now_ms())
-                .execute(&mut *tx)
-                .await?;
-                let lock = query::<Postgres>(AssertSqlSafe(format!(
-                    "SELECT {ACCOUNT_COLS} FROM accounts WHERE account_id = $1 FOR UPDATE"
-                )))
-                .bind(&account)
-                .fetch_one(&mut *tx);
-                let r = timed(&timing, Wait::Lock, lock).await?;
-                Ok::<_, sqlx_core::Error>((tx, Some(r)))
+                PgTransactionManager::begin(&mut conn, None).await?;
+                let lock = || {
+                    query::<Postgres>(AssertSqlSafe(format!(
+                        "SELECT {ACCOUNT_COLS} FROM accounts WHERE account_id = $1 FOR UPDATE"
+                    )))
+                    .bind(account.clone())
+                };
+                // The account row exists from the account's first write on;
+                // only a new account needs the insert.
+                let r = match timed(&timing, Wait::Lock, lock().fetch_optional(&mut *conn)).await? {
+                    Some(r) => r,
+                    None => {
+                        query::<Postgres>(
+                            "INSERT INTO accounts (account_id, jumps, created_at) VALUES ($1, $2, $3) ON CONFLICT DO NOTHING",
+                        )
+                        .bind(&account)
+                        .bind(jumps_to_bytes(&[]))
+                        .bind(now_ms())
+                        .execute(&mut *conn)
+                        .await?;
+                        timed(&timing, Wait::Lock, lock().fetch_one(&mut *conn)).await?
+                    }
+                };
+                Ok::<_, sqlx_core::Error>((conn, Some(r)))
             } else {
-                let tx = Transaction::begin(
-                    conn,
+                PgTransactionManager::begin(
+                    &mut conn,
                     Some("BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY".into_sql_str()),
                 )
                 .await?;
-                Ok((tx, None))
+                Ok((conn, None))
             }
         })?;
         let row = row.as_ref().map(account_from).transpose()?;
         let mut tx = PgTx {
             rt,
-            tx: Some(tx),
+            conn: Some(conn),
+            slot: self.held.clone(),
+            failed: false,
             account,
             card_type: self.card_type,
             write,
@@ -540,8 +640,14 @@ impl Cache {
 /// savepoint, and at commit.
 pub struct PgTx {
     rt: Rt,
-    /// `None` only after commit.
-    tx: Option<Transaction<'static, Postgres>>,
+    /// The connection with the open transaction. `None` only after commit.
+    conn: Option<PoolConnection<Postgres>>,
+    /// Where the connection goes back to after the transaction: the store
+    /// that opened it uses it for its next call.
+    slot: Slot,
+    /// A statement failed: the connection does not go back to the store.
+    failed: bool,
+
     account: String,
     card_type: RecordType,
     write: bool,
@@ -558,12 +664,31 @@ pub struct PgTx {
 
 impl Drop for PgTx {
     fn drop(&mut self) {
-        // Dropping an open transaction queues its rollback on the pooled
-        // connection, which needs the runtime context; the caller may be a
-        // plain thread.
-        if let Some(tx) = self.tx.take() {
+        // An open transaction rolls back: the `ROLLBACK` is queued on the
+        // connection and goes before its next statement.
+        if let Some(mut c) = self.conn.take() {
+            PgTransactionManager::start_rollback(&mut c);
+            if self.failed {
+                // It may still be busy with a statement that timed out.
+                c.close_on_drop();
+                let _g = self.rt.handle.enter();
+                drop(c);
+            } else {
+                self.give_back(c);
+            }
+        }
+    }
+}
+
+impl PgTx {
+    /// Returns the connection to the store that opened the transaction,
+    /// or to the pool if that store is gone.
+    fn give_back(&self, c: PoolConnection<Postgres>) {
+        if Arc::strong_count(&self.slot) > 1 {
+            *self.slot.lock().unwrap() = Some(c);
+        } else {
             let _g = self.rt.handle.enter();
-            drop(tx);
+            drop(c);
         }
     }
 }
@@ -692,23 +817,35 @@ impl PgTx {
     }
 
     fn conn(&mut self) -> &mut sqlx_postgres::PgConnection {
-        self.tx.as_mut().expect("open transaction")
+        self.conn.as_mut().expect("open transaction")
+    }
+
+    /// Runs one call on the connection; a failure keeps the connection
+    /// from going back to the store.
+    fn on_conn<T>(
+        &mut self,
+        f: impl AsyncFnOnce(
+            &mut sqlx_postgres::PgConnection,
+        ) -> std::result::Result<T, sqlx_core::Error>,
+    ) -> Result<T> {
+        let rt = self.rt.clone();
+        let r = run(&rt, f(self.conn()));
+        self.failed |= r.is_err();
+        r
     }
 
     /// One statement, without flushing the buffered writes first.
     fn q_exec(&mut self, q: PgQuery<'_>) -> Result<u64> {
-        let rt = self.rt.clone();
-        run(&rt, q.execute(self.conn())).map(|r| r.rows_affected())
+        self.on_conn(async |c| q.execute(c).await)
+            .map(|r| r.rows_affected())
     }
 
     fn q_all(&mut self, q: PgQuery<'_>) -> Result<Vec<PgRow>> {
-        let rt = self.rt.clone();
-        run(&rt, q.fetch_all(self.conn()))
+        self.on_conn(async |c| q.fetch_all(c).await)
     }
 
     fn q_opt(&mut self, q: PgQuery<'_>) -> Result<Option<PgRow>> {
-        let rt = self.rt.clone();
-        run(&rt, q.fetch_optional(self.conn()))
+        self.on_conn(async |c| q.fetch_optional(c).await)
     }
 
     /// Runs one statement in this transaction. Returns the rows affected.
@@ -1707,7 +1844,13 @@ impl ServerTx for PgTx {
             .bind(self.account.clone())
             .bind(group.to_vec()),
         )?;
-        rows.iter().map(stored_event_from).collect()
+        let members: Vec<StoredEvent> =
+            rows.iter().map(stored_event_from).collect::<Result<_>>()?;
+        // The group is decided next, member by member (§5.3): read the
+        // records that they name in one statement, not one each.
+        let bodies: Vec<&[u8]> = members.iter().filter_map(|m| m.bytes.as_deref()).collect();
+        self.load_records(batch_keys(&bodies, self.card_type))?;
+        Ok(members)
     }
 
     fn group_ended(&mut self, group: &GroupId) -> Result<bool> {
@@ -1828,15 +1971,11 @@ impl ServerTx for PgTx {
         // Stable: the changes of one blob keep their order.
         media.sort_by_key(|m| m.0);
         for (sha, delta, now) in media {
-            let rt = self.rt.clone();
-            let count: i64 = run(
-                &rt,
-                query_scalar::<Postgres, i64>(ADJUST_REF_SQL)
-                    .bind(sha.to_vec())
-                    .bind(delta)
-                    .bind(now)
-                    .fetch_one(self.conn()),
-            )?;
+            let q = query_scalar::<Postgres, i64>(ADJUST_REF_SQL)
+                .bind(sha.to_vec())
+                .bind(delta)
+                .bind(now);
+            let count: i64 = self.on_conn(async |c| q.fetch_one(c).await)?;
             if count < 0 {
                 return Err(Error::Storage(format!(
                     "negative ref count for {}",
@@ -1855,9 +1994,11 @@ impl ServerTx for PgTx {
                 .bind(delta),
             )?;
         }
-        let rt = self.rt.clone();
-        let tx = self.tx.take().expect("open transaction");
-        run(&rt, tx.commit())
+        self.on_conn(async |c| PgTransactionManager::commit(c).await)?;
+        // Back to the store: Drop sees no open transaction.
+        let c = self.conn.take().expect("open transaction");
+        self.give_back(c);
+        Ok(())
     }
 }
 
