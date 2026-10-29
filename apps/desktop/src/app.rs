@@ -306,7 +306,10 @@ impl InzaApp {
         self.page = page;
         match &self.page {
             Page::Browse(b) => b.update(cx, |b, cx| b.activate(window, cx)),
-            Page::Decks(d) => d.update(cx, |_, cx| cx.notify()),
+            Page::Decks(d) => {
+                self.state.update(cx, |s, cx| s.reload_if_stale(cx));
+                d.update(cx, |_, cx| cx.notify())
+            }
             _ => {}
         }
         if !matches!(self.page, Page::Browse(_)) {

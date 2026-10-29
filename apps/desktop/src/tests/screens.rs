@@ -398,6 +398,20 @@ fn escape_leaves_the_field_then_the_screen(cx: &mut TestAppContext) {
     assert_eq!(h.showing(), "decks");
 }
 
+/// The deck list reads the numbers again when the answers pause, not
+/// after each one, and at once when it opens.
+#[gpui_kit::test]
+fn the_deck_list_counts_answers_when_it_opens(cx: &mut TestAppContext) {
+    let mut h = open_with(cx, &[plain_deck("test/a", "A", "a", 3)]);
+    h.go(Route::Study(Some("test/a".into())));
+    h.keys("space 3");
+    let done = |h: &mut super::Harness| h.state.read_with(h.cx, |s, _| s.overview.decks[0].done);
+    assert_eq!(done(&mut h), 0, "no read per answer");
+    h.keys("escape");
+    assert_eq!(h.showing(), "decks");
+    assert_eq!(done(&mut h), 1);
+}
+
 /// The deck list reads every deck in a few store calls; each row still has
 /// the numbers of `queue` and `stats` for that deck alone, also for a deck
 /// whose answered card was forgotten (no reps, answers still count).

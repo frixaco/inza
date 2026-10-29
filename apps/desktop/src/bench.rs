@@ -210,6 +210,12 @@ fn bench(run_dir: &Path, r: &mut Report) -> Result<()> {
         answer.push(a);
         answer_total.push(b);
     }
+    // The deck numbers are read when the answers pause.
+    let t = Instant::now();
+    cx.advance_clock(Duration::from_secs(5));
+    cx.run_until_parked();
+    draw(&mut cx, handle)?;
+    r.ms("study: overview read after answers", t.elapsed());
     r.spread("study: reveal (sync)", reveal);
     r.spread("study: reveal (total)", reveal_total);
     r.spread("study: answer to next (sync)", answer);

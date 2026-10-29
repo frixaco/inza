@@ -142,6 +142,8 @@ pub struct AppState {
     /// came in since it started.
     reading: Option<Task<()>>,
     read_again: bool,
+    /// A read after local changes, when they pause ([`RELOAD_AFTER`]).
+    read_soon: Option<Task<()>>,
     _events: Option<Task<()>>,
 }
 
@@ -180,6 +182,7 @@ impl AppState {
             error: None,
             reading: None,
             read_again: false,
+            read_soon: None,
             _events: events,
         };
         // Off the main thread too: on a large store it takes seconds, and
@@ -250,7 +253,34 @@ impl AppState {
         if let Some(s) = &self.sync {
             s.changed();
         }
+        self.read_soon = None;
         self.reload(cx);
+    }
+
+    /// An answer was written: as [`changed`](Self::changed), but the
+    /// numbers refresh when the answers pause. A read per answer would
+    /// hold the database while the learner answers the next card.
+    pub fn answered(&mut self, cx: &mut Context<Self>) {
+        if let Some(s) = &self.sync {
+            s.changed();
+        }
+        let timer = cx.background_executor().timer(RELOAD_AFTER);
+        self.read_soon = Some(cx.spawn(async move |this, cx| {
+            timer.await;
+            this.update(cx, |this, cx| {
+                this.read_soon = None;
+                this.reload(cx);
+            })
+            .ok();
+        }));
+    }
+
+    /// A screen that shows the numbers opens: a read waiting for the
+    /// changes to pause runs now.
+    pub fn reload_if_stale(&mut self, cx: &mut Context<Self>) {
+        if self.read_soon.take().is_some() {
+            self.reload(cx);
+        }
     }
 
     pub fn sync_now(&mut self, cx: &mut Context<Self>) {
@@ -415,6 +445,9 @@ impl AppState {
         cx.notify();
     }
 }
+
+/// How long local changes pause before the overview is read again.
+const RELOAD_AFTER: Duration = Duration::from_secs(2);
 
 /// Each store call reads every card, so the overview makes a fixed number
 /// of them, plus one per deck answered in today, not two per deck. The
