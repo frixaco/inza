@@ -1,0 +1,181 @@
+// Settings: the sync server and sign-in, sync now, study settings, and the
+// debug fixture gallery.
+
+import InzaCardView
+import UIKit
+
+final class SettingsViewController: ScrollingFormViewController, UITextFieldDelegate {
+    private let serverField = UITextField()
+    private let subjectField = UITextField()
+    private let status = label(nil, .small)
+    private var settings: UserSettings?
+
+    override init(nibName: String? = nil, bundle: Bundle? = nil) {
+        super.init(nibName: nil, bundle: nil)
+        title = "Settings"
+        navigationItem.largeTitleDisplayMode = .never
+    }
+
+    required init?(coder: NSCoder) { fatalError() }
+
+    override func viewDidLoad() {
+        super.viewDidLoad()
+        NotificationCenter.default.addObserver(forName: SyncController.didFinish, object: nil, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated { self?.render() }
+        }
+        Task {
+            settings = try? await AppCore.shared.userSettings()
+            render()
+        }
+    }
+
+    private func field(_ field: UITextField, placeholder: String, text: String?) -> UIView {
+        field.text = text
+        field.placeholder = placeholder
+        field.font = UIFontMetrics(forTextStyle: .body).scaledFont(for: CardFonts.ui(16))
+        field.adjustsFontForContentSizeCategory = true
+        field.textColor = Palette.ink
+        field.tintColor = Palette.focus
+        field.autocapitalizationType = .none
+        field.autocorrectionType = .no
+        field.clearButtonMode = .whileEditing
+        field.returnKeyType = .done
+        field.delegate = self
+        field.heightAnchor.constraint(greaterThanOrEqualToConstant: 44).isActive = true
+        return field
+    }
+
+    func textFieldShouldReturn(_ textField: UITextField) -> Bool {
+        textField.resignFirstResponder()
+        return true
+    }
+
+    func textFieldDidEndEditing(_ textField: UITextField) {
+        if textField === serverField, let text = textField.text, !text.isEmpty { SyncSettings.serverURL = text }
+    }
+
+    private func render() {
+        clear()
+        // Account and sync.
+        let server = labeled("Server", field(serverField, placeholder: "https://…", text: SyncSettings.serverURL))
+        serverField.keyboardType = .URL
+        var account: [UIView] = [server]
+        if let subject = SyncSettings.subject {
+            let signOut = InzaButton("Sign out", kind: .ghost, size: .sm) { [weak self] in
+                SyncSettings.signOut()
+                self?.render()
+            }
+            account.append(settingRow("Signed in", hint: "\(subject) · development sign-in", control: signOut))
+            let sync = InzaButton("Sync now", kind: .solid, size: .md) { [weak self] in self?.syncNow() }
+            var hint = SyncSettings.lastResult ?? "Not synced yet"
+            if let last = SyncSettings.lastSync {
+                hint += " · \(last.formatted(date: .omitted, time: .shortened))"
+            }
+            account.append(settingRow("Sync", hint: hint, control: sync))
+        } else {
+            account.append(labeled("Account (dev issuer)", field(subjectField, placeholder: "Any name, such as me", text: subjectField.text)))
+            let signIn = InzaButton("Sign in", kind: .solid, size: .md) { [weak self] in self?.signIn() }
+            account.append(settingRow("Development sign-in", hint: "Mints a token at /dev-issuer/token on a local server.", control: signIn))
+        }
+        addSection("Sync", account)
+        status.text = nil
+        column.addArrangedSubview(status)
+
+        // Study.
+        if let settings {
+            let typed = UISwitch()
+            typed.onTintColor = Palette.ink
+            typed.isOn = settings.typedAnswers
+            typed.addAction(UIAction { [weak self, weak typed] _ in
+                guard let self, let typed else { return }
+                self.settings?.typedAnswers = typed.isOn
+                self.save()
+            }, for: .valueChanged)
+            let hour = UIStepper()
+            hour.minimumValue = 0
+            hour.maximumValue = 23
+            hour.value = Double(settings.dayStartHour)
+            let hourLabel = label("\(settings.dayStartHour):00", .num)
+            hour.addAction(UIAction { [weak self, weak hour] _ in
+                guard let self, let hour else { return }
+                self.settings?.dayStartHour = Int(hour.value)
+                hourLabel.text = "\(Int(hour.value)):00"
+                self.save()
+            }, for: .valueChanged)
+            let hourControl = UIStackView(arrangedSubviews: [hourLabel, hour])
+            hourControl.spacing = 12
+            hourControl.alignment = .center
+            addSection("Study", [
+                settingRow("Typed answers", hint: "Type the answer on cards that ask for it", control: typed),
+                settingRow("Next day starts at", hint: "Time zone \(settings.timezone)", control: hourControl),
+            ])
+        }
+
+        // Debug.
+        let gallery = InzaButton("Open", kind: .normal, size: .sm) { [weak self] in
+            self?.navigationController?.pushViewController(GalleryViewController(fixtures: (try? Fixture.loadAll()) ?? []), animated: true)
+        }
+        addSection("Debug", [settingRow("Card fixtures", hint: "Every shared test card, front and back", control: gallery)])
+
+        let version = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? ""
+        let about = label("Inza \(version)", .meta)
+        column.setCustomSpacing(24, after: column.arrangedSubviews.last!)
+        column.addArrangedSubview(about)
+    }
+
+    private func labeled(_ name: String, _ control: UIView) -> UIView {
+        let stack = UIStackView(arrangedSubviews: [label(name, .legend), control])
+        stack.axis = .vertical
+        stack.spacing = 0
+        stack.isLayoutMarginsRelativeArrangement = true
+        stack.directionalLayoutMargins = NSDirectionalEdgeInsets(top: 10, leading: 0, bottom: 2, trailing: 0)
+        return stack
+    }
+
+    private func save() {
+        guard let settings else { return }
+        Task {
+            do {
+                try await AppCore.shared.setUserSettings(settings)
+                NotificationCenter.default.post(name: AppCore.didChange, object: nil)
+            } catch {
+                showError(error, title: "Could not save the setting")
+            }
+        }
+    }
+
+    private func signIn() {
+        view.endEditing(true)
+        let subject = (subjectField.text ?? "").trimmingCharacters(in: .whitespaces)
+        guard !subject.isEmpty else {
+            status.text = "Enter an account name."
+            return
+        }
+        let server = serverField.text ?? SyncSettings.serverURL
+        status.text = "Signing in…"
+        Task {
+            do {
+                try await SyncController.shared.signIn(subject: subject, server: server)
+                render()
+                syncNow()
+            } catch {
+                status.text = describe(error)
+            }
+        }
+    }
+
+    private func syncNow() {
+        status.text = "Syncing…"
+        Task {
+            do {
+                let result = try await SyncController.shared.sync()
+                render()
+                status.text = result
+            } catch {
+                render()
+                status.text = describe(error)
+                status.textColor = Palette.againInk
+            }
+        }
+    }
+}

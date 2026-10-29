@@ -15,6 +15,8 @@ settings:
     CODE_SIGN_IDENTITY: ""
     CODE_SIGNING_REQUIRED: "NO"
     DEVELOPMENT_TEAM: ""
+    # The Rust core is built for arm64 only (scripts/build-core.sh).
+    EXCLUDED_ARCHS[sdk=iphonesimulator*]: x86_64
 
 packages:
   InzaCardView:
@@ -26,6 +28,19 @@ targets:
     platform: iOS
     sources:
       - path: Inza/Sources
+      # UniFFI bindings of inza-ffi, written by scripts/build-core.sh.
+      - path: Generated/Swift
+        optional: true
+    preBuildScripts:
+      # The Rust core: Generated/InzaFFI.xcframework and the Swift bindings.
+      # Run scripts/build-core.sh once before the first build (Xcode checks
+      # the XCFramework exists before any phase runs); after that this
+      # phase rebuilds the core when crates change.
+      - name: Build Rust core
+        basedOnDependencyAnalysis: false
+        script: |
+          set -eu
+          "${SRCROOT}/scripts/build-core.sh"
     postCompileScripts:
       # The shared card fixtures (crates/render/fixtures/cards), copied into
       # the app bundle as `Fixtures/` on every build.
@@ -37,14 +52,28 @@ targets:
           dst="${TARGET_BUILD_DIR}/${UNLOCALIZED_RESOURCES_FOLDER_PATH}/Fixtures"
           mkdir -p "$dst"
           rsync -a --delete --include '*.json' --exclude '*' "$src/" "$dst/"
+      # The DECK_DESIGN §13 example deck, for "Try a sample deck".
+      - name: Copy sample deck
+        basedOnDependencyAnalysis: false
+        script: |
+          set -euo pipefail
+          src="${SRCROOT}/../../crates/deck/tests/fixtures/kaishi"
+          dst="${TARGET_BUILD_DIR}/${UNLOCALIZED_RESOURCES_FOLDER_PATH}/SampleDeck/kaishi"
+          mkdir -p "$dst"
+          rsync -a --delete "$src/" "$dst/"
     dependencies:
       - package: InzaCardView
+      - framework: Generated/InzaFFI.xcframework
+        embed: false
     info:
       path: Inza/Info.plist
       properties:
         CFBundleDisplayName: Inza
         UILaunchScreen: {}
         UIApplicationSupportsIndirectInputEvents: true
+        # Sync with a development server on this Mac (http://localhost).
+        NSAppTransportSecurity:
+          NSAllowsLocalNetworking: true
         UISupportedInterfaceOrientations:
           - UIInterfaceOrientationPortrait
           - UIInterfaceOrientationLandscapeLeft
@@ -84,13 +113,28 @@ targets:
         TEST_HOST: $(BUILT_PRODUCTS_DIR)/Inza.app/$(BUNDLE_EXECUTABLE_FOLDER_PATH)/Inza
         BUNDLE_LOADER: $(TEST_HOST)
 
+  InzaUITests:
+    type: bundle.ui-testing
+    platform: iOS
+    sources:
+      - path: InzaUITests
+    dependencies:
+      - target: Inza
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: app.inza.ios.uitests
+        GENERATE_INFOPLIST_FILE: "YES"
+        TEST_TARGET_NAME: Inza
+
 schemes:
   Inza:
     build:
       targets:
         Inza: all
         InzaTests: [test]
+        InzaUITests: [test]
     test:
       targets:
         - InzaTests
+        - InzaUITests
       gatherCoverageData: false

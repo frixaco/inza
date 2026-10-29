@@ -4,6 +4,12 @@ import UIKit
 @main
 final class AppDelegate: UIResponder, UIApplicationDelegate {
     func application(_ application: UIApplication, didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]?) -> Bool {
+        // Debug and UI tests: `-resetAccount YES` starts from an empty account.
+        if UserDefaults.standard.bool(forKey: "resetAccount") {
+            let dir = AppCore.databaseURL.deletingLastPathComponent()
+            try? FileManager.default.removeItem(at: dir)
+            SyncSettings.signOut()
+        }
         CardFonts.register()
         let title = CardFonts.ui(17, weight: 600)
         let large = CardFonts.ui(34, weight: 600)
@@ -27,16 +33,61 @@ final class SceneDelegate: UIResponder, UIWindowSceneDelegate {
     func scene(_ scene: UIScene, willConnectTo session: UISceneSession, options connectionOptions: UIScene.ConnectionOptions) {
         guard let scene = scene as? UIWindowScene else { return }
         let window = UIWindow(windowScene: scene)
-        let fixtures = (try? Fixture.loadAll()) ?? []
-        let navigation = UINavigationController(rootViewController: GalleryViewController(fixtures: fixtures))
-        navigation.navigationBar.prefersLargeTitles = true
-        // Debug: `-fixture <name>` opens one fixture directly (for screenshots).
-        if let name = UserDefaults.standard.string(forKey: "fixture"),
-           let fixture = fixtures.first(where: { $0.name == name || $0.name.hasPrefix(name) }) {
-            navigation.pushViewController(FixtureViewController(fixture: fixture), animated: false)
-        }
-        window.rootViewController = navigation
+        window.tintColor = Palette.ink
+        window.rootViewController = RootViewController()
         window.makeKeyAndVisible()
         self.window = window
+        // Debug: `-fixture <name>` opens one fixture of the gallery directly.
+        if let name = UserDefaults.standard.string(forKey: "fixture"),
+           let fixture = ((try? Fixture.loadAll()) ?? []).first(where: { $0.name == name || $0.name.hasPrefix(name) }) {
+            let nav = UINavigationController(rootViewController: FixtureViewController(fixture: fixture))
+            nav.modalPresentationStyle = .fullScreen
+            window.rootViewController?.present(nav, animated: false)
+        }
+    }
+
+    func sceneWillEnterForeground(_ scene: UIScene) {
+        // SYNC §8.8: sync on return to the foreground.
+        if SyncSettings.isSignedIn { Task { _ = try? await SyncController.shared.sync() } }
+    }
+}
+
+/// iPad and wide windows: the deck list beside the study screen. Compact
+/// widths: one navigation stack.
+final class RootViewController: UISplitViewController {
+    init() {
+        super.init(style: .doubleColumn)
+        preferredDisplayMode = .oneBesideSecondary
+        preferredSplitBehavior = .tile
+        preferredPrimaryColumnWidthFraction = 0.36
+        maximumPrimaryColumnWidth = 400
+        primaryBackgroundStyle = .none
+        setViewController(Self.nav(DeckListViewController(), large: true), for: .primary)
+        setViewController(Self.nav(PlaceholderViewController(), large: false), for: .secondary)
+        setViewController(Self.nav(DeckListViewController(), large: true), for: .compact)
+    }
+
+    required init?(coder: NSCoder) { fatalError() }
+
+    static func nav(_ root: UIViewController, large: Bool) -> UINavigationController {
+        let nav = UINavigationController(rootViewController: root)
+        nav.navigationBar.prefersLargeTitles = large
+        return nav
+    }
+}
+
+/// The empty study column on iPad.
+final class PlaceholderViewController: UIViewController {
+    override func viewDidLoad() {
+        super.viewDidLoad()
+        view.backgroundColor = Palette.bg
+        let text = label("Choose a deck to study.", .body)
+        text.textColor = Palette.ink3
+        text.translatesAutoresizingMaskIntoConstraints = false
+        view.addSubview(text)
+        NSLayoutConstraint.activate([
+            text.centerXAnchor.constraint(equalTo: view.centerXAnchor),
+            text.centerYAnchor.constraint(equalTo: view.centerYAnchor),
+        ])
     }
 }

@@ -35,6 +35,20 @@
                ReferencedContainer = "container:Inza.xcodeproj">
             </BuildableReference>
          </BuildActionEntry>
+         <BuildActionEntry
+            buildForTesting = "YES"
+            buildForRunning = "NO"
+            buildForProfiling = "NO"
+            buildForArchiving = "NO"
+            buildForAnalyzing = "NO">
+            <BuildableReference
+               BuildableIdentifier = "primary"
+               BlueprintIdentifier = "C576994739C2174070427862"
+               BuildableName = "InzaUITests.xctest"
+               BlueprintName = "InzaUITests"
+               ReferencedContainer = "container:Inza.xcodeproj">
+            </BuildableReference>
+         </BuildActionEntry>
       </BuildActionEntries>
    </BuildAction>
    <TestAction
@@ -61,6 +75,17 @@
                BlueprintIdentifier = "ACB7A87F100E2B394BD23845"
                BuildableName = "InzaTests.xctest"
                BlueprintName = "InzaTests"
+               ReferencedContainer = "container:Inza.xcodeproj">
+            </BuildableReference>
+         </TestableReference>
+         <TestableReference
+            skipped = "NO"
+            parallelizable = "NO">
+            <BuildableReference
+               BuildableIdentifier = "primary"
+               BlueprintIdentifier = "C576994739C2174070427862"
+               BuildableName = "InzaUITests.xctest"
+               BlueprintName = "InzaUITests"
                ReferencedContainer = "container:Inza.xcodeproj">
             </BuildableReference>
          </TestableReference>

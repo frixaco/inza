@@ -15,6 +15,11 @@ public final class TypedInputStore {
         values[slot] = text
         onChange?(slot, text)
     }
+
+    /// Clears every slot, for the next card.
+    public func reset() {
+        values = [:]
+    }
 }
 
 /// A text field styled like the design system's inputs (`.numfield`):

@@ -46,13 +46,16 @@ final class FixtureViewController: UIViewController {
             let frontCaption = legend("Front")
             let backCaption = legend("Back")
             let key = "\(fixture.name)/\(entry.variant)"
+            var config = CardConfiguration()
+            config.math = CoreMathRenderer.shared
             let front = entry.front.map { card -> CardView in
                 let view = CardView()
+                view.configuration = config
                 for (slot, text) in SampleTyped.answers[key] ?? [:] { view.typedInputs.set(text, slot: slot) }
                 view.show(card)
                 return view
             }
-            let back = entry.back.map { CardView(card: $0) }
+            let back = entry.back.map { CardView(card: $0, configuration: config) }
             // Typed answers: the front's inputs feed the back's comparison.
             if let front, let back {
                 let typed = back.card?.typed ?? []
@@ -61,7 +64,7 @@ final class FixtureViewController: UIViewController {
                     var comparisons: [UInt32: TypedComparison] = [:]
                     for slot in typed {
                         guard let expected = slot.expected, let text = front.typedInputs.values[slot.slot] else { continue }
-                        comparisons[slot.slot] = DebugTypedCompare.compare(typed: text, expected: expected)
+                        comparisons[slot.slot] = CoreTyped.compare(typed: text, expected: expected)
                     }
                     back.configuration.typedComparisons = comparisons
                 }

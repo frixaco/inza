@@ -1,0 +1,524 @@
+// UIKit versions of the design-system components (design-system/
+// components.css): buttons, the grade bar, queue counts, badges, panels,
+// and type styles.
+
+import InzaCardView
+import UIKit
+
+extension Palette {
+    static let hard = UIColor.lightDark(0xf2b630, 0xe9ad27)
+    static let easy = UIColor.lightDark(0x1d5fc4, 0x2563c9)
+    static let againPress = UIColor.lightDark(0xa01f24, 0xa82529)
+    static let hardPress = UIColor.lightDark(0xdba224, 0xcf9719)
+    static let goodPress = UIColor.lightDark(0x21613a, 0x23663a)
+    static let easyPress = UIColor.lightDark(0x174fa6, 0x1d52ab)
+    static let hardInk = UIColor.lightDark(0x7a4f00, 0xf2c14e)
+    static let easyInk = UIColor.lightDark(0x1a55b0, 0x82b8ff)
+    static let onHard = UIColor(hex: 0x1c1b19)
+    // Queues: new = easy ink, learning = again ink, review = good ink.
+    static let queueNew = easyInk
+    static let queueLearn = againInk
+    static let queueReview = goodInk
+}
+
+private extension UIColor {
+    convenience init(hex: UInt32) {
+        self.init(red: CGFloat((hex >> 16) & 0xff) / 255, green: CGFloat((hex >> 8) & 0xff) / 255,
+                  blue: CGFloat(hex & 0xff) / 255, alpha: 1)
+    }
+
+    static func lightDark(_ light: UInt32, _ dark: UInt32) -> UIColor {
+        UIColor { $0.userInterfaceStyle == .dark ? UIColor(hex: dark) : UIColor(hex: light) }
+    }
+}
+
+/// Type styles, scaled with Dynamic Type.
+enum TextStyle {
+    case legend, legendInk, meta, title, heading, body, small, num, display
+
+    var font: UIFont {
+        let (size, weight): (CGFloat, CGFloat) = switch self {
+        case .legend: (13, 500)
+        case .legendInk: (13, 600)
+        case .meta: (13, 400)
+        case .title: (28, 500)
+        case .heading: (20, 600)
+        case .body: (16, 400)
+        case .small: (14, 400)
+        case .num: (15, 400)
+        case .display: (56, 500)
+        }
+        let base = self == .num ? CardFonts.mono(size) : CardFonts.ui(size, weight: weight)
+        return UIFontMetrics(forTextStyle: .body).scaledFont(for: base)
+    }
+
+    var color: UIColor {
+        switch self {
+        case .legend, .meta, .small: Palette.ink3
+        case .body, .num: Palette.ink2
+        default: Palette.ink
+        }
+    }
+}
+
+@MainActor
+func label(_ text: String?, _ style: TextStyle, lines: Int = 0) -> UILabel {
+    let label = UILabel()
+    label.text = text
+    label.font = style.font
+    label.textColor = style.color
+    label.numberOfLines = lines
+    label.adjustsFontForContentSizeCategory = true
+    return label
+}
+
+// MARK: Button
+
+/// `.btn`: default, solid (ink, the one primary per screen), ghost, danger.
+final class InzaButton: UIButton {
+    enum Kind { case normal, solid, ghost, danger }
+    enum Size { case sm, md, lg, xl }
+
+    let kind: Kind
+
+    init(_ title: String, kind: Kind = .normal, size: Size = .md, image: String? = nil, action: (() -> Void)? = nil) {
+        self.kind = kind
+        super.init(frame: .zero)
+        let (height, fontSize, padding): (CGFloat, CGFloat, CGFloat) = switch size {
+        case .sm: (36, 14, 12)
+        case .md: (44, 15, 16)
+        case .lg: (52, 16, 20)
+        case .xl: (60, 17, 24)
+        }
+        var config = UIButton.Configuration.plain()
+        config.attributedTitle = AttributedString(title, attributes: AttributeContainer([
+            .font: UIFontMetrics(forTextStyle: .body).scaledFont(for: CardFonts.ui(fontSize, weight: kind == .solid ? 600 : 500)),
+        ]))
+        if let image {
+            config.image = UIImage(systemName: image, withConfiguration: UIImage.SymbolConfiguration(pointSize: fontSize - 1, weight: .semibold))
+            config.imagePadding = 8
+        }
+        config.contentInsets = NSDirectionalEdgeInsets(top: 0, leading: padding, bottom: 0, trailing: padding)
+        config.background.cornerRadius = 10
+        config.cornerStyle = .fixed
+        configuration = config
+        configurationUpdateHandler = { [unowned self] button in
+            var c = button.configuration ?? config
+            let down = button.isHighlighted
+            let (face, edge, legend): (UIColor, UIColor, UIColor)
+            if !button.isEnabled {
+                (face, edge, legend) = (Palette.sunk, Palette.line, Palette.ink3)
+            } else {
+                switch self.kind {
+                case .normal: (face, edge, legend) = (down ? Palette.sunk : Palette.surface, Palette.lineStrong, Palette.ink)
+                case .solid:
+                    let ink = down ? Palette.ink.withAlphaComponent(0.8) : Palette.ink
+                    (face, edge, legend) = (ink, ink, Palette.bg)
+                case .ghost: (face, edge, legend) = (down ? Palette.sunk : .clear, .clear, Palette.ink2)
+                case .danger: (face, edge, legend) = (down ? Palette.sunk : Palette.surface, Palette.lineStrong, Palette.againInk)
+                }
+            }
+            c.background.backgroundColor = face
+            c.background.strokeColor = edge
+            c.background.strokeWidth = 1
+            c.baseForegroundColor = legend
+            button.configuration = c
+        }
+        heightAnchor.constraint(greaterThanOrEqualToConstant: height).isActive = true
+        if let action { addAction(UIAction { _ in action() }, for: .primaryActionTriggered) }
+    }
+
+    required init?(coder: NSCoder) { fatalError() }
+
+    func setTitle(_ title: String) {
+        guard var c = configuration else { return }
+        let font = c.attributedTitle?.runs.first?.attributes[AttributeScopes.UIKitAttributes.FontAttribute.self]
+        c.attributedTitle = AttributedString(title, attributes: AttributeContainer([.font: font ?? CardFonts.ui(15, weight: 500)]))
+        configuration = c
+    }
+}
+
+// MARK: Grade bar
+
+/// `.grades`: Again, Hard, Good, Easy as whole buttons; Good is solid and
+/// wider. Each shows the next interval. The pressed one fills with its grade.
+final class GradeBar: UIView {
+    var onGrade: ((Int) -> Void)?
+    private var buttons: [GradeButton] = []
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        let stack = UIStackView()
+        stack.axis = .horizontal
+        stack.spacing = 8
+        stack.distribution = .fill
+        stack.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(stack)
+        NSLayoutConstraint.activate([
+            stack.topAnchor.constraint(equalTo: topAnchor),
+            stack.bottomAnchor.constraint(equalTo: bottomAnchor),
+            stack.leadingAnchor.constraint(equalTo: leadingAnchor),
+            stack.trailingAnchor.constraint(equalTo: trailingAnchor),
+        ])
+        for grade in 1...4 {
+            let button = GradeButton(grade: grade)
+            button.addAction(UIAction { [weak self] _ in self?.onGrade?(grade) }, for: .primaryActionTriggered)
+            buttons.append(button)
+            stack.addArrangedSubview(button)
+        }
+        // Good is 1.4 times as wide as the others.
+        for b in [buttons[0], buttons[1], buttons[3]] {
+            b.widthAnchor.constraint(equalTo: buttons[2].widthAnchor, multiplier: 1 / 1.4).isActive = true
+        }
+    }
+
+    required init?(coder: NSCoder) { fatalError() }
+
+    func setIntervals(_ labels: [String]) {
+        for (button, text) in zip(buttons, labels) { button.interval = text }
+    }
+
+    func setEnabled(_ enabled: Bool) {
+        buttons.forEach { $0.isEnabled = enabled }
+    }
+}
+
+final class GradeButton: UIButton {
+    let grade: Int
+    private let title = UILabel()
+    private let ivl = UILabel()
+    var interval: String = "" {
+        didSet {
+            ivl.text = interval.isEmpty ? " " : interval
+            accessibilityValue = interval
+        }
+    }
+
+    static let names = ["Again", "Hard", "Good", "Easy"]
+
+    init(grade: Int) {
+        self.grade = grade
+        super.init(frame: .zero)
+        layer.cornerRadius = 10
+        layer.cornerCurve = .continuous
+        layer.borderWidth = 1
+        title.text = Self.names[grade - 1]
+        title.font = UIFontMetrics(forTextStyle: .body).scaledFont(for: CardFonts.ui(16, weight: 600), maximumPointSize: 22)
+        title.adjustsFontForContentSizeCategory = true
+        ivl.font = UIFontMetrics(forTextStyle: .body).scaledFont(for: CardFonts.mono(12), maximumPointSize: 16)
+        ivl.adjustsFontForContentSizeCategory = true
+        ivl.text = " "
+        let stack = UIStackView(arrangedSubviews: [title, ivl])
+        stack.axis = .vertical
+        stack.alignment = .center
+        stack.spacing = 2
+        stack.isUserInteractionEnabled = false
+        stack.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(stack)
+        NSLayoutConstraint.activate([
+            stack.centerXAnchor.constraint(equalTo: centerXAnchor),
+            stack.centerYAnchor.constraint(equalTo: centerYAnchor),
+            stack.leadingAnchor.constraint(greaterThanOrEqualTo: leadingAnchor, constant: 4),
+            heightAnchor.constraint(greaterThanOrEqualToConstant: 56),
+            heightAnchor.constraint(greaterThanOrEqualTo: stack.heightAnchor, constant: 12),
+        ])
+        isAccessibilityElement = true
+        accessibilityLabel = Self.names[grade - 1]
+        accessibilityTraits = .button
+        registerForTraitChanges([UITraitUserInterfaceStyle.self]) { (b: GradeButton, _: UITraitCollection) in b.update() }
+        update()
+    }
+
+    required init?(coder: NSCoder) { fatalError() }
+
+    override var isHighlighted: Bool { didSet { update() } }
+    override var isEnabled: Bool { didSet { update() } }
+
+    private func update() {
+        let good = grade == 3
+        let tone: UIColor = [Palette.againInk, Palette.hardInk, Palette.onGood, Palette.easyInk][grade - 1]
+        let fill: UIColor = [Palette.again, Palette.hard, Palette.goodPress, Palette.easy][grade - 1]
+        let fillEdge: UIColor = [Palette.againPress, Palette.hardPress, Palette.goodPress, Palette.easyPress][grade - 1]
+        let on: UIColor = grade == 2 ? Palette.onHard : .white
+        var face = good ? Palette.good : Palette.surface
+        var edge = good ? Palette.good : Palette.lineStrong
+        var titleColor = tone
+        var sub = good ? Palette.onGood : Palette.ink2
+        if isHighlighted {
+            face = fill; edge = fillEdge; titleColor = on; sub = on
+        }
+        let t = traitCollection
+        backgroundColor = face.resolvedColor(with: t)
+        layer.borderColor = edge.resolvedColor(with: t).cgColor
+        title.textColor = titleColor
+        ivl.textColor = sub
+        alpha = isEnabled ? 1 : 0.5
+        layer.shadowColor = Palette.shadow.resolvedColor(with: t).cgColor
+        layer.shadowOpacity = isHighlighted ? 0 : 1
+        layer.shadowRadius = 1
+        layer.shadowOffset = CGSize(width: 0, height: 1)
+    }
+}
+
+extension Palette {
+    static let onGood = UIColor.white
+}
+
+/// The wait after a grade as a short interval: `10m`, `5d`, `3.2mo`, `1.4y`.
+func intervalLabel(_ seconds: TimeInterval?) -> String {
+    guard let seconds else { return "" }
+    let minutes = seconds / 60
+    if minutes < 1 { return "<1m" }
+    if minutes < 60 { return "\(Int(minutes.rounded()))m" }
+    let hours = minutes / 60
+    if hours < 24 { return "\(Int(hours.rounded()))h" }
+    let days = hours / 24
+    if days < 30 { return "\(Int(days.rounded()))d" }
+    func one(_ v: Double) -> String {
+        let r = (v * 10).rounded() / 10
+        return r == r.rounded() ? String(Int(r)) : String(format: "%.1f", r)
+    }
+    if days < 365 { return "\(one(days / 30.4))mo" }
+    return "\(one(days / 365))y"
+}
+
+// MARK: Counts and badges
+
+/// `.counts__row`: new, learning, due in their queue inks; zero is ink-3.
+final class CountsView: UIStackView {
+    private let labels = (0..<3).map { _ in UILabel() }
+    private let large: Bool
+
+    init(large: Bool = false) {
+        self.large = large
+        super.init(frame: .zero)
+        axis = .horizontal
+        spacing = large ? 6 : 2
+        for l in labels {
+            l.font = UIFontMetrics(forTextStyle: .body).scaledFont(for: CardFonts.ui(large ? 20 : 15, weight: 600).monospacedDigits)
+            l.adjustsFontForContentSizeCategory = true
+            l.textAlignment = .right
+            l.widthAnchor.constraint(greaterThanOrEqualToConstant: large ? 48 : 40).isActive = true
+            addArrangedSubview(l)
+        }
+    }
+
+    required init(coder: NSCoder) { fatalError() }
+
+    /// `current`: 0 new, 1 learning, 2 review; framed with an underline.
+    func set(_ counts: DueCounts, current: Int? = nil) {
+        let values = [counts.new, counts.learning, counts.review]
+        let inks = [Palette.queueNew, Palette.queueLearn, Palette.queueReview]
+        for (i, l) in labels.enumerated() {
+            let zero = values[i] == 0
+            let text = values[i].formatted()
+            var attrs: [NSAttributedString.Key: Any] = [.foregroundColor: zero ? Palette.ink3 : inks[i]]
+            if current == i {
+                attrs[.underlineStyle] = NSUnderlineStyle.thick.rawValue
+            }
+            l.attributedText = NSAttributedString(string: text, attributes: attrs)
+        }
+        accessibilityLabel = "\(values[0]) new, \(values[1]) learning, \(values[2]) due"
+        isAccessibilityElement = true
+    }
+}
+
+extension UIFont {
+    var monospacedDigits: UIFont {
+        let d = fontDescriptor.addingAttributes([
+            .featureSettings: [[UIFontDescriptor.FeatureKey.type: kNumberSpacingType,
+                                UIFontDescriptor.FeatureKey.selector: kMonospacedNumbersSelector]],
+        ])
+        return UIFont(descriptor: d, size: pointSize)
+    }
+}
+
+/// `.badge`: a pill. Queue badges carry a dot and a tint.
+final class Badge: UILabel {
+    enum Tone { case neutral, new, learn, review, warn, suspended }
+
+    init(_ text: String, tone: Tone = .neutral) {
+        super.init(frame: .zero)
+        font = UIFontMetrics(forTextStyle: .footnote).scaledFont(for: CardFonts.ui(13, weight: 500))
+        adjustsFontForContentSizeCategory = true
+        layer.cornerRadius = 12
+        clipsToBounds = true
+        set(text, tone: tone)
+        setContentHuggingPriority(.required, for: .horizontal)
+        setContentCompressionResistancePriority(.required, for: .horizontal)
+    }
+
+    required init?(coder: NSCoder) { fatalError() }
+
+    func set(_ text: String, tone: Tone) {
+        let ink: UIColor = switch tone {
+        case .neutral: Palette.ink2
+        case .new: Palette.queueNew
+        case .learn: Palette.queueLearn
+        case .review: Palette.queueReview
+        case .warn: Palette.hardInk
+        case .suspended: Palette.ink3
+        }
+        let fill: UIColor = switch tone {
+        case .neutral: Palette.sunk
+        case .new: Palette.easy.withAlphaComponent(0.12)
+        case .learn: Palette.again.withAlphaComponent(0.12)
+        case .review: Palette.good.withAlphaComponent(0.12)
+        case .warn: Palette.hard.withAlphaComponent(0.16)
+        case .suspended: .clear
+        }
+        let s = NSMutableAttributedString()
+        if [.new, .learn, .review, .warn].contains(tone) {
+            s.append(NSAttributedString(string: "● ", attributes: [.font: CardFonts.ui(8), .foregroundColor: ink, .baselineOffset: 1.5]))
+        }
+        s.append(NSAttributedString(string: text, attributes: [.foregroundColor: ink]))
+        attributedText = s
+        backgroundColor = fill
+        layer.borderWidth = tone == .suspended ? 1 : 0
+        layer.borderColor = Palette.lineStrong.resolvedColor(with: traitCollection).cgColor
+    }
+
+    override var intrinsicContentSize: CGSize {
+        let size = super.intrinsicContentSize
+        return CGSize(width: size.width + 18, height: max(24, size.height + 6))
+    }
+
+    override func drawText(in rect: CGRect) {
+        super.drawText(in: rect.insetBy(dx: 9, dy: 0))
+    }
+}
+
+// MARK: Panels
+
+/// A surface with a 1px line border and 10pt corners (`.deck-row`, form
+/// groups), holding rows separated by 1px lines.
+final class Panel: UIView {
+    let stack = UIStackView()
+
+    init(rows: [UIView] = [], inset: UIEdgeInsets = UIEdgeInsets(top: 0, left: 16, bottom: 0, right: 16)) {
+        super.init(frame: .zero)
+        backgroundColor = Palette.surface
+        layer.cornerRadius = 10
+        layer.cornerCurve = .continuous
+        layer.borderWidth = 1
+        stack.axis = .vertical
+        stack.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(stack)
+        NSLayoutConstraint.activate([
+            stack.topAnchor.constraint(equalTo: topAnchor, constant: inset.top),
+            stack.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -inset.bottom),
+            stack.leadingAnchor.constraint(equalTo: leadingAnchor, constant: inset.left),
+            stack.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -inset.right),
+        ])
+        rows.forEach(add)
+        registerForTraitChanges([UITraitUserInterfaceStyle.self]) { (p: Panel, _: UITraitCollection) in p.updateBorder() }
+        updateBorder()
+    }
+
+    required init?(coder: NSCoder) { fatalError() }
+
+    func add(_ row: UIView) {
+        if !stack.arrangedSubviews.isEmpty {
+            let line = UIView()
+            line.backgroundColor = Palette.line
+            line.heightAnchor.constraint(equalToConstant: 1).isActive = true
+            stack.addArrangedSubview(line)
+        }
+        stack.addArrangedSubview(row)
+    }
+
+    private func updateBorder() {
+        layer.borderColor = Palette.line.resolvedColor(with: traitCollection).cgColor
+    }
+}
+
+/// A form row: name and hint on the leading side, a control on the trailing
+/// side (`.setting`).
+@MainActor
+func settingRow(_ name: String, hint: String? = nil, control: UIView? = nil) -> UIView {
+    let text = UIStackView(arrangedSubviews: [label(name, .heading)])
+    (text.arrangedSubviews[0] as! UILabel).font = UIFontMetrics(forTextStyle: .body).scaledFont(for: CardFonts.ui(16, weight: 500))
+    text.axis = .vertical
+    text.spacing = 2
+    if let hint { text.addArrangedSubview(label(hint, .small)) }
+    let row = UIStackView(arrangedSubviews: [text])
+    row.axis = .horizontal
+    row.alignment = .center
+    row.spacing = 16
+    row.isLayoutMarginsRelativeArrangement = true
+    row.directionalLayoutMargins = NSDirectionalEdgeInsets(top: 12, leading: 0, bottom: 12, trailing: 0)
+    if let control {
+        control.setContentHuggingPriority(.required, for: .horizontal)
+        control.setContentCompressionResistancePriority(.required, for: .horizontal)
+        row.addArrangedSubview(control)
+    }
+    row.heightAnchor.constraint(greaterThanOrEqualToConstant: 56).isActive = true
+    return row
+}
+
+/// A section heading above a panel.
+@MainActor
+func sectionHeader(_ text: String) -> UILabel {
+    let l = label(text, .legend)
+    return l
+}
+
+/// A scrolling column of sections, centered at a readable width, on the
+/// page ground. The base of the form screens.
+class ScrollingFormViewController: UIViewController {
+    let scroll = UIScrollView()
+    let column = UIStackView()
+    var maxWidth: CGFloat = 640
+
+    override func viewDidLoad() {
+        super.viewDidLoad()
+        view.backgroundColor = Palette.bg
+        scroll.alwaysBounceVertical = true
+        scroll.keyboardDismissMode = .interactive
+        scroll.translatesAutoresizingMaskIntoConstraints = false
+        view.addSubview(scroll)
+        column.axis = .vertical
+        column.spacing = 8
+        column.translatesAutoresizingMaskIntoConstraints = false
+        scroll.addSubview(column)
+        let g = scroll.contentLayoutGuide
+        let wide = column.widthAnchor.constraint(equalTo: scroll.frameLayoutGuide.widthAnchor, constant: -32)
+        wide.priority = .required - 1
+        NSLayoutConstraint.activate([
+            scroll.topAnchor.constraint(equalTo: view.topAnchor),
+            scroll.bottomAnchor.constraint(equalTo: view.bottomAnchor),
+            scroll.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+            scroll.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+            column.topAnchor.constraint(equalTo: g.topAnchor, constant: 16),
+            column.bottomAnchor.constraint(equalTo: g.bottomAnchor, constant: -32),
+            column.centerXAnchor.constraint(equalTo: scroll.frameLayoutGuide.centerXAnchor),
+            column.widthAnchor.constraint(lessThanOrEqualToConstant: maxWidth),
+            column.widthAnchor.constraint(lessThanOrEqualTo: scroll.frameLayoutGuide.widthAnchor, constant: -32),
+            wide,
+        ])
+    }
+
+    /// Adds a header and a panel with a gap above.
+    @discardableResult
+    func addSection(_ title: String?, _ rows: [UIView]) -> Panel {
+        if column.arrangedSubviews.count > 0, let last = column.arrangedSubviews.last {
+            column.setCustomSpacing(24, after: last)
+        }
+        if let title { column.addArrangedSubview(sectionHeader(title)) }
+        let panel = Panel(rows: rows)
+        column.addArrangedSubview(panel)
+        return panel
+    }
+
+    func clear() {
+        column.arrangedSubviews.forEach { $0.removeFromSuperview() }
+    }
+}
+
+extension UIViewController {
+    func showError(_ error: Error, title: String = "Something went wrong") {
+        let alert = UIAlertController(title: title, message: describe(error), preferredStyle: .alert)
+        alert.addAction(UIAlertAction(title: "OK", style: .default))
+        present(alert, animated: true)
+    }
+}

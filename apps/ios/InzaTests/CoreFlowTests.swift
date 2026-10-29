@@ -1,0 +1,156 @@
+// The app's bridge to the Rust core (inza-ffi) on a fresh account: import
+// the bundled sample deck through prepare, preview and apply, then study
+// (show, preview answers, answer, undo), and lay out math.
+
+import InzaCardView
+import XCTest
+@testable import Inza
+
+final class CoreFlowTests: XCTestCase {
+    private var dir: URL!
+    private var core: AppCore!
+
+    override func setUpWithError() throws {
+        dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        core = AppCore(url: dir.appendingPathComponent("account.sqlite"))
+    }
+
+    override func tearDownWithError() throws {
+        core = nil
+        try? FileManager.default.removeItem(at: dir)
+    }
+
+    private func importSample() async throws -> String {
+        let sample = try XCTUnwrap(Bundle.main.resourceURL?.appendingPathComponent("SampleDeck/kaishi"))
+        let package = try prepareImport(path: sample.path)
+        XCTAssertEqual(package.deckId(), "example/kaishi")
+        let previewJSON = try await core.run { try $0.previewImport(package: package, choicesJson: ImportChoices().json) }
+        let preview = try AppCore.decode(ImportPreview.self, previewJSON)
+        XCTAssertEqual(preview.target.mode, "new")
+        XCTAssertEqual(preview.added.count, 6)
+        XCTAssertTrue(preview.missing.isEmpty)
+        let reportJSON = try await core.run { try $0.applyImport(package: package, choicesJson: ImportChoices().json) }
+        return try AppCore.decode(ImportReport.self, reportJSON).deckId
+    }
+
+    func testImportStudyAnswerUndo() async throws {
+        let deck = try await importSample()
+        let decks = try await core.decks()
+        XCTAssertEqual(decks.map(\.title), ["Kaishi 1.5k"])
+
+        let queue = try await core.queue(decks: [deck])
+        XCTAssertEqual(queue.counts.new, 7)
+        let first = try XCTUnwrap((queue.learning + queue.main).first)
+
+        let front = try await core.show(card: first.cardId, back: false)
+        XCTAssertTrue(front.card.answer.isEmpty)
+        let back = try await core.show(card: first.cardId, back: true)
+        XCTAssertFalse(back.card.answer.isEmpty)
+
+        let answers = try await core.previewAnswers(card: first.cardId)
+        XCTAssertFalse(intervalLabel(answers.good.schedule.wait()).isEmpty)
+
+        let result = try await core.answer(card: first.cardId, grade: 3, durationMs: 1200, decks: [deck])
+        XCTAssertEqual(result.cardId, first.cardId)
+        XCTAssertEqual(result.counts.new, 6)
+        XCTAssertNotNil(result.next)
+        XCTAssertNotEqual(result.next?.cardId, first.cardId)
+
+        let label = await core.undoLabel()
+        XCTAssertNotNil(label)
+        _ = try await core.undo()
+        let again = try await core.queue(decks: [deck])
+        XCTAssertEqual(again.counts.new, 7)
+    }
+
+    /// Re-import without one note: the preview lists it as missing (Keep by
+    /// default); the app's Remove choice archives it.
+    func testReimportMissingNoteRemove() async throws {
+        let deck = try await importSample()
+        let sample = try XCTUnwrap(Bundle.main.resourceURL?.appendingPathComponent("SampleDeck/kaishi"))
+        let copy = dir.appendingPathComponent("kaishi", isDirectory: true)
+        try FileManager.default.copyItem(at: sample, to: copy)
+        let notes = copy.appendingPathComponent("notes/0001-0250.yaml")
+        let yaml = try String(contentsOf: notes, encoding: .utf8)
+        let without = yaml.replacingOccurrences(
+            of: "  - {id: oxygen, type: prompt_response, prompt: \"Symbol for oxygen?\", answer: O}\n", with: "")
+        XCTAssertNotEqual(without, yaml)
+        try without.write(to: notes, atomically: true, encoding: .utf8)
+
+        let package = try prepareImport(path: copy.path)
+        let defaults = try AppCore.decode(ImportPreview.self, try await core.run {
+            try $0.previewImport(package: package, choicesJson: ImportChoices().json)
+        })
+        XCTAssertEqual(defaults.target.mode, "update")
+        XCTAssertEqual(defaults.missing.map(\.noteId), ["oxygen"])
+        XCTAssertEqual(defaults.missing.first?.choice, "keep")
+
+        var choices = ImportChoices()
+        choices.target = .update(deck)
+        choices.missing["oxygen"] = "remove"
+        let removing = try AppCore.decode(ImportPreview.self, try await core.run { [json = choices.json] in
+            try $0.previewImport(package: package, choicesJson: json)
+        })
+        XCTAssertEqual(removing.missing.first?.choice, "remove")
+        _ = try await core.run { [json = choices.json] in try $0.applyImport(package: package, choicesJson: json) }
+        let queue = try await core.queue(decks: [deck])
+        XCTAssertEqual(queue.counts.new, 6)
+    }
+
+    /// Two devices of one account through a development server: needs
+    /// `TEST_RUNNER_INZA_SYNC_SERVER=http://localhost:8080` (a server with the
+    /// dev issuer); skipped otherwise.
+    func testSyncTwoDevicesThroughServer() async throws {
+        guard let server = ProcessInfo.processInfo.environment["INZA_SYNC_SERVER"].flatMap(URL.init(string:)) else {
+            throw XCTSkip("set INZA_SYNC_SERVER to run against a server")
+        }
+        let (token, _) = try await DevIssuerAuth(subject: "ios-test-\(UUID().uuidString)").token(server: server)
+        let transport = URLSessionTransport(base: server, token: token)
+
+        let deck = try await importSample()
+        let first = try await core.queue(decks: [deck]).main[0]
+        _ = try await core.answer(card: first.cardId, grade: 3, durationMs: 1000, decks: [deck])
+        let pushed = try await core.run { try $0.sync(http: transport) }
+        XCTAssertTrue(pushed.done)
+        XCTAssertEqual(pushed.unacked, 0)
+
+        let other = AppCore(url: dir.appendingPathComponent("other.sqlite"))
+        let pulled = try await other.run { try $0.sync(http: transport) }
+        XCTAssertTrue(pulled.done)
+        let decks = try await other.decks()
+        XCTAssertEqual(decks.map(\.title), ["Kaishi 1.5k"])
+        let counts = try await other.queue(decks: [deck]).counts
+        XCTAssertEqual(counts.new, 6, "the review from the first device reached the second")
+        XCTAssertEqual(counts.learning, 1)
+    }
+
+    func testSampleMediaIsStored() async throws {
+        let deck = try await importSample()
+        let rows = try await core.call("search", ["query": ["deck": deck]], as: [CardRow].self)
+        var found = false
+        for row in rows {
+            let shown = try await core.show(card: row.cardId, back: true)
+            for info in shown.media.values where info.available {
+                let data = await core.media(sha256: info.sha256)
+                XCTAssertNotNil(data)
+                found = true
+            }
+        }
+        XCTAssertTrue(found, "the sample deck has audio and an image")
+    }
+
+    @MainActor
+    func testMathLayoutAndTypedCompare() throws {
+        let renderer = CoreMathRenderer.shared
+        XCTAssertNotNil(renderer.font)
+        let layout = try XCTUnwrap(renderer.layout(mathml: "<math><msup><mi>r</mi><mn>2</mn></msup></math>", fontSize: 20))
+        XCTAssertGreaterThan(layout.width, 0)
+        XCTAssertTrue(layout.items.contains { if case .glyph = $0 { true } else { false } })
+
+        let same = try XCTUnwrap(CoreTyped.compare(typed: " der Tisch ", expected: "der Tisch"))
+        XCTAssertTrue(same.correct)
+        let wrong = try XCTUnwrap(CoreTyped.compare(typed: "die Tisch", expected: "der Tisch"))
+        XCTAssertFalse(wrong.correct)
+        XCTAssertTrue(wrong.segments.contains { $0.kind == .missing })
+    }
+}

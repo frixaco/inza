@@ -69,7 +69,9 @@ final class FixtureSnapshotTests: XCTestCase {
     private func render(_ card: Card, in window: UIWindow) -> UIImage {
         let stage = UIView()
         stage.backgroundColor = Palette.bg
-        let view = CardView(card: card)
+        var config = CardConfiguration()
+        config.math = CoreMathRenderer.shared
+        let view = CardView(card: card, configuration: config)
         stage.addSubview(view)
         window.addSubview(stage)
         defer { stage.removeFromSuperview() }

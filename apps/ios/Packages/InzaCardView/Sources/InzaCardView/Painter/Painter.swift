@@ -49,7 +49,7 @@ final class Painter: InlineViewFactory {
 
     // MARK: Sections
 
-    private func env(for field: Field, answerArea: Bool, parts: [PartNode]) -> TextEnv {
+    private func env(for field: Field, answerArea: Bool) -> TextEnv {
         switch (field, answerArea) {
         case (.hint, _):
             return TextEnv(size: s(18), color: Palette.ink2, lineHeight: 1.45)
@@ -59,37 +59,26 @@ final class Painter: InlineViewFactory {
             // `.t-card-answer`: 500 22/30.
             return TextEnv(size: s(22), weight: .medium, lineHeight: 30.0 / 22.0)
         case (_, false):
-            if isWord(parts) {
+            // The size role comes from the core (`front_size`), so every
+            // painter sizes the same card the same way.
+            switch card.frontSize {
+            case .word:
                 // `.t-card-word`: 500 72/1.15.
                 return TextEnv(size: s(72), weight: .medium, lineHeight: 1.2)
-            }
-            // `.t-card-sentence`: 400 26/38.
-            return TextEnv(size: s(26), lineHeight: 38.0 / 26.0)
-        }
-    }
-
-    /// A front that is one short word, like 私, shows at the word size.
-    private func isWord(_ parts: [PartNode]) -> Bool {
-        guard parts.count == 1, parts[0].blocks.count == 1,
-              case let .paragraph(inlines, _) = parts[0].blocks[0] else { return false }
-        var text = ""
-        for inline in inlines {
-            switch inline {
-            case let .text(t, style):
-                if style.code || style.kbd || style.samp { return false }
-                text += t
-            case let .ruby(base, _): text += base.map(TextBuilder.plainText).joined()
-            default: return false
+            case .sentence:
+                // `.t-card-sentence`: 400 26/38.
+                return TextEnv(size: s(26), lineHeight: 38.0 / 26.0)
+            case .normal:
+                // Body text of the card: the answer size, regular weight.
+                return TextEnv(size: s(22), lineHeight: 1.45)
             }
         }
-        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        return !trimmed.isEmpty && trimmed.count <= 6
     }
 
     private func sectionView(_ section: Section, answerArea: Bool) -> UIView {
         switch section {
         case let .content(field, collapsed, parts):
-            let env = env(for: field, answerArea: answerArea, parts: parts)
+            let env = env(for: field, answerArea: answerArea)
             let column = partsColumn(parts, env: env)
             return collapsed ? HintView(content: column, traits: traits) : column
         case let .occlusion(node):
@@ -149,6 +138,7 @@ final class Painter: InlineViewFactory {
     private func partView(_ part: PartNode, env base: TextEnv) -> UIView {
         var env = base
         if let lang = part.lang { env.lang = lang }
+        if let dir = part.dir { env.dir = dir }
         let centered = isSimple(part.blocks)
         env.alignment = centered ? .center : .natural
         let align: ColumnView.Align = centered ? .center : .fill

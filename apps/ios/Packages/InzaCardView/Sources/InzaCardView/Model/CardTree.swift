@@ -8,6 +8,17 @@ import Foundation
 
 public enum Side: String, Codable, Sendable { case front, back }
 
+/// How large to draw the front content, decided by the core
+/// (`inza_render::FrontSize`). The back uses the role of its front.
+public enum FrontSize: String, Codable, Sendable {
+    /// One word or a short term: `.t-card-word`.
+    case word
+    /// One short sentence: `.t-card-sentence`.
+    case sentence
+    /// Body text size.
+    case normal
+}
+
 public enum NoteType: String, Codable, Sendable {
     case promptResponse = "prompt_response"
     case cloze
@@ -21,6 +32,8 @@ public struct Card: Decodable, Sendable {
     public var variant: String
     public var side: Side
     public var lang: String?
+    /// Absent in JSON: `normal`.
+    public var frontSize: FrontSize
     public var front: [Section]
     public var noteMedia: [MediaSlot]
     public var answer: [Section]
@@ -29,7 +42,7 @@ public struct Card: Decodable, Sendable {
     public var autoplay: [PlayItem]
 
     enum CodingKeys: String, CodingKey {
-        case noteType, variant, side, lang, front, noteMedia, answer, personal, typed, autoplay
+        case noteType, variant, side, lang, frontSize, front, noteMedia, answer, personal, typed, autoplay
     }
 
     public init(from decoder: Decoder) throws {
@@ -38,6 +51,7 @@ public struct Card: Decodable, Sendable {
         variant = try c.decode(String.self, forKey: .variant)
         side = try c.decode(Side.self, forKey: .side)
         lang = try c.decodeIfPresent(String.self, forKey: .lang)
+        frontSize = (try? c.decodeIfPresent(FrontSize.self, forKey: .frontSize)) ?? .normal
         front = try c.decodeIfPresent([Section].self, forKey: .front) ?? []
         noteMedia = try c.decodeIfPresent([MediaSlot].self, forKey: .noteMedia) ?? []
         answer = try c.decodeIfPresent([Section].self, forKey: .answer) ?? []
@@ -99,16 +113,20 @@ public struct PartNode: Decodable, Sendable {
     public var key: String
     public var label: String?
     public var lang: String?
+    /// The base direction from the part's language; nil: the first strong
+    /// character decides.
+    public var dir: Dir?
     public var blocks: [Block]
     public var media: [MediaSlot]
 
-    enum CodingKeys: String, CodingKey { case key, label, lang, blocks, media }
+    enum CodingKeys: String, CodingKey { case key, label, lang, dir, blocks, media }
 
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         key = try c.decode(String.self, forKey: .key)
         label = try c.decodeIfPresent(String.self, forKey: .label)
         lang = try c.decodeIfPresent(String.self, forKey: .lang)
+        dir = try c.decodeIfPresent(Dir.self, forKey: .dir)
         blocks = try c.decodeIfPresent([Block].self, forKey: .blocks) ?? []
         media = try c.decodeIfPresent([MediaSlot].self, forKey: .media) ?? []
     }
@@ -130,6 +148,16 @@ public struct MediaSlot: Codable, Sendable, Hashable {
     public var alt: String?
     public var label: String?
     public var placement: MediaPlacement
+    /// Natural size in pixels, when known (images and videos), so the slot
+    /// reserves its aspect ratio before the file loads.
+    public var width: Double?
+    public var height: Double?
+
+    /// Width over height, when the core knows the natural size.
+    public var aspectRatio: CGFloat? {
+        guard let width, let height, width > 0, height > 0 else { return nil }
+        return CGFloat(width / height)
+    }
 }
 
 public struct PlayItem: Codable, Sendable, Hashable {

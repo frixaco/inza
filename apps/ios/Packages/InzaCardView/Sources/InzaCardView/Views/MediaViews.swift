@@ -54,6 +54,8 @@ final class ImageSlotView: UIView {
     private let maxWidth: CGFloat = 360
 
     init(slot: MediaSlot, provider: CardMediaProvider?, traits: UITraitCollection) {
+        // The core's natural size reserves the room before the file loads.
+        aspect = slot.aspectRatio ?? 4.0 / 3.0
         super.init(frame: .zero)
         frameView.backgroundColor = Palette.sunk
         frameView.layer.cornerRadius = 10
@@ -104,9 +106,11 @@ final class ImageSlotView: UIView {
     }
 }
 
-/// A video slot: a 16:9 frame with a play button and the label.
+/// A video slot: a frame in the video's aspect ratio (16:9 when unknown)
+/// with a play button and the label.
 final class VideoSlotView: UIView {
     private let play = UIButton(type: .system)
+    private let aspect: CGFloat
     private let caption = UILabel()
     private let maxWidth: CGFloat = 420
     let slot: MediaSlot
@@ -115,6 +119,7 @@ final class VideoSlotView: UIView {
     init(slot: MediaSlot, provider: CardMediaProvider?, traits: UITraitCollection) {
         self.slot = slot
         self.provider = provider
+        aspect = slot.aspectRatio ?? 16.0 / 9.0
         super.init(frame: .zero)
         backgroundColor = Palette.sunk
         layer.cornerRadius = 10
@@ -145,7 +150,7 @@ final class VideoSlotView: UIView {
 
     override func sizeThatFits(_ size: CGSize) -> CGSize {
         let width = min(size.width, maxWidth)
-        return CGSize(width: width, height: ceil(width * 9 / 16))
+        return CGSize(width: width, height: ceil(width / aspect))
     }
 
     override func layoutSubviews() {

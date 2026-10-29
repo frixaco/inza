@@ -1,0 +1,124 @@
+// End to end on the Rust core: import the sample deck through the preview,
+// study a card (reveal, grade, undo), and open the math fixture.
+//
+// With `TEST_RUNNER_INZA_SCREENSHOT_DIR=/path` the test also writes a
+// screenshot of each step, in light and dark mode:
+//   <dir>/<device>-<light|dark>-<step>.png
+
+import XCTest
+
+final class StudyFlowUITests: XCTestCase {
+    private var screenshotDir: URL? {
+        guard let path = ProcessInfo.processInfo.environment["INZA_SCREENSHOT_DIR"], !path.isEmpty else { return nil }
+        return URL(fileURLWithPath: path, isDirectory: true)
+    }
+
+    private var device: String {
+        UIDevice.current.userInterfaceIdiom == .pad ? "ipad" : "iphone"
+    }
+
+    override func setUp() {
+        continueAfterFailure = false
+    }
+
+    override func tearDown() {
+        XCUIDevice.shared.appearance = .light
+    }
+
+    private func shot(_ app: XCUIApplication, _ name: String, _ appearance: String) {
+        guard let dir = screenshotDir else { return }
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let url = dir.appendingPathComponent("\(device)-\(appearance)-\(name).png")
+        try? app.screenshot().pngRepresentation.write(to: url)
+    }
+
+    @MainActor
+    func testImportSampleDeckAndStudy() throws {
+        for appearance in screenshotDir == nil ? ["light"] : ["light", "dark"] {
+            XCUIDevice.shared.appearance = appearance == "dark" ? .dark : .light
+            let app = XCUIApplication()
+            app.launchArguments = ["-resetAccount", "YES"]
+            app.launch()
+
+            // Empty account: the empty state offers the sample deck.
+            let sample = app.buttons["Try a sample deck"].firstMatch
+            XCTAssertTrue(sample.waitForExistence(timeout: 15))
+            shot(app, "1-empty", appearance)
+            sample.tap()
+
+            // The preview lists what the import adds.
+            let importButton = app.buttons["Import deck"]
+            XCTAssertTrue(importButton.waitForExistence(timeout: 30))
+            XCTAssertTrue(app.staticTexts["Kaishi 1.5k"].exists)
+            shot(app, "2-import-preview", appearance)
+            importButton.tap()
+
+            // After the import the deck opens for study.
+            let reveal = app.buttons["Show answer"]
+            XCTAssertTrue(reveal.waitForExistence(timeout: 30))
+            shot(app, "3-study-front", appearance)
+            reveal.tap()
+
+            let good = app.buttons["Good"]
+            XCTAssertTrue(good.waitForExistence(timeout: 10))
+            XCTAssertTrue(app.buttons["Again"].exists && app.buttons["Hard"].exists && app.buttons["Easy"].exists)
+            shot(app, "4-study-back", appearance)
+            good.tap()
+
+            // The next card; undo brings the first one back to its front.
+            XCTAssertTrue(reveal.waitForExistence(timeout: 10))
+            shot(app, "5-next-card", appearance)
+            let undo = app.navigationBars.buttons["Undo"]
+            XCTAssertTrue(undo.waitForExistence(timeout: 5))
+            let deadline = Date().addingTimeInterval(5)
+            while !undo.isEnabled && Date() < deadline { RunLoop.current.run(until: Date().addingTimeInterval(0.2)) }
+            XCTAssertTrue(undo.isEnabled)
+            undo.tap()
+            XCTAssertTrue(reveal.waitForExistence(timeout: 10))
+            shot(app, "6-after-undo", appearance)
+
+            // Grade the rest of the session with Again and Easy too.
+            reveal.tap()
+            XCTAssertTrue(app.buttons["Again"].waitForExistence(timeout: 10))
+            shot(app, "6b-back-with-media", appearance)
+            app.buttons["Again"].tap()
+            XCTAssertTrue(reveal.waitForExistence(timeout: 10))
+            reveal.tap()
+            XCTAssertTrue(app.buttons["Easy"].waitForExistence(timeout: 10))
+            app.buttons["Easy"].tap()
+
+            // Back to the deck list: the deck shows its counts.
+            if app.navigationBars.buttons["Decks"].exists { app.navigationBars.buttons["Decks"].tap() }
+            XCTAssertTrue(app.staticTexts["Kaishi 1.5k"].waitForExistence(timeout: 10))
+            shot(app, "7-deck-list", appearance)
+
+            // Browse, then settings.
+            app.navigationBars["Decks"].buttons["More"].tap()
+            app.buttons["Browse cards"].tap()
+            XCTAssertTrue(app.staticTexts["Symbol for oxygen?"].waitForExistence(timeout: 10))
+            shot(app, "9-browse", appearance)
+            app.navigationBars.buttons.element(boundBy: 0).tap()
+            app.navigationBars["Decks"].buttons["Settings"].tap()
+            XCTAssertTrue(app.buttons["Sign in"].waitForExistence(timeout: 10))
+            shot(app, "10-settings", appearance)
+
+            app.terminate()
+        }
+    }
+
+    @MainActor
+    func testMathFixtureRenders() throws {
+        for appearance in screenshotDir == nil ? ["light"] : ["light", "dark"] {
+            XCUIDevice.shared.appearance = appearance == "dark" ? .dark : .light
+            let app = XCUIApplication()
+            app.launchArguments = ["-fixture", "15-math"]
+            app.launch()
+            XCTAssertTrue(app.navigationBars["15-math"].waitForExistence(timeout: 15))
+            // Math draws through the core's layout, not the placeholder.
+            XCTAssertFalse(app.otherElements["Math"].exists)
+            XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label CONTAINS 'π'")).firstMatch.exists)
+            shot(app, "8-math-fixture", appearance)
+            app.terminate()
+        }
+    }
+}
