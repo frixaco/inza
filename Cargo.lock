@@ -4611,6 +4611,7 @@ dependencies = [
  "inza-server",
  "inza-sync",
  "jsonwebtoken",
+ "proptest",
  "reqwest",
  "rmcp",
  "rusqlite",
@@ -4626,6 +4627,7 @@ dependencies = [
  "tracing-subscriber",
  "uuid",
  "workos",
+ "zstd",
 ]
 
 [[package]]
