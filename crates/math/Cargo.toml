@@ -11,3 +11,10 @@ serde = { version = "1", features = ["derive"] }
 
 [dev-dependencies]
 proptest = "1"
+
+[target.'cfg(not(target_family = "wasm"))'.dev-dependencies]
+criterion = { version = "0.8", default-features = false }
+
+[[bench]]
+name = "layout"
+harness = false
