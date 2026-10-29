@@ -430,13 +430,40 @@ class SyncControllerTest {
         runCurrent()
         assertEquals(2, syncs.size)
         advanceTimeBy(1)
-        until("second socket registered") { second.requests.get() == 1 && sync.live.value }
+        // Waits for the answer too: a change seen during the round would start its debounce later.
+        until("second socket registered") { second.requests.get() == 1 && sync.live.value && !sync.status.value.running }
         assertEquals(listOf(0L, SyncController.LIVE_REPLY_MS, closedAt + 1_000), syncs)
 
         core.onLocalChange()
         advanceTimeBy(2_000)
         until("change over the new socket") { second.requests.get() == 2 }
         assertEquals(3, syncs.size)
+    }
+
+    @Test
+    fun aSocketThatClosesWhileTheWorkerIsBusyIsNotLiveAtOnce() = runTest {
+        val first = ServerSocket()
+        upgrade(first)
+        lateinit var sync: SyncController
+        var liveWhileBusy: Boolean? = null
+        // The media sync after the first round over the socket: the server closes the socket meanwhile
+        // (on a half-open path this call can wait a minute per request).
+        val base = fakeStore { ok }
+        val store = object : AccountStoreInterface by base {
+            override fun syncMedia(http: HttpTransport, optionsJson: String): String {
+                if (liveWhileBusy == null && sync.live.value) {
+                    first.socket!!.close(1000, null)
+                    val end = System.nanoTime() + 5_000_000_000
+                    while (sync.live.value && System.nanoTime() < end) Thread.sleep(5)
+                    liveWhileBusy = sync.live.value
+                }
+                return """{"uploaded":0,"downloaded":0}"""
+            }
+        }
+        sync = controller(store).first
+        sync.setForeground(true)
+        until("media sync after the first live round") { liveWhileBusy != null }
+        assertEquals(false, liveWhileBusy)
     }
 
     @Test

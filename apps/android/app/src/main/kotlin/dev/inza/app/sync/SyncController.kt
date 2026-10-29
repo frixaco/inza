@@ -126,7 +126,7 @@ class SyncController(
 
     // Worker state.
     private var foreground = false
-    private var socket: WebSocket? = null
+    @Volatile private var socket: WebSocket? = null
     private var socketOpen = false
     private var liveFailures = 0
     private var liveNotBefore = 0L
@@ -180,6 +180,7 @@ class SyncController(
                     due = now
                 }
                 is Trigger.LivePush -> if (trigger.socket === socket) {
+                    Log.i(TAG, "live push: ${trigger.bytes.size} bytes")
                     liveFailures = 0
                     // A push that does not follow this device's cursor needs one POST (§8.5).
                     if (!applyPush(trigger.bytes)) due = now
@@ -343,6 +344,7 @@ class SyncController(
             return false
         }
         if (next != "done") return false
+        Log.i(TAG, "live push applied")
         core.remoteChanged()
         val media = try {
             signIn.accessToken()?.let { media(OkHttpTransport(account.serverUrl, it)) }
@@ -385,6 +387,8 @@ class SyncController(
 
     /** Called from the socket's thread. */
     private fun closed(webSocket: WebSocket, code: Int) {
+        // At once: the worker may be in a long HTTP call before it reads the close.
+        if (webSocket === socket) liveState.value = false
         pending?.takeIf { it.socket === webSocket }?.reply?.complete(null)
         triggers.trySend(Trigger.LiveClosed(webSocket, code))
     }
