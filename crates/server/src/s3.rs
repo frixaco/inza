@@ -157,6 +157,11 @@ impl S3Store {
     }
 
     pub async fn exists_async(&self, key: &str) -> Result<bool> {
+        Ok(self.size_async(key).await?.is_some())
+    }
+
+    /// The size of an object (HEAD). `None`: no such object.
+    pub async fn size_async(&self, key: &str) -> Result<Option<u64>> {
         match self
             .client
             .head_object()
@@ -165,12 +170,12 @@ impl S3Store {
             .send()
             .await
         {
-            Ok(_) => Ok(true),
+            Ok(out) => Ok(Some(out.content_length().unwrap_or(0).max(0) as u64)),
             Err(e)
                 if e.as_service_error().is_some_and(|s| s.is_not_found())
                     || status(&e) == Some(404) =>
             {
-                Ok(false)
+                Ok(None)
             }
             Err(e) => Err(err(e)),
         }
@@ -222,8 +227,15 @@ impl S3Store {
     }
 
     /// Completes a multipart upload from the parts that the device uploaded
-    /// (S3 `ListParts` + `CompleteMultipartUpload`).
-    pub async fn complete_multipart(&self, key: &str, upload_id: &str) -> Result<()> {
+    /// (S3 `ListParts` + `CompleteMultipartUpload`), only when parts 1 to
+    /// `parts` are all there. Else it leaves the upload open, so that the
+    /// device can upload the missing parts and commit again (§10 step 3).
+    pub async fn complete_multipart(
+        &self,
+        key: &str,
+        upload_id: &str,
+        parts_expected: u32,
+    ) -> Result<()> {
         let mut parts = Vec::new();
         let mut marker: Option<String> = None;
         loop {
@@ -252,6 +264,12 @@ impl S3Store {
             }
         }
         parts.sort_by_key(|p| p.part_number());
+        let numbers: Vec<i32> = parts.iter().filter_map(|p| p.part_number()).collect();
+        if numbers != (1..=parts_expected as i32).collect::<Vec<_>>() {
+            return Err(Error::Storage(format!(
+                "multipart upload has parts {numbers:?} of {parts_expected}"
+            )));
+        }
         self.client
             .complete_multipart_upload()
             .bucket(&self.bucket)
@@ -268,19 +286,26 @@ impl S3Store {
         Ok(())
     }
 
-    /// Completes a multipart upload unless its object exists already (a
-    /// retried commit). A failure is logged; the commit then reports the
-    /// upload as missing and the device uploads again.
-    pub fn finish_multipart(&self, key: &str, upload_id: &str) {
+    /// Completes the multipart upload of a file of `size` bytes unless its
+    /// object exists already (a retried commit). A failure (for example a
+    /// missing part) is logged; the commit then reports the upload as
+    /// missing, and the device uploads the missing parts and commits again.
+    pub fn finish_multipart(&self, key: &str, upload_id: &str, size: u64) {
+        let parts = size.div_ceil(inza_sync::media::PART_BYTES) as u32;
         let r = self.rt.block_on(async {
             if self.exists_async(key).await? {
                 return Ok(());
             }
-            self.complete_multipart(key, upload_id).await
+            self.complete_multipart(key, upload_id, parts).await
         });
         if let Err(e) = r {
             tracing::warn!(key, "multipart completion failed: {e}");
         }
+    }
+
+    /// The size of an object (blocking). `None`: no such object.
+    pub fn size(&self, key: &str) -> Result<Option<u64>> {
+        self.rt.block_on(self.size_async(key))
     }
 
     /// Aborts a multipart upload (blocking).

@@ -13,7 +13,7 @@
 //! 404, the same answer as a blob that does not exist, so an account cannot
 //! learn whether another account has a blob.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use axum::body::Bytes;
 use axum::extract::{Path, State};
@@ -21,7 +21,9 @@ use axum::http::header::LOCATION;
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use inza_core::media::{UrlsRequest, UrlsResponse};
-use inza_sync::media::{self, CommitRequest, CommitResult, MediaIndex, MissingRequest};
+use inza_sync::media::{
+    self, CommitRequest, CommitResponse, CommitResult, MediaIndex, MissingRequest, ObjectStore,
+};
 use inza_sync::server::ServerError;
 use inza_sync::types::{AccountId, Hash};
 
@@ -92,21 +94,50 @@ pub async fn commit(
             // A device cannot sign CompleteMultipartUpload; the server
             // completes multipart uploads before the check.
             let mut shas = HashMap::new();
+            // A presigned PUT does not limit the size of the body: a staged
+            // object of another size than the device declared is refused
+            // before the server reads it into memory.
+            let mut wrong_size = HashSet::new();
             for key in &req.staging_keys {
                 if let Some(up) = storage(idx.upload(&c.account, key))? {
                     if let Some(id) = &up.multipart_id {
-                        obj.finish_multipart(key, id);
+                        obj.finish_multipart(key, id, up.size);
+                    }
+                    if storage(obj.size(key))?.is_some_and(|n| n != up.size) {
+                        storage(obj.delete(key))?;
+                        storage(idx.delete_upload(&c.account, key))?;
+                        wrong_size.insert(key.clone());
                     }
                     shas.insert(key.clone(), up.sha256);
                 }
             }
-            let r = storage(media::commit(
+            let rest = CommitRequest {
+                staging_keys: req
+                    .staging_keys
+                    .iter()
+                    .filter(|k| !wrong_size.contains(*k))
+                    .cloned()
+                    .collect(),
+            };
+            let mut done = storage(media::commit(
                 &mut idx,
                 &mut obj,
                 &c.account,
-                &req,
+                &rest,
                 now_ms(),
-            ))?;
+            ))?
+            .results
+            .into_iter();
+            let r = CommitResponse {
+                results: req
+                    .staging_keys
+                    .iter()
+                    .map(|k| match wrong_size.contains(k) {
+                        true => (k.clone(), CommitResult::HashMismatch),
+                        false => done.next().unwrap_or((k.clone(), CommitResult::Missing)),
+                    })
+                    .collect(),
+            };
             // The account showed that it has these bytes: it may read the blob.
             for (key, res) in &r.results {
                 if *res == CommitResult::Stored

@@ -1387,3 +1387,210 @@ fn request_size_limits() {
         400
     );
 }
+
+#[test]
+fn multipart_upload_continues_after_a_failure() {
+    let ts = TestServer::start();
+    let tok = ts.token("parts");
+    let big: Vec<u8> = (0..(16 * 1024 * 1024 + 4096))
+        .map(|i| (i * 7 % 253) as u8)
+        .collect();
+    let sha = sha256(&big);
+    let r: MissingResponse = ts
+        .call(
+            &tok,
+            "/v1/media/missing",
+            &MissingRequest {
+                items: vec![(sha, big.len() as u64)],
+            },
+        )
+        .unwrap();
+    let MissingItem::Upload {
+        staging_key,
+        plan:
+            UploadPlan::Multipart {
+                part_bytes,
+                part_urls,
+                ..
+            },
+    } = &r.items[0].1
+    else {
+        panic!("{r:?}")
+    };
+    assert_eq!(part_urls.len(), 3);
+    let part = |i: usize| {
+        let lo = i * *part_bytes as usize;
+        big[lo..(lo + *part_bytes as usize).min(big.len())].to_vec()
+    };
+    let put = |i: usize| {
+        let r = ts.http.put(&part_urls[i]).body(part(i)).send().unwrap();
+        assert!(r.status().is_success(), "part {i}: {}", r.text().unwrap());
+    };
+    let commit = |tok: &str| -> CommitResult {
+        let c: CommitResponse = ts
+            .call(
+                tok,
+                "/v1/media/commit",
+                &CommitRequest {
+                    staging_keys: vec![staging_key.clone()],
+                },
+            )
+            .unwrap();
+        c.results[0].1
+    };
+    // Part 2 failed. The commit must not complete the upload without it:
+    // the device uploads the missing part and commits again (§10 step 3).
+    put(0);
+    put(2);
+    assert_eq!(commit(&tok), CommitResult::Missing);
+    // Another account cannot commit (or delete) this account's upload.
+    assert_eq!(commit(&ts.token("parts-other")), CommitResult::Missing);
+    put(1);
+    // A part sent twice (a retry after a lost response) is fine.
+    put(1);
+    assert_eq!(commit(&tok), CommitResult::Stored);
+    let got = ts
+        .rt
+        .block_on(
+            ts.state
+                .objects()
+                .get_async(&format!("blobs/{}", hex(&sha))),
+        )
+        .unwrap()
+        .unwrap();
+    assert!(got == big, "stored blob differs");
+    assert_eq!(ts.psql("SELECT count(*) FROM media_uploads"), "0");
+
+    // A staged object of another size than the device declared is refused
+    // before the server reads it (a presigned PUT takes a body of any
+    // size), even when its hash is right.
+    let six = b"abcdef".to_vec();
+    let r: MissingResponse = ts
+        .call(
+            &tok,
+            "/v1/media/missing",
+            &MissingRequest {
+                items: vec![(sha256(&six), 3)],
+            },
+        )
+        .unwrap();
+    let MissingItem::Upload {
+        staging_key: k6,
+        plan: UploadPlan::Single { url },
+    } = &r.items[0].1
+    else {
+        panic!("{r:?}")
+    };
+    assert!(
+        ts.http
+            .put(url)
+            .body(six.clone())
+            .send()
+            .unwrap()
+            .status()
+            .is_success()
+    );
+    let c: CommitResponse = ts
+        .call(
+            &tok,
+            "/v1/media/commit",
+            &CommitRequest {
+                staging_keys: vec![k6.clone()],
+            },
+        )
+        .unwrap();
+    assert_eq!(c.results, vec![(k6.clone(), CommitResult::HashMismatch)]);
+    assert_eq!(
+        ts.rt.block_on(ts.state.objects().get_async(k6)).unwrap(),
+        None
+    );
+    assert!(
+        !ts.rt
+            .block_on(
+                ts.state
+                    .objects()
+                    .exists_async(&format!("blobs/{}", hex(&sha256(&six))))
+            )
+            .unwrap()
+    );
+
+    // Staged uploads older than 7 days are deleted; a multipart upload is
+    // aborted, so its parts are gone too and its URLs stop working.
+    let other: Vec<u8> = big.iter().map(|b| b.wrapping_add(1)).collect();
+    let small = b"a small staged file".to_vec();
+    let r: MissingResponse = ts
+        .call(
+            &tok,
+            "/v1/media/missing",
+            &MissingRequest {
+                items: vec![
+                    (sha256(&other), other.len() as u64),
+                    (sha256(&small), small.len() as u64),
+                ],
+            },
+        )
+        .unwrap();
+    let MissingItem::Upload {
+        staging_key: mkey,
+        plan: UploadPlan::Multipart { part_urls, .. },
+    } = &r.items[0].1
+    else {
+        panic!("{r:?}")
+    };
+    let MissingItem::Upload {
+        staging_key: skey,
+        plan: UploadPlan::Single { url },
+    } = &r.items[1].1
+    else {
+        panic!("{r:?}")
+    };
+    let p0 = other[..8 * 1024 * 1024].to_vec();
+    assert!(
+        ts.http
+            .put(&part_urls[0])
+            .body(p0.clone())
+            .send()
+            .unwrap()
+            .status()
+            .is_success()
+    );
+    assert!(
+        ts.http
+            .put(url)
+            .body(small)
+            .send()
+            .unwrap()
+            .status()
+            .is_success()
+    );
+    let mut obj = ts.state.objects().clone();
+    let later = now_ms() + 8 * 24 * 3600 * 1000;
+    ts.rt
+        .block_on(ts.state.blocking(move |mut s| {
+            inza_server::run_maintenance(&mut s, &mut obj, later)
+                .map_err(inza_sync::server::ServerError::Internal)
+        }))
+        .unwrap();
+    assert_eq!(ts.psql("SELECT count(*) FROM media_uploads"), "0");
+    assert_eq!(
+        ts.rt.block_on(ts.state.objects().get_async(skey)).unwrap(),
+        None
+    );
+    let r = ts.http.put(&part_urls[1]).body(p0).send().unwrap();
+    assert_eq!(
+        r.status(),
+        404,
+        "the multipart upload {mkey} was not aborted"
+    );
+    // The stored blob is not touched (nothing references it yet, but 8 days
+    // is less than the 30-day delay).
+    assert!(
+        ts.rt
+            .block_on(
+                ts.state
+                    .objects()
+                    .exists_async(&format!("blobs/{}", hex(&sha)))
+            )
+            .unwrap()
+    );
+}
