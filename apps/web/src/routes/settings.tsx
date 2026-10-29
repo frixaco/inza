@@ -38,6 +38,7 @@ function Settings() {
   }
 
   const s = user.data?.settings
+  const here = Intl.DateTimeFormat().resolvedOptions().timeZone
   return (
     <main className="main">
       <div className="page-head"><h1 className="t-title">Settings</h1></div>
@@ -86,7 +87,14 @@ function Settings() {
               <div className="setting__main">
                 <div className="setting__text">
                   <label className="setting__name" htmlFor="tz">Time zone</label>
-                  <span className="setting__hint">This browser: {Intl.DateTimeFormat().resolvedOptions().timeZone}</span>
+                  {s.timezone === here ? (
+                    <span className="setting__hint">The time zone of this browser</span>
+                  ) : (
+                    <span className="setting__hint">
+                      This browser is in {here}.{' '}
+                      <button type="button" className="link-button" onClick={() => save({ timezone: here })}>Use {here}</button>
+                    </span>
+                  )}
                 </div>
                 <label className="field field--select" style={{ width: 240 }}>
                   <select id="tz" value={s.timezone} onChange={(e) => save({ timezone: e.target.value })}>
