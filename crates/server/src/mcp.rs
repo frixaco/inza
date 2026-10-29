@@ -51,9 +51,11 @@ pub fn routes(ops: CoreOps) -> Router {
     if let Some(h) = host_of(&auth.public_url) {
         hosts.push(h);
     }
+    // The same body limit as the API: `import_package` takes media.
     let config = StreamableHttpServerConfig::default()
         .with_json_response(true)
-        .with_allowed_hosts(hosts);
+        .with_allowed_hosts(hosts)
+        .with_max_request_body_bytes(crate::api::MAX_BODY_BYTES);
     let service: StreamableHttpService<InzaMcp, LocalSessionManager> = StreamableHttpService::new(
         move || Ok(InzaMcp { ops: ops.clone() }),
         Default::default(),

@@ -26,6 +26,9 @@ use crate::auth::Authed;
 use crate::ops::{CoreOps, OpError, Source};
 use crate::tools;
 
+/// The largest API and MCP request body: packages with media in base64.
+pub const MAX_BODY_BYTES: usize = 64 * 1024 * 1024;
+
 /// The API routes.
 pub fn routes(ops: CoreOps) -> Router {
     Router::new()
@@ -35,8 +38,7 @@ pub fn routes(ops: CoreOps) -> Router {
         .route("/v1/api/ops/{op}", post(call_op))
         .route("/v1/api/help", get(help_index))
         .route("/v1/api/help/{topic}", get(help_topic))
-        // Packages with media in base64.
-        .layer(axum::extract::DefaultBodyLimit::max(64 * 1024 * 1024))
+        .layer(axum::extract::DefaultBodyLimit::max(MAX_BODY_BYTES))
         .with_state(ops)
 }
 

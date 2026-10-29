@@ -812,3 +812,41 @@ fn referenced_media_survives_gc_and_snapshots_count_as_references() {
         assert!(readable(sha), "{sha}");
     }
 }
+
+#[test]
+fn mcp_imports_a_package_with_media_as_large_as_the_api_takes() {
+    use base64::Engine;
+    let ts = TestServer::start();
+    let tok = ts.token("alice");
+    // 6 MiB of audio: about 8 MiB as base64 in a JSON-RPC body.
+    let audio: Vec<u8> = (0..6 * 1024 * 1024u32)
+        .map(|i| (i.wrapping_mul(2654435761) >> 13) as u8)
+        .collect();
+    let files = json!({
+        "deck.yaml": "format: open-deck\nid: me/big\ntitle: Big\n",
+        "notes/a.yaml": "notes:\n  - id: talk\n    type: prompt_response\n    prompt:\n      - html: Listen\n        media:\n          - {kind: audio, src: assets/audio/long.mp3}\n    answer: A\n",
+        "assets/audio/long.mp3": {"base64": base64::engine::general_purpose::STANDARD.encode(&audio)},
+    });
+    let url = ts.url.clone();
+    ts.rt.block_on(async {
+        let c = mcp(&url, &tok).await;
+        let (err, r, text) = call(
+            &c,
+            "import_package",
+            json!({"files": files, "idempotency_key": "big-1"}),
+        )
+        .await;
+        assert!(!err, "{r} {text}");
+        c.cancel().await.ok();
+    });
+    // The blob is stored and the account can read it.
+    let sha = hex(&sha256(&audio));
+    let mut b = store();
+    sync(&mut b, &ts, &tok);
+    assert_eq!(b.missing_media().unwrap(), vec![sha.clone()]);
+    let got = transport(&ts, &tok)
+        .fetch_media(&mut b, &sha)
+        .unwrap()
+        .expect("downloadable");
+    assert!(got == audio);
+}
