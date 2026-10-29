@@ -4503,6 +4503,7 @@ name = "inza-deck"
 version = "0.1.0"
 dependencies = [
  "entities",
+ "inza-html",
  "jsonschema",
  "saphyr-parser",
  "serde",

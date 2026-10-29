@@ -1,26 +1,6 @@
 //! Identifier and tag rules (DECK_DESIGN §3, §5).
 
-/// Checks an ID (§5): non-empty, no whitespace, no control characters, no
-/// `:`, `{`, or `}`. Returns a short reason when invalid.
-pub fn check_id(id: &str) -> Result<(), String> {
-    if id.is_empty() {
-        return Err("an ID cannot be empty.".into());
-    }
-    if let Some(c) = id
-        .chars()
-        .find(|c| c.is_whitespace() || c.is_control() || matches!(c, ':' | '{' | '}'))
-    {
-        let what = if c.is_whitespace() {
-            "whitespace".to_string()
-        } else if c.is_control() {
-            "a control character".to_string()
-        } else {
-            format!("`{c}`")
-        };
-        return Err(format!("IDs cannot contain {what}."));
-    }
-    Ok(())
-}
+pub use inza_html::policy::check_id;
 
 /// A valid ID close to `id` (or `fallback` when nothing is left).
 pub(crate) fn suggest_id(id: &str, fallback: &str) -> String {

@@ -13,5 +13,5 @@ mod tree;
 pub use policy::{
     ColorName, Dir, HTML_ELEMENTS, ListType, MATHML_ELEMENTS, MATHVARIANTS, MAX_DEPTH, Scope,
 };
-pub use sanitize::parse;
+pub use sanitize::{Parsed, parse, parse_checked};
 pub use tree::{Attrs, Element, Node, cloze_ids, element_html, to_html};

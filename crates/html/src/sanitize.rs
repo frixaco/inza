@@ -58,6 +58,20 @@ const DROP_CONTENT: &[&str] = &[
 const HTML_NS: &str = "http://www.w3.org/1999/xhtml";
 const MATHML_NS: &str = "http://www.w3.org/1998/Math/MathML";
 
+/// A fragment parsed by [`parse_checked`].
+#[derive(Debug, Clone, PartialEq)]
+pub struct Parsed {
+    /// The sanitized tree, as [`parse`] returns it.
+    pub nodes: Vec<Node>,
+    /// The parser recovered from an error, so a browser builds a tree that
+    /// differs from the markup as written: misnested elements, a block
+    /// element inside `p` and an inline element, a table part outside
+    /// `table`, or an unclosed tag.
+    pub parse_error: bool,
+    /// Content nested deeper than [`MAX_DEPTH`] was dropped.
+    pub too_deep: bool,
+}
+
 /// Parses an HTML fragment as a browser does and keeps only the allowlist.
 ///
 /// - `data-cloze` is kept only with `cloze` (the `text` of a cloze note),
@@ -67,6 +81,11 @@ const MATHML_NS: &str = "http://www.w3.org/1998/Math/MathML";
 /// - Content nested deeper than [`MAX_DEPTH`] goes too.
 /// - SVG goes with its content.
 pub fn parse(html: &str, cloze: bool) -> Vec<Node> {
+    parse_checked(html, cloze).nodes
+}
+
+/// [`parse`], and whether the tree differs from the markup as written.
+pub fn parse_checked(html: &str, cloze: bool) -> Parsed {
     let dom = parse_fragment(
         RcDom::default(),
         ParseOpts::default(),
@@ -75,25 +94,29 @@ pub fn parse(html: &str, cloze: bool) -> Vec<Node> {
         false,
     )
     .one(html);
-    let document = dom.document.children.borrow();
-    // A fragment parses into a synthetic `html` element.
-    let Some(root) = document.first() else {
-        return Vec::new();
-    };
     let mut s = Sanitizer {
         cloze,
         in_cloze: false,
         in_math: false,
+        too_deep: false,
     };
-    let mut out = Vec::new();
-    s.children(root, 0, &mut out);
-    out
+    let mut nodes = Vec::new();
+    // A fragment parses into a synthetic `html` element.
+    if let Some(root) = dom.document.children.borrow().first() {
+        s.children(root, 0, &mut nodes);
+    }
+    Parsed {
+        nodes,
+        parse_error: !dom.errors.borrow().is_empty(),
+        too_deep: s.too_deep,
+    }
 }
 
 struct Sanitizer {
     cloze: bool,
     in_cloze: bool,
     in_math: bool,
+    too_deep: bool,
 }
 
 impl Sanitizer {
@@ -118,7 +141,11 @@ impl Sanitizer {
             // HTML inside math, SVG, and anything else.
             _ => return,
         };
-        if DROP_CONTENT.contains(&local) || depth >= MAX_DEPTH {
+        if DROP_CONTENT.contains(&local) {
+            return;
+        }
+        if depth >= MAX_DEPTH {
+            self.too_deep = true;
             return;
         }
         let Some(tag) = allowed else {
@@ -340,6 +367,36 @@ mod tests {
         assert!(!out.contains("SECRET"));
         let many = "<div>".repeat(2_000) + "deep" + &"</div>".repeat(2_000);
         assert!(clean(&many).matches("<div>").count() <= crate::MAX_DEPTH);
+    }
+
+    #[test]
+    fn reports_trees_that_differ_from_the_markup() {
+        let ok = [
+            "<p>a</p><p>b",
+            "<ul><li>a<li>b</ul>",
+            "<table><tr><td>a<td>b</table>",
+            "<p>a<div>b</div>",
+            "<ruby>私<rp>(</rp><rt>わたし</rt><rp>)</rp></ruby>",
+            "<math><mi>x</mi><mspace/></math>",
+            "a &amp; b &lt; c",
+        ];
+        for html in ok {
+            assert!(!super::parse_checked(html, false).parse_error, "{html}");
+        }
+        let bad = [
+            // `div` closes `span` and `p`; `</p>` then makes an empty `p`.
+            "<p><span>a<div>b</div></span></p>",
+            "<b><i>x</b></i>",
+            "<td>x</td>",
+            "<table>text</table>",
+            "<span>a",
+            "</p>",
+        ];
+        for html in bad {
+            assert!(super::parse_checked(html, false).parse_error, "{html}");
+        }
+        assert!(super::parse_checked(&"<b>".repeat(70), false).too_deep);
+        assert!(!super::parse_checked(&"<b>".repeat(60), false).too_deep);
     }
 
     #[test]

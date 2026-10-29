@@ -588,7 +588,7 @@ fn html_style_color() {
     html_ok(
         "<span style=\"color: blue\">der</span> <mark style=\"background-color: yellow; color: purple;\">x</mark>",
     );
-    for c in COLORS {
+    for c in inza_html::ColorName::ALL.map(inza_html::ColorName::as_str) {
         html_ok(&format!("<span style=\"color:{c}\">x</span>"));
     }
 }
@@ -638,6 +638,28 @@ fn html_syntax() {
     html_code("<p title=\"x>y</p>", ErrorCode::HtmlSyntax);
     html_code("<p title=a\"b>y</p>", ErrorCode::HtmlSyntax);
     html_ok("1 &lt; 2 &amp;&amp; 3 &gt; 2 &nbsp; &#x41; &#65; &eacute; <br/> <br />");
+}
+
+#[test]
+fn html_must_parse_as_written() {
+    // Optional end tags and implied row groups build the tree as written.
+    html_ok("<p>a<p>b <ul><li>c<li>d</ul> <table><tr><td>e<td>f</table>");
+    // A browser closes `span` and `p` at `div`.
+    html_code(
+        "<p><span>a<div>b</div></span></p>",
+        ErrorCode::HtmlParsesDifferently,
+    );
+    // A browser drops table parts outside `table`, and moves text out of it.
+    html_code("<td>x</td>", ErrorCode::HtmlParsesDifferently);
+    html_code("<table>x</table>", ErrorCode::HtmlParsesDifferently);
+    let deep = format!("{}x{}", "<b>".repeat(70), "</b>".repeat(70));
+    html_code(&deep, ErrorCode::HtmlTooDeep);
+    html_ok(&format!("{}x{}", "<b>".repeat(60), "</b>".repeat(60)));
+    // The answer a browser would hide is not the one written.
+    assert_one(
+        &cloze("<p><span data-cloze=\"c1\">x<div>y</div></span></p>"),
+        ErrorCode::HtmlParsesDifferently,
+    );
 }
 
 #[test]

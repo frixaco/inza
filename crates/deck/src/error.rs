@@ -102,6 +102,8 @@ codes! {
     HtmlSelfClosing = "html.self_closing",
     HtmlMathmlOutsideMath = "html.mathml_outside_math",
     HtmlHtmlInsideMath = "html.html_inside_math",
+    HtmlParsesDifferently = "html.parses_differently",
+    HtmlTooDeep = "html.too_deep",
     // Cloze (§8).
     ClozeOutsideText = "cloze.outside_text",
     ClozeNotSpan = "cloze.not_span",

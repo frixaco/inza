@@ -39,7 +39,7 @@ pub use error::{ErrorCode, Problem, Report};
 pub use fs::{load_dir, load_path, write_dir};
 pub use hash::{asset_hash, note_field_hashes, note_hash};
 pub use help::{HelpTopic, help_topic, help_topics};
-pub use html::{COLORS, ClozeSpan, HTML_ELEMENTS, MATHML_ELEMENTS};
+pub use html::ClozeSpan;
 pub use ids::{check_id, check_tag};
 pub use image::{ImageFormat, ImageInfo, image_info};
 pub use lang::check_language;
