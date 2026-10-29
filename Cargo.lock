@@ -4542,6 +4542,7 @@ dependencies = [
  "serde_json",
  "tungstenite 0.30.0",
  "unicode-linebreak",
+ "unicode-segmentation",
 ]
 
 [[package]]
