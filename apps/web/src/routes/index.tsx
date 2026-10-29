@@ -11,6 +11,10 @@ interface DeckRowData {
   deck: DeckView
   counts: DueCounts
   total: number
+}
+
+/** Today's answers and the card count of a deck. */
+interface DeckStats {
   done: number
   cards: number
 }
@@ -28,18 +32,11 @@ function Meter({ done, left }: { done: number; left: number }) {
 }
 
 async function loadDecks(): Promise<{ rows: DeckRowData[]; all: DueCounts }> {
-  const decks = (await core.call<DeckView[]>('decks')).filter((d) => d.status === 'live')
-  // The counts of every deck in one call. Today's answers and the card
-  // count have no such call yet, so they still come from one stats call
-  // per deck (days: 0, no forecast).
-  const [counts, stats] = await Promise.all([
-    core.call<DeckCounts[]>('deck_counts'),
-    Promise.all(decks.map((d) => core.call<{ reviews_today: number; total_cards: number }>('stats', { filter: { decks: [d.id] }, days: 0 }))),
-  ])
+  const [decks, counts] = await Promise.all([core.call<DeckView[]>('decks'), core.call<DeckCounts[]>('deck_counts')])
   const byDeck = new Map(counts.map((c) => [c.deck_id, c.counts]))
-  const rows = decks.map((deck, i): DeckRowData => {
+  const rows = decks.filter((d) => d.status === 'live').map((deck): DeckRowData => {
     const c = byDeck.get(deck.id) ?? { new: 0, learning: 0, review: 0 }
-    return { deck, counts: c, total: c.new + c.learning + c.review, done: stats[i].reviews_today, cards: stats[i].total_cards }
+    return { deck, counts: c, total: c.new + c.learning + c.review }
   })
   rows.sort((a, b) => a.deck.title.localeCompare(b.deck.title))
   // Something is due in all decks exactly when something is due in one
@@ -53,12 +50,23 @@ async function loadDecks(): Promise<{ rows: DeckRowData[]; all: DueCounts }> {
   return { rows, all }
 }
 
+/** Today's answers and the card count have no call of their own yet, so
+ *  they come from one stats call per deck (days: 0, no forecast). A stats
+ *  call takes as long as the counts of all decks, so the rows show first
+ *  and these fill in after. */
+async function loadStats(): Promise<Map<string, DeckStats>> {
+  const decks = (await core.call<DeckView[]>('decks')).filter((d) => d.status === 'live')
+  const stats = await Promise.all(decks.map((d) => core.call<{ reviews_today: number; total_cards: number }>('stats', { filter: { decks: [d.id] }, days: 0 })))
+  return new Map(decks.map((d, i) => [d.id, { done: stats[i].reviews_today, cards: stats[i].total_cards }]))
+}
+
 function Count({ n, cls }: { n: number; cls: string }) {
   return <span className={n ? cls : 'c-zero'}>{fmtInt(n)}</span>
 }
 
 function Decks() {
   const { data, error, loading } = useCore(loadDecks, [])
+  const stats = useCore(loadStats, []).data
   const nav = useNavigate()
 
   useEffect(() => {
@@ -98,7 +106,9 @@ function Decks() {
           <div className="decks__head" aria-hidden="true">
             <div className="counts__row counts__row--head"><span>New</span><span>Lrn</span><span>Due</span></div>
           </div>
-          {data.rows.map((r) => (
+          {data.rows.map((r) => {
+            const st = stats?.get(r.deck.id)
+            return (
             <div key={r.deck.id} className="deck-row deck-row--link">
               <div className="deck-row__main">
                 <div className="deck-row__text">
@@ -111,8 +121,12 @@ function Decks() {
                     {r.deck.title}
                   </Link>
                   <span className="deck-row__sub">
-                    <strong>{fmtInt(r.done)} / {fmtInt(r.done + r.total)}</strong>
-                    <span>{fmtInt(r.cards)} cards</span>
+                    {st ? (
+                      <>
+                        <strong>{fmtInt(st.done)} / {fmtInt(st.done + r.total)}</strong>
+                        <span>{fmtInt(st.cards)} cards</span>
+                      </>
+                    ) : <strong>&nbsp;</strong>}
                   </span>
                 </div>
                 <Link to="/deck/$id" params={{ id: r.deck.id }} className="btn btn--ghost btn--sm deck-row__opts" aria-label={`${r.deck.title} options`}>Options</Link>
@@ -122,9 +136,10 @@ function Decks() {
                   <Count n={r.counts.review} cls="c-review" />
                 </div>
               </div>
-              <Meter done={r.done} left={r.total} />
+              <Meter done={st?.done ?? 0} left={r.total} />
             </div>
-          ))}
+            )
+          })}
         </div>
       ) : null}
       {loading && !data ? <p className="t-meta">Opening the database…</p> : null}
