@@ -203,7 +203,11 @@ mod tests {
 
     #[test]
     fn set_checks_names_and_types() {
-        let p = inza_core::model::preset_from("default", None, Vec::new());
+        let store = inza_core::Store::open_in_memory(Box::new(
+            inza_core::sync::device::SystemEnv::default(),
+        ))
+        .unwrap();
+        let p = store.preset("default").unwrap();
         let q = apply(
             &p,
             &[
@@ -219,7 +223,7 @@ mod tests {
         assert!(apply(&p, &["id=x".into()], preset_key, "h").is_err());
         assert!(apply(&p, &["new_per_dya=10".into()], preset_key, "h").is_err());
         assert!(apply(&p, &["new_per_day=many".into()], preset_key, "h").is_err());
-        let u = inza_core::model::user_from(None);
+        let u = store.user_settings().unwrap();
         let v = apply(
             &u,
             &["reviews_per_day=100".into(), "typed_answers=false".into()],

@@ -150,7 +150,7 @@ fn new(cx: &mut Ctx, dir: &Path, id: Option<String>, title: Option<String>, forc
             format!("me/{}", name.replace(char::is_whitespace, "-"))
         }
     };
-    if !inza_core::ops::valid_id(&id) {
+    if inza_core::deck::check_id(&id).is_err() {
         return Err(Error::usage(format!(
             "deck ID `{id}`: use `author/name` without whitespace, `:`, `{{`, or `}}` (pass --id)"
         )));
