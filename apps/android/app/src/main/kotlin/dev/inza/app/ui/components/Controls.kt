@@ -93,7 +93,7 @@ fun <T> Segmented(options: List<Pair<T, String>>, selected: T, onSelect: (T) -> 
     val c = LocalInzaColors.current
     val track = RoundedCornerShape(InzaTokens.r3)
     val segment = RoundedCornerShape(InzaTokens.r2)
-    Row(modifier.height(44.dp).background(c.sunk, track).padding(3.dp), horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+    Row(modifier.heightIn(min = 44.dp).background(c.sunk, track).padding(3.dp), horizontalArrangement = Arrangement.spacedBy(2.dp)) {
         for ((value, label) in options) {
             val on = value == selected
             Box(

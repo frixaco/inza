@@ -236,7 +236,7 @@ private fun GradeButton(grade: Grade, interval: String?, modifier: Modifier, onC
         modifier
             .focusRing(focused, c.focus, InzaTokens.r3)
             .then(if (!pressed) Modifier.shadow(0.5.dp, shape, clip = false) else Modifier)
-            .height(56.dp)
+            .heightIn(min = 56.dp)
             .clip(shape)
             .background(face)
             .border(1.dp, edge, shape)

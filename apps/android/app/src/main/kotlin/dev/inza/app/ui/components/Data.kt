@@ -33,9 +33,11 @@ import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import dev.inza.app.core.DueCounts
@@ -61,7 +63,7 @@ fun Badge(text: String, kind: BadgeKind = BadgeKind.Neutral, modifier: Modifier 
     val shape = RoundedCornerShape(999.dp)
     Row(
         modifier
-            .height(24.dp)
+            .heightIn(min = 24.dp)
             .background(bg, shape)
             .then(if (kind == BadgeKind.Suspended) Modifier.border(1.dp, c.lineStrong, shape) else Modifier)
             .padding(horizontal = 9.dp),
@@ -93,7 +95,7 @@ fun CountsRow(counts: DueCounts, cell: Dp = 44.dp, fontSize: Int = 15, current: 
                 textAlign = TextAlign.End,
                 fontFeatureSettings = "tnum",
             )
-            Box(Modifier.width(cell), contentAlignment = Alignment.CenterEnd) {
+            Box(Modifier.width(countCell(cell, fontSize)), contentAlignment = Alignment.CenterEnd) {
                 T(
                     "%,d".format(n),
                     style,
@@ -110,8 +112,23 @@ fun CountsRow(counts: DueCounts, cell: Dp = 44.dp, fontSize: Int = 15, current: 
 fun CountsHead(cell: Dp = 44.dp) {
     val c = LocalInzaColors.current
     Row(Modifier.clearAndSetSemantics {}, horizontalArrangement = Arrangement.spacedBy(2.dp)) {
-        for (label in listOf("New", "Lrn", "Due")) T(label, Type.legend, c.ink3, Modifier.width(cell), align = TextAlign.End)
+        for (label in listOf("New", "Lrn", "Due")) T(label, Type.legend, c.ink3, Modifier.width(countCell(cell, 15)), align = TextAlign.End)
     }
+}
+
+/**
+ * A count column: [cell] wide, or wider when a large font needs it for a
+ * legend or a three-digit count of [fontSize], so that neither breaks.
+ */
+@Composable
+private fun countCell(cell: Dp, fontSize: Int): Dp {
+    val measurer = rememberTextMeasurer()
+    val density = LocalDensity.current
+    val widest = remember(measurer, density, fontSize) {
+        val count = TextStyle(fontFamily = InzaFonts.ui, fontWeight = FontWeight.SemiBold, fontSize = fontSize.sp, fontFeatureSettings = "tnum")
+        maxOf(listOf("New", "Lrn", "Due").maxOf { measurer.measure(it, Type.legend).size.width }, measurer.measure("999", count).size.width)
+    }
+    return maxOf(cell, with(density) { widest.toDp() } + 4.dp)
 }
 
 private fun Modifier.underline(color: Color) = drawBehind {
@@ -161,7 +178,7 @@ fun Tabs(items: List<Pair<String, String?>>, selected: Int, onSelect: (Int) -> U
             val on = i == selected
             Row(
                 Modifier
-                    .height(44.dp)
+                    .heightIn(min = 44.dp)
                     .selectable(on, role = Role.Tab) { onSelect(i) }
                     .then(if (on) Modifier.underline(c.ink) else Modifier)
                     .padding(horizontal = 7.dp),
