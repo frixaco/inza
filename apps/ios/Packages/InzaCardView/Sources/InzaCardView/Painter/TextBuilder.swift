@@ -17,6 +17,9 @@ struct TextEnv {
     var lang: String?
     var dir: Dir?
     var italic = false
+    /// False in table cells: their text is drawn by a `CardLabelView`
+    /// (unless it has a link or an inline view), which cannot be selected.
+    var selectable = true
 
     func with(_ attrs: BlockAttrs) -> TextEnv {
         var env = self

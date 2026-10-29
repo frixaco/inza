@@ -199,7 +199,7 @@ final class Painter: InlineViewFactory {
         var count = 0
         func flush() {
             guard count > 0 else { return }
-            column.add(CardTextView(run), spacing: spacing, align: align)
+            column.add(textView(run, env: env), spacing: spacing, align: align)
             run = NSMutableAttributedString()
             count = 0
         }
@@ -225,11 +225,15 @@ final class Painter: InlineViewFactory {
         return column
     }
 
+    private func textView(_ text: NSAttributedString, env: TextEnv) -> UIView {
+        !env.selectable && CardLabelView.canShow(text) ? CardLabelView(text) : CardTextView(text)
+    }
+
     private func blockView(_ block: Block, env: TextEnv, align: ColumnView.Align) -> (UIView, ColumnView.Align) {
         switch block {
         case let .paragraph(inlines, attrs):
             // `blocksColumn` joins paragraphs; this is one on its own.
-            return (CardTextView(builder(env.with(attrs)).paragraph(inlines)), align)
+            return (textView(builder(env.with(attrs)).paragraph(inlines), env: env), align)
 
         case let .heading(level, inlines, attrs):
             var heading = env.with(attrs)
@@ -237,7 +241,7 @@ final class Painter: InlineViewFactory {
             heading.size = s(sizes[max(0, min(5, level - 1))])
             heading.weight = .bold
             heading.lineHeight = 1.25
-            let view = CardTextView(builder(heading).paragraph(inlines))
+            let view = textView(builder(heading).paragraph(inlines), env: heading)
             view.accessibilityTraits.insert(.header)
             return (view, align)
 
@@ -316,6 +320,7 @@ final class Painter: InlineViewFactory {
         cellEnv.size = min(env.size, s(18))
         cellEnv.lineHeight = 1.4
         cellEnv.alignment = .natural
+        cellEnv.selectable = false
         var captionView: UIView?
         if !table.caption.isEmpty {
             var captionEnv = cellEnv
