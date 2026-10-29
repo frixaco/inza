@@ -56,7 +56,9 @@ pub struct Config {
 }
 
 fn var(names: &[&str]) -> Option<String> {
-    names.iter().find_map(|n| std::env::var(n).ok().filter(|v| !v.trim().is_empty()))
+    names
+        .iter()
+        .find_map(|n| std::env::var(n).ok().filter(|v| !v.trim().is_empty()))
 }
 
 fn req(names: &[&str]) -> Result<String, String> {
@@ -64,16 +66,28 @@ fn req(names: &[&str]) -> Result<String, String> {
 }
 
 fn flag(names: &[&str], default: bool) -> bool {
-    var(names).map_or(default, |v| matches!(v.to_ascii_lowercase().as_str(), "1" | "true" | "yes" | "on"))
+    var(names).map_or(default, |v| {
+        matches!(v.to_ascii_lowercase().as_str(), "1" | "true" | "yes" | "on")
+    })
 }
 
 fn list(v: Option<String>) -> Vec<String> {
-    v.map(|v| v.split([',', ' ']).filter(|s| !s.is_empty()).map(str::to_string).collect()).unwrap_or_default()
+    v.map(|v| {
+        v.split([',', ' '])
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+            .collect()
+    })
+    .unwrap_or_default()
 }
 
 fn https_url(v: String) -> String {
     let v = v.trim_end_matches('/').to_string();
-    if v.starts_with("http://") || v.starts_with("https://") { v } else { format!("https://{v}") }
+    if v.starts_with("http://") || v.starts_with("https://") {
+        v
+    } else {
+        format!("https://{v}")
+    }
 }
 
 impl Config {
@@ -99,7 +113,8 @@ impl Config {
     /// | `DEV_ISSUER` | `1`: run the local dev OIDC issuer (binary built with `dev-issuer`). |
     /// | `RATE_PER_SECOND`, `RATE_BURST` | Per-account request rate (default 20/s, burst 100). |
     pub fn from_env() -> Result<Config, String> {
-        let port: u16 = var(&["PORT"]).map_or(Ok(8080), |p| p.parse().map_err(|_| format!("bad PORT {p}")))?;
+        let port: u16 =
+            var(&["PORT"]).map_or(Ok(8080), |p| p.parse().map_err(|_| format!("bad PORT {p}")))?;
         let public_url = var(&["PUBLIC_URL"])
             .map(https_url)
             .or_else(|| var(&["RAILWAY_PUBLIC_DOMAIN"]).map(https_url))
@@ -108,15 +123,25 @@ impl Config {
         if dev_issuer && !cfg!(feature = "dev-issuer") {
             return Err("DEV_ISSUER=1 needs a binary built with the `dev-issuer` feature".into());
         }
-        let endpoint = var(&["S3_ENDPOINT", "ENDPOINT", "AWS_ENDPOINT_URL_S3", "AWS_ENDPOINT_URL"]);
+        let endpoint = var(&[
+            "S3_ENDPOINT",
+            "ENDPOINT",
+            "AWS_ENDPOINT_URL_S3",
+            "AWS_ENDPOINT_URL",
+        ]);
         let s3 = S3Config {
             force_path_style: flag(&["S3_FORCE_PATH_STYLE"], endpoint.is_some()),
             public_endpoint: var(&["S3_PUBLIC_ENDPOINT"]),
             endpoint,
             bucket: req(&["S3_BUCKET", "BUCKET"])?,
             access_key_id: req(&["S3_ACCESS_KEY_ID", "ACCESS_KEY_ID", "AWS_ACCESS_KEY_ID"])?,
-            secret_access_key: req(&["S3_SECRET_ACCESS_KEY", "SECRET_ACCESS_KEY", "AWS_SECRET_ACCESS_KEY"])?,
-            region: var(&["S3_REGION", "REGION", "AWS_REGION"]).unwrap_or_else(|| "us-east-1".into()),
+            secret_access_key: req(&[
+                "S3_SECRET_ACCESS_KEY",
+                "SECRET_ACCESS_KEY",
+                "AWS_SECRET_ACCESS_KEY",
+            ])?,
+            region: var(&["S3_REGION", "REGION", "AWS_REGION"])
+                .unwrap_or_else(|| "us-east-1".into()),
             create_bucket: flag(&["S3_CREATE_BUCKET"], false),
         };
         let issuer = match var(&["ISSUER_URL"]) {
@@ -147,7 +172,9 @@ impl Config {
             port,
             public_url,
             database_url: req(&["DATABASE_URL"])?,
-            database_max_connections: var(&["DATABASE_MAX_CONNECTIONS"]).and_then(|v| v.parse().ok()).unwrap_or(20),
+            database_max_connections: var(&["DATABASE_MAX_CONNECTIONS"])
+                .and_then(|v| v.parse().ok())
+                .unwrap_or(20),
             s3,
             auth,
             web_dir,

@@ -19,9 +19,10 @@ use axum::extract::{Request, State};
 use axum::middleware::Next;
 use axum::response::Response;
 use rmcp::model::{
-    CallToolRequestParams, CallToolResponse, CallToolResult, ContentBlock, Implementation, ListResourcesResult,
-    ListToolsResult, PaginatedRequestParams, ReadResourceRequestParams, Resource, ReadResourceResponse,
-    ReadResourceResult, ResourceContents, ServerCapabilities, ServerConfig, Tool, ToolAnnotations,
+    CallToolRequestParams, CallToolResponse, CallToolResult, ContentBlock, Implementation,
+    ListResourcesResult, ListToolsResult, PaginatedRequestParams, ReadResourceRequestParams,
+    ReadResourceResponse, ReadResourceResult, Resource, ResourceContents, ServerCapabilities,
+    ServerConfig, Tool, ToolAnnotations,
 };
 use rmcp::service::RequestContext;
 use rmcp::transport::streamable_http_server::session::local::LocalSessionManager;
@@ -50,10 +51,19 @@ pub fn routes(ops: CoreOps) -> Router {
     if let Some(h) = host_of(&auth.public_url) {
         hosts.push(h);
     }
-    let config = StreamableHttpServerConfig::default().with_json_response(true).with_allowed_hosts(hosts);
-    let service: StreamableHttpService<InzaMcp, LocalSessionManager> =
-        StreamableHttpService::new(move || Ok(InzaMcp { ops: ops.clone() }), Default::default(), config);
-    Router::new().nest_service(MCP_PATH, service).layer(axum::middleware::from_fn_with_state(auth, guard))
+    // The same body limit as the API: `import_package` takes media.
+    let config = StreamableHttpServerConfig::default()
+        .with_json_response(true)
+        .with_allowed_hosts(hosts)
+        .with_max_request_body_bytes(crate::api::MAX_BODY_BYTES);
+    let service: StreamableHttpService<InzaMcp, LocalSessionManager> = StreamableHttpService::new(
+        move || Ok(InzaMcp { ops: ops.clone() }),
+        Default::default(),
+        config,
+    );
+    Router::new()
+        .nest_service(MCP_PATH, service)
+        .layer(axum::middleware::from_fn_with_state(auth, guard))
 }
 
 fn host_of(url: &str) -> Option<String> {
@@ -107,20 +117,29 @@ pub fn mcp_tools() -> Vec<Tool> {
                 .destructive(t.destructive)
                 .idempotent(true)
                 .open_world(false);
-            Tool::new(t.name, t.description, Arc::new(schema)).with_title(t.title).annotate(ann)
+            Tool::new(t.name, t.description, Arc::new(schema))
+                .with_title(t.title)
+                .annotate(ann)
         })
         .collect()
 }
 
 fn text_resource(uri: &str, text: String) -> ReadResourceResult {
-    ReadResourceResult::new(vec![ResourceContents::text(text, uri).with_mime_type("text/markdown")])
+    ReadResourceResult::new(vec![
+        ResourceContents::text(text, uri).with_mime_type("text/markdown"),
+    ])
 }
 
 impl ServerHandler for InzaMcp {
     fn get_info(&self) -> ServerConfig {
-        ServerConfig::new(ServerCapabilities::builder().enable_tools().enable_resources().build())
-            .with_server_info(Implementation::new("inza", env!("CARGO_PKG_VERSION")).with_title("Inza"))
-            .with_instructions(INSTRUCTIONS)
+        ServerConfig::new(
+            ServerCapabilities::builder()
+                .enable_tools()
+                .enable_resources()
+                .build(),
+        )
+        .with_server_info(Implementation::new("inza", env!("CARGO_PKG_VERSION")).with_title("Inza"))
+        .with_instructions(INSTRUCTIONS)
     }
 
     async fn list_tools(
@@ -142,7 +161,10 @@ impl ServerHandler for InzaMcp {
     ) -> Result<CallToolResponse, ErrorData> {
         let c = claims(&context)?;
         if !tools::tools().iter().any(|t| t.name == request.name) {
-            return Err(ErrorData::invalid_params(format!("unknown tool `{}`", request.name), None));
+            return Err(ErrorData::invalid_params(
+                format!("unknown tool `{}`", request.name),
+                None,
+            ));
         }
         let args = request.arguments.map(Value::Object).unwrap_or(Value::Null);
         let r = tools::call(&self.ops, &c.account, Source::Mcp, &request.name, args).await;
@@ -162,7 +184,11 @@ impl ServerHandler for InzaMcp {
                 let j = e.to_json();
                 // Deck format problems: the same text as `inza deck check`,
                 // then the JSON report.
-                let mut text = j.get("text").and_then(Value::as_str).map(|t| format!("{t}\n\n")).unwrap_or_default();
+                let mut text = j
+                    .get("text")
+                    .and_then(Value::as_str)
+                    .map(|t| format!("{t}\n\n"))
+                    .unwrap_or_default();
                 text.push_str(&serde_json::to_string_pretty(&j).unwrap_or_default());
                 let mut res = CallToolResult::error(vec![ContentBlock::text(text)]);
                 res.structured_content = Some(j);
@@ -185,9 +211,12 @@ impl ServerHandler for InzaMcp {
         ];
         for t in inza_core::deck::help_topics() {
             v.push(
-                Resource::new(format!("{RULES_URI}/{}", t.name), format!("format-rules/{}", t.name))
-                    .with_description(t.summary)
-                    .with_mime_type("text/markdown"),
+                Resource::new(
+                    format!("{RULES_URI}/{}", t.name),
+                    format!("format-rules/{}", t.name),
+                )
+                .with_description(t.summary)
+                .with_mime_type("text/markdown"),
             );
         }
         Ok(ListResourcesResult::with_all_items(v))
@@ -208,6 +237,9 @@ impl ServerHandler for InzaMcp {
         {
             return Ok(text_resource(uri, t.text.to_string()).into());
         }
-        Err(ErrorData::resource_not_found(format!("no resource {uri}"), None))
+        Err(ErrorData::resource_not_found(
+            format!("no resource {uri}"),
+            None,
+        ))
     }
 }

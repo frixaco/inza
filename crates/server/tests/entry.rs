@@ -38,7 +38,11 @@ impl HttpClient for Http {
     fn request(&mut self, req: HttpRequest) -> Result<HttpResponse, String> {
         // Presigned media URLs are absolute: no base URL, no JWT.
         let absolute = req.is_absolute();
-        let url = if absolute { req.path.clone() } else { format!("{}{}", self.base, req.path) };
+        let url = if absolute {
+            req.path.clone()
+        } else {
+            format!("{}{}", self.base, req.path)
+        };
         let mut b = match req.method {
             "GET" => self.http.get(url),
             "PUT" => self.http.put(url).body(req.body),
@@ -55,8 +59,18 @@ impl HttpClient for Http {
         }
         let r = b.send().map_err(|e| e.to_string())?;
         let status = r.status().as_u16();
-        let content_type = r.headers().get("content-type").and_then(|v| v.to_str().ok()).unwrap_or("").to_string();
-        Ok(HttpResponse { status, content_type, body: r.bytes().map_err(|e| e.to_string())?.to_vec(), retry_after_ms: None })
+        let content_type = r
+            .headers()
+            .get("content-type")
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or("")
+            .to_string();
+        Ok(HttpResponse {
+            status,
+            content_type,
+            body: r.bytes().map_err(|e| e.to_string())?.to_vec(),
+            retry_after_ms: None,
+        })
     }
 }
 
@@ -65,7 +79,11 @@ fn store() -> Store {
 }
 
 fn transport(ts: &TestServer, token: &str) -> HttpTransport<Http> {
-    HttpTransport::new(Http { base: ts.url.clone(), token: token.into(), http: ts.http.clone() })
+    HttpTransport::new(Http {
+        base: ts.url.clone(),
+        token: token.into(),
+        http: ts.http.clone(),
+    })
 }
 
 fn sync(s: &mut Store, ts: &TestServer, token: &str) {
@@ -75,34 +93,67 @@ fn sync(s: &mut Store, ts: &TestServer, token: &str) {
 }
 
 /// Media sync through inza-core (SYNC_DESIGN §10), as every client does.
-fn sync_media(s: &mut Store, ts: &TestServer, token: &str, download: MediaDownload) -> MediaSyncReport {
-    let r = transport(ts, token).sync_media(s, &MediaSyncOptions { download }).expect("media sync");
-    assert!(r.upload_failed.is_empty() && r.download_failed.is_empty() && r.too_large.is_empty(), "{r:?}");
+fn sync_media(
+    s: &mut Store,
+    ts: &TestServer,
+    token: &str,
+    download: MediaDownload,
+) -> MediaSyncReport {
+    let r = transport(ts, token)
+        .sync_media(s, &MediaSyncOptions { download })
+        .expect("media sync");
+    assert!(
+        r.upload_failed.is_empty() && r.download_failed.is_empty() && r.too_large.is_empty(),
+        "{r:?}"
+    );
     r
 }
 
 /// Every local blob of a store: sha256 hex → bytes.
 fn blobs(s: &Store) -> std::collections::BTreeMap<String, Vec<u8>> {
-    let mut st = s.device().connection().prepare("SELECT bytes FROM core_media").unwrap();
-    let all: Vec<Vec<u8>> = st.query_map([], |r| r.get(0)).unwrap().map(Result::unwrap).collect();
+    let mut st = s
+        .device()
+        .connection()
+        .prepare("SELECT bytes FROM core_media")
+        .unwrap();
+    let all: Vec<Vec<u8>> = st
+        .query_map([], |r| r.get(0))
+        .unwrap()
+        .map(Result::unwrap)
+        .collect();
     all.into_iter().map(|b| (hex(&sha256(&b)), b)).collect()
 }
 
 type Client = RunningService<RoleClient, ()>;
 
 async fn mcp(ts_url: &str, token: &str) -> Client {
-    let cfg = StreamableHttpClientTransportConfig::with_uri(format!("{ts_url}/mcp")).auth_header(token.to_string());
-    ().serve(StreamableHttpClientTransport::from_config(cfg)).await.expect("mcp client")
+    let cfg = StreamableHttpClientTransportConfig::with_uri(format!("{ts_url}/mcp"))
+        .auth_header(token.to_string());
+    ().serve(StreamableHttpClientTransport::from_config(cfg))
+        .await
+        .expect("mcp client")
 }
 
 /// Calls a tool; returns `(is_error, structured content, text)`.
 async fn call(c: &Client, name: &str, args: Value) -> (bool, Value, String) {
-    let Value::Object(m) = args else { panic!("object") };
-    let r = c.call_tool(CallToolRequestParams::new(name.to_string()).with_arguments(m)).await.expect("call_tool");
-    let text = r.content.iter().filter_map(|b| b.as_text().map(|t| t.text.clone())).collect::<Vec<_>>().join("\n");
+    let Value::Object(m) = args else {
+        panic!("object")
+    };
+    let r = c
+        .call_tool(CallToolRequestParams::new(name.to_string()).with_arguments(m))
+        .await
+        .expect("call_tool");
+    let text = r
+        .content
+        .iter()
+        .filter_map(|b| b.as_text().map(|t| t.text.clone()))
+        .collect::<Vec<_>>()
+        .join("\n");
     // Arrays have no structured content (it must be an object): the text is
     // the same JSON.
-    let v = r.structured_content.unwrap_or_else(|| serde_json::from_str(&text).unwrap_or(Value::Null));
+    let v = r
+        .structured_content
+        .unwrap_or_else(|| serde_json::from_str(&text).unwrap_or(Value::Null));
     (r.is_error == Some(true), v, text)
 }
 
@@ -118,7 +169,8 @@ fn devices_api_and_mcp_share_one_account() {
     // Device A imports the §13 example and syncs; device B sees the deck.
     let mut a = store();
     let prepared = import::prepare_path(fixture()).unwrap();
-    a.apply_import(&prepared, &ImportChoices::default()).unwrap();
+    a.apply_import(&prepared, &ImportChoices::default())
+        .unwrap();
     sync(&mut a, &ts, &tok);
     sync_media(&mut a, &ts, &tok, MediaDownload::None);
     let mut b = store();
@@ -126,10 +178,28 @@ fn devices_api_and_mcp_share_one_account() {
     assert_eq!(b.deck_notes(DECK, false).unwrap().len(), 6);
 
     // MCP without a token: 401 with the protected resource metadata URL.
-    let r = ts.http.post(format!("{}/mcp", ts.url)).header("content-type", "application/json").body("{}").send().unwrap();
+    let r = ts
+        .http
+        .post(format!("{}/mcp", ts.url))
+        .header("content-type", "application/json")
+        .body("{}")
+        .send()
+        .unwrap();
     assert_eq!(r.status().as_u16(), 401);
-    let wa = r.headers().get("www-authenticate").unwrap().to_str().unwrap().to_string();
-    assert!(wa.contains(&format!("resource_metadata=\"{}/.well-known/oauth-protected-resource/mcp\"", ts.url)), "{wa}");
+    let wa = r
+        .headers()
+        .get("www-authenticate")
+        .unwrap()
+        .to_str()
+        .unwrap()
+        .to_string();
+    assert!(
+        wa.contains(&format!(
+            "resource_metadata=\"{}/.well-known/oauth-protected-resource/mcp\"",
+            ts.url
+        )),
+        "{wa}"
+    );
 
     let url = ts.url.clone();
     let client = ts.rt.block_on(mcp(&url, &tok));
@@ -194,12 +264,21 @@ fn devices_api_and_mcp_share_one_account() {
     });
     sync(&mut b, &ts, &tok);
     assert_eq!(b.deck_notes(DECK, false).unwrap().len(), 6);
-    assert_eq!(b.note(&key).unwrap().status, inza_core::RecordStatus::Deleted);
+    assert_eq!(
+        b.note(&key).unwrap().status,
+        inza_core::RecordStatus::Deleted
+    );
 
     // A review on device A; MCP sees the history, and deleting it needs a
     // confirmation token from a dry run.
     let card = "example/kaishi:oxygen:";
-    a.answer(card, inza_core::sched::Grade::Good, 1500, &Default::default()).unwrap();
+    a.answer(
+        card,
+        inza_core::sched::Grade::Good,
+        1500,
+        &Default::default(),
+    )
+    .unwrap();
     sync(&mut a, &ts, &tok);
     ts.rt.block_on(async {
         let (_, h, _) = call(&client, "review_history", json!({"card": card})).await;
@@ -210,7 +289,12 @@ fn devices_api_and_mcp_share_one_account() {
         assert_eq!(dry["dry_run"], true);
         let token = dry["confirm_token"].as_str().unwrap().to_string();
         // A token for other arguments is refused.
-        let (err, _, _) = call(&client, "delete_review_history", json!({"note": "example/kaishi:oxygen", "confirm": token, "idempotency_key": "hist-2"})).await;
+        let (err, _, _) = call(
+            &client,
+            "delete_review_history",
+            json!({"note": "example/kaishi:oxygen", "confirm": token, "idempotency_key": "hist-2"}),
+        )
+        .await;
         assert!(err);
         let (err, dry2, _) = call(&client, "delete_review_history", args.clone()).await;
         assert!(!err);
@@ -250,7 +334,11 @@ fn devices_api_and_mcp_share_one_account() {
 
     // The API: the same tools over JSON, and core ops with Idempotency-Key.
     let post = |path: &str, key: Option<&str>, body: Value| {
-        let mut r = ts.http.post(format!("{}{path}", ts.url)).bearer_auth(&tok).json(&body);
+        let mut r = ts
+            .http
+            .post(format!("{}{path}", ts.url))
+            .bearer_auth(&tok)
+            .json(&body);
         if let Some(k) = key {
             r = r.header("idempotency-key", k);
         }
@@ -260,13 +348,29 @@ fn devices_api_and_mcp_share_one_account() {
     let (st, decks) = post("/v1/api/tools/list_decks", None, json!({}));
     assert_eq!(st, 200, "{decks}");
     assert_eq!(decks.as_array().unwrap().len(), 2);
-    let (st, r1) = post("/v1/api/ops/create_deck", Some("api-deck-1"), json!({"id": "me/api", "title": "From the API"}));
+    let (st, r1) = post(
+        "/v1/api/ops/create_deck",
+        Some("api-deck-1"),
+        json!({"id": "me/api", "title": "From the API"}),
+    );
     assert_eq!(st, 200, "{r1}");
-    let (_, r2) = post("/v1/api/ops/create_deck", Some("api-deck-1"), json!({"id": "me/api", "title": "From the API"}));
+    let (_, r2) = post(
+        "/v1/api/ops/create_deck",
+        Some("api-deck-1"),
+        json!({"id": "me/api", "title": "From the API"}),
+    );
     assert_eq!(r2["replayed"], true);
-    let (st, e) = post("/v1/api/ops/create_deck", None, json!({"id": "me/api", "title": "again"}));
+    let (st, e) = post(
+        "/v1/api/ops/create_deck",
+        None,
+        json!({"id": "me/api", "title": "again"}),
+    );
     assert_eq!(st, 422, "{e}");
-    let (st, e) = post("/v1/api/tools/create_note", None, json!({"deck": "me/api", "note": "{}"}));
+    let (st, e) = post(
+        "/v1/api/tools/create_note",
+        None,
+        json!({"deck": "me/api", "note": "{}"}),
+    );
     assert_eq!(st, 422, "{e}");
     assert!(e["message"].as_str().unwrap().contains("idempotency_key"));
     sync(&mut b, &ts, &tok);
@@ -286,7 +390,11 @@ fn media_syncs_through_core_and_stays_in_the_account() {
 
     // Device A imports the §13 example, syncs events, then media.
     let mut a = store();
-    a.apply_import(&import::prepare_path(fixture()).unwrap(), &ImportChoices::default()).unwrap();
+    a.apply_import(
+        &import::prepare_path(fixture()).unwrap(),
+        &ImportChoices::default(),
+    )
+    .unwrap();
     let local = blobs(&a);
     assert!(local.len() >= 2, "{local:?}");
     sync(&mut a, &ts, &tok);
@@ -302,8 +410,15 @@ fn media_syncs_through_core_and_stays_in_the_account() {
     let missing = b.missing_media().unwrap();
     assert_eq!(missing.len(), local.len());
     let st = b.media_status().unwrap();
-    assert_eq!((st.missing, st.missing_due_soon), (local.len(), local.len()), "{st:?}");
-    let one = transport(&ts, &tok).fetch_media(&mut b, &missing[0]).unwrap().expect("on demand");
+    assert_eq!(
+        (st.missing, st.missing_due_soon),
+        (local.len(), local.len()),
+        "{st:?}"
+    );
+    let one = transport(&ts, &tok)
+        .fetch_media(&mut b, &missing[0])
+        .unwrap()
+        .expect("on demand");
     assert_eq!(one, local[&missing[0]]);
     let r = sync_media(&mut b, &ts, &tok, MediaDownload::DueSoon);
     assert_eq!(r.downloaded, local.len() - 1, "{r:?}");
@@ -315,43 +430,89 @@ fn media_syncs_through_core_and_stays_in_the_account() {
 
     // The account reads its blobs both ways.
     let h = missing[0].clone();
-    let no_redirect = reqwest::blocking::Client::builder().redirect(reqwest::redirect::Policy::none()).build().unwrap();
-    let get = |token: &str| no_redirect.get(format!("{}/v1/media/{h}", ts.url)).bearer_auth(token).send().unwrap();
+    let no_redirect = reqwest::blocking::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+        .unwrap();
+    let get = |token: &str| {
+        no_redirect
+            .get(format!("{}/v1/media/{h}", ts.url))
+            .bearer_auth(token)
+            .send()
+            .unwrap()
+    };
     let r = get(&tok);
     assert_eq!(r.status(), 302);
-    let got = ts.http.get(r.headers()["location"].to_str().unwrap()).send().unwrap().bytes().unwrap();
+    let got = ts
+        .http
+        .get(r.headers()["location"].to_str().unwrap())
+        .send()
+        .unwrap()
+        .bytes()
+        .unwrap();
     assert_eq!(hex(&sha256(&got)), h);
 
     // Account B knows every hash: no URL, not even a hint that they exist.
     let mallory = ts.token("mallory");
-    let hashes: Vec<[u8; 32]> = local.keys().map(|k| inza_core::codec::unhex(k).unwrap()).collect();
+    let hashes: Vec<[u8; 32]> = local
+        .keys()
+        .map(|k| inza_core::codec::unhex(k).unwrap())
+        .collect();
     let urls = |token: &str| -> Vec<Option<String>> {
-        let u: inza_core::media::UrlsResponse = ts.call(token, "/v1/media/urls", &inza_core::media::UrlsRequest(hashes.clone())).unwrap();
+        let u: inza_core::media::UrlsResponse = ts
+            .call(
+                token,
+                "/v1/media/urls",
+                &inza_core::media::UrlsRequest(hashes.clone()),
+            )
+            .unwrap();
         u.0.into_iter().map(|(_, u)| u).collect()
     };
     assert!(urls(&tok).iter().all(Option::is_some));
     assert!(urls(&mallory).iter().all(Option::is_none));
     assert_eq!(get(&mallory).status(), 404);
     let bogus = hex(&[9; 32]);
-    assert_eq!(no_redirect.get(format!("{}/v1/media/{bogus}", ts.url)).bearer_auth(&mallory).send().unwrap().status(), 404);
+    assert_eq!(
+        no_redirect
+            .get(format!("{}/v1/media/{bogus}", ts.url))
+            .bearer_auth(&mallory)
+            .send()
+            .unwrap()
+            .status(),
+        404
+    );
 
     // It references the blobs in its own notes but never had the bytes (a
     // note can name any hash): still no URL.
     let mut m = store();
-    m.apply_import(&import::prepare_path(fixture()).unwrap(), &ImportChoices::default()).unwrap();
+    m.apply_import(
+        &import::prepare_path(fixture()).unwrap(),
+        &ImportChoices::default(),
+    )
+    .unwrap();
     sync(&mut m, &ts, &mallory);
-    m.device().connection().execute("DELETE FROM core_media", []).unwrap();
+    m.device()
+        .connection()
+        .execute("DELETE FROM core_media", [])
+        .unwrap();
     let r = sync_media(&mut m, &ts, &mallory, MediaDownload::All);
     assert_eq!((r.uploaded, r.downloaded), (0, 0), "{r:?}");
     assert_eq!(r.unavailable.len(), local.len(), "{r:?}");
     assert!(urls(&mallory).iter().all(Option::is_none));
     assert_eq!(get(&mallory).status(), 404);
-    assert_eq!(transport(&ts, &mallory).fetch_media(&mut m, &h).unwrap(), None);
+    assert_eq!(
+        transport(&ts, &mallory).fetch_media(&mut m, &h).unwrap(),
+        None
+    );
 
     // A device of that account that has the bytes uploads them (the server
     // says "upload", not "present"); then the account reads its blobs.
     let mut m2 = store();
-    m2.apply_import(&import::prepare_path(fixture()).unwrap(), &ImportChoices::default()).unwrap();
+    m2.apply_import(
+        &import::prepare_path(fixture()).unwrap(),
+        &ImportChoices::default(),
+    )
+    .unwrap();
     let r = sync_media(&mut m2, &ts, &mallory, MediaDownload::None);
     assert_eq!((r.uploaded, r.already_on_server), (local.len(), 0), "{r:?}");
     let r = sync_media(&mut m, &ts, &mallory, MediaDownload::All);
@@ -359,4 +520,401 @@ fn media_syncs_through_core_and_stays_in_the_account() {
     assert_eq!(blobs(&m), local);
     // Alice's access is unchanged.
     assert!(urls(&tok).iter().all(Option::is_some));
+}
+
+/// POSTs JSON to the API; returns the status and the JSON body.
+fn api(ts: &TestServer, token: &str, path: &str, body: Value) -> (u16, Value) {
+    let r = ts
+        .http
+        .post(format!("{}{path}", ts.url))
+        .bearer_auth(token)
+        .json(&body)
+        .send()
+        .unwrap();
+    let status = r.status().as_u16();
+    let text = r.text().unwrap();
+    (
+        status,
+        serde_json::from_str(&text).unwrap_or(Value::String(text)),
+    )
+}
+
+#[test]
+fn entry_points_keep_accounts_apart() {
+    let ts = TestServer::start();
+    let (alice, bob) = (ts.token("alice"), ts.token("bob"));
+    let (st, r) = api(
+        &ts,
+        &alice,
+        "/v1/api/tools/create_deck",
+        json!({"id": "me/alice", "title": "Alice", "idempotency_key": "same-key"}),
+    );
+    assert_eq!(st, 200, "{r}");
+    let note = json!({"id": "q", "type": "prompt_response", "prompt": "Q", "answer": "A"});
+    let (st, r) = api(
+        &ts,
+        &alice,
+        "/v1/api/tools/create_note",
+        json!({"deck": "me/alice", "note": note, "idempotency_key": "note-1"}),
+    );
+    assert_eq!(st, 200, "{r}");
+
+    // Idempotency keys belong to one account: bob's call with alice's key
+    // runs, and does not get alice's result.
+    let (st, r) = api(
+        &ts,
+        &bob,
+        "/v1/api/tools/create_deck",
+        json!({"id": "me/bob", "title": "Bob", "idempotency_key": "same-key"}),
+    );
+    assert_eq!(st, 200, "{r}");
+    assert!(r.get("replayed").is_none(), "{r}");
+    assert_eq!(r["result"]["deck"]["id"], "me/bob");
+    let decks = |tok: &str| -> Vec<String> {
+        let (_, v) = api(&ts, tok, "/v1/api/tools/list_decks", json!({}));
+        v.as_array()
+            .unwrap()
+            .iter()
+            .map(|d| d["id"].as_str().unwrap().to_string())
+            .collect()
+    };
+    assert_eq!(decks(&alice), vec!["me/alice"]);
+    assert_eq!(decks(&bob), vec!["me/bob"]);
+    // Bob cannot read alice's records.
+    let (st, _) = api(
+        &ts,
+        &bob,
+        "/v1/api/tools/get_note",
+        json!({"key": "me/alice:q"}),
+    );
+    assert_eq!(st, 404);
+    let (st, _) = api(
+        &ts,
+        &bob,
+        "/v1/api/tools/get_deck",
+        json!({"deck": "me/alice"}),
+    );
+    assert_eq!(st, 404);
+
+    // A confirmation token belongs to one account: bob cannot use (or use
+    // up) alice's.
+    let args = json!({"card": "me/alice:q:", "idempotency_key": "hist-1"});
+    let (st, dry) = api(
+        &ts,
+        &alice,
+        "/v1/api/tools/delete_review_history",
+        args.clone(),
+    );
+    assert_eq!(st, 200, "{dry}");
+    let token = dry["confirm_token"].as_str().unwrap().to_string();
+    let mut real = args.clone();
+    real["confirm"] = json!(token);
+    let (st, e) = api(
+        &ts,
+        &bob,
+        "/v1/api/tools/delete_review_history",
+        real.clone(),
+    );
+    assert_eq!(st, 422, "{e}");
+    let (st, r) = api(&ts, &alice, "/v1/api/tools/delete_review_history", real);
+    assert_eq!(st, 200, "{r}");
+    assert!(r.get("dry_run").is_none(), "{r}");
+
+    // The undo log belongs to one account: bob's undo reverts bob's change.
+    let (st, u) = api(
+        &ts,
+        &bob,
+        "/v1/api/tools/undo",
+        json!({"idempotency_key": "undo-1"}),
+    );
+    assert_eq!(st, 200, "{u}");
+    assert!(decks(&bob).is_empty());
+    let (st, _) = api(
+        &ts,
+        &bob,
+        "/v1/api/tools/undo",
+        json!({"idempotency_key": "undo-2"}),
+    );
+    assert_eq!(st, 422);
+    assert_eq!(decks(&alice), vec!["me/alice"]);
+    let (st, n) = api(
+        &ts,
+        &alice,
+        "/v1/api/tools/get_note",
+        json!({"key": "me/alice:q"}),
+    );
+    assert_eq!(st, 200, "{n}");
+
+    // MCP: the same account rules, and DNS rebinding protection.
+    let url = ts.url.clone();
+    ts.rt.block_on(async {
+        let c = mcp(&url, &bob).await;
+        let (err, v, _) = call(&c, "list_decks", json!({})).await;
+        assert!(!err && v.as_array().unwrap().is_empty(), "{v}");
+        let (err, v, _) = call(&c, "get_note", json!({"key": "me/alice:q"})).await;
+        assert!(err, "{v}");
+        assert_eq!(v["kind"], "not_found", "{v}");
+        c.cancel().await.ok();
+    });
+    let init = json!({"jsonrpc": "2.0", "id": 1, "method": "initialize",
+        "params": {"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "t", "version": "1"}}});
+    let post_mcp = |host: Option<&str>| {
+        let mut r = ts
+            .http
+            .post(format!("{}/mcp", ts.url))
+            .bearer_auth(&alice)
+            .header("accept", "application/json, text/event-stream")
+            .json(&init);
+        if let Some(h) = host {
+            r = r.header("host", h);
+        }
+        r.send().unwrap().status().as_u16()
+    };
+    assert_eq!(post_mcp(None), 200);
+    assert_eq!(post_mcp(Some("evil.example")), 403);
+    // An expired token on MCP: 401 naming the MCP resource metadata.
+    let expired = ts.token_json(json!({"sub": "alice", "ttl_s": -120}));
+    let r = ts
+        .http
+        .post(format!("{}/mcp", ts.url))
+        .bearer_auth(&expired)
+        .json(&init)
+        .send()
+        .unwrap();
+    assert_eq!(r.status(), 401);
+    let www = r.headers()["www-authenticate"]
+        .to_str()
+        .unwrap()
+        .to_string();
+    assert!(
+        www.contains("/.well-known/oauth-protected-resource/mcp") && www.contains("invalid_token"),
+        "{www}"
+    );
+
+    // API errors are JSON, also for a body that is not JSON.
+    let r = ts
+        .http
+        .post(format!("{}/v1/api/tools/list_decks", ts.url))
+        .bearer_auth(&alice)
+        .header("content-type", "application/json")
+        .body("{")
+        .send()
+        .unwrap();
+    assert!(r.status().is_client_error(), "{}", r.status());
+    let v: Value = r.json().expect("a JSON error");
+    assert_eq!(v["kind"], "invalid", "{v}");
+    let (st, v) = api(&ts, &alice, "/v1/api/tools/no_such_tool", json!({}));
+    assert_eq!((st, &v["kind"]), (422, &json!("invalid")), "{v}");
+    let (st, v) = api(&ts, &alice, "/v1/api/ops/missing_media", json!({}));
+    assert_eq!(st, 422, "{v}");
+}
+
+fn maintenance_at(ts: &TestServer, at: i64) {
+    let mut obj = ts.state.objects().clone();
+    ts.rt
+        .block_on(ts.state.blocking(move |mut s| {
+            inza_server::run_maintenance(&mut s, &mut obj, at)
+                .map_err(inza_sync::server::ServerError::Internal)
+        }))
+        .unwrap();
+}
+
+#[test]
+fn referenced_media_survives_gc_and_snapshots_count_as_references() {
+    const DAY: i64 = 24 * 3600 * 1000;
+    let ts = TestServer::start();
+    let tok = ts.token("alice");
+    let mut a = store();
+    a.apply_import(
+        &import::prepare_path(fixture()).unwrap(),
+        &ImportChoices::default(),
+    )
+    .unwrap();
+    sync(&mut a, &ts, &tok);
+    sync_media(&mut a, &ts, &tok, MediaDownload::None);
+    let local = blobs(&a);
+    let image = hex(&sha256(
+        &std::fs::read(fixture().join("assets/images/jikosyoukai_man.webp")).unwrap(),
+    ));
+    assert!(local.contains_key(&image));
+    let refs = |sha: &str| {
+        ts.psql(&format!(
+            "SELECT ref_count FROM media_blobs WHERE sha256 = '\\x{sha}'"
+        ))
+    };
+    let stored = |sha: &str| {
+        ts.rt
+            .block_on(ts.state.objects().exists_async(&format!("blobs/{sha}")))
+            .unwrap()
+    };
+    let readable = |sha: &str| {
+        let c = reqwest::blocking::Client::builder()
+            .redirect(reqwest::redirect::Policy::none())
+            .build()
+            .unwrap();
+        c.get(format!("{}/v1/media/{sha}", ts.url))
+            .bearer_auth(&tok)
+            .send()
+            .unwrap()
+            .status()
+            .as_u16()
+            == 302
+    };
+    // One note names the image.
+    assert_eq!(refs(&image), "1");
+
+    // Blobs that notes reference are never collected.
+    maintenance_at(&ts, now_ms() + 31 * DAY);
+    for sha in local.keys() {
+        assert!(stored(sha), "referenced blob {sha} was deleted");
+    }
+
+    // A snapshot names the image too: one more reference.
+    let snap = inza_sync::device::Transport::snapshot_info(&mut ts.transport(&tok)).unwrap();
+    assert_eq!(refs(&image), "2");
+    // The note stops naming the image. The snapshot still does, so the blob
+    // stays, and the account can still read it (a device that installs the
+    // snapshot needs it).
+    let (st, r) = api(
+        &ts,
+        &tok,
+        "/v1/api/tools/edit_note",
+        json!({"key": "example/kaishi:kaishi-0002-私", "set": {"answer": "I (polite, general)"}, "idempotency_key": "drop-image"}),
+    );
+    assert_eq!(st, 200, "{r}");
+    assert_eq!(refs(&image), "1");
+    maintenance_at(&ts, now_ms() + 31 * DAY);
+    assert!(
+        stored(&image),
+        "a blob that a retained snapshot names was deleted"
+    );
+    assert!(readable(&image));
+
+    // When the snapshot is replaced and pruned, the reference goes; the
+    // blob is deleted 30 days later, not before. (Replacement needs 1000
+    // new events; `http.rs` tests it. Here the row is marked replaced.)
+    ts.psql(&format!(
+        "UPDATE snapshots SET replaced_at = {} WHERE hash = '\\x{}'",
+        now_ms() - 2 * DAY,
+        hex(&snap.hash)
+    ));
+    maintenance_at(&ts, now_ms());
+    assert_eq!(ts.psql("SELECT count(*) FROM snapshots"), "0");
+    assert_eq!(refs(&image), "0");
+    maintenance_at(&ts, now_ms() + 29 * DAY);
+    assert!(stored(&image), "deleted before 30 days");
+    maintenance_at(&ts, now_ms() + 31 * DAY);
+    assert!(!stored(&image));
+    assert!(!readable(&image));
+    // The other blobs are still referenced and stay.
+    for sha in local.keys().filter(|s| **s != image) {
+        assert!(stored(sha), "{sha}");
+        assert!(readable(sha), "{sha}");
+    }
+}
+
+#[test]
+fn mcp_imports_a_package_with_media_as_large_as_the_api_takes() {
+    use base64::Engine;
+    let ts = TestServer::start();
+    let tok = ts.token("alice");
+    // 6 MiB of audio: about 8 MiB as base64 in a JSON-RPC body.
+    let audio: Vec<u8> = (0..6 * 1024 * 1024u32)
+        .map(|i| (i.wrapping_mul(2654435761) >> 13) as u8)
+        .collect();
+    let files = json!({
+        "deck.yaml": "format: open-deck\nid: me/big\ntitle: Big\n",
+        "notes/a.yaml": "notes:\n  - id: talk\n    type: prompt_response\n    prompt:\n      - html: Listen\n        media:\n          - {kind: audio, src: assets/audio/long.mp3}\n    answer: A\n",
+        "assets/audio/long.mp3": {"base64": base64::engine::general_purpose::STANDARD.encode(&audio)},
+    });
+    let url = ts.url.clone();
+    ts.rt.block_on(async {
+        let c = mcp(&url, &tok).await;
+        let (err, r, text) = call(
+            &c,
+            "import_package",
+            json!({"files": files, "idempotency_key": "big-1"}),
+        )
+        .await;
+        assert!(!err, "{r} {text}");
+        c.cancel().await.ok();
+    });
+    // The blob is stored and the account can read it.
+    let sha = hex(&sha256(&audio));
+    let mut b = store();
+    sync(&mut b, &ts, &tok);
+    assert_eq!(b.missing_media().unwrap(), vec![sha.clone()]);
+    let got = transport(&ts, &tok)
+        .fetch_media(&mut b, &sha)
+        .unwrap()
+        .expect("downloadable");
+    assert!(got == audio);
+}
+
+#[test]
+fn deleting_review_history_deletes_only_what_the_dry_run_listed() {
+    let ts = TestServer::start();
+    let tok = ts.token("alice");
+    let mut a = store();
+    a.apply_import(
+        &import::prepare_path(fixture()).unwrap(),
+        &ImportChoices::default(),
+    )
+    .unwrap();
+    a.answer(
+        "example/kaishi:oxygen:",
+        inza_core::sched::Grade::Good,
+        1500,
+        &Default::default(),
+    )
+    .unwrap();
+    sync(&mut a, &ts, &tok);
+    let args = json!({"deck": DECK, "idempotency_key": "hist-deck"});
+    let (st, dry) = api(
+        &ts,
+        &tok,
+        "/v1/api/tools/delete_review_history",
+        args.clone(),
+    );
+    assert_eq!(st, 200, "{dry}");
+    assert_eq!(dry["reviews"], 1, "{dry}");
+    // Another card of the deck gets a review after the dry run.
+    a.answer(
+        "example/kaishi:wa-topic:c1",
+        inza_core::sched::Grade::Good,
+        1500,
+        &Default::default(),
+    )
+    .unwrap();
+    sync(&mut a, &ts, &tok);
+    // The confirmation was for one review: it does not delete the new one.
+    let mut real = args.clone();
+    real["confirm"] = dry["confirm_token"].clone();
+    let (st, e) = api(&ts, &tok, "/v1/api/tools/delete_review_history", real);
+    assert_eq!(st, 422, "{e}");
+    sync(&mut a, &ts, &tok);
+    assert_eq!(
+        a.card_history("example/kaishi:wa-topic:c1").unwrap().len(),
+        1
+    );
+    assert_eq!(a.card_history("example/kaishi:oxygen:").unwrap().len(), 1);
+    // A new dry run lists both; its token deletes both.
+    let (_, dry) = api(
+        &ts,
+        &tok,
+        "/v1/api/tools/delete_review_history",
+        args.clone(),
+    );
+    assert_eq!(dry["reviews"], 2, "{dry}");
+    let mut real = args;
+    real["confirm"] = dry["confirm_token"].clone();
+    let (st, r) = api(&ts, &tok, "/v1/api/tools/delete_review_history", real);
+    assert_eq!(st, 200, "{r}");
+    assert_eq!(r["result"]["deleted_reviews"], 2, "{r}");
+    sync(&mut a, &ts, &tok);
+    assert!(
+        a.card_history("example/kaishi:wa-topic:c1")
+            .unwrap()
+            .is_empty()
+    );
 }

@@ -14,6 +14,7 @@
 //! deck format errors carry the validator's problems, as `inza deck check
 //! --json` does.
 
+use axum::body::Bytes;
 use axum::extract::{Path, State};
 use axum::http::HeaderMap;
 use axum::response::{IntoResponse, Response};
@@ -25,6 +26,9 @@ use crate::auth::Authed;
 use crate::ops::{CoreOps, OpError, Source};
 use crate::tools;
 
+/// The largest API and MCP request body: packages with media in base64.
+pub const MAX_BODY_BYTES: usize = 64 * 1024 * 1024;
+
 /// The API routes.
 pub fn routes(ops: CoreOps) -> Router {
     Router::new()
@@ -34,8 +38,7 @@ pub fn routes(ops: CoreOps) -> Router {
         .route("/v1/api/ops/{op}", post(call_op))
         .route("/v1/api/help", get(help_index))
         .route("/v1/api/help/{topic}", get(help_topic))
-        // Packages with media in base64.
-        .layer(axum::extract::DefaultBodyLimit::max(64 * 1024 * 1024))
+        .layer(axum::extract::DefaultBodyLimit::max(MAX_BODY_BYTES))
         .with_state(ops)
 }
 
@@ -47,6 +50,17 @@ impl axum::extract::FromRef<CoreOps> for crate::auth::AuthContext {
 
 fn err(e: OpError) -> Response {
     (e.status(), Json(e.to_json())).into_response()
+}
+
+/// The JSON arguments of a call; an empty body is `empty`. A body that is
+/// not JSON is an error in the JSON form of every API error.
+#[allow(clippy::result_large_err)]
+fn args(body: &[u8], empty: Value) -> Result<Value, Response> {
+    if body.iter().all(u8::is_ascii_whitespace) {
+        return Ok(empty);
+    }
+    serde_json::from_slice(body)
+        .map_err(|e| err(crate::ops::invalid(format!("the body is not JSON: {e}"))))
 }
 
 async fn me(Authed(c): Authed) -> Json<Value> {
@@ -61,8 +75,16 @@ async fn list_tools(Authed(_): Authed) -> Json<Value> {
     Json(Value::Array(v))
 }
 
-async fn call_tool(State(ops): State<CoreOps>, Authed(c): Authed, Path(name): Path<String>, body: Option<Json<Value>>) -> Response {
-    let args = body.map(|Json(v)| v).unwrap_or(Value::Null);
+async fn call_tool(
+    State(ops): State<CoreOps>,
+    Authed(c): Authed,
+    Path(name): Path<String>,
+    body: Bytes,
+) -> Response {
+    let args = match args(&body, Value::Null) {
+        Ok(a) => a,
+        Err(r) => return r,
+    };
     match tools::call(&ops, &c.account, Source::Api, &name, args).await {
         Ok(v) => Json(v).into_response(),
         Err(e) => err(e),
@@ -73,12 +95,24 @@ async fn call_tool(State(ops): State<CoreOps>, Authed(c): Authed, Path(name): Pa
 /// FSRS training, which runs on devices (ABOUT.md, Rust core).
 const DEVICE_ONLY: &[&str] = &["missing_media", "optimize"];
 
-async fn call_op(State(ops): State<CoreOps>, Authed(c): Authed, Path(op): Path<String>, headers: HeaderMap, body: Option<Json<Value>>) -> Response {
+async fn call_op(
+    State(ops): State<CoreOps>,
+    Authed(c): Authed,
+    Path(op): Path<String>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
     if DEVICE_ONLY.contains(&op.as_str()) {
         return err(crate::ops::invalid(format!("`{op}` runs on devices only")));
     }
-    let args = body.map(|Json(v)| v).unwrap_or_else(|| json!({}));
-    let key = headers.get("idempotency-key").and_then(|v| v.to_str().ok()).map(str::to_string);
+    let args = match args(&body, json!({})) {
+        Ok(a) => a,
+        Err(r) => return r,
+    };
+    let key = headers
+        .get("idempotency-key")
+        .and_then(|v| v.to_str().ok())
+        .map(str::to_string);
     let run = async {
         // The server's undo log, not the working store's (it is new for
         // every call).
@@ -86,7 +120,11 @@ async fn call_op(State(ops): State<CoreOps>, Authed(c): Authed, Path(op): Path<S
             return ops.undo(&c.account).await;
         }
         let op2 = op.clone();
-        let (v, changes) = ops.write(&c.account, Source::Api, &op, move |s| Ok(inza_core::api::call(s, &op2, &args)?)).await?;
+        let (v, changes) = ops
+            .write(&c.account, Source::Api, &op, move |s| {
+                Ok(inza_core::api::call(s, &op2, &args)?)
+            })
+            .await?;
         Ok(json!({"result": v, "changes": changes}))
     };
     match ops.once(&c.account, key.as_deref(), &op, run).await {

@@ -17,7 +17,10 @@ use base64::engine::general_purpose::STANDARD as B64;
 use inza_core::deck::{self, Report};
 use inza_core::model::{AssetRef, Assets};
 use inza_core::render::Side;
-use inza_core::{DeckEdit, ExportOptions, ImportChoices, PresetView, SearchQuery, Store, StudyFilter, UserSettingsView};
+use inza_core::{
+    DeckEdit, ExportOptions, ImportChoices, PresetView, SearchQuery, Store, StudyFilter,
+    UserSettingsView,
+};
 use inza_sync::event::Body;
 use inza_sync::types::{AccountId, RecordId};
 use serde_json::{Map, Value, json};
@@ -128,7 +131,10 @@ pub fn tools() -> Vec<ToolDef> {
             description: "Review events of a card, or of every card of a note, oldest first: time (Unix ms), grade (1 Again … 4 Easy), the schedule after the review, and whether the review is live (not undone).\n\nExample: {\"note\": \"example/kaishi:oxygen\"}",
             write: false,
             destructive: false,
-            schema: obj(json!({"card": {"type": "string", "description": "Card ID `<deck>:<note>:<variant>` (forward card: trailing `:`)."}, "note": note_key}), &[]),
+            schema: obj(
+                json!({"card": {"type": "string", "description": "Card ID `<deck>:<note>:<variant>` (forward card: trailing `:`)."}, "note": note_key}),
+                &[],
+            ),
         },
         ToolDef {
             name: "stats",
@@ -136,7 +142,10 @@ pub fn tools() -> Vec<ToolDef> {
             description: "Counts by card state, due counts, reviews today, a due forecast, and true retention over 30 days.\n\nExample: {\"decks\": [\"example/kaishi\"], \"days\": 14}",
             write: false,
             destructive: false,
-            schema: obj(json!({"decks": strs("Deck IDs (default: all)."), "tags": strs("Tags."), "days": {"type": "integer", "minimum": 1, "default": 30}}), &[]),
+            schema: obj(
+                json!({"decks": strs("Deck IDs (default: all)."), "tags": strs("Tags."), "days": {"type": "integer", "minimum": 1, "default": 30}}),
+                &[],
+            ),
         },
         ToolDef {
             name: "list_conflicts",
@@ -144,7 +153,10 @@ pub fn tools() -> Vec<ToolDef> {
             description: "Sync conflicts side by side: the value the server kept and the value that came second (SYNC_DESIGN §6.2). The learner resolves them in the apps or with `inza conflicts`.\n\nExample: {\"all\": false}",
             write: false,
             destructive: false,
-            schema: obj(json!({"all": {"type": "boolean", "description": "Include resolved conflicts."}}), &[]),
+            schema: obj(
+                json!({"all": {"type": "boolean", "description": "Include resolved conflicts."}}),
+                &[],
+            ),
         },
         ToolDef {
             name: "export_deck",
@@ -201,7 +213,10 @@ pub fn tools() -> Vec<ToolDef> {
             description: "Adds a note to a deck. Its cards go after the deck's existing new cards. Invalid notes return the validator's problems with the fix, as `inza deck check` does.\n\nExamples:\n{\"deck\": \"me/chem\", \"note\": {\"id\": \"oxygen\", \"type\": \"prompt_response\", \"prompt\": \"Symbol for oxygen?\", \"answer\": \"O\", \"tags\": [\"elements\"]}, \"idempotency_key\": \"chem-oxygen-1\"}\n{\"deck\": \"me/rust\", \"note\": {\"id\": \"ownership\", \"type\": \"cloze\", \"text\": \"Each value has <span data-cloze=\\\"c1\\\">one owner</span>.\"}, \"idempotency_key\": \"rust-own-1\"}",
             write: true,
             destructive: false,
-            schema: obj(json!({"deck": deck, "note": {"type": ["object", "string"], "description": NOTE_DOC}, "assets": assets}), &["deck", "note"]),
+            schema: obj(
+                json!({"deck": deck, "note": {"type": ["object", "string"], "description": NOTE_DOC}, "assets": assets}),
+                &["deck", "note"],
+            ),
         },
         ToolDef {
             name: "edit_note",
@@ -229,7 +244,10 @@ pub fn tools() -> Vec<ToolDef> {
             description: "Adds and removes tags on notes. Tags are hierarchical (`jlpt/n5`), without whitespace or empty levels.\n\nExample: {\"notes\": [\"me/chem:oxygen\"], \"add\": [\"elements/gases\"], \"remove\": [\"todo\"], \"idempotency_key\": \"tags-1\"}",
             write: true,
             destructive: false,
-            schema: obj(json!({"notes": strs("Note keys."), "add": strs("Tags to add."), "remove": strs("Tags to remove.")}), &["notes"]),
+            schema: obj(
+                json!({"notes": strs("Note keys."), "add": strs("Tags to add."), "remove": strs("Tags to remove.")}),
+                &["notes"],
+            ),
         },
         ToolDef {
             name: "rename_tag",
@@ -237,7 +255,10 @@ pub fn tools() -> Vec<ToolDef> {
             description: "Renames a tag and its children on every note (`jlpt` → `jp/jlpt` also renames `jlpt/n5`).\n\nExample: {\"from\": \"jlpt\", \"to\": \"jp/jlpt\", \"idempotency_key\": \"rename-jlpt-1\"}",
             write: true,
             destructive: false,
-            schema: obj(json!({"from": {"type": "string"}, "to": {"type": "string"}}), &["from", "to"]),
+            schema: obj(
+                json!({"from": {"type": "string"}, "to": {"type": "string"}}),
+                &["from", "to"],
+            ),
         },
         ToolDef {
             name: "set_deck_settings",
@@ -308,7 +329,9 @@ pub fn tools() -> Vec<ToolDef> {
 fn req_str(a: &Value, name: &str) -> OpResult<String> {
     match a.get(name) {
         Some(Value::String(s)) if !s.is_empty() => Ok(s.clone()),
-        _ => Err(invalid(format!("argument `{name}` is required (a non-empty string)"))),
+        _ => Err(invalid(format!(
+            "argument `{name}` is required (a non-empty string)"
+        ))),
     }
 }
 
@@ -323,7 +346,8 @@ fn opt_str(a: &Value, name: &str) -> OpResult<Option<String>> {
 fn strs(a: &Value, name: &str) -> OpResult<Vec<String>> {
     match a.get(name) {
         None | Some(Value::Null) => Ok(Vec::new()),
-        Some(v) => serde_json::from_value(v.clone()).map_err(|_| invalid(format!("argument `{name}` must be a list of strings"))),
+        Some(v) => serde_json::from_value(v.clone())
+            .map_err(|_| invalid(format!("argument `{name}` must be a list of strings"))),
     }
 }
 
@@ -352,7 +376,10 @@ pub fn parse_note(v: &Value, default_id: Option<&str>) -> OpResult<deck::Note> {
         Value::Object(m) => {
             let mut m = m.clone();
             if !m.contains_key("id") {
-                m.insert("id".into(), Value::String(default_id.map_or_else(new_note_id, str::to_string)));
+                m.insert(
+                    "id".into(),
+                    Value::String(default_id.map_or_else(new_note_id, str::to_string)),
+                );
             }
             Value::Object(m).to_string()
         }
@@ -370,10 +397,13 @@ pub fn parse_note(v: &Value, default_id: Option<&str>) -> OpResult<deck::Note> {
         }
         f
     };
-    let mut nf = deck::parse_note_file("note.yaml", &file).map_err(|problems| OpError::Core(inza_core::Error::Deck(Report { problems })))?;
+    let mut nf = deck::parse_note_file("note.yaml", &file)
+        .map_err(|problems| OpError::Core(inza_core::Error::Deck(Report { problems })))?;
     match nf.notes.len() {
         1 => Ok(nf.notes.remove(0)),
-        n => Err(invalid(format!("`note` must hold exactly one note, not {n}"))),
+        n => Err(invalid(format!(
+            "`note` must hold exactly one note, not {n}"
+        ))),
     }
 }
 
@@ -382,8 +412,14 @@ fn decode_assets(a: &Value) -> OpResult<BTreeMap<String, Vec<u8>>> {
     let mut out = BTreeMap::new();
     if let Some(m) = a.get("assets").and_then(Value::as_object) {
         for (p, v) in m {
-            let s = v.as_str().ok_or_else(|| invalid(format!("asset {p}: base64 string expected")))?;
-            out.insert(p.clone(), B64.decode(s.trim()).map_err(|e| invalid(format!("asset {p}: bad base64: {e}")))?);
+            let s = v
+                .as_str()
+                .ok_or_else(|| invalid(format!("asset {p}: base64 string expected")))?;
+            out.insert(
+                p.clone(),
+                B64.decode(s.trim())
+                    .map_err(|e| invalid(format!("asset {p}: bad base64: {e}")))?,
+            );
         }
     }
     Ok(out)
@@ -394,7 +430,14 @@ fn asset_refs(files: &BTreeMap<String, Vec<u8>>) -> Assets {
         .iter()
         .map(|(p, b)| {
             let info = deck::image_info(b);
-            (p.clone(), AssetRef { sha256: deck::asset_hash(b), width: info.map(|i| i.width), height: info.map(|i| i.height) })
+            (
+                p.clone(),
+                AssetRef {
+                    sha256: deck::asset_hash(b),
+                    width: info.map(|i| i.width),
+                    height: info.map(|i| i.height),
+                },
+            )
         })
         .collect()
 }
@@ -402,7 +445,9 @@ fn asset_refs(files: &BTreeMap<String, Vec<u8>>) -> Assets {
 /// Package files from `zip_base64` or `files`.
 fn package_files(a: &Value) -> OpResult<deck::Files> {
     if let Some(z) = a.get("zip_base64").and_then(Value::as_str) {
-        let bytes = B64.decode(z.trim()).map_err(|e| invalid(format!("zip_base64: {e}")))?;
+        let bytes = B64
+            .decode(z.trim())
+            .map_err(|e| invalid(format!("zip_base64: {e}")))?;
         return deck::files_from_zip(&bytes).map_err(|r| OpError::Core(inza_core::Error::Deck(r)));
     }
     let Some(m) = a.get("files").and_then(Value::as_object) else {
@@ -413,7 +458,9 @@ fn package_files(a: &Value) -> OpResult<deck::Files> {
         let bytes = match v {
             Value::String(s) => s.as_bytes().to_vec(),
             Value::Object(o) => match o.get("base64").and_then(Value::as_str) {
-                Some(b) => B64.decode(b.trim()).map_err(|e| invalid(format!("{p}: bad base64: {e}")))?,
+                Some(b) => B64
+                    .decode(b.trim())
+                    .map_err(|e| invalid(format!("{p}: bad base64: {e}")))?,
                 None => return Err(invalid(format!("{p}: text, or {{\"base64\": ...}}"))),
             },
             _ => return Err(invalid(format!("{p}: text, or {{\"base64\": ...}}"))),
@@ -453,7 +500,9 @@ fn patch_settings(target: &mut Value, patch: &Map<String, Value>) -> OpResult<()
             }
         }
         if !done {
-            return Err(invalid(format!("unknown setting `{k}`; the current settings are: {target}")));
+            return Err(invalid(format!(
+                "unknown setting `{k}`; the current settings are: {target}"
+            )));
         }
     }
     Ok(())
@@ -522,22 +571,36 @@ fn walk(v: &Value, out: &mut String) {
                     out.push(')');
                 }
                 "math" => out.push_str("[math]"),
-                "cloze_hole" => out.push_str(m.get("text").and_then(Value::as_str).unwrap_or("[…]")),
+                "cloze_hole" => {
+                    out.push_str(m.get("text").and_then(Value::as_str).unwrap_or("[…]"))
+                }
                 "input" => out.push_str("[type the answer]"),
                 "typed_input" => out.push_str("[type the answer]\n"),
                 "typed_results" => {}
                 "occlusion" => out.push_str("[image with masks]\n"),
-                "content" if m.get("collapsed").and_then(Value::as_bool) == Some(true) => out.push_str("(hint hidden)\n"),
+                "content" if m.get("collapsed").and_then(Value::as_bool) == Some(true) => {
+                    out.push_str("(hint hidden)\n")
+                }
                 _ if m.contains_key("src") && m.contains_key("kind") => {
                     let kind = m.get("kind").and_then(Value::as_str).unwrap_or("media");
-                    let name = m.get("alt").or_else(|| m.get("label")).and_then(Value::as_str).unwrap_or("");
-                    out.push_str(&format!("[{kind}{}{name}]\n", if name.is_empty() { "" } else { ": " }));
+                    let name = m
+                        .get("alt")
+                        .or_else(|| m.get("label"))
+                        .and_then(Value::as_str)
+                        .unwrap_or("");
+                    out.push_str(&format!(
+                        "[{kind}{}{name}]\n",
+                        if name.is_empty() { "" } else { ": " }
+                    ));
                 }
                 _ => {
                     if let Some(l) = m.get("label").and_then(Value::as_str) {
                         out.push_str(&format!("{l}: "));
                     }
-                    for k in ["blocks", "inlines", "items", "entries", "caption", "head", "body", "foot", "cells", "parts", "media", "term", "details"] {
+                    for k in [
+                        "blocks", "inlines", "items", "entries", "caption", "head", "body", "foot",
+                        "cells", "parts", "media", "term", "details",
+                    ] {
                         if let Some(x) = m.get(k) {
                             walk(x, out);
                             if k == "inlines" {
@@ -559,24 +622,34 @@ fn walk(v: &Value, out: &mut String) {
 pub fn format_help(topic: Option<&str>) -> OpResult<String> {
     match topic {
         None => {
-            let mut s = String::from("Deck format topics (DECK_DESIGN.md). Ask for one by name:\n\n");
+            let mut s =
+                String::from("Deck format topics (DECK_DESIGN.md). Ask for one by name:\n\n");
             for t in deck::help_topics() {
                 s.push_str(&format!("  {:<16} {}\n", t.name, t.summary));
             }
             Ok(s)
         }
-        Some(t) => deck::help_topic(t).map(|t| t.text.to_string()).ok_or_else(|| {
-            let names: Vec<&str> = deck::help_topics().iter().map(|t| t.name).collect();
-            invalid(format!("unknown topic `{t}`; topics: {}", names.join(", ")))
-        }),
+        Some(t) => deck::help_topic(t)
+            .map(|t| t.text.to_string())
+            .ok_or_else(|| {
+                let names: Vec<&str> = deck::help_topics().iter().map(|t| t.name).collect();
+                invalid(format!("unknown topic `{t}`; topics: {}", names.join(", ")))
+            }),
     }
 }
 
 /// Every topic, for the format rules resource.
 pub fn format_rules() -> String {
-    let mut s = String::from("# Open Deck format rules\n\nThe rules of the deck format (DECK_DESIGN.md), by topic. Notes that the write tools take use the same format.\n");
+    let mut s = String::from(
+        "# Open Deck format rules\n\nThe rules of the deck format (DECK_DESIGN.md), by topic. Notes that the write tools take use the same format.\n",
+    );
     for t in deck::help_topics() {
-        s.push_str(&format!("\n## {} — {}\n\n{}\n", t.name, t.summary, t.text.trim_end()));
+        s.push_str(&format!(
+            "\n## {} — {}\n\n{}\n",
+            t.name,
+            t.summary,
+            t.text.trim_end()
+        ));
     }
     s
 }
@@ -585,9 +658,18 @@ pub fn format_rules() -> String {
 
 /// Runs one operation for an account. Writes check and store the
 /// idempotency key; the result of a write has `changes`.
-pub async fn call(ops: &CoreOps, account: &AccountId, source: Source, name: &str, args: Value) -> OpResult<Value> {
+pub async fn call(
+    ops: &CoreOps,
+    account: &AccountId,
+    source: Source,
+    name: &str,
+    args: Value,
+) -> OpResult<Value> {
     let defs = tools();
-    let def = defs.iter().find(|t| t.name == name).ok_or_else(|| invalid(format!("unknown tool `{name}`")))?;
+    let def = defs
+        .iter()
+        .find(|t| t.name == name)
+        .ok_or_else(|| invalid(format!("unknown tool `{name}`")))?;
     let args = if args.is_null() { json!({}) } else { args };
     if !args.is_object() {
         return Err(invalid("arguments must be a JSON object"));
@@ -596,7 +678,13 @@ pub async fn call(ops: &CoreOps, account: &AccountId, source: Source, name: &str
         return read(ops, account, name, args).await;
     }
     let key = req_str(&args, "idempotency_key")?;
-    ops.once(account, Some(&key), name, write(ops, account, source, name, args)).await
+    ops.once(
+        account,
+        Some(&key),
+        name,
+        write(ops, account, source, name, args),
+    )
+    .await
 }
 
 fn with_changes(result: Value, changes: Option<crate::ops::WriteInfo>) -> OpResult<Value> {
@@ -630,7 +718,13 @@ fn read_sync(s: &mut Store, name: &str, a: &Value) -> OpResult<Value> {
             let id = req_str(a, "deck")?;
             let d = s.deck(&id)?;
             let preset = s.deck_preset(&id)?;
-            let stats = s.stats(&StudyFilter { decks: vec![id.clone()], tags: Vec::new() }, 7)?;
+            let stats = s.stats(
+                &StudyFilter {
+                    decks: vec![id.clone()],
+                    tags: Vec::new(),
+                },
+                7,
+            )?;
             Ok(json!({"deck": d, "settings": preset, "stats": stats}))
         }
         "list_notes" => {
@@ -640,8 +734,22 @@ fn read_sync(s: &mut Store, name: &str, a: &Value) -> OpResult<Value> {
             let notes: Vec<_> = s
                 .deck_notes(&id, opt_bool(a, "include_archived"))?
                 .into_iter()
-                .filter(|n| tag.as_ref().is_none_or(|t| n.note.tags.iter().any(|x| x == t || x.starts_with(&format!("{t}/")))))
-                .filter(|n| text.as_ref().is_none_or(|t| serde_json::to_string(&n.note).unwrap_or_default().to_lowercase().contains(t)))
+                .filter(|n| {
+                    tag.as_ref().is_none_or(|t| {
+                        n.note
+                            .tags
+                            .iter()
+                            .any(|x| x == t || x.starts_with(&format!("{t}/")))
+                    })
+                })
+                .filter(|n| {
+                    text.as_ref().is_none_or(|t| {
+                        serde_json::to_string(&n.note)
+                            .unwrap_or_default()
+                            .to_lowercase()
+                            .contains(t)
+                    })
+                })
                 .collect();
             let total = notes.len();
             let offset = opt_u64(a, "offset", 0) as usize;
@@ -654,12 +762,21 @@ fn read_sync(s: &mut Store, name: &str, a: &Value) -> OpResult<Value> {
             Ok(json!({"note": s.note(&key)?, "cards": s.note_cards(&key)?}))
         }
         "search_cards" => {
-            let q: SearchQuery = serde_json::from_value(a.clone()).map_err(|e| invalid(format!("search: {e}")))?;
+            let q: SearchQuery =
+                serde_json::from_value(a.clone()).map_err(|e| invalid(format!("search: {e}")))?;
             to_json(s.search(&q)?)
         }
-        "list_tags" => Ok(Value::Array(s.tags()?.into_iter().map(|(t, n)| json!({"tag": t, "notes": n})).collect())),
+        "list_tags" => Ok(Value::Array(
+            s.tags()?
+                .into_iter()
+                .map(|(t, n)| json!({"tag": t, "notes": n}))
+                .collect(),
+        )),
         "due_cards" => {
-            let filter = StudyFilter { decks: strs(a, "decks")?, tags: strs(a, "tags")? };
+            let filter = StudyFilter {
+                decks: strs(a, "decks")?,
+                tags: strs(a, "tags")?,
+            };
             let q = s.queue(&filter)?;
             let limit = opt_u64(a, "limit", 20) as usize;
             let mut cards = Vec::new();
@@ -688,7 +805,10 @@ fn read_sync(s: &mut Store, name: &str, a: &Value) -> OpResult<Value> {
             Ok(json!({"cards": out}))
         }
         "stats" => {
-            let filter = StudyFilter { decks: strs(a, "decks")?, tags: strs(a, "tags")? };
+            let filter = StudyFilter {
+                decks: strs(a, "decks")?,
+                tags: strs(a, "tags")?,
+            };
             to_json(s.stats(&filter, opt_u64(a, "days", 30) as u32)?)
         }
         "list_conflicts" => to_json(s.conflicts(!opt_bool(a, "all"))?),
@@ -702,11 +822,17 @@ async fn export(ops: &CoreOps, account: &AccountId, a: Value) -> OpResult<Value>
     if format != "files" && format != "zip" {
         return Err(invalid("format is `files` or `zip`"));
     }
-    let opts = ExportOptions { include_personal: opt_bool(&a, "include_personal") };
+    let opts = ExportOptions {
+        include_personal: opt_bool(&a, "include_personal"),
+    };
     let d2 = deck_id.clone();
     let shas = ops
         .read(account, move |s| {
-            let mut v: Vec<String> = s.deck_notes(&d2, false)?.into_iter().flat_map(|n| n.assets.into_values().map(|a| a.sha256)).collect();
+            let mut v: Vec<String> = s
+                .deck_notes(&d2, false)?
+                .into_iter()
+                .flat_map(|n| n.assets.into_values().map(|a| a.sha256))
+                .collect();
             v.sort();
             v.dedup();
             Ok(v)
@@ -720,7 +846,9 @@ async fn export(ops: &CoreOps, account: &AccountId, a: Value) -> OpResult<Value>
         // put_media writes only the local media table, no events.
         let files = s.export_files(&deck_id, &opts)?;
         if format == "zip" {
-            return Ok(json!({"deck": deck_id, "zip_base64": B64.encode(deck::files_to_zip(&files))}));
+            return Ok(
+                json!({"deck": deck_id, "zip_base64": B64.encode(deck::files_to_zip(&files))}),
+            );
         }
         let mut m = Map::new();
         for (p, b) in files {
@@ -736,14 +864,21 @@ async fn export(ops: &CoreOps, account: &AccountId, a: Value) -> OpResult<Value>
     .await
 }
 
-async fn write(ops: &CoreOps, account: &AccountId, source: Source, name: &str, a: Value) -> OpResult<Value> {
+async fn write(
+    ops: &CoreOps,
+    account: &AccountId,
+    source: Source,
+    name: &str,
+    a: Value,
+) -> OpResult<Value> {
     match name {
         "undo" => ops.undo(account).await,
         "import_package" => import(ops, account, source, a).await,
         "delete_review_history" => delete_history(ops, account, source, a).await,
         "create_note" | "edit_note" => {
             let files = decode_assets(&a)?;
-            ops.put_blobs(account, files.values().cloned().collect()).await?;
+            ops.put_blobs(account, files.values().cloned().collect())
+                .await?;
             let assets = asset_refs(&files);
             let n = name.to_string();
             let (v, ch) = ops
@@ -782,7 +917,9 @@ async fn write(ops: &CoreOps, account: &AccountId, source: Source, name: &str, a
         }
         _ => {
             let n = name.to_string();
-            let (v, ch) = ops.write(account, source, name, move |s| write_sync(s, &n, &a)).await?;
+            let (v, ch) = ops
+                .write(account, source, name, move |s| write_sync(s, &n, &a))
+                .await?;
             with_changes(v, ch)
         }
     }
@@ -801,7 +938,12 @@ fn write_sync(s: &mut Store, name: &str, a: &Value) -> OpResult<Value> {
     match name {
         "create_deck" => {
             let id = s.create_deck(opt_str(a, "id")?.as_deref(), &req_str(a, "title")?)?;
-            let e = DeckEdit { description: opt_opt("description")?, language: opt_opt("language")?, license: opt_opt("license")?, ..DeckEdit::default() };
+            let e = DeckEdit {
+                description: opt_opt("description")?,
+                language: opt_opt("language")?,
+                license: opt_opt("license")?,
+                ..DeckEdit::default()
+            };
             s.edit_deck(&id, &e)?;
             Ok(json!({"deck": s.deck(&id)?}))
         }
@@ -827,7 +969,9 @@ fn write_sync(s: &mut Store, name: &str, a: &Value) -> OpResult<Value> {
             s.change_tags(&strs(a, "notes")?, &strs(a, "add")?, &strs(a, "remove")?)?;
             Ok(json!({"ok": true}))
         }
-        "rename_tag" => Ok(json!({"notes_changed": s.rename_tag(&req_str(a, "from")?, &req_str(a, "to")?)?})),
+        "rename_tag" => {
+            Ok(json!({"notes_changed": s.rename_tag(&req_str(a, "from")?, &req_str(a, "to")?)?}))
+        }
         "set_deck_settings" => {
             let id = req_str(a, "deck")?;
             if let Some(p) = opt_str(a, "preset")?
@@ -840,23 +984,34 @@ fn write_sync(s: &mut Store, name: &str, a: &Value) -> OpResult<Value> {
                     cur.name = p.clone();
                     s.set_preset(&cur)?;
                 }
-                s.edit_deck(&id, &DeckEdit { preset: Some(p), ..DeckEdit::default() })?;
+                s.edit_deck(
+                    &id,
+                    &DeckEdit {
+                        preset: Some(p),
+                        ..DeckEdit::default()
+                    },
+                )?;
             }
             if let Some(patch) = a.get("settings").and_then(Value::as_object) {
                 let cur = s.deck_preset(&id)?;
                 let mut v = to_json(&cur)?;
                 patch_settings(&mut v, patch)?;
-                let mut p: PresetView = serde_json::from_value(v).map_err(|e| invalid(format!("settings: {e}")))?;
+                let mut p: PresetView =
+                    serde_json::from_value(v).map_err(|e| invalid(format!("settings: {e}")))?;
                 p.id = cur.id;
                 s.set_preset(&p)?;
             }
             Ok(json!({"deck": id, "settings": s.deck_preset(&id)?}))
         }
         "set_user_settings" => {
-            let patch = a.get("settings").and_then(Value::as_object).ok_or_else(|| invalid("`settings` is an object"))?;
+            let patch = a
+                .get("settings")
+                .and_then(Value::as_object)
+                .ok_or_else(|| invalid("`settings` is an object"))?;
             let mut v = to_json(s.user_settings()?)?;
             patch_settings(&mut v, patch)?;
-            let u: UserSettingsView = serde_json::from_value(v).map_err(|e| invalid(format!("settings: {e}")))?;
+            let u: UserSettingsView =
+                serde_json::from_value(v).map_err(|e| invalid(format!("settings: {e}")))?;
             s.set_user_settings(&u)?;
             Ok(json!({"settings": s.user_settings()?}))
         }
@@ -869,22 +1024,43 @@ async fn import(ops: &CoreOps, account: &AccountId, source: Source, a: Value) ->
     let prepared = inza_core::import::prepare(&files)?;
     let choices: ImportChoices = match a.get("choices") {
         None | Some(Value::Null) => ImportChoices::default(),
-        Some(c) => serde_json::from_value(c.clone()).map_err(|e| invalid(format!("choices: {e}")))?,
+        Some(c) => {
+            serde_json::from_value(c.clone()).map_err(|e| invalid(format!("choices: {e}")))?
+        }
     };
     if opt_bool(&a, "preview") {
-        let v = ops.read(account, move |s| Ok(s.preview_import(&prepared, &choices)?)).await?;
+        let v = ops
+            .read(account, move |s| Ok(s.preview_import(&prepared, &choices)?))
+            .await?;
         return Ok(json!({"preview": v}));
     }
-    ops.put_blobs(account, prepared.assets.values().map(|x| x.bytes.clone()).collect()).await?;
-    let (report, ch) = ops.write(account, source, "import_package", move |s| Ok(s.apply_import(&prepared, &choices)?)).await?;
+    ops.put_blobs(
+        account,
+        prepared.assets.values().map(|x| x.bytes.clone()).collect(),
+    )
+    .await?;
+    let (report, ch) = ops
+        .write(account, source, "import_package", move |s| {
+            Ok(s.apply_import(&prepared, &choices)?)
+        })
+        .await?;
     with_changes(to_json(report)?, ch)
 }
 
-async fn delete_history(ops: &CoreOps, account: &AccountId, source: Source, a: Value) -> OpResult<Value> {
+async fn delete_history(
+    ops: &CoreOps,
+    account: &AccountId,
+    source: Source,
+    a: Value,
+) -> OpResult<Value> {
     let a2 = a.clone();
     let cards: Vec<(String, usize)> = ops
         .read(account, move |s| {
-            let ids: Vec<String> = match (opt_str(&a2, "card")?, opt_str(&a2, "note")?, opt_str(&a2, "deck")?) {
+            let ids: Vec<String> = match (
+                opt_str(&a2, "card")?,
+                opt_str(&a2, "note")?,
+                opt_str(&a2, "deck")?,
+            ) {
                 (Some(c), None, None) => vec![c],
                 (None, Some(n), None) => s.note_cards(&n)?.into_iter().map(|c| c.id).collect(),
                 (None, None, Some(d)) => {
@@ -905,9 +1081,16 @@ async fn delete_history(ops: &CoreOps, account: &AccountId, source: Source, a: V
         })
         .await?;
     let reviews: usize = cards.iter().map(|(_, n)| n).sum();
-    let hash = args_hash(&a);
+    // The token confirms what the dry run listed: the arguments and the
+    // reviews of each card. A review added since then makes it fail, so
+    // nothing is deleted that the learner was not shown.
+    let hash = inza_sync::types::hex(&inza_sync::types::sha256(
+        format!("{}{}", args_hash(&a), json!(cards)).as_bytes(),
+    ));
     let Some(token) = opt_str(&a, "confirm")? else {
-        let token = ops.new_confirm_token(account, "delete_review_history", &hash).await?;
+        let token = ops
+            .new_confirm_token(account, "delete_review_history", &hash)
+            .await?;
         return Ok(json!({
             "dry_run": true,
             "cards": cards.iter().map(|(c, n)| json!({"card_id": c, "reviews": n})).collect::<Vec<_>>(),
@@ -916,15 +1099,29 @@ async fn delete_history(ops: &CoreOps, account: &AccountId, source: Source, a: V
             "message": format!("This permanently deletes {reviews} reviews of {} cards and cannot be undone. To confirm, call again with the same arguments and \"confirm\": \"{token}\".", cards.len()),
         }));
     };
-    ops.use_confirm_token(account, &token, "delete_review_history", &hash).await?;
-    let ids: Vec<RecordId> = cards.iter().filter(|(_, n)| *n > 0).map(|(c, _)| RecordId::from(c.as_str())).collect();
-    let mut ran = crate::ops::Ran { value: (), bodies: Vec::new(), undo: None };
+    ops.use_confirm_token(account, &token, "delete_review_history", &hash)
+        .await?;
+    let ids: Vec<RecordId> = cards
+        .iter()
+        .filter(|(_, n)| *n > 0)
+        .map(|(c, _)| RecordId::from(c.as_str()))
+        .collect();
+    let mut ran = crate::ops::Ran {
+        value: (),
+        bodies: Vec::new(),
+        undo: None,
+    };
     if !ids.is_empty() {
         ran.bodies.push(Body::ReviewHistoryDelete { cards: ids });
     }
-    let ch = ops.commit(account, source, "delete_review_history", &mut ran).await?;
+    let ch = ops
+        .commit(account, source, "delete_review_history", &mut ran)
+        .await?;
     // A history deletion has no undo record, but the call still counts as
     // a write for its idempotency key.
     let ch = ch.or(Some(crate::ops::WriteInfo::default()));
-    with_changes(json!({"deleted_reviews": reviews, "cards": cards.len()}), ch)
+    with_changes(
+        json!({"deleted_reviews": reviews, "cards": cards.len()}),
+        ch,
+    )
 }

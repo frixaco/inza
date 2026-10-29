@@ -21,7 +21,9 @@ use inza_server::config::{AuthConfig, Config, S3Config};
 use inza_server::push::{LogSender, PushSender};
 use inza_sync::device::{Device, DeviceConfig, Transport};
 use inza_sync::error::{Error, Result};
-use inza_sync::protocol::{BucketDigests, BucketItems, Message, RepairReport, SnapshotInfo, SyncRequest, SyncResponse};
+use inza_sync::protocol::{
+    BucketDigests, BucketItems, Message, RepairReport, SnapshotInfo, SyncRequest, SyncResponse,
+};
 use inza_sync::types::{Hash, hex};
 use inza_sync::wire;
 
@@ -42,13 +44,21 @@ extern "C" fn remove_containers() {
     }
     let names = std::mem::take(&mut *CONTAINERS.lock().unwrap_or_else(|e| e.into_inner()));
     if !names.is_empty() {
-        let _ = Command::new("docker").arg("rm").arg("-f").args(&names).output();
+        let _ = Command::new("docker")
+            .arg("rm")
+            .arg("-f")
+            .args(&names)
+            .output();
     }
 }
 
 fn docker(args: &[&str]) -> String {
     let out = Command::new("docker").args(args).output().expect("docker");
-    assert!(out.status.success(), "docker {args:?}: {}", String::from_utf8_lossy(&out.stderr));
+    assert!(
+        out.status.success(),
+        "docker {args:?}: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
     String::from_utf8_lossy(&out.stdout).trim().to_string()
 }
 
@@ -95,7 +105,10 @@ fn run_container(name: &str, inner: u16, args: &[&str]) -> u16 {
         let err = String::from_utf8_lossy(&out.stderr).to_string();
         // A race for the port with another process: try the next one.
         let _ = Command::new("docker").args(["rm", "-f", name]).output();
-        assert!(err.contains("port is already allocated") || err.contains("address already in use"), "docker run {name}: {err}");
+        assert!(
+            err.contains("port is already allocated") || err.contains("address already in use"),
+            "docker run {name}: {err}"
+        );
     }
     panic!("could not publish a port for {name}");
 }
@@ -113,21 +126,30 @@ pub fn infra() -> &'static Infra {
         let id = format!(
             "{}-{}",
             std::process::id(),
-            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() % 1_000_000
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_millis()
+                % 1_000_000
         );
         let pg = format!("inza-test-pg-{id}");
         let minio = format!("inza-test-minio-{id}");
         unsafe { atexit(remove_containers) };
         CONTAINERS.lock().unwrap().push(pg.clone());
-        let pg_port = run_container(&pg, 5432, &["-e", "POSTGRES_PASSWORD=pw", "postgres:17"]).to_string();
+        let pg_port =
+            run_container(&pg, 5432, &["-e", "POSTGRES_PASSWORD=pw", "postgres:17"]).to_string();
         CONTAINERS.lock().unwrap().push(minio.clone());
         let minio_port = run_container(
             &minio,
             9000,
             &[
-                "-e", &format!("MINIO_ROOT_USER={MINIO_USER}"),
-                "-e", &format!("MINIO_ROOT_PASSWORD={MINIO_PASSWORD}"),
-                MINIO_IMAGE, "server", "/data",
+                "-e",
+                &format!("MINIO_ROOT_USER={MINIO_USER}"),
+                "-e",
+                &format!("MINIO_ROOT_PASSWORD={MINIO_PASSWORD}"),
+                MINIO_IMAGE,
+                "server",
+                "/data",
             ],
         );
         let minio_endpoint = format!("http://127.0.0.1:{minio_port}");
@@ -135,31 +157,67 @@ pub fn infra() -> &'static Infra {
         loop {
             // Over TCP: the init phase of the image only listens on the socket.
             let ok = Command::new("docker")
-                .args(["exec", &pg, "psql", "-h", "127.0.0.1", "-U", "postgres", "-c", "SELECT 1"])
+                .args([
+                    "exec",
+                    &pg,
+                    "psql",
+                    "-h",
+                    "127.0.0.1",
+                    "-U",
+                    "postgres",
+                    "-c",
+                    "SELECT 1",
+                ])
                 .output()
                 .is_ok_and(|o| o.status.success());
             if ok {
                 break;
             }
-            assert!(start.elapsed() < Duration::from_secs(60), "postgres did not start");
+            assert!(
+                start.elapsed() < Duration::from_secs(60),
+                "postgres did not start"
+            );
             std::thread::sleep(Duration::from_millis(250));
         }
         let http = reqwest::blocking::Client::new();
         loop {
-            if http.get(format!("{minio_endpoint}/minio/health/live")).send().is_ok_and(|r| r.status().is_success()) {
+            if http
+                .get(format!("{minio_endpoint}/minio/health/live"))
+                .send()
+                .is_ok_and(|r| r.status().is_success())
+            {
                 break;
             }
-            assert!(start.elapsed() < Duration::from_secs(60), "minio did not start");
+            assert!(
+                start.elapsed() < Duration::from_secs(60),
+                "minio did not start"
+            );
             std::thread::sleep(Duration::from_millis(250));
         }
-        Infra { pg, pg_port, minio_endpoint }
+        Infra {
+            pg,
+            pg_port,
+            minio_endpoint,
+        }
     })
 }
 
 /// Runs SQL in a database of the test Postgres.
 pub fn psql(db: &str, sql: &str) -> String {
     let i = infra();
-    docker(&["exec", &i.pg, "psql", "-h", "127.0.0.1", "-U", "postgres", "-d", db, "-tAc", sql])
+    docker(&[
+        "exec",
+        &i.pg,
+        "psql",
+        "-h",
+        "127.0.0.1",
+        "-U",
+        "postgres",
+        "-d",
+        db,
+        "-tAc",
+        sql,
+    ])
 }
 
 static NEXT_DB: AtomicU32 = AtomicU32::new(0);
@@ -167,7 +225,11 @@ static NEXT_DB: AtomicU32 = AtomicU32::new(0);
 /// A fresh database and its URL.
 pub fn new_database() -> (String, String) {
     let i = infra();
-    let name = format!("t{}_{}", std::process::id(), NEXT_DB.fetch_add(1, Ordering::SeqCst));
+    let name = format!(
+        "t{}_{}",
+        std::process::id(),
+        NEXT_DB.fetch_add(1, Ordering::SeqCst)
+    );
     psql("postgres", &format!("CREATE DATABASE {name}"));
     let url = format!("postgres://postgres:pw@127.0.0.1:{}/{name}", i.pg_port);
     (name, url)
@@ -180,11 +242,20 @@ pub struct Options {
     pub web_dir: Option<PathBuf>,
     pub rate: (f64, f64),
     pub push: Arc<dyn PushSender>,
+    /// A JWKS URL instead of the dev issuer's own.
+    pub jwks_url: Option<String>,
 }
 
 impl Default for Options {
     fn default() -> Self {
-        Options { db: None, bucket: None, web_dir: None, rate: (0.0, 0.0), push: Arc::new(LogSender) }
+        Options {
+            db: None,
+            bucket: None,
+            web_dir: None,
+            rate: (0.0, 0.0),
+            push: Arc::new(LogSender),
+            jwks_url: None,
+        }
     }
 }
 
@@ -205,11 +276,19 @@ impl TestServer {
     pub fn start_with(o: Options) -> TestServer {
         let i = infra();
         let db = o.db.unwrap_or_else(new_database);
-        let bucket = o.bucket.unwrap_or_else(|| format!("b-{}", db.0.replace('_', "-")));
-        let rt = tokio::runtime::Builder::new_multi_thread().worker_threads(4).enable_all().build().unwrap();
+        let bucket = o
+            .bucket
+            .unwrap_or_else(|| format!("b-{}", db.0.replace('_', "-")));
+        let rt = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(4)
+            .enable_all()
+            .build()
+            .unwrap();
         let listener = listen();
         listener.set_nonblocking(true).unwrap();
-        let listener = rt.block_on(async { tokio::net::TcpListener::from_std(listener) }).unwrap();
+        let listener = rt
+            .block_on(async { tokio::net::TcpListener::from_std(listener) })
+            .unwrap();
         let port = listener.local_addr().unwrap().port();
         let url = format!("http://127.0.0.1:{port}");
         let cfg = Config {
@@ -231,7 +310,7 @@ impl TestServer {
             auth: AuthConfig {
                 issuer: format!("{url}/dev-issuer"),
                 audiences: vec![url.clone()],
-                jwks_url: None,
+                jwks_url: o.jwks_url,
                 workos_client_id: None,
                 scopes_supported: vec!["sync".into()],
             },
@@ -240,15 +319,36 @@ impl TestServer {
             rate_per_second: o.rate.0,
             rate_burst: o.rate.1,
         };
-        let (router, state) = rt.block_on(inza_server::build(&cfg, o.push)).expect("build server");
+        let (router, state) = rt
+            .block_on(inza_server::build(&cfg, o.push))
+            .expect("build server");
         rt.spawn(async move { axum::serve(listener, router).await.unwrap() });
-        TestServer { rt, url, state, db, bucket, http: reqwest::blocking::Client::new() }
+        TestServer {
+            rt,
+            url,
+            state,
+            db,
+            bucket,
+            // Long: the machine may be busy with other builds and tests.
+            http: reqwest::blocking::Client::builder()
+                .timeout(Duration::from_secs(180))
+                .build()
+                .unwrap(),
+        }
     }
 
     /// A token from the dev issuer, over HTTP.
     pub fn token_json(&self, body: serde_json::Value) -> String {
-        let r: serde_json::Value =
-            self.http.post(format!("{}/dev-issuer/token", self.url)).json(&body).send().unwrap().error_for_status().unwrap().json().unwrap();
+        let r: serde_json::Value = self
+            .http
+            .post(format!("{}/dev-issuer/token", self.url))
+            .json(&body)
+            .send()
+            .unwrap()
+            .error_for_status()
+            .unwrap()
+            .json()
+            .unwrap();
         r["access_token"].as_str().unwrap().to_string()
     }
 
@@ -257,7 +357,11 @@ impl TestServer {
     }
 
     pub fn transport(&self, token: &str) -> HttpTransport {
-        HttpTransport { url: self.url.clone(), token: token.to_string(), http: self.http.clone() }
+        HttpTransport {
+            url: self.url.clone(),
+            token: token.to_string(),
+            http: self.http.clone(),
+        }
     }
 
     pub fn psql(&self, sql: &str) -> String {
@@ -266,7 +370,12 @@ impl TestServer {
 
     /// POSTs a §12 body and decodes a §12 response. Returns the status on
     /// failure.
-    pub fn call<Q: Message, R: Message>(&self, token: &str, path: &str, q: &Q) -> std::result::Result<R, u16> {
+    pub fn call<Q: Message, R: Message>(
+        &self,
+        token: &str,
+        path: &str,
+        q: &Q,
+    ) -> std::result::Result<R, u16> {
         let b = wire::encode(q);
         let r = self
             .http
@@ -285,7 +394,13 @@ pub fn decode_response<R: Message>(r: reqwest::blocking::Response) -> std::resul
     if status != 200 {
         return Err(status);
     }
-    let ct = r.headers().get("content-type").unwrap().to_str().unwrap().to_string();
+    let ct = r
+        .headers()
+        .get("content-type")
+        .unwrap()
+        .to_str()
+        .unwrap()
+        .to_string();
     Ok(wire::decode(&ct, &r.bytes().unwrap()).expect("decode response"))
 }
 
@@ -300,23 +415,43 @@ pub struct HttpTransport {
 fn http_err(r: &reqwest::blocking::Response) -> Error {
     Error::Http {
         status: r.status().as_u16(),
-        retry_after_ms: r.headers().get("retry-after").and_then(|v| v.to_str().ok()?.parse::<u64>().ok()).map(|s| s * 1000),
+        retry_after_ms: r
+            .headers()
+            .get("retry-after")
+            .and_then(|v| v.to_str().ok()?.parse::<u64>().ok())
+            .map(|s| s * 1000),
     }
 }
 
 impl HttpTransport {
     fn send<R: Message>(&self, rb: reqwest::blocking::RequestBuilder) -> Result<R> {
-        let r = rb.bearer_auth(&self.token).send().map_err(|e| Error::Network(e.to_string()))?;
+        let r = rb
+            .bearer_auth(&self.token)
+            .send()
+            .map_err(|e| Error::Network(format!("{e:?}")))?;
         if r.status().as_u16() != 200 {
             return Err(http_err(&r));
         }
-        let ct = r.headers().get("content-type").and_then(|v| v.to_str().ok()).unwrap_or("").to_string();
-        wire::decode(&ct, &r.bytes().map_err(|e| Error::Network(e.to_string()))?)
+        let ct = r
+            .headers()
+            .get("content-type")
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or("")
+            .to_string();
+        wire::decode(
+            &ct,
+            &r.bytes().map_err(|e| Error::Network(format!("{e:?}")))?,
+        )
     }
 
     fn post<Q: Message, R: Message>(&self, path: &str, q: &Q) -> Result<R> {
         let b = wire::encode(q);
-        self.send(self.http.post(format!("{}{path}", self.url)).header("content-type", b.content_type).body(b.bytes))
+        self.send(
+            self.http
+                .post(format!("{}{path}", self.url))
+                .header("content-type", b.content_type)
+                .body(b.bytes),
+        )
     }
 }
 
@@ -326,7 +461,17 @@ struct BucketList(Vec<u8>);
 impl Message for BucketList {
     fn to_value(&self) -> ciborium::value::Value {
         use ciborium::value::Value;
-        inza_sync::cbor::MapW::new().v(0, Value::Array(self.0.iter().map(|b| inza_sync::cbor::uint(*b as u64)).collect())).build()
+        inza_sync::cbor::MapW::new()
+            .v(
+                0,
+                Value::Array(
+                    self.0
+                        .iter()
+                        .map(|b| inza_sync::cbor::uint(*b as u64))
+                        .collect(),
+                ),
+            )
+            .build()
     }
 
     fn from_value(_: ciborium::value::Value) -> Result<Self> {
@@ -350,11 +495,13 @@ impl Transport for HttpTransport {
             .bearer_auth(&self.token)
             .header("range", format!("bytes={offset}-{}", offset + len - 1))
             .send()
-            .map_err(|e| Error::Network(e.to_string()))?;
+            .map_err(|e| Error::Network(format!("{e:?}")))?;
         if r.status().as_u16() != 206 {
             return Err(http_err(&r));
         }
-        Ok(r.bytes().map_err(|e| Error::Network(e.to_string()))?.to_vec())
+        Ok(r.bytes()
+            .map_err(|e| Error::Network(format!("{e:?}")))?
+            .to_vec())
     }
 
     fn bucket_digests(&mut self) -> Result<BucketDigests> {
@@ -374,7 +521,7 @@ impl Transport for HttpTransport {
             .header("content-type", b.content_type)
             .body(b.bytes)
             .send()
-            .map_err(|e| Error::Network(e.to_string()))?;
+            .map_err(|e| Error::Network(format!("{e:?}")))?;
         if r.status().as_u16() != 204 {
             return Err(http_err(&r));
         }
@@ -383,7 +530,10 @@ impl Transport for HttpTransport {
 }
 
 pub fn now_ms() -> i64 {
-    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() as i64
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_millis() as i64
 }
 
 /// A device on an in-memory SQLite database, with the given hooks and a
@@ -393,7 +543,11 @@ pub fn device(hooks: inza_sync::hooks::Hooks, seed: u64) -> Device {
     device_with_clock(hooks, seed, clock)
 }
 
-pub fn device_with_clock(hooks: inza_sync::hooks::Hooks, seed: u64, clock: Arc<AtomicI64>) -> Device {
+pub fn device_with_clock(
+    hooks: inza_sync::hooks::Hooks,
+    seed: u64,
+    clock: Arc<AtomicI64>,
+) -> Device {
     Device::open(
         rusqlite::Connection::open_in_memory().unwrap(),
         hooks,

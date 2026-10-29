@@ -30,13 +30,15 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use axum::extract::ws::{CloseFrame, Message as WsMessage, WebSocket, WebSocketUpgrade};
 use axum::extract::State;
+use axum::extract::ws::{CloseFrame, Message as WsMessage, WebSocket, WebSocketUpgrade};
 use axum::response::Response;
 use inza_sync::protocol::{Message, SyncRequest, SyncResponse};
 use inza_sync::server::live::end_cursor;
 use inza_sync::types::{AccountId, DeviceId};
-use inza_sync::wire::{self, CLOSE_TOKEN_EXPIRED, CONTENT_TYPE_CBOR, CONTENT_TYPE_CBOR_ZSTD, MAX_DECOMPRESSED_BYTES};
+use inza_sync::wire::{
+    self, CLOSE_TOKEN_EXPIRED, CONTENT_TYPE_CBOR, CONTENT_TYPE_CBOR_ZSTD, MAX_DECOMPRESSED_BYTES,
+};
 use sqlx_postgres::PgListener;
 use tokio::sync::broadcast;
 
@@ -59,7 +61,9 @@ pub struct Hub {
 impl Hub {
     pub fn subscribe(&self, account: &AccountId) -> broadcast::Receiver<()> {
         let mut c = self.channels.lock().unwrap();
-        c.entry(account.0.clone()).or_insert_with(|| broadcast::channel(16).0).subscribe()
+        c.entry(account.0.clone())
+            .or_insert_with(|| broadcast::channel(16).0)
+            .subscribe()
     }
 
     /// Wakes the sockets of an account.
@@ -81,7 +85,10 @@ impl Hub {
 
     fn register(&self, account: &AccountId, device: DeviceId, cursor: u64) -> Arc<AtomicU64> {
         let a = Arc::new(AtomicU64::new(cursor));
-        self.cursors.lock().unwrap().insert((account.0.clone(), device), a.clone());
+        self.cursors
+            .lock()
+            .unwrap()
+            .insert((account.0.clone(), device), a.clone());
         a
     }
 
@@ -96,7 +103,12 @@ impl Hub {
     /// A `POST /v1/sync` of a device with an open socket moves the socket
     /// cursor to the end of the response, so the next push starts there.
     pub fn synced(&self, account: &AccountId, device: DeviceId, cursor: u64) {
-        if let Some(c) = self.cursors.lock().unwrap().get(&(account.0.clone(), device)) {
+        if let Some(c) = self
+            .cursors
+            .lock()
+            .unwrap()
+            .get(&(account.0.clone(), device))
+        {
             c.store(cursor, Ordering::SeqCst);
         }
     }
@@ -133,14 +145,23 @@ pub async fn listen(pool: sqlx_postgres::PgPool, hub: Arc<Hub>) {
 }
 
 /// `GET /v1/sync/live`.
-pub async fn live(State(st): State<AppState>, AuthedSocket(claims): AuthedSocket, ws: WebSocketUpgrade) -> Response {
-    ws.max_message_size(MAX_DECOMPRESSED_BYTES + 64 * 1024).on_upgrade(move |socket| async move {
-        run(st, claims.account, claims.exp, socket).await;
-    })
+pub async fn live(
+    State(st): State<AppState>,
+    AuthedSocket(claims): AuthedSocket,
+    ws: WebSocketUpgrade,
+) -> Response {
+    ws.max_message_size(MAX_DECOMPRESSED_BYTES + 64 * 1024)
+        .on_upgrade(move |socket| async move {
+            run(st, claims.account, claims.exp, socket).await;
+        })
 }
 
 fn decode_request(bytes: &[u8]) -> Result<SyncRequest, String> {
-    let ct = if bytes.starts_with(&ZSTD_MAGIC) { CONTENT_TYPE_CBOR_ZSTD } else { CONTENT_TYPE_CBOR };
+    let ct = if bytes.starts_with(&ZSTD_MAGIC) {
+        CONTENT_TYPE_CBOR_ZSTD
+    } else {
+        CONTENT_TYPE_CBOR
+    };
     wire::decode(ct, bytes).map_err(|e| e.to_string())
 }
 
@@ -149,12 +170,19 @@ fn encode<M: Message>(m: &M) -> WsMessage {
 }
 
 async fn close(socket: &mut WebSocket, code: u16, reason: &'static str) {
-    let _ = socket.send(WsMessage::Close(Some(CloseFrame { code, reason: reason.into() }))).await;
+    let _ = socket
+        .send(WsMessage::Close(Some(CloseFrame {
+            code,
+            reason: reason.into(),
+        })))
+        .await;
 }
 
 async fn run(st: AppState, account: AccountId, exp: u64, mut socket: WebSocket) {
     let mut rx = st.hub().subscribe(&account);
-    let now_s = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs());
+    let now_s = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs());
     let expiry = tokio::time::sleep(Duration::from_secs(exp.saturating_sub(now_s)));
     tokio::pin!(expiry);
     // The device of this socket and its cursor, after its first request.

@@ -22,11 +22,14 @@ use inza_sync::digest::{Digest, card_bucket, rejection_bucket};
 use inza_sync::error::{Error, Result};
 use inza_sync::media::{BlobRow, MediaIndex, UploadRow};
 use inza_sync::outcome::Outcome;
-use inza_sync::record::{BucketContents, CardEvent, CardEventKind, CardState, Field, Record, Rejection, Remap};
+use inza_sync::record::{
+    BucketContents, CardEvent, CardEventKind, CardState, Field, Record, Rejection, Remap,
+};
 use inza_sync::server::{AccountRow, DeviceRow, ServerStore, ServerTx, StoredEvent};
 use inza_sync::state::{StateRead, StateStore};
 use inza_sync::types::{
-    AccountId, DeviceId, Epoch, EventId, GroupId, Hash, RecordId, RecordKey, RecordType, Seq, Status, Version,
+    AccountId, DeviceId, Epoch, EventId, GroupId, Hash, RecordId, RecordKey, RecordType, Seq,
+    Status, Version,
 };
 use sqlx_core::migrate::{Migration, MigrationType, Migrator};
 use sqlx_core::query::query;
@@ -40,14 +43,32 @@ use tokio::runtime::Handle;
 /// The embedded migrations (`crates/server/migrations`).
 pub fn migrator() -> Migrator {
     let m = |version, description: &'static str, sql: &'static str| {
-        Migration::new(version, Cow::Borrowed(description), MigrationType::Simple, sql.into_sql_str(), false)
+        Migration::new(
+            version,
+            Cow::Borrowed(description),
+            MigrationType::Simple,
+            sql.into_sql_str(),
+            false,
+        )
     };
     Migrator {
         migrations: Cow::Owned(vec![
             m(1, "init", include_str!("../migrations/0001_init.sql")),
-            m(2, "entry points", include_str!("../migrations/0002_entry_points.sql")),
-            m(3, "account media", include_str!("../migrations/0003_account_media.sql")),
-            m(4, "snapshots", include_str!("../migrations/0004_snapshots.sql")),
+            m(
+                2,
+                "entry points",
+                include_str!("../migrations/0002_entry_points.sql"),
+            ),
+            m(
+                3,
+                "account media",
+                include_str!("../migrations/0003_account_media.sql"),
+            ),
+            m(
+                4,
+                "snapshots",
+                include_str!("../migrations/0004_snapshots.sql"),
+            ),
         ]),
         ..Migrator::DEFAULT
     }
@@ -59,9 +80,16 @@ pub async fn connect(url: &str, max_connections: u32) -> std::result::Result<PgP
     let mut wait = std::time::Duration::from_millis(250);
     let mut last = None;
     for _ in 0..12 {
-        match PgPoolOptions::new().max_connections(max_connections).connect(url).await {
+        match PgPoolOptions::new()
+            .max_connections(max_connections)
+            .connect(url)
+            .await
+        {
             Ok(pool) => {
-                migrator().run(&pool).await.map_err(|e| format!("migrations: {e}"))?;
+                migrator()
+                    .run(&pool)
+                    .await
+                    .map_err(|e| format!("migrations: {e}"))?;
                 return Ok(pool);
             }
             Err(e) => {
@@ -72,19 +100,27 @@ pub async fn connect(url: &str, max_connections: u32) -> std::result::Result<PgP
             }
         }
     }
-    Err(format!("cannot connect to postgres: {}", last.map(|e| e.to_string()).unwrap_or_default()))
+    Err(format!(
+        "cannot connect to postgres: {}",
+        last.map(|e| e.to_string()).unwrap_or_default()
+    ))
 }
 
 fn db(e: sqlx_core::Error) -> Error {
     Error::Storage(format!("postgres: {e}"))
 }
 
-fn run<T>(rt: &Handle, f: impl Future<Output = std::result::Result<T, sqlx_core::Error>>) -> Result<T> {
+fn run<T>(
+    rt: &Handle,
+    f: impl Future<Output = std::result::Result<T, sqlx_core::Error>>,
+) -> Result<T> {
     rt.block_on(f).map_err(db)
 }
 
 fn now_ms() -> i64 {
-    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as i64)
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_millis() as i64)
 }
 
 /// The current epoch of the database (§9.2): the system identifier and the
@@ -106,7 +142,9 @@ pub async fn current_epoch(pool: &PgPool) -> std::result::Result<Epoch, sqlx_cor
 
 fn jumps_to_bytes(j: &[(Seq, Epoch)]) -> Vec<u8> {
     cbor::to_bytes(&Value::Array(
-        j.iter().map(|(s, e)| Value::Array(vec![uint(*s), Value::Bytes(e.0.to_vec())])).collect(),
+        j.iter()
+            .map(|(s, e)| Value::Array(vec![uint(*s), Value::Bytes(e.0.to_vec())]))
+            .collect(),
     ))
 }
 
@@ -114,15 +152,24 @@ fn jumps_from_bytes(b: &[u8]) -> Result<Vec<(Seq, Epoch)>> {
     let mut out = Vec::new();
     for item in as_array(cbor::from_bytes(b)?)? {
         let mut a = as_array(item)?.into_iter();
-        let (Some(s), Some(e)) = (a.next(), a.next()) else { return Err(Error::Decode("jump".into())) };
-        let e: [u8; 16] = as_bytes(e)?.try_into().map_err(|_| Error::Decode("jump epoch".into()))?;
+        let (Some(s), Some(e)) = (a.next(), a.next()) else {
+            return Err(Error::Decode("jump".into()));
+        };
+        let e: [u8; 16] = as_bytes(e)?
+            .try_into()
+            .map_err(|_| Error::Decode("jump epoch".into()))?;
         out.push((as_u64(&s)?, Epoch(e)));
     }
     Ok(out)
 }
 
 fn epoch_from(b: Option<Vec<u8>>) -> Result<Option<Epoch>> {
-    b.map(|b| Ok(Epoch(b.try_into().map_err(|_| Error::Decode("epoch".into()))?))).transpose()
+    b.map(|b| {
+        Ok(Epoch(
+            b.try_into().map_err(|_| Error::Decode("epoch".into()))?,
+        ))
+    })
+    .transpose()
 }
 
 fn account_from(r: &PgRow) -> Result<AccountRow> {
@@ -152,32 +199,49 @@ impl PgStore {
     /// Must be called inside the tokio runtime that later drives the
     /// blocking calls.
     pub fn new(pool: PgPool, card_type: RecordType) -> PgStore {
-        PgStore { pool, rt: Handle::current(), card_type }
+        PgStore {
+            pool,
+            rt: Handle::current(),
+            card_type,
+        }
     }
 
     /// Runs one async query from blocking code.
-    pub fn block_on<T>(&self, f: impl Future<Output = std::result::Result<T, sqlx_core::Error>>) -> Result<T> {
+    pub fn block_on<T>(
+        &self,
+        f: impl Future<Output = std::result::Result<T, sqlx_core::Error>>,
+    ) -> Result<T> {
         run(&self.rt, f)
     }
 
     /// The media tables over the same pool.
     pub fn media(&self) -> PgMediaIndex {
-        PgMediaIndex { pool: self.pool.clone(), rt: self.rt.clone() }
+        PgMediaIndex {
+            pool: self.pool.clone(),
+            rt: self.rt.clone(),
+        }
     }
 
     /// Accounts whose stored epoch differs from `epoch` (they need the head
     /// jump of §9.2).
-    pub async fn accounts_on_other_epoch(&self, epoch: &Epoch) -> std::result::Result<Vec<AccountId>, sqlx_core::Error> {
-        let ids: Vec<String> =
-            query_scalar::<Postgres, String>("SELECT account_id FROM accounts WHERE epoch IS NOT NULL AND epoch <> $1")
-                .bind(epoch.0.to_vec())
-                .fetch_all(&self.pool)
-                .await?;
+    pub async fn accounts_on_other_epoch(
+        &self,
+        epoch: &Epoch,
+    ) -> std::result::Result<Vec<AccountId>, sqlx_core::Error> {
+        let ids: Vec<String> = query_scalar::<Postgres, String>(
+            "SELECT account_id FROM accounts WHERE epoch IS NOT NULL AND epoch <> $1",
+        )
+        .bind(epoch.0.to_vec())
+        .fetch_all(&self.pool)
+        .await?;
         Ok(ids.into_iter().map(AccountId).collect())
     }
 
     /// Accounts with events older than `before` (candidates for log pruning).
-    pub async fn accounts_with_events_before(&self, before: i64) -> std::result::Result<Vec<AccountId>, sqlx_core::Error> {
+    pub async fn accounts_with_events_before(
+        &self,
+        before: i64,
+    ) -> std::result::Result<Vec<AccountId>, sqlx_core::Error> {
         let ids: Vec<String> = query_scalar::<Postgres, String>(
             "SELECT a.account_id FROM accounts a WHERE EXISTS (
                SELECT 1 FROM events e WHERE e.account_id = a.account_id AND e.seq > a.log_horizon
@@ -229,7 +293,8 @@ impl PgStore {
         for r in rows {
             let d: Vec<u8> = r.try_get(0)?;
             let p: String = r.try_get(1)?;
-            if let (Some(d), Some(p)) = (DeviceId::from_slice(&d), crate::push::Platform::parse(&p)) {
+            if let (Some(d), Some(p)) = (DeviceId::from_slice(&d), crate::push::Platform::parse(&p))
+            {
                 out.push((d, p, r.try_get(2)?));
             }
         }
@@ -335,13 +400,16 @@ fn ver_cols(v: &Version) -> (Option<i64>, Option<Vec<u8>>) {
 fn ver_from(seq: Option<i64>, ev: Option<Vec<u8>>) -> Result<Version> {
     match (seq, ev) {
         (Some(s), None) => Ok(Version::Seq(s as u64)),
-        (None, Some(e)) => Ok(Version::Event(EventId::from_bytes(&e).ok_or_else(|| Error::Decode("version event".into()))?)),
+        (None, Some(e)) => Ok(Version::Event(
+            EventId::from_bytes(&e).ok_or_else(|| Error::Decode("version event".into()))?,
+        )),
         _ => Err(Error::Decode("version columns".into())),
     }
 }
 
 fn ev_from(b: Option<Vec<u8>>) -> Result<Option<EventId>> {
-    b.map(|b| EventId::from_bytes(&b).ok_or_else(|| Error::Decode("event id".into()))).transpose()
+    b.map(|b| EventId::from_bytes(&b).ok_or_else(|| Error::Decode("event id".into())))
+        .transpose()
 }
 
 fn ev_col(e: &Option<EventId>) -> Option<Vec<u8>> {
@@ -352,8 +420,7 @@ fn event_id_from(b: Vec<u8>) -> Result<EventId> {
     EventId::from_bytes(&b).ok_or_else(|| Error::Decode("event id".into()))
 }
 
-const EVENT_COLS: &str =
-    "seq, device_id, device_seq, kind, kind_version, group_id, group_end, device_time, server_time, body_hash, body, outcome";
+const EVENT_COLS: &str = "seq, device_id, device_seq, kind, kind_version, group_id, group_end, device_time, server_time, body_hash, body, outcome";
 
 fn stored_event_from(r: &PgRow) -> Result<StoredEvent> {
     let g = |e| db(e);
@@ -376,13 +443,16 @@ fn stored_event_from(r: &PgRow) -> Result<StoredEvent> {
         group_end: r.try_get(6).map_err(g)?,
         device_time: r.try_get(7).map_err(g)?,
         server_time: r.try_get(8).map_err(g)?,
-        body_hash: hash.try_into().map_err(|_| Error::Decode("body hash".into()))?,
+        body_hash: hash
+            .try_into()
+            .map_err(|_| Error::Decode("body hash".into()))?,
         bytes: body.map(Into::into),
         outcome: Outcome::from_bytes(&outcome)?,
     })
 }
 
-const CARD_EVENT_COLS: &str = "event_id, card, seq, kind, time, grade, duration, state_before, state, live";
+const CARD_EVENT_COLS: &str =
+    "event_id, card, seq, kind, time, grade, duration, state_before, state, live";
 
 fn card_event_from(r: &PgRow) -> Result<CardEvent> {
     let g = |e| db(e);
@@ -404,8 +474,12 @@ fn card_event_from(r: &PgRow) -> Result<CardEvent> {
 fn record_head_from(r: &PgRow, off: usize) -> Result<Record> {
     let g = |e| db(e);
     Ok(Record {
-        status: Status::from_u8(r.try_get::<i16, _>(off).map_err(g)? as u8).ok_or_else(|| Error::Decode("status".into()))?,
-        version: ver_from(r.try_get(off + 1).map_err(g)?, r.try_get(off + 2).map_err(g)?)?,
+        status: Status::from_u8(r.try_get::<i16, _>(off).map_err(g)? as u8)
+            .ok_or_else(|| Error::Decode("status".into()))?,
+        version: ver_from(
+            r.try_get(off + 1).map_err(g)?,
+            r.try_get(off + 2).map_err(g)?,
+        )?,
         last_event: ev_from(r.try_get(off + 3).map_err(g)?)?,
         ..Record::new()
     })
@@ -417,7 +491,10 @@ fn field_from(r: &PgRow, off: usize) -> Result<(u32, Field)> {
         r.try_get::<i64, _>(off).map_err(g)? as u32,
         Field {
             value: r.try_get(off + 1).map_err(g)?,
-            version: ver_from(r.try_get(off + 2).map_err(g)?, r.try_get(off + 3).map_err(g)?)?,
+            version: ver_from(
+                r.try_get(off + 2).map_err(g)?,
+                r.try_get(off + 3).map_err(g)?,
+            )?,
             last_event: ev_from(r.try_get(off + 4).map_err(g)?)?,
         },
     ))
@@ -425,7 +502,11 @@ fn field_from(r: &PgRow, off: usize) -> Result<(u32, Field)> {
 
 impl PgTx {
     fn check_write(&self) -> Result<()> {
-        if self.write { Ok(()) } else { Err(Error::Storage("write in a read-only transaction".into())) }
+        if self.write {
+            Ok(())
+        } else {
+            Err(Error::Storage("write in a read-only transaction".into()))
+        }
     }
 
     fn cb(&self, card: &RecordId) -> i16 {
@@ -441,15 +522,25 @@ impl PgTx {
     /// For the tables that the server keeps next to the replica
     /// (snapshots), which must change in the same transaction.
     pub fn execute(&mut self, q: PgQuery<'_>) -> Result<u64> {
-        run(&self.rt, q.execute(&mut **self.tx.as_mut().expect("open transaction"))).map(|r| r.rows_affected())
+        run(
+            &self.rt,
+            q.execute(&mut **self.tx.as_mut().expect("open transaction")),
+        )
+        .map(|r| r.rows_affected())
     }
 
     pub fn fetch_all(&mut self, q: PgQuery<'_>) -> Result<Vec<PgRow>> {
-        run(&self.rt, q.fetch_all(&mut **self.tx.as_mut().expect("open transaction")))
+        run(
+            &self.rt,
+            q.fetch_all(&mut **self.tx.as_mut().expect("open transaction")),
+        )
     }
 
     pub fn fetch_optional(&mut self, q: PgQuery<'_>) -> Result<Option<PgRow>> {
-        run(&self.rt, q.fetch_optional(&mut **self.tx.as_mut().expect("open transaction")))
+        run(
+            &self.rt,
+            q.fetch_optional(&mut **self.tx.as_mut().expect("open transaction")),
+        )
     }
 
     /// The account ID of this transaction.
@@ -460,13 +551,19 @@ impl PgTx {
     fn load_digests(&mut self) -> Result<&mut HashMap<u8, Digest>> {
         if self.digests.is_none() {
             let rows = self.fetch_all(
-                query::<Postgres>("SELECT bucket, digest FROM digest_buckets WHERE account_id = $1").bind(self.account.clone()),
+                query::<Postgres>(
+                    "SELECT bucket, digest FROM digest_buckets WHERE account_id = $1",
+                )
+                .bind(self.account.clone()),
             )?;
             let mut m = HashMap::new();
             for r in rows {
                 let b: i16 = r.try_get(0).map_err(db)?;
                 let d: Vec<u8> = r.try_get(1).map_err(db)?;
-                m.insert(b as u8, Digest(d.try_into().map_err(|_| Error::Decode("digest".into()))?));
+                m.insert(
+                    b as u8,
+                    Digest(d.try_into().map_err(|_| Error::Decode("digest".into()))?),
+                );
             }
             self.digests = Some(m);
         }
@@ -499,10 +596,12 @@ impl StateRead for PgTx {
             rec.fields.insert(f, x);
         }
         for r in self.fetch_all(
-            query::<Postgres>("SELECT tag FROM tags WHERE account_id = $1 AND rtype = $2 AND id = $3")
-                .bind(acc)
-                .bind(key.rtype as i32)
-                .bind(key.id.0.clone()),
+            query::<Postgres>(
+                "SELECT tag FROM tags WHERE account_id = $1 AND rtype = $2 AND id = $3",
+            )
+            .bind(acc)
+            .bind(key.rtype as i32)
+            .bind(key.id.0.clone()),
         )? {
             rec.tags.insert(r.try_get(0).map_err(db)?);
         }
@@ -572,10 +671,12 @@ impl StateStore for PgTx {
         let id = key.id.0.clone();
         let b = key.bucket() as i16;
         self.exec(
-            query::<Postgres>("DELETE FROM fields WHERE account_id = $1 AND rtype = $2 AND id = $3")
-                .bind(acc.clone())
-                .bind(rtype)
-                .bind(id.clone()),
+            query::<Postgres>(
+                "DELETE FROM fields WHERE account_id = $1 AND rtype = $2 AND id = $3",
+            )
+            .bind(acc.clone())
+            .bind(rtype)
+            .bind(id.clone()),
         )?;
         self.exec(
             query::<Postgres>("DELETE FROM tags WHERE account_id = $1 AND rtype = $2 AND id = $3")
@@ -585,10 +686,12 @@ impl StateStore for PgTx {
         )?;
         let Some(r) = rec else {
             return self.exec(
-                query::<Postgres>("DELETE FROM records WHERE account_id = $1 AND rtype = $2 AND id = $3")
-                    .bind(acc)
-                    .bind(rtype)
-                    .bind(id),
+                query::<Postgres>(
+                    "DELETE FROM records WHERE account_id = $1 AND rtype = $2 AND id = $3",
+                )
+                .bind(acc)
+                .bind(rtype)
+                .bind(id),
             );
         };
         let (v, ve) = ver_cols(&r.version);
@@ -694,7 +797,9 @@ impl StateStore for PgTx {
                 )
             }
             None => self.exec(
-                query::<Postgres>("DELETE FROM remaps WHERE account_id = $1 AND old = $2").bind(acc).bind(old.0.clone()),
+                query::<Postgres>("DELETE FROM remaps WHERE account_id = $1 AND old = $2")
+                    .bind(acc)
+                    .bind(old.0.clone()),
             ),
         }
     }
@@ -737,7 +842,9 @@ impl StateStore for PgTx {
                 )
             }
             None => self.exec(
-                query::<Postgres>("DELETE FROM card_state WHERE account_id = $1 AND card = $2").bind(acc).bind(card.0.clone()),
+                query::<Postgres>("DELETE FROM card_state WHERE account_id = $1 AND card = $2")
+                    .bind(acc)
+                    .bind(card.0.clone()),
             ),
         }
     }
@@ -751,7 +858,11 @@ impl StateStore for PgTx {
         let acc = self.account.clone();
         if *d == Digest::ZERO {
             self.exec(
-                query::<Postgres>("DELETE FROM digest_buckets WHERE account_id = $1 AND bucket = $2").bind(acc).bind(b as i16),
+                query::<Postgres>(
+                    "DELETE FROM digest_buckets WHERE account_id = $1 AND bucket = $2",
+                )
+                .bind(acc)
+                .bind(b as i16),
             )?;
             self.load_digests()?.remove(&b);
         } else {
@@ -786,7 +897,13 @@ impl StateStore for PgTx {
             let rtype: i32 = r.try_get(0).map_err(db)?;
             let id: Vec<u8> = r.try_get(1).map_err(db)?;
             index.insert((rtype, id.clone()), records.len());
-            records.push((RecordKey { rtype: rtype as RecordType, id: RecordId(id) }, record_head_from(r, 2)?));
+            records.push((
+                RecordKey {
+                    rtype: rtype as RecordType,
+                    id: RecordId(id),
+                },
+                record_head_from(r, 2)?,
+            ));
         }
         for r in self.fetch_all(
             query::<Postgres>(
@@ -801,10 +918,19 @@ impl StateStore for PgTx {
             records[i].1.fields.insert(f, x);
         }
         for r in self.fetch_all(
-            query::<Postgres>("SELECT rtype, id, tag FROM tags WHERE account_id = $1 AND bucket = $2").bind(acc.clone()).bind(bb),
+            query::<Postgres>(
+                "SELECT rtype, id, tag FROM tags WHERE account_id = $1 AND bucket = $2",
+            )
+            .bind(acc.clone())
+            .bind(bb),
         )? {
-            let k = (r.try_get::<i32, _>(0).map_err(db)?, r.try_get::<Vec<u8>, _>(1).map_err(db)?);
-            let i = *index.get(&k).ok_or_else(|| Error::Storage("tag without record".into()))?;
+            let k = (
+                r.try_get::<i32, _>(0).map_err(db)?,
+                r.try_get::<Vec<u8>, _>(1).map_err(db)?,
+            );
+            let i = *index
+                .get(&k)
+                .ok_or_else(|| Error::Storage("tag without record".into()))?;
             records[i].1.tags.insert(r.try_get(2).map_err(db)?);
         }
         let card_events = self
@@ -851,7 +977,13 @@ impl StateStore for PgTx {
                 })
             })
             .collect::<Result<Vec<_>>>()?;
-        Ok(BucketContents { bucket: b, records, card_events, remaps, rejections })
+        Ok(BucketContents {
+            bucket: b,
+            records,
+            card_events,
+            remaps,
+            rejections,
+        })
     }
 
     fn card_states(&mut self, b: u8) -> Result<Vec<(RecordId, CardState)>> {
@@ -878,11 +1010,22 @@ impl StateStore for PgTx {
 
     fn clear_bucket(&mut self, b: u8) -> Result<()> {
         self.check_write()?;
-        for t in ["records", "fields", "tags", "card_events", "remaps", "card_state", "rejections", "digest_buckets"] {
+        for t in [
+            "records",
+            "fields",
+            "tags",
+            "card_events",
+            "remaps",
+            "card_state",
+            "rejections",
+            "digest_buckets",
+        ] {
             self.exec(
-                query::<Postgres>(AssertSqlSafe(format!("DELETE FROM {t} WHERE account_id = $1 AND bucket = $2")))
-                    .bind(self.account.clone())
-                    .bind(b as i16),
+                query::<Postgres>(AssertSqlSafe(format!(
+                    "DELETE FROM {t} WHERE account_id = $1 AND bucket = $2"
+                )))
+                .bind(self.account.clone())
+                .bind(b as i16),
             )?;
         }
         self.load_digests()?.remove(&b);
@@ -896,10 +1039,16 @@ impl ServerTx for PgTx {
             return Ok(r.clone());
         }
         let r = self.fetch_optional(
-            query::<Postgres>(AssertSqlSafe(format!("SELECT {ACCOUNT_COLS} FROM accounts WHERE account_id = $1")))
-                .bind(self.account.clone()),
+            query::<Postgres>(AssertSqlSafe(format!(
+                "SELECT {ACCOUNT_COLS} FROM accounts WHERE account_id = $1"
+            )))
+            .bind(self.account.clone()),
         )?;
-        let row = r.as_ref().map(account_from).transpose()?.unwrap_or_default();
+        let row = r
+            .as_ref()
+            .map(account_from)
+            .transpose()?
+            .unwrap_or_default();
         self.row = Some(row.clone());
         Ok(row)
     }
@@ -967,9 +1116,11 @@ impl ServerTx for PgTx {
 
     fn event_at(&mut self, seq: Seq) -> Result<Option<StoredEvent>> {
         let r = self.fetch_optional(
-            query::<Postgres>(AssertSqlSafe(format!("SELECT {EVENT_COLS} FROM events WHERE account_id = $1 AND seq = $2")))
-                .bind(self.account.clone())
-                .bind(seq as i64),
+            query::<Postgres>(AssertSqlSafe(format!(
+                "SELECT {EVENT_COLS} FROM events WHERE account_id = $1 AND seq = $2"
+            )))
+            .bind(self.account.clone())
+            .bind(seq as i64),
         )?;
         r.as_ref().map(stored_event_from).transpose()
     }
@@ -1084,15 +1235,31 @@ impl ServerTx for PgTx {
 
     fn savepoint(&mut self) -> Result<()> {
         let name = format!("sp{}", self.saved.len());
-        self.exec(query::<Postgres>(AssertSqlSafe(format!("SAVEPOINT {name}"))))?;
-        self.saved.push(Saved { name, media: self.media.len(), row: self.row.clone(), digests: self.digests.clone() });
+        self.exec(query::<Postgres>(AssertSqlSafe(format!(
+            "SAVEPOINT {name}"
+        ))))?;
+        self.saved.push(Saved {
+            name,
+            media: self.media.len(),
+            row: self.row.clone(),
+            digests: self.digests.clone(),
+        });
         Ok(())
     }
 
     fn rollback_to_savepoint(&mut self) -> Result<()> {
-        let s = self.saved.pop().ok_or_else(|| Error::Storage("no savepoint".into()))?;
-        self.exec(query::<Postgres>(AssertSqlSafe(format!("ROLLBACK TO SAVEPOINT {}", s.name))))?;
-        self.exec(query::<Postgres>(AssertSqlSafe(format!("RELEASE SAVEPOINT {}", s.name))))?;
+        let s = self
+            .saved
+            .pop()
+            .ok_or_else(|| Error::Storage("no savepoint".into()))?;
+        self.exec(query::<Postgres>(AssertSqlSafe(format!(
+            "ROLLBACK TO SAVEPOINT {}",
+            s.name
+        ))))?;
+        self.exec(query::<Postgres>(AssertSqlSafe(format!(
+            "RELEASE SAVEPOINT {}",
+            s.name
+        ))))?;
         self.media.truncate(s.media);
         self.row = s.row;
         self.digests = s.digests;
@@ -1100,8 +1267,14 @@ impl ServerTx for PgTx {
     }
 
     fn release_savepoint(&mut self) -> Result<()> {
-        let s = self.saved.pop().ok_or_else(|| Error::Storage("no savepoint".into()))?;
-        self.exec(query::<Postgres>(AssertSqlSafe(format!("RELEASE SAVEPOINT {}", s.name))))
+        let s = self
+            .saved
+            .pop()
+            .ok_or_else(|| Error::Storage("no savepoint".into()))?;
+        self.exec(query::<Postgres>(AssertSqlSafe(format!(
+            "RELEASE SAVEPOINT {}",
+            s.name
+        ))))
     }
 
     fn commit(mut self) -> Result<()> {
@@ -1112,13 +1285,16 @@ impl ServerTx for PgTx {
             let count: i64 = run(
                 &self.rt,
                 query_scalar::<Postgres, i64>(ADJUST_REF_SQL)
-                .bind(sha.to_vec())
-                .bind(delta)
-                .bind(now)
-                .fetch_one(&mut **self.tx.as_mut().expect("open transaction")),
+                    .bind(sha.to_vec())
+                    .bind(delta)
+                    .bind(now)
+                    .fetch_one(&mut **self.tx.as_mut().expect("open transaction")),
             )?;
             if count < 0 {
-                return Err(Error::Storage(format!("negative ref count for {}", inza_sync::types::hex(&sha))));
+                return Err(Error::Storage(format!(
+                    "negative ref count for {}",
+                    inza_sync::types::hex(&sha)
+                )));
             }
             // The same change for this account: download access (§10).
             run(
@@ -1167,7 +1343,10 @@ fn blob_from(r: &PgRow) -> Result<BlobRow> {
     let sha: Vec<u8> = r.try_get(0).map_err(db)?;
     Ok(BlobRow {
         sha256: sha.try_into().map_err(|_| Error::Decode("sha256".into()))?,
-        size: r.try_get::<Option<i64>, _>(1).map_err(db)?.map(|s| s as u64),
+        size: r
+            .try_get::<Option<i64>, _>(1)
+            .map_err(db)?
+            .map(|s| s as u64),
         ref_count: r.try_get(2).map_err(db)?,
         zero_since: r.try_get(3).map_err(db)?,
     })
@@ -1221,15 +1400,40 @@ impl PgMediaIndex {
         .map(|_| ())
     }
 
+    /// Restarts the delete delay of a blob with no reference (§10), because
+    /// a commit stores its bytes again. It waits for a running
+    /// [`PgMediaIndex::collect_blob`] of the blob, which holds the row lock:
+    /// after it, the blob is either kept 30 more days or already deleted
+    /// (and the caller stores it again). Without it, a commit could see the
+    /// blob, the collection delete it, and the commit then record a stored
+    /// blob that is gone.
+    pub fn touch(&self, sha: &Hash, now: i64) -> Result<()> {
+        run(
+            &self.rt,
+            query::<Postgres>(
+                "UPDATE media_blobs SET zero_since = $2 WHERE sha256 = $1 AND ref_count = 0",
+            )
+            .bind(sha.to_vec())
+            .bind(now)
+            .execute(&self.pool),
+        )
+        .map(|_| ())
+    }
+
     /// Blobs with no reference since `before` or earlier (GC candidates).
     pub fn unreferenced_since(&self, before: i64) -> Result<Vec<Hash>> {
         let rows: Vec<Vec<u8>> = run(
             &self.rt,
-            query_scalar::<Postgres, Vec<u8>>("SELECT sha256 FROM media_blobs WHERE ref_count = 0 AND zero_since <= $1")
-                .bind(before)
-                .fetch_all(&self.pool),
+            query_scalar::<Postgres, Vec<u8>>(
+                "SELECT sha256 FROM media_blobs WHERE ref_count = 0 AND zero_since <= $1",
+            )
+            .bind(before)
+            .fetch_all(&self.pool),
         )?;
-        Ok(rows.into_iter().filter_map(|h| Hash::try_from(h.as_slice()).ok()).collect())
+        Ok(rows
+            .into_iter()
+            .filter_map(|h| Hash::try_from(h.as_slice()).ok())
+            .collect())
     }
 
     /// Deletes a blob (§10 Delete) if it still has no reference since
@@ -1238,7 +1442,12 @@ impl PgMediaIndex {
     /// lock and then creates a new row without bytes, so the blob is never
     /// gone while a row counts a reference to it. Returns whether it
     /// deleted the blob.
-    pub fn collect_blob(&self, sha: &Hash, before: i64, objects: &mut dyn inza_sync::media::ObjectStore) -> Result<bool> {
+    pub fn collect_blob(
+        &self,
+        sha: &Hash,
+        before: i64,
+        objects: &mut dyn inza_sync::media::ObjectStore,
+    ) -> Result<bool> {
         let rt = self.rt.clone();
         let mut tx = run(&rt, self.pool.begin())?;
         let row = run(
@@ -1252,14 +1461,28 @@ impl PgMediaIndex {
         if row.try_get::<Option<i64>, _>(0).map_err(db)?.is_some() {
             objects.delete(&inza_sync::media::blob_key(sha))?;
         }
-        run(&rt, query::<Postgres>("DELETE FROM account_media WHERE sha256 = $1").bind(sha.to_vec()).execute(&mut *tx))?;
-        run(&rt, query::<Postgres>("DELETE FROM media_blobs WHERE sha256 = $1").bind(sha.to_vec()).execute(&mut *tx))?;
+        run(
+            &rt,
+            query::<Postgres>("DELETE FROM account_media WHERE sha256 = $1")
+                .bind(sha.to_vec())
+                .execute(&mut *tx),
+        )?;
+        run(
+            &rt,
+            query::<Postgres>("DELETE FROM media_blobs WHERE sha256 = $1")
+                .bind(sha.to_vec())
+                .execute(&mut *tx),
+        )?;
         run(&rt, tx.commit())?;
         Ok(true)
     }
 
     /// The blobs of `shas` that `account` has uploaded and that are stored.
-    pub fn uploaded_by(&self, account: &AccountId, shas: &[Hash]) -> Result<std::collections::HashSet<Hash>> {
+    pub fn uploaded_by(
+        &self,
+        account: &AccountId,
+        shas: &[Hash],
+    ) -> Result<std::collections::HashSet<Hash>> {
         self.select_hashes(
             "SELECT a.sha256 FROM account_media a JOIN media_blobs b ON b.sha256 = a.sha256
              WHERE a.account_id = $1 AND a.sha256 = ANY($2) AND a.uploaded AND b.size IS NOT NULL",
@@ -1270,7 +1493,11 @@ impl PgMediaIndex {
 
     /// The blobs of `shas` that `account` may download: stored, referenced
     /// by the account, and uploaded by it (§10, `0003_account_media.sql`).
-    pub fn readable_by(&self, account: &AccountId, shas: &[Hash]) -> Result<std::collections::HashSet<Hash>> {
+    pub fn readable_by(
+        &self,
+        account: &AccountId,
+        shas: &[Hash],
+    ) -> Result<std::collections::HashSet<Hash>> {
         self.select_hashes(
             "SELECT a.sha256 FROM account_media a JOIN media_blobs b ON b.sha256 = a.sha256
              WHERE a.account_id = $1 AND a.sha256 = ANY($2) AND a.uploaded AND a.ref_count > 0 AND b.size IS NOT NULL",
@@ -1279,14 +1506,27 @@ impl PgMediaIndex {
         )
     }
 
-    fn select_hashes(&self, sql: &'static str, account: &AccountId, shas: &[Hash]) -> Result<std::collections::HashSet<Hash>> {
+    fn select_hashes(
+        &self,
+        sql: &'static str,
+        account: &AccountId,
+        shas: &[Hash],
+    ) -> Result<std::collections::HashSet<Hash>> {
         if shas.is_empty() {
             return Ok(Default::default());
         }
         let list: Vec<Vec<u8>> = shas.iter().map(|h| h.to_vec()).collect();
-        let rows: Vec<Vec<u8>> =
-            run(&self.rt, query_scalar::<Postgres, Vec<u8>>(sql).bind(account.0.clone()).bind(list).fetch_all(&self.pool))?;
-        Ok(rows.into_iter().filter_map(|h| Hash::try_from(h.as_slice()).ok()).collect())
+        let rows: Vec<Vec<u8>> = run(
+            &self.rt,
+            query_scalar::<Postgres, Vec<u8>>(sql)
+                .bind(account.0.clone())
+                .bind(list)
+                .fetch_all(&self.pool),
+        )?;
+        Ok(rows
+            .into_iter()
+            .filter_map(|h| Hash::try_from(h.as_slice()).ok())
+            .collect())
     }
 }
 
@@ -1345,9 +1585,11 @@ impl MediaIndex for PgMediaIndex {
     fn blob(&mut self, sha: &Hash) -> Result<Option<BlobRow>> {
         let r = run(
             &self.rt,
-            query::<Postgres>("SELECT sha256, size, ref_count, zero_since FROM media_blobs WHERE sha256 = $1")
-                .bind(sha.to_vec())
-                .fetch_optional(&self.pool),
+            query::<Postgres>(
+                "SELECT sha256, size, ref_count, zero_since FROM media_blobs WHERE sha256 = $1",
+            )
+            .bind(sha.to_vec())
+            .fetch_optional(&self.pool),
         )?;
         r.as_ref().map(blob_from).transpose()
     }
@@ -1374,16 +1616,32 @@ impl MediaIndex for PgMediaIndex {
         let rt = self.rt.clone();
         run(&rt, async {
             let mut tx = self.pool.begin().await?;
-            query::<Postgres>("DELETE FROM account_media WHERE sha256 = $1").bind(sha.to_vec()).execute(&mut *tx).await?;
-            query::<Postgres>("DELETE FROM media_blobs WHERE sha256 = $1 AND ref_count = 0").bind(sha.to_vec()).execute(&mut *tx).await?;
+            query::<Postgres>("DELETE FROM account_media WHERE sha256 = $1")
+                .bind(sha.to_vec())
+                .execute(&mut *tx)
+                .await?;
+            query::<Postgres>("DELETE FROM media_blobs WHERE sha256 = $1 AND ref_count = 0")
+                .bind(sha.to_vec())
+                .execute(&mut *tx)
+                .await?;
             tx.commit().await
         })
     }
 
     fn adjust_ref(&mut self, sha: &Hash, delta: i64, now: i64) -> Result<()> {
-        let n = run(&self.rt, query_scalar::<Postgres, i64>(ADJUST_REF_SQL).bind(sha.to_vec()).bind(delta).bind(now).fetch_one(&self.pool))?;
+        let n = run(
+            &self.rt,
+            query_scalar::<Postgres, i64>(ADJUST_REF_SQL)
+                .bind(sha.to_vec())
+                .bind(delta)
+                .bind(now)
+                .fetch_one(&self.pool),
+        )?;
         if n < 0 {
-            return Err(Error::Storage(format!("negative ref count for {}", inza_sync::types::hex(sha))));
+            return Err(Error::Storage(format!(
+                "negative ref count for {}",
+                inza_sync::types::hex(sha)
+            )));
         }
         Ok(())
     }
@@ -1436,10 +1694,12 @@ impl MediaIndex for PgMediaIndex {
     fn delete_upload(&mut self, account: &AccountId, key: &str) -> Result<()> {
         run(
             &self.rt,
-            query::<Postgres>("DELETE FROM media_uploads WHERE account_id = $1 AND staging_key = $2")
-                .bind(account.0.clone())
-                .bind(key.to_string())
-                .execute(&self.pool),
+            query::<Postgres>(
+                "DELETE FROM media_uploads WHERE account_id = $1 AND staging_key = $2",
+            )
+            .bind(account.0.clone())
+            .bind(key.to_string())
+            .execute(&self.pool),
         )
         .map(|_| ())
     }
@@ -1447,9 +1707,11 @@ impl MediaIndex for PgMediaIndex {
     fn uploads_before(&mut self, before: i64) -> Result<Vec<UploadRow>> {
         let rows = run(
             &self.rt,
-            query::<Postgres>(AssertSqlSafe(format!("SELECT {UPLOAD_COLS} FROM media_uploads WHERE created_at < $1")))
-                .bind(before)
-                .fetch_all(&self.pool),
+            query::<Postgres>(AssertSqlSafe(format!(
+                "SELECT {UPLOAD_COLS} FROM media_uploads WHERE created_at < $1"
+            )))
+            .bind(before)
+            .fetch_all(&self.pool),
         )?;
         rows.iter().map(upload_from).collect()
     }

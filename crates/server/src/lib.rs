@@ -36,7 +36,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use axum::Router;
-use inza_sync::media::{MediaIndex, ObjectStore, DELETE_DELAY_MS, STAGING_TTL_MS};
+use inza_sync::media::{DELETE_DELAY_MS, MediaIndex, ObjectStore, STAGING_TTL_MS};
 use inza_sync::server::{ServerConfig, ServerStore};
 
 use crate::app::{AppState, StateParts, now_ms};
@@ -72,7 +72,10 @@ pub async fn build(cfg: &Config, push: Arc<dyn PushSender>) -> Result<(Router, A
         tracing::warn!(issuer = %auth_cfg.issuer, "DEV ISSUER ENABLED: anyone can mint tokens. Never use in production.");
         d
     });
-    let auth = AuthContext { verifier: Verifier::new(auth_cfg), public_url: cfg.public_url.clone() };
+    let auth = AuthContext {
+        verifier: Verifier::new(auth_cfg),
+        public_url: cfg.public_url.clone(),
+    };
     let st = AppState::new(StateParts {
         store,
         objects,
@@ -82,11 +85,9 @@ pub async fn build(cfg: &Config, push: Arc<dyn PushSender>) -> Result<(Router, A
         push,
         rate: (cfg.rate_per_second, cfg.rate_burst),
     });
-    st.blocking(|mut s| {
-        epoch_jump(&mut s).map_err(inza_sync::server::ServerError::Internal)
-    })
-    .await
-    .map_err(|e| format!("epoch check: {e:?}"))?;
+    st.blocking(|mut s| epoch_jump(&mut s).map_err(inza_sync::server::ServerError::Internal))
+        .await
+        .map_err(|e| format!("epoch check: {e:?}"))?;
     tokio::spawn(live::listen(pool, st.hub().clone()));
     tokio::spawn(maintenance(st.clone()));
     let router = app::router(st.clone(), cfg.web_dir.as_deref());
@@ -105,12 +106,18 @@ pub async fn build(cfg: &Config, push: Arc<dyn PushSender>) -> Result<(Router, A
 fn epoch_jump(s: &mut inza_sync::server::Server<PgStore>) -> inza_sync::Result<()> {
     let epoch = s.store.current_epoch()?;
     let rt = tokio::runtime::Handle::current();
-    let accounts = rt.block_on(s.store.accounts_on_other_epoch(&epoch)).map_err(|e| inza_sync::Error::Storage(e.to_string()))?;
+    let accounts = rt
+        .block_on(s.store.accounts_on_other_epoch(&epoch))
+        .map_err(|e| inza_sync::Error::Storage(e.to_string()))?;
     if !accounts.is_empty() {
-        tracing::warn!(n = accounts.len(), "new database epoch: moving account heads up by 2^40");
+        tracing::warn!(
+            n = accounts.len(),
+            "new database epoch: moving account heads up by 2^40"
+        );
     }
     for a in accounts {
-        s.write(&a, Vec::new(), false, now_ms()).map_err(|e| inza_sync::Error::Storage(format!("{e:?}")))?;
+        s.write(&a, Vec::new(), false, now_ms())
+            .map_err(|e| inza_sync::Error::Storage(format!("{e:?}")))?;
     }
     Ok(())
 }
@@ -122,7 +129,10 @@ async fn maintenance(st: AppState) {
         tick.tick().await;
         let mut obj = st.objects().clone();
         let r = st
-            .blocking(move |mut s| run_maintenance(&mut s, &mut obj, now_ms()).map_err(inza_sync::server::ServerError::Internal))
+            .blocking(move |mut s| {
+                run_maintenance(&mut s, &mut obj, now_ms())
+                    .map_err(inza_sync::server::ServerError::Internal)
+            })
             .await;
         if let Err(e) = r {
             tracing::warn!("maintenance failed: {e:?}");
@@ -132,13 +142,18 @@ async fn maintenance(st: AppState) {
 
 /// One maintenance pass. Public for tests.
 ///
-/// - Staged uploads older than 7 days: aborted (multipart) and deleted.
+/// - Staged uploads older than 7 days: aborted (multipart) and deleted;
+///   staged objects without an upload row: deleted.
 /// - Blobs with no reference for 30 days: deleted (§10), one at a time
 ///   under a row lock, so a new reference cannot race with the delete.
 /// - Snapshots replaced more than [`snapshot::KEEP_REPLACED_MS`] ago:
 ///   deleted with their media references.
 /// - Event bodies older than the log retention: pruned (§11).
-pub fn run_maintenance(s: &mut inza_sync::server::Server<PgStore>, obj: &mut S3Store, now: i64) -> inza_sync::Result<()> {
+pub fn run_maintenance(
+    s: &mut inza_sync::server::Server<PgStore>,
+    obj: &mut S3Store,
+    now: i64,
+) -> inza_sync::Result<()> {
     let mut idx = s.store.media();
     let mut uploads = 0;
     for u in idx.uploads_before(now - STAGING_TTL_MS)? {
@@ -150,6 +165,20 @@ pub fn run_maintenance(s: &mut inza_sync::server::Server<PgStore>, obj: &mut S3S
         }
         obj.delete(&u.staging_key)?;
         idx.delete_upload(&u.account, &u.staging_key)?;
+        uploads += 1;
+    }
+    // Staged objects without an upload row: a device PUT again after its
+    // commit (the presigned URL stays valid for an hour). The objects are
+    // listed before the rows are read, and a row exists before its URL, so
+    // a listed object whose row is gone is never one that is still needed.
+    let staged = obj.list("uploads/")?;
+    let rows: std::collections::HashSet<String> = idx
+        .uploads_before(i64::MAX)?
+        .into_iter()
+        .map(|u| u.staging_key)
+        .collect();
+    for key in staged.into_iter().filter(|k| !rows.contains(k)) {
+        obj.delete(&key)?;
         uploads += 1;
     }
     let mut blobs = 0;
@@ -164,10 +193,14 @@ pub fn run_maintenance(s: &mut inza_sync::server::Server<PgStore>, obj: &mut S3S
     }
     let rt = tokio::runtime::Handle::current();
     let accounts = rt
-        .block_on(s.store.accounts_with_events_before(now - s.cfg.log_retention_ms))
+        .block_on(
+            s.store
+                .accounts_with_events_before(now - s.cfg.log_retention_ms),
+        )
         .map_err(|e| inza_sync::Error::Storage(e.to_string()))?;
     for a in accounts {
-        s.prune_log(&a, now).map_err(|e| inza_sync::Error::Storage(format!("{e:?}")))?;
+        s.prune_log(&a, now)
+            .map_err(|e| inza_sync::Error::Storage(format!("{e:?}")))?;
     }
     Ok(())
 }
