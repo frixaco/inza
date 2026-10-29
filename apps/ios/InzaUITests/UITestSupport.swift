@@ -22,7 +22,19 @@ func shot(_ app: XCUIApplication, _ name: String, _ appearance: String) {
     guard let dir = screenshotDir else { return }
     try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
     let url = dir.appendingPathComponent("\(isPad ? "ipad" : "iphone")-\(appearance)-\(name).png")
-    try? app.screenshot().pngRepresentation.write(to: url)
+    // In landscape `app.screenshot()` draws the turned screen into a
+    // landscape image and cuts half of it off. The screen shot is whole;
+    // its PNG data is turned, but the image knows its orientation, so
+    // drawing it once makes it upright.
+    guard XCUIDevice.shared.orientation.isLandscape else {
+        try? app.screenshot().pngRepresentation.write(to: url)
+        return
+    }
+    let image = XCUIScreen.main.screenshot().image
+    let format = UIGraphicsImageRendererFormat()
+    format.scale = image.scale
+    let upright = UIGraphicsImageRenderer(size: image.size, format: format).image { _ in image.draw(at: .zero) }
+    try? upright.pngData()?.write(to: url)
 }
 
 @MainActor
