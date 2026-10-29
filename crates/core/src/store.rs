@@ -109,11 +109,21 @@ CREATE TABLE IF NOT EXISTS core_undo(
 
     /// Runs `f` in one SQLite transaction: its commits and its writes to
     /// the core tables (media, undo log) all land, or none does.
+    ///
+    /// The error is the first one. SQLite rolls back by itself after some
+    /// errors (a full disk, an I/O error), so the rollback here is only for
+    /// a transaction that is still open, and its own error never hides the
+    /// cause.
     pub(crate) fn atomically<T>(&mut self, f: impl FnOnce(&mut Store) -> Result<T>) -> Result<T> {
         self.device.connection().execute_batch("BEGIN IMMEDIATE")?;
-        let result = f(self);
-        let end = if result.is_ok() { "COMMIT" } else { "ROLLBACK" };
-        self.device.connection().execute_batch(end)?;
+        let result = f(self).and_then(|v| {
+            self.device.connection().execute_batch("COMMIT")?;
+            Ok(v)
+        });
+        let c = self.device.connection();
+        if result.is_err() && !c.is_autocommit() {
+            let _ = c.execute_batch("ROLLBACK");
+        }
         result
     }
 
