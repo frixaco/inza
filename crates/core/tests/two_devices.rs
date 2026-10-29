@@ -467,3 +467,61 @@ fn a_deleted_deck_comes_back_with_its_notes_on_reimport_or_restore() {
         assert_eq!(pv.deleted, ["oxygen", "de-tisch"], "{how}");
     }
 }
+
+/// The study index of each device stays equal to its records through
+/// local changes, undo, and pulled events, and the queue it gives is the
+/// queue of a fresh read.
+#[test]
+fn study_index_follows_local_and_pulled_changes() {
+    let clock = Arc::new(AtomicI64::new(T0));
+    let mut server = Server::new(
+        MemServerStore::new(schema::CARD, Epoch([1; 16])),
+        core_hooks(),
+        ServerConfig::default(),
+    );
+    let mut a = Store::open_in_memory(TestEnv::new(clock.clone(), 1)).unwrap();
+    let mut b = Store::open_in_memory(TestEnv::new(clock.clone(), 2)).unwrap();
+    let check = |s: &Store| {
+        if let Some(d) = s.check_study_index().unwrap() {
+            panic!("{d}");
+        }
+    };
+    let all = StudyFilter::default();
+    // B reads its (empty) queue first, so its index exists before the pull.
+    assert!(b.next_card(&all).unwrap().is_none());
+    let files =
+        deck::load_dir(Path::new(env!("CARGO_MANIFEST_DIR")).join("../deck/tests/fixtures/kaishi"))
+            .unwrap();
+    let p = import::prepare(&files).unwrap();
+    a.apply_import(&p, &ImportChoices::default()).unwrap();
+    check(&a);
+    sync(&mut a, &mut server, T0);
+    sync(&mut b, &mut server, T0);
+    check(&b);
+    let first = b.next_card(&all).unwrap().unwrap().card_id;
+    assert_eq!(a.next_card(&all).unwrap().unwrap().card_id, first);
+
+    // A answers, suspends, tags, archives, and deletes; then undoes one.
+    clock.store(T0 + 60_000, Ordering::Relaxed);
+    a.answer(&first, Grade::Again, 1_000, &all).unwrap();
+    check(&a);
+    a.suspend(&["example/kaishi:de-tisch:".into()], true)
+        .unwrap();
+    a.change_tags(
+        &["example/kaishi:wa-topic".into()],
+        &["new/tag".into()],
+        &[],
+    )
+    .unwrap();
+    a.archive_note("example/kaishi:rust-move").unwrap();
+    a.delete_note("example/kaishi:rust-borrow-scope").unwrap();
+    check(&a);
+    a.undo().unwrap();
+    check(&a);
+    sync(&mut a, &mut server, T0 + 60_000);
+    sync(&mut b, &mut server, T0 + 60_000);
+    check(&b);
+    assert_eq!(b.queue(&all).unwrap(), a.queue(&all).unwrap());
+    assert_eq!(b.tags().unwrap(), a.tags().unwrap());
+    assert!(b.tags().unwrap().iter().any(|(t, _)| t == "new/tag"));
+}
