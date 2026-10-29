@@ -20,23 +20,19 @@ CREATE TABLE IF NOT EXISTS {p}records(
   rtype INTEGER NOT NULL, id BLOB NOT NULL, bucket INTEGER NOT NULL,
   status INTEGER NOT NULL, ver INTEGER, ver_ev BLOB, last_ev BLOB,
   PRIMARY KEY(rtype, id)) WITHOUT ROWID;
-CREATE INDEX IF NOT EXISTS {p}records_bucket ON {p}records(bucket);
 CREATE TABLE IF NOT EXISTS {p}fields(
   rtype INTEGER NOT NULL, id BLOB NOT NULL, field INTEGER NOT NULL, bucket INTEGER NOT NULL,
   value BLOB NOT NULL, ver INTEGER, ver_ev BLOB, last_ev BLOB,
   PRIMARY KEY(rtype, id, field)) WITHOUT ROWID;
-CREATE INDEX IF NOT EXISTS {p}fields_bucket ON {p}fields(bucket);
 CREATE TABLE IF NOT EXISTS {p}tags(
   rtype INTEGER NOT NULL, id BLOB NOT NULL, tag TEXT NOT NULL, bucket INTEGER NOT NULL,
   PRIMARY KEY(rtype, id, tag)) WITHOUT ROWID;
-CREATE INDEX IF NOT EXISTS {p}tags_bucket ON {p}tags(bucket);
 CREATE TABLE IF NOT EXISTS {p}card_events(
   event_id BLOB PRIMARY KEY NOT NULL, card BLOB NOT NULL, bucket INTEGER NOT NULL,
   seq INTEGER NOT NULL, kind INTEGER NOT NULL, time INTEGER NOT NULL, grade INTEGER NOT NULL,
   duration INTEGER NOT NULL, state_before BLOB NOT NULL, state BLOB NOT NULL, live INTEGER NOT NULL
 ) WITHOUT ROWID;
 CREATE INDEX IF NOT EXISTS {p}card_events_card ON {p}card_events(card);
-CREATE INDEX IF NOT EXISTS {p}card_events_bucket ON {p}card_events(bucket);
 CREATE TABLE IF NOT EXISTS {p}remaps(
   old BLOB PRIMARY KEY NOT NULL, new BLOB NOT NULL, bucket INTEGER NOT NULL, seq INTEGER NOT NULL
 ) WITHOUT ROWID;
@@ -49,6 +45,18 @@ CREATE TABLE IF NOT EXISTS {p}rejections(
 CREATE TABLE IF NOT EXISTS {p}digest(bucket INTEGER PRIMARY KEY NOT NULL, digest BLOB NOT NULL);
 "
     ))?;
+    // Bucket reads (digests, repairs, snapshots) use only the confirmed
+    // state and snapshots; the local view has no bucket indexes, so a
+    // large commit writes less.
+    let bucket_tables = ["records", "fields", "tags", "card_events"];
+    for t in bucket_tables {
+        let sql = if p == "l_" {
+            format!("DROP INDEX IF EXISTS {p}{t}_bucket")
+        } else {
+            format!("CREATE INDEX IF NOT EXISTS {p}{t}_bucket ON {p}{t}(bucket)")
+        };
+        conn.execute_batch(&sql)?;
+    }
     Ok(())
 }
 
