@@ -995,3 +995,395 @@ fn new_epoch_moves_heads_up_by_2_pow_40() {
     );
     assert_eq!(a.confirmed_digest().unwrap(), b.confirmed_digest().unwrap());
 }
+
+// ---- contracts and edge cases ----
+
+/// POSTs raw bytes with a content type.
+fn post_raw(
+    ts: &TestServer,
+    tok: &str,
+    path: &str,
+    ct: &str,
+    body: Vec<u8>,
+) -> reqwest::blocking::Response {
+    ts.http
+        .post(format!("{}{path}", ts.url))
+        .bearer_auth(tok)
+        .header("content-type", ct)
+        .body(body)
+        .send()
+        .unwrap()
+}
+
+/// A §8.2 response over HTTP; panics unless it is `Ok`.
+fn sync_ok(ts: &TestServer, tok: &str, req: &SyncRequest) -> SyncOk {
+    match ts.call::<_, SyncResponse>(tok, "/v1/sync", req) {
+        Ok(SyncResponse::Ok(ok)) => ok,
+        other => panic!("{other:?}"),
+    }
+}
+
+#[test]
+fn every_account_route_needs_a_valid_token() {
+    use base64::Engine;
+    use base64::engine::general_purpose::URL_SAFE_NO_PAD as B64;
+    let ts = TestServer::start();
+    let h = hex(&[1u8; 32]);
+    let routes: Vec<(&str, String)> = vec![
+        ("POST", "/v1/sync".into()),
+        ("GET", "/v1/sync/live".into()),
+        ("GET", "/v1/sync/buckets".into()),
+        ("POST", "/v1/sync/buckets".into()),
+        ("POST", "/v1/sync/repair".into()),
+        ("GET", "/v1/snapshot".into()),
+        ("GET", format!("/v1/snapshot/{h}")),
+        ("POST", "/v1/media/missing".into()),
+        ("POST", "/v1/media/commit".into()),
+        ("POST", "/v1/media/urls".into()),
+        ("GET", format!("/v1/media/{h}")),
+        ("POST", "/v1/push/register".into()),
+        ("GET", "/v1/api/me".into()),
+        ("GET", "/v1/api/tools".into()),
+        ("POST", "/v1/api/tools/list_decks".into()),
+        ("POST", "/v1/api/ops/decks".into()),
+        ("POST", "/mcp".into()),
+    ];
+    let now = now_ms() as u64 / 1000;
+    let claims = serde_json::json!({"iss": format!("{}/dev-issuer", ts.url), "aud": ts.url, "sub": "x", "iat": now, "exp": now + 600});
+    // A token signed with HMAC (a key confusion attack: the verifier must
+    // accept only asymmetric algorithms), and an unsigned one.
+    let hs256 = jsonwebtoken::encode(
+        &jsonwebtoken::Header::new(jsonwebtoken::Algorithm::HS256),
+        &claims,
+        &jsonwebtoken::EncodingKey::from_secret(b"secret"),
+    )
+    .unwrap();
+    let none = format!(
+        "{}.{}.",
+        B64.encode(br#"{"alg":"none","typ":"JWT"}"#),
+        B64.encode(claims.to_string())
+    );
+    let bad = [
+        None,
+        Some("garbage".to_string()),
+        Some(hs256),
+        Some(none),
+        // An empty `sub` would be one account shared by every such token.
+        Some(ts.token("")),
+        Some(ts.token_json(serde_json::json!({"sub": "x", "ttl_s": -120}))),
+    ];
+    for (method, path) in &routes {
+        for tok in &bad {
+            let mut r = if *method == "GET" {
+                ts.http.get(format!("{}{path}", ts.url))
+            } else {
+                ts.http.post(format!("{}{path}", ts.url))
+            };
+            if let Some(t) = tok {
+                r = r.bearer_auth(t);
+            }
+            let r = r.send().unwrap();
+            assert_eq!(r.status(), 401, "{method} {path} with {tok:?}");
+            let www = r
+                .headers()
+                .get("www-authenticate")
+                .map(|v| v.to_str().unwrap().to_string())
+                .unwrap_or_default();
+            assert!(
+                www.starts_with("Bearer resource_metadata="),
+                "{method} {path}: {www}"
+            );
+            if tok.is_some() {
+                assert!(
+                    www.contains("error=\"invalid_token\""),
+                    "{method} {path}: {www}"
+                );
+            }
+        }
+    }
+    // Public: health, the resource metadata, the format help.
+    for p in [
+        "/healthz",
+        "/.well-known/oauth-protected-resource",
+        "/v1/api/help",
+        "/v1/api/help/cloze",
+    ] {
+        assert_eq!(
+            ts.http
+                .get(format!("{}{p}", ts.url))
+                .send()
+                .unwrap()
+                .status(),
+            200,
+            "{p}"
+        );
+    }
+    assert_eq!(
+        ts.http
+            .get(format!("{}/v1/api/me", ts.url))
+            .bearer_auth(ts.token("x"))
+            .send()
+            .unwrap()
+            .status(),
+        200
+    );
+
+    // When the issuer's keys cannot be fetched, a valid-looking token gets
+    // 503, not 401: a 401 tells the client to sign in again.
+    let closed = listen().local_addr().unwrap().port();
+    let ts2 = TestServer::start_with(Options {
+        jwks_url: Some(format!("http://127.0.0.1:{closed}/jwks")),
+        ..Options::default()
+    });
+    let r = ts2
+        .http
+        .get(format!("{}/v1/sync/buckets", ts2.url))
+        .bearer_auth(ts2.token("x"))
+        .send()
+        .unwrap();
+    assert_eq!(r.status(), 503);
+    let r = ts2
+        .http
+        .post(format!("{}/mcp", ts2.url))
+        .bearer_auth(ts2.token("x"))
+        .send()
+        .unwrap();
+    assert_eq!(r.status(), 503);
+}
+
+/// Replaces one envelope field of an encoded event (0: device ID, 2: kind).
+fn rewrite(event: &[u8], key: u64, value: ciborium::value::Value) -> Vec<u8> {
+    use ciborium::value::Value;
+    let Value::Map(mut m) = cbor::from_bytes(event).unwrap() else {
+        panic!("map")
+    };
+    for (k, v) in m.iter_mut() {
+        if *k == Value::Integer(key.into()) {
+            *v = value.clone();
+        }
+    }
+    cbor::to_bytes(&Value::Map(m))
+}
+
+#[test]
+fn sync_results_and_resets_through_postgres() {
+    use inza_sync::event::Event;
+    use inza_sync::protocol::{EventResult, ResetReason};
+    let ts = TestServer::start();
+    let tok = ts.token("results");
+    let mut a = device(hooks(), 20);
+    create(&mut a, "n1", "one");
+    create(&mut a, "n2", "two");
+    let req = a.build_request().unwrap();
+    assert_eq!(req.batch.len(), 2);
+    let id = |b: &[u8]| Event::decode_envelope(b).unwrap().id;
+    let (id1, id2) = (id(&req.batch[0]), id(&req.batch[1]));
+
+    // A gap: device_seq 2 before 1. Nothing is stored.
+    let ok = sync_ok(
+        &ts,
+        &tok,
+        &SyncRequest {
+            batch: vec![req.batch[1].clone()],
+            ..req.clone()
+        },
+    );
+    assert_eq!(ok.results, vec![(id2, EventResult::Gap)]);
+    assert_eq!((ok.head, ok.device_high_seq), (0, 0));
+    // An unknown kind: `unsupported`, processing stops, and the event does
+    // not use its device_seq.
+    let unknown = SyncRequest {
+        batch: vec![
+            rewrite(
+                &req.batch[0],
+                2,
+                ciborium::value::Value::Integer(999.into()),
+            ),
+            req.batch[1].clone(),
+        ],
+        ..req.clone()
+    };
+    let ok = sync_ok(&ts, &tok, &unknown);
+    assert_eq!(ok.results, vec![(id1, EventResult::Unsupported)]);
+    assert_eq!(ok.head, 0);
+    // The real batch: both stored, in order.
+    let ok = sync_ok(&ts, &tok, &req);
+    assert!(
+        matches!(ok.results[..], [(i1, EventResult::Stored { seq: 1, .. }), (i2, EventResult::Stored { seq: 2, .. })] if i1 == id1 && i2 == id2),
+        "{:?}",
+        ok.results
+    );
+    assert_eq!((ok.head, ok.device_high_seq), (2, 2));
+    a.handle_response(SyncResponse::Ok(ok)).unwrap();
+
+    // Another install with the same device ID (a restored backup) and other
+    // content: `device_id_clash`, and the stored event is unchanged.
+    let mut twin = device(hooks(), 23);
+    create(&mut twin, "other", "content");
+    let a_id = ciborium::value::Value::Bytes(a.device_id().unwrap().0.to_vec());
+    let tbatch = vec![rewrite(&twin.build_request().unwrap().batch[0], 0, a_id)];
+    let treq = SyncRequest {
+        batch: tbatch,
+        ..req.clone()
+    };
+    let ok = sync_ok(&ts, &tok, &treq);
+    assert_eq!(ok.results, vec![(id1, EventResult::DeviceIdClash)]);
+    assert_eq!(ok.head, 2);
+    assert_eq!(
+        ts.psql("SELECT count(*) FROM events WHERE account_id = 'results'"),
+        "2"
+    );
+
+    // Resets (§9.2): a cursor beyond head, a cursor hash that differs, an
+    // epoch that is not the server's.
+    let base = a.build_request().unwrap();
+    assert_eq!(base.cursor, 2);
+    let reset = |r: SyncRequest| match ts.call::<_, SyncResponse>(&tok, "/v1/sync", &r) {
+        Ok(SyncResponse::Reset(i)) => i,
+        other => panic!("{other:?}"),
+    };
+    let i = reset(SyncRequest {
+        cursor: 3,
+        ..base.clone()
+    });
+    assert_eq!(
+        (i.reason, i.head, i.device_high_seq),
+        (ResetReason::CursorAhead, 2, 2)
+    );
+    assert_eq!(
+        reset(SyncRequest {
+            cursor_hash: [7; 32],
+            ..base.clone()
+        })
+        .reason,
+        ResetReason::CursorHash
+    );
+    let other_epoch = inza_sync::types::Epoch([9; 16]);
+    assert_eq!(
+        reset(SyncRequest {
+            epoch: Some(other_epoch),
+            ..base.clone()
+        })
+        .reason,
+        ResetReason::Epoch
+    );
+    // Another account's cursor hash is not this account's: bob at cursor 2
+    // with alice's hash is a reset, not a pull of bob's events.
+    let bob = ts.token("results-bob");
+    let mut b = device(hooks(), 21);
+    create(&mut b, "b1", "x");
+    create(&mut b, "b2", "x");
+    sync_done(&mut b, &mut ts.transport(&bob));
+    let i = match ts.call::<_, SyncResponse>(&bob, "/v1/sync", &base) {
+        Ok(SyncResponse::Reset(i)) => i,
+        other => panic!("{other:?}"),
+    };
+    assert_eq!(i.reason, ResetReason::CursorHash);
+}
+
+#[test]
+fn request_size_limits() {
+    use inza_sync::wire::{MAX_BATCH_BYTES, MAX_BATCH_EVENTS, MAX_DECOMPRESSED_BYTES};
+    let ts = TestServer::start();
+    let tok = ts.token("limits");
+    let mut a = device(hooks(), 22);
+    let base = a.build_request().unwrap();
+    let status =
+        |path: &str, ct: &str, body: Vec<u8>| post_raw(&ts, &tok, path, ct, body).status().as_u16();
+    let status_of = |path: &str, m: &dyn Fn() -> wire::Body| {
+        let b = m();
+        status(path, b.content_type, b.bytes)
+    };
+
+    // A zstd bomb: a small body that decompresses beyond 16 MiB (§8.6).
+    let bomb = wire::encode_bytes(vec![0u8; MAX_DECOMPRESSED_BYTES + 1024]);
+    assert_eq!(bomb.content_type, CONTENT_TYPE_CBOR_ZSTD);
+    let bomb = bomb.bytes;
+    assert!(bomb.len() < 64 * 1024);
+    assert_eq!(
+        status("/v1/sync", CONTENT_TYPE_CBOR_ZSTD, bomb.clone()),
+        413
+    );
+    assert_eq!(
+        status("/v1/media/missing", CONTENT_TYPE_CBOR_ZSTD, bomb),
+        413
+    );
+    // An uncompressed body beyond the limit.
+    assert_eq!(
+        status(
+            "/v1/sync",
+            CONTENT_TYPE_CBOR,
+            vec![0u8; MAX_DECOMPRESSED_BYTES + 128 * 1024]
+        ),
+        413
+    );
+    // More than 10 000 events, or more than 1 MiB of events, in one batch.
+    let many = SyncRequest {
+        batch: vec![vec![0xa0]; MAX_BATCH_EVENTS + 1],
+        ..base.clone()
+    };
+    assert_eq!(status_of("/v1/sync", &|| wire::encode(&many)), 413);
+    let big = SyncRequest {
+        batch: vec![vec![0u8; MAX_BATCH_BYTES / 2 + 1]; 2],
+        ..base.clone()
+    };
+    assert_eq!(status_of("/v1/sync", &|| wire::encode(&big)), 413);
+    // One event that is too large (§8.6: 512 KiB) is a bad request.
+    create(&mut a, "n", "x");
+    let mut ev = a.build_request().unwrap().batch[0].clone();
+    ev.extend(vec![0u8; 600 * 1024]);
+    let one = SyncRequest {
+        batch: vec![ev],
+        ..base.clone()
+    };
+    assert!([400, 413].contains(&status_of("/v1/sync", &|| wire::encode(&one))));
+    assert_eq!(
+        ts.psql("SELECT count(*) FROM events WHERE account_id = 'limits'"),
+        "0"
+    );
+
+    // Media: item counts per request, and the 100 MiB file limit (§10).
+    let missing = MissingRequest {
+        items: (0..10_001u32)
+            .map(|i| (sha256(&i.to_le_bytes()), 1))
+            .collect(),
+    };
+    assert_eq!(
+        status_of("/v1/media/missing", &|| wire::encode(&missing)),
+        413
+    );
+    let commit = CommitRequest {
+        staging_keys: (0..1001).map(|i| format!("uploads/limits/{i}")).collect(),
+    };
+    assert_eq!(
+        status_of("/v1/media/commit", &|| wire::encode(&commit)),
+        413
+    );
+    let urls = UrlsRequest((0..1001u32).map(|i| sha256(&i.to_le_bytes())).collect());
+    assert_eq!(status_of("/v1/media/urls", &|| wire::encode(&urls)), 413);
+    let too_big = inza_sync::media::MAX_BLOB_BYTES + 1;
+    let r: MissingResponse = ts
+        .call(
+            &tok,
+            "/v1/media/missing",
+            &MissingRequest {
+                items: vec![([3; 32], too_big)],
+            },
+        )
+        .unwrap();
+    assert_eq!(r.items, vec![([3; 32], MissingItem::TooLarge)]);
+    assert_eq!(ts.psql("SELECT count(*) FROM media_uploads"), "0");
+    // Bucket items: at most 256 buckets.
+    let list = MapW::new()
+        .v(
+            0,
+            ciborium::value::Value::Array((0..257).map(|i| cbor::uint(i % 256)).collect()),
+        )
+        .build();
+    assert_eq!(
+        status_of("/v1/sync/buckets", &|| wire::encode_bytes(cbor::to_bytes(
+            &list
+        ))),
+        400
+    );
+}

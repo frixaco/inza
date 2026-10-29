@@ -242,6 +242,8 @@ pub struct Options {
     pub web_dir: Option<PathBuf>,
     pub rate: (f64, f64),
     pub push: Arc<dyn PushSender>,
+    /// A JWKS URL instead of the dev issuer's own.
+    pub jwks_url: Option<String>,
 }
 
 impl Default for Options {
@@ -252,6 +254,7 @@ impl Default for Options {
             web_dir: None,
             rate: (0.0, 0.0),
             push: Arc::new(LogSender),
+            jwks_url: None,
         }
     }
 }
@@ -307,7 +310,7 @@ impl TestServer {
             auth: AuthConfig {
                 issuer: format!("{url}/dev-issuer"),
                 audiences: vec![url.clone()],
-                jwks_url: None,
+                jwks_url: o.jwks_url,
                 workos_client_id: None,
                 scopes_supported: vec!["sync".into()],
             },
