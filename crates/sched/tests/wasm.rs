@@ -1,54 +1,44 @@
-//! Smoke test that runs on wasm32-unknown-unknown: the bundled tz database,
+//! Runs on wasm32-unknown-unknown in Node: the bundled tz database,
 //! answering, replay, and the optimizer must work in the browser, and give
-//! the same results as native.
+//! the native golden results (tests/common/golden.rs): equal integers,
+//! floats within tolerance.
+//!
+//! `CARGO_TARGET_WASM32_UNKNOWN_UNKNOWN_RUNNER=wasm-bindgen-test-runner
+//! cargo test -p inza-sched --target wasm32-unknown-unknown --test wasm`
 #![cfg(all(target_family = "wasm", target_os = "unknown"))]
 
+mod common;
+
+use common::{DAY, T0};
 use inza_sched::*;
 use wasm_bindgen_test::wasm_bindgen_test;
 
-const DAY: i64 = 86_400_000;
-const T0: i64 = 1_767_268_800_000;
+#[wasm_bindgen_test]
+fn golden_values_match_native() {
+    common::golden::check();
+}
 
 #[wasm_bindgen_test]
-fn scheduling_works_in_wasm() {
+fn time_zones_and_optimizer_work_in_wasm() {
     let b = DayBoundary {
         timezone: "Europe/Berlin".into(),
         day_start_hour: 4,
     };
     let day = day_context(&b, T0).unwrap();
     assert_eq!(day.next_day_start_ms - day.day_start_ms, DAY);
-
-    let p = DeckPreset::default();
-    let mut s = Schedule::new(0);
-    let mut reviews = vec![];
-    for (i, g) in [Grade::Good, Grade::Good, Grade::Again, Grade::Easy]
-        .into_iter()
-        .enumerate()
-    {
-        let t = T0 + i as i64 * 3 * DAY;
-        let input = AnswerInput {
-            card_id: "c".into(),
-            schedule: s.clone(),
-            grade: g,
-            day: day_context(&b, t).unwrap(),
-            preset: p.clone(),
-            duration_ms: 0,
-            load_balance: None,
-        };
-        s = answer_card(&input).unwrap().schedule;
-        reviews.push(ReplayReview {
-            time_ms: t,
-            grade: g,
-        });
-    }
-    assert_eq!(replay_memory(&reviews, &b, &[]).unwrap(), s.memory);
+    // 2026-03-29: the clocks go forward, a 23-hour day.
+    let spring = day_context(&b, 1_774_695_600_000).unwrap();
+    assert_eq!(
+        spring.next_day_start_ms - spring.day_start_ms,
+        23 * 3_600_000
+    );
 
     let histories: Vec<CardHistory> = (0..100)
         .map(|c| CardHistory {
             card_id: format!("c{c}"),
             reviews: (0..6)
                 .map(|r| ReplayReview {
-                    time_ms: T0 + (3i64.pow(r) - 1) * DAY,
+                    day: 3i32.pow(r) - 1,
                     grade: if fuzz_factor(fuzz_seed(&format!("c{c}"), r)) < 0.1 {
                         Grade::Again
                     } else {
@@ -60,10 +50,10 @@ fn scheduling_works_in_wasm() {
         .collect();
     let r = optimize_parameters(&OptimizeInput {
         histories,
-        boundary: b,
         current_parameters: vec![],
         num_relearning_steps: 1,
     })
     .unwrap();
     assert_eq!(r.review_count, 500);
+    assert_eq!(r.parameters.len(), 21);
 }

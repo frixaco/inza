@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 use crate::actions::is_buried;
 use crate::day::DayContext;
 use crate::queue::QueueCard;
-use crate::types::{Due, Grade, Phase, ReviewKind};
+use crate::types::{EffectiveDue, Grade, ReviewKind};
 
 /// Cards due on one day.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -17,7 +17,8 @@ pub struct ForecastDay {
 
 /// Cards due on each of the next `days` days, starting today. Overdue
 /// cards count today. Suspended cards are left out; buried cards count on
-/// the day they come back. Daily limits are not applied.
+/// the day they come back. Daily limits are not applied. Invalid schedules
+/// count as [`crate::build_queue`] treats them.
 pub fn forecast(cards: &[QueueCard], day: &DayContext, days: u32) -> Vec<ForecastDay> {
     let mut out: Vec<ForecastDay> = (0..days)
         .map(|i| ForecastDay {
@@ -29,22 +30,23 @@ pub fn forecast(cards: &[QueueCard], day: &DayContext, days: u32) -> Vec<Forecas
         if c.flags.suspended {
             continue;
         }
-        let s = &c.schedule;
-        let due_day = match (s.phase, s.due) {
-            (Phase::New, _) => continue,
-            (_, Due::Day { day: d }) => d,
-            (_, Due::At { ms }) if ms < day.next_day_start_ms => day.today,
-            (_, Due::At { ms }) => {
-                day.today + 1 + ((ms - day.next_day_start_ms) / 86_400_000) as i32
-            }
-            (_, Due::New { .. }) => continue,
+        let (due_day, review) = match c.schedule.effective_due(day) {
+            EffectiveDue::New { .. } => continue,
+            EffectiveDue::Intraday { ms } => (day.day_of_ms(ms), false),
+            EffectiveDue::Interday { day } => (day, false),
+            EffectiveDue::Review { day } => (day, true),
         };
-        let mut offset = (due_day - day.today).max(0);
+        let mut offset = due_day.saturating_sub(day.today).max(0);
         if is_buried(c.flags, day.today) {
-            offset = offset.max(c.flags.buried_until_day.unwrap_or(day.today) - day.today);
+            offset = offset.max(
+                c.flags
+                    .buried_until_day
+                    .unwrap_or(day.today)
+                    .saturating_sub(day.today),
+            );
         }
         if let Some(slot) = out.get_mut(offset as usize) {
-            if s.phase == Phase::Review {
+            if review {
                 slot.review += 1;
             } else {
                 slot.learning += 1;

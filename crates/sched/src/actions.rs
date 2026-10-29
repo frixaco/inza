@@ -45,6 +45,58 @@ impl DueDateSpec {
     }
 }
 
+/// Parses the set-due-date syntax, as in Anki: `0` is today, `1` tomorrow,
+/// `1-7` a random day in that range, and a `!` suffix (`5!`, `1-7!`) also
+/// sets the interval to the delay. A reversed range (`7-1`) is the same
+/// range, as in Anki. Whitespace around the text is ignored; whitespace
+/// inside it, signs, and other characters are errors. A delay above
+/// [`MAX_INTERVAL_DAYS`] is an error. The result is always valid
+/// ([`DueDateSpec::validate`]) and has `min_days <= max_days`.
+impl std::str::FromStr for DueDateSpec {
+    type Err = SchedError;
+
+    fn from_str(text: &str) -> Result<Self, SchedError> {
+        let error = |message: String| SchedError::InvalidOption {
+            option: "due date",
+            message,
+        };
+        let syntax = || {
+            error(format!(
+                "expected days from today, such as 0 (today), 1 (tomorrow), 1-7 \
+                 (a random day in the range), or 5! (also set the interval); got {text:?}"
+            ))
+        };
+        let s = text.trim();
+        let (s, reset_interval) = match s.strip_suffix('!') {
+            Some(rest) => (rest, true),
+            None => (s, false),
+        };
+        let days = |part: &str| -> Result<u32, SchedError> {
+            if part.is_empty() || !part.bytes().all(|b| b.is_ascii_digit()) {
+                return Err(syntax());
+            }
+            match part.parse::<u32>() {
+                Ok(n) if n <= MAX_INTERVAL_DAYS => Ok(n),
+                _ => Err(error(format!(
+                    "{part} days is more than {MAX_INTERVAL_DAYS}"
+                ))),
+            }
+        };
+        let (a, b) = match s.split_once('-') {
+            Some((a, b)) => (days(a)?, days(b)?),
+            None => {
+                let n = days(s)?;
+                (n, n)
+            }
+        };
+        Ok(DueDateSpec {
+            min_days: a.min(b),
+            max_days: a.max(b),
+            reset_interval,
+        })
+    }
+}
+
 /// Make a card a review card due in `spec` days. The day is chosen
 /// deterministically from the card ID and today. The interval becomes the
 /// days since the last review plus the delay (as Anki does with FSRS), or

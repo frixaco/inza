@@ -14,7 +14,7 @@ use crate::day::DayContext;
 use crate::fuzz::hash_bytes;
 use crate::memory::current_retrievability;
 use crate::settings::{DeckPreset, NewGatherOrder, ReviewMix, ReviewOrder, UserSettings};
-use crate::types::{CardFlags, Due, Phase, Schedule};
+use crate::types::{CardFlags, EffectiveDue, Schedule};
 
 /// One card of the selected decks.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -236,6 +236,11 @@ fn entry(card: &QueueCard, kind: QueueEntryKind, due_ms: Option<i64>) -> QueueEn
 ///   answered today or is already in the queue. Buried cards do not use up
 ///   a limit.
 /// - Suspended, manually buried, and filtered-out cards are left out.
+/// - A card whose schedule is invalid ([`Schedule::validate`]) is not
+///   dropped. `phase` decides its kind: a new card that is not due as new
+///   is a new card at its `new_position`; a learning, relearning, or review
+///   card due as new is due today; a review card due at a time is due on
+///   the day of that time.
 pub fn build_queue(req: &QueueRequest) -> StudyQueue {
     let day = &req.day;
     let today = day.today;
@@ -279,17 +284,17 @@ pub fn build_queue(req: &QueueRequest) -> StudyQueue {
         {
             continue;
         }
-        let s = &c.schedule;
-        match (s.phase, s.due) {
-            (Phase::Learning | Phase::Relearning, Due::At { ms }) if ms < day.next_day_start_ms => {
+        match c.schedule.effective_due(day) {
+            EffectiveDue::New { position } => new.push((c, deck, position)),
+            EffectiveDue::Intraday { ms } if ms < day.next_day_start_ms => {
                 intraday.push((c, ms));
             }
-            (Phase::Learning | Phase::Relearning, Due::Day { day: d }) if d <= today => {
-                interday.push((c, deck, d));
-            }
-            (Phase::Review, Due::Day { day: d }) if d <= today => reviews.push((c, deck, d)),
-            (Phase::New, Due::New { position }) => new.push((c, deck, position)),
-            _ => {}
+            EffectiveDue::Interday { day: d } if d <= today => interday.push((c, deck, d)),
+            EffectiveDue::Review { day: d } if d <= today => reviews.push((c, deck, d)),
+            // Not due today.
+            EffectiveDue::Intraday { .. }
+            | EffectiveDue::Interday { .. }
+            | EffectiveDue::Review { .. } => {}
         }
     }
 

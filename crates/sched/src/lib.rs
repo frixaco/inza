@@ -2,10 +2,34 @@
 //!
 //! Everything here is a pure, deterministic function. Nothing reads a clock,
 //! a random source, or storage: the caller passes the current time
-//! (`now_ms`), the day ([`DayContext`]), and the card data. The same inputs
-//! give the same outputs on every platform, including WASM, so a review
-//! computed on one device never has to be computed again by sync
+//! (`now_ms`), the day ([`DayContext`]), and the card data. A review is
+//! computed once on one device and stored; sync never computes it again
 //! (SYNC_DESIGN §7). Only the FSRS memory state is recomputed by replay.
+//!
+//! What "the same" means:
+//!
+//! - On one platform, the same inputs always give bit-identical outputs.
+//! - Across platforms (native targets and WASM), integer logic is exact:
+//!   day numbers, time zones, fuzz seeds, steps, limits, burying. FSRS
+//!   floats (stability, difficulty, intervals before rounding,
+//!   retrievability, so also the retrievability review order) and
+//!   load-balancing weights use `powf`/`exp`/`ln`, which differ in the last
+//!   bits between platforms (wasm32 uses a libm port). They agree within a
+//!   relative error of about 1e-5 (tests/common/golden.rs checks this on
+//!   native and in tests/wasm.rs).
+//! - So an interval or due day computed from such a float can, in rare
+//!   cases where the float is within a few ulps of a rounding edge, differ
+//!   by one day between platforms. This never breaks sync, because the
+//!   stored schedule is never recomputed, and replayed memory states are
+//!   local and not part of the sync digest. Rounding cannot remove this:
+//!   any rounding has edges.
+//! - [`Schedule::validate`] defines the valid schedules. Every function
+//!   that returns a schedule returns a valid one for a valid input.
+//!   [`answer_card`], [`set_due_date`], and [`forget`] also repair invalid
+//!   combinations of phase, due, interval, and steps; a non-finite memory
+//!   state makes [`answer_card`] return an error and [`set_due_date`] keeps
+//!   it. The queue and the forecast never drop a card with an invalid
+//!   schedule (see [`build_queue`]).
 //!
 //! Behaviour follows Anki's v3 scheduler with FSRS enabled. No Anki code is
 //! used; Anki is only a reference for behaviour.
