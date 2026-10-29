@@ -104,15 +104,13 @@ impl Live {
         let mut last = String::from("no address");
         let stream = addrs
             .into_iter()
-            .find_map(
-                |a| match TcpStream::connect_timeout(&a, CONNECT_TIMEOUT) {
-                    Ok(s) => Some(s),
-                    Err(e) => {
-                        last = e.to_string();
-                        None
-                    }
-                },
-            )
+            .find_map(|a| match TcpStream::connect_timeout(&a, CONNECT_TIMEOUT) {
+                Ok(s) => Some(s),
+                Err(e) => {
+                    last = e.to_string();
+                    None
+                }
+            })
             .ok_or_else(|| failed(format!("live socket: {last}")))?;
         let _ = stream.set_nodelay(true);
         stream
@@ -194,9 +192,7 @@ impl Live {
         }
         let quiet = self.last_rx.max(self.last_tx).elapsed();
         if self.last_rx.elapsed() >= DEAD_AFTER {
-            return Err(Closed::Failed(
-                "the live socket stopped answering".into(),
-            ));
+            return Err(Closed::Failed("the live socket stopped answering".into()));
         }
         if quiet >= PING_AFTER {
             self.ws
@@ -264,9 +260,8 @@ mod tests {
         long.extend([0x01; 46]);
         assert!(is_reply(&long));
         // A zstd frame of the reply.
-        let z = wire::encode_bytes(
-            [vec![0xa2, 0x00, 0x00, 0x01, 0x58, 0xff], vec![7; 255]].concat(),
-        );
+        let z =
+            wire::encode_bytes([vec![0xa2, 0x00, 0x00, 0x01, 0x58, 0xff], vec![7; 255]].concat());
         assert_eq!(z.content_type, wire::CONTENT_TYPE_CBOR_ZSTD);
         assert!(is_reply(&z.bytes));
         assert!(!is_reply(&[]));

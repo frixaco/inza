@@ -27,7 +27,11 @@ pub fn pair(srv: &Server) -> (Device, Device, String) {
     let mut a = Device::new(&srv.proxy.url, &srv.token(&u));
     let mut b = Device::new(&srv.proxy.url, &srv.token(&u));
     for d in [&mut a, &mut b] {
-        assert!(d.successes(2, 15.0), "first sync and the socket's first round: {:?}", d.log);
+        assert!(
+            d.successes(2, 15.0),
+            "first sync and the socket's first round: {:?}",
+            d.log
+        );
     }
     (a, b, u)
 }
@@ -44,15 +48,25 @@ fn pushed(dev: &mut Device, from: usize) -> bool {
 
 #[test]
 fn a_change_reaches_the_other_device_by_push() {
-    let Some(srv) = Server::start(&[]) else { return };
+    let Some(srv) = Server::start(&[]) else {
+        return;
+    };
     let (a, mut b, _) = pair(&srv);
     let from = b.log.len();
     let t0 = Instant::now();
     import(&a, &plain_deck("live/one", "One", "one", 3));
-    assert!(b.wait(5.0, |s| s.decks().unwrap().len() == 1), "{:?}", b.log);
+    assert!(
+        b.wait(5.0, |s| s.decks().unwrap().len() == 1),
+        "{:?}",
+        b.log
+    );
     let took = t0.elapsed();
     eprintln!("live push: import on A to the deck on B in {took:?}");
-    assert!(pushed(&mut b, from), "B synced by itself: {:?}", &b.log[from..]);
+    assert!(
+        pushed(&mut b, from),
+        "B synced by itself: {:?}",
+        &b.log[from..]
+    );
     // SYNC §1: under 2 seconds to another online device.
     assert!(took < Duration::from_secs(2), "{took:?}");
 
@@ -70,12 +84,17 @@ fn a_change_reaches_the_other_device_by_push() {
 /// opens the socket again, and pushes arrive again.
 #[test]
 fn a_closed_socket_falls_back_to_post_and_opens_again() {
-    let Some(srv) = Server::start(&[]) else { return };
+    let Some(srv) = Server::start(&[]) else {
+        return;
+    };
     let (a, mut b, _) = pair(&srv);
     srv.proxy.set(super::server::Mode::Refuse);
     srv.proxy.cut();
     assert!(
-        b.wait_event(5.0, |e| matches!(e, Event::Finished(Err(e)) if e.kind == SyncErrorKind::Offline)),
+        b.wait_event(
+            5.0,
+            |e| matches!(e, Event::Finished(Err(e)) if e.kind == SyncErrorKind::Offline)
+        ),
         "{:?}",
         b.log
     );
@@ -94,7 +113,9 @@ fn a_closed_socket_falls_back_to_post_and_opens_again() {
 /// changes still arrive over POST, and a new socket carries pushes.
 #[test]
 fn a_half_open_socket_is_noticed_and_replaced() {
-    let Some(srv) = Server::start(&[]) else { return };
+    let Some(srv) = Server::start(&[]) else {
+        return;
+    };
     let (a, mut b, _) = pair(&srv);
     let opened = srv.proxy.accepted();
     srv.proxy.stall();
@@ -110,7 +131,11 @@ fn a_half_open_socket_is_noticed_and_replaced() {
     std::thread::sleep(Duration::from_millis(500));
     let from = b.log.len();
     import(&a, &plain_deck("live/stall", "Stall", "stall", 2));
-    assert!(b.wait(8.0, |s| s.decks().unwrap().len() == 1), "{:?}", b.log);
+    assert!(
+        b.wait(8.0, |s| s.decks().unwrap().len() == 1),
+        "{:?}",
+        b.log
+    );
     assert!(pushed(&mut b, from), "{:?}", &b.log[from..]);
 }
 
@@ -120,7 +145,9 @@ fn a_half_open_socket_is_noticed_and_replaced() {
 /// to sign in again) and both devices sign in again first.
 #[test]
 fn the_server_restarts() {
-    let Some(mut srv) = Server::start(&[]) else { return };
+    let Some(mut srv) = Server::start(&[]) else {
+        return;
+    };
     let (mut a, mut b, u) = pair(&srv);
     srv.restart();
     for d in [&mut a, &mut b] {
@@ -132,15 +159,27 @@ fn the_server_restarts() {
             "{:?}",
             d.log
         );
-        let n = d.log.iter().filter(|e| matches!(e, Event::Finished(Ok(())))).count();
+        let n = d
+            .log
+            .iter()
+            .filter(|e| matches!(e, Event::Finished(Ok(()))))
+            .count();
         d.sync.sign_in(u.clone(), 1);
         assert!(d.wait_event(10.0, |e| matches!(e, Event::SignedIn(1, Ok(())))));
-        assert!(d.successes(n + 2, 15.0), "sync and socket again: {:?}", d.log);
+        assert!(
+            d.successes(n + 2, 15.0),
+            "sync and socket again: {:?}",
+            d.log
+        );
     }
     a.drain();
     let from = b.log.len();
     import(&a, &plain_deck("live/restart", "Restart", "restart", 2));
-    assert!(b.wait(8.0, |s| s.decks().unwrap().len() == 1), "{:?}", b.log);
+    assert!(
+        b.wait(8.0, |s| s.decks().unwrap().len() == 1),
+        "{:?}",
+        b.log
+    );
     assert!(pushed(&mut b, from), "{:?}", &b.log[from..]);
 }
 
@@ -151,7 +190,9 @@ fn the_server_restarts() {
 /// refresh token, the reconnects back off instead of looping.
 #[test]
 fn an_expired_token_closes_the_socket_without_a_reconnect_loop() {
-    let Some(srv) = Server::start(&[]) else { return };
+    let Some(srv) = Server::start(&[]) else {
+        return;
+    };
     let u = user("expire");
     let mut b = Device::new(&srv.proxy.url, &srv.token_for(&u, 3));
     assert!(b.synced(10.0));
@@ -169,7 +210,9 @@ fn an_expired_token_closes_the_socket_without_a_reconnect_loop() {
 /// not dead: the next poll pings it and waits again.
 #[test]
 fn a_socket_left_unread_during_a_long_sync_stays_open() {
-    let Some(srv) = Server::start(&[]) else { return };
+    let Some(srv) = Server::start(&[]) else {
+        return;
+    };
     let token = srv.token(&user("unread"));
     let mut live = crate::live::Live::connect(&srv.direct, &token).unwrap();
     std::thread::sleep(crate::live::DEAD_AFTER + Duration::from_millis(500));

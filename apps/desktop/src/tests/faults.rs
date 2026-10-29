@@ -47,7 +47,9 @@ fn big_deck(n: usize) -> Pkg {
 /// the next one resumes, and a second device gets every card.
 #[test]
 fn a_sync_cut_in_the_middle_loses_nothing() {
-    let Some(srv) = Server::start(&[]) else { return };
+    let Some(srv) = Server::start(&[]) else {
+        return;
+    };
     let u = user("cut");
     let mut a = Device::new(&srv.proxy.url, &srv.token(&u));
     assert!(a.synced(15.0));
@@ -72,7 +74,10 @@ fn a_sync_cut_in_the_middle_loses_nothing() {
             .any(|e| matches!(e, Event::Finished(Err(e)) if e.kind == SyncErrorKind::Offline))
     );
     let mut b = Device::new(&srv.proxy.url, &srv.token(&u));
-    assert!(b.wait(180.0, |s| s.search(&Default::default()).unwrap().len() == cards));
+    assert!(
+        b.wait(180.0, |s| s.search(&Default::default()).unwrap().len()
+            == cards)
+    );
     assert!(integrity_ok(&a.store()) && integrity_ok(&b.store()));
 }
 
@@ -81,7 +86,9 @@ fn a_sync_cut_in_the_middle_loses_nothing() {
 /// the next sync uploads again, and the second device gets the exact bytes.
 #[test]
 fn media_cut_in_the_middle_of_upload_and_download() {
-    let Some(srv) = Server::start(&[]) else { return };
+    let Some(srv) = Server::start(&[]) else {
+        return;
+    };
     let u = user("media");
     let mut a = Device::new(&srv.proxy.url, &srv.token(&u));
     assert!(a.synced(15.0));
@@ -113,9 +120,17 @@ fn media_cut_in_the_middle_of_upload_and_download() {
         .collect();
     // Both cuts hit the uploads; later syncs upload again (backoff).
     let t0 = Instant::now();
-    assert!(a.wait(30.0, |_| srv.s3_proxy.cuts_left() == 0), "{:?}", a.log);
+    assert!(
+        a.wait(30.0, |_| srv.s3_proxy.cuts_left() == 0),
+        "{:?}",
+        a.log
+    );
     assert!(a.successes(1, 60.0), "{:?}", a.log);
-    let n = a.log.iter().filter(|e| matches!(e, Event::Finished(Ok(())))).count();
+    let n = a
+        .log
+        .iter()
+        .filter(|e| matches!(e, Event::Finished(Ok(()))))
+        .count();
     assert!(a.successes(n + 1, 60.0), "{:?}", a.log);
     // Two cuts in the middle of the downloads on a second device, which
     // asks for the blobs as a shown card would, until they arrive.
@@ -252,10 +267,15 @@ impl Drop for Kid {
 
 fn spawn_child(mode: &str, dir: &std::path::Path, pkg: Option<&std::path::Path>) -> Kid {
     let mut c = Command::new(std::env::current_exe().unwrap());
-    c.args(["tests::faults::child", "--exact", "--include-ignored", "--nocapture"])
-        .env("INZA_CHILD", mode)
-        .env("INZA_CHILD_DIR", dir)
-        .stdout(std::process::Stdio::null());
+    c.args([
+        "tests::faults::child",
+        "--exact",
+        "--include-ignored",
+        "--nocapture",
+    ])
+    .env("INZA_CHILD", mode)
+    .env("INZA_CHILD_DIR", dir)
+    .stdout(std::process::Stdio::null());
     if let Some(p) = pkg {
         c.env("INZA_CHILD_PKG", p);
     }
@@ -269,7 +289,9 @@ fn spawn_child(mode: &str, dir: &std::path::Path, pkg: Option<&std::path::Path>)
 /// lock meanwhile, so the next start can wait behind it.
 #[test]
 fn the_app_quits_in_the_middle_of_a_sync() {
-    let Some(srv) = Server::start(&[]) else { return };
+    let Some(srv) = Server::start(&[]) else {
+        return;
+    };
     let u = user("quit");
     let a = Device::new(&srv.proxy.url, &srv.token(&u));
     let dir = a.dir.0.clone();
@@ -311,7 +333,10 @@ fn the_app_quits_in_the_middle_of_a_sync() {
     }
     c.kill();
     let mut b = Device::new(&srv.proxy.url, &srv.token(&u));
-    assert!(b.wait(120.0, |s| s.search(&Default::default()).unwrap().len() == 3000));
+    assert!(
+        b.wait(120.0, |s| s.search(&Default::default()).unwrap().len()
+            == 3000)
+    );
     drop(keep);
 }
 
@@ -329,21 +354,33 @@ fn the_app_quits_in_the_middle_of_an_import() {
     let path = big_deck(20000).write(&tmp.0);
     for frac in [0.3f64, 0.6, 0.9] {
         let acct_dir = TempDir::new();
-        Account::open(acct_dir.0.clone()).unwrap().open_store().unwrap();
+        Account::open(acct_dir.0.clone())
+            .unwrap()
+            .open_store()
+            .unwrap();
         // Time a full import first, to kill at a fraction of it.
         let t0 = Instant::now();
         let mut c = spawn_child("import", &acct_dir.0, Some(&path));
         c.0.wait().unwrap();
         let full = t0.elapsed();
-        let mut s = Account::open(acct_dir.0.clone()).unwrap().open_store().unwrap();
+        let mut s = Account::open(acct_dir.0.clone())
+            .unwrap()
+            .open_store()
+            .unwrap();
         assert_eq!(s.search(&Default::default()).unwrap().len(), 20000);
         drop(s);
         let acct_dir = TempDir::new();
-        Account::open(acct_dir.0.clone()).unwrap().open_store().unwrap();
+        Account::open(acct_dir.0.clone())
+            .unwrap()
+            .open_store()
+            .unwrap();
         let mut c = spawn_child("import", &acct_dir.0, Some(&path));
         std::thread::sleep(full.mul_f64(frac));
         c.kill();
-        let mut s = Account::open(acct_dir.0.clone()).unwrap().open_store().unwrap();
+        let mut s = Account::open(acct_dir.0.clone())
+            .unwrap()
+            .open_store()
+            .unwrap();
         assert!(integrity_ok(&s));
         let cards = s.search(&Default::default()).unwrap().len();
         let decks = s.decks().unwrap().len();
@@ -357,4 +394,3 @@ fn the_app_quits_in_the_middle_of_an_import() {
         assert_eq!(s.search(&Default::default()).unwrap().len(), 20000);
     }
 }
-

@@ -175,7 +175,11 @@ impl Drop for Server {
 pub fn user(name: &str) -> String {
     let mut b = [0u8; 4];
     getrandom::fill(&mut b).unwrap();
-    format!("{name}-{}-{:08x}", std::process::id(), u32::from_le_bytes(b))
+    format!(
+        "{name}-{}-{:08x}",
+        std::process::id(),
+        u32::from_le_bytes(b)
+    )
 }
 
 // ---- the proxy ----
@@ -235,7 +239,9 @@ impl Proxy {
                         };
                         let budget = if c.cuts.load(Ordering::SeqCst) > 0 {
                             c.cuts.fetch_sub(1, Ordering::SeqCst);
-                            Some(Arc::new(AtomicUsize::new(c.cut_after.load(Ordering::SeqCst))))
+                            Some(Arc::new(AtomicUsize::new(
+                                c.cut_after.load(Ordering::SeqCst),
+                            )))
                         } else {
                             None
                         };
@@ -251,7 +257,11 @@ impl Proxy {
                             budget,
                             stalled,
                         };
-                        pump(client.try_clone().unwrap(), up.try_clone().unwrap(), link.clone());
+                        pump(
+                            client.try_clone().unwrap(),
+                            up.try_clone().unwrap(),
+                            link.clone(),
+                        );
                         pump(up, client, link);
                     }
                 }

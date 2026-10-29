@@ -750,11 +750,11 @@ impl Render for StudyView {
             )
             .on_action(cx.listener(|this, _: &Undo, window, cx| this.undo(window, cx)))
             .on_action(cx.listener(Self::edit_note))
-            .on_action(cx.listener(|this, _: &NextField, window, cx| this.move_field(1, window, cx)))
             .on_action(
-                cx.listener(|this, _: &PreviousField, window, cx| {
-                    this.move_field(-1, window, cx)
-                }),
+                cx.listener(|this, _: &NextField, window, cx| this.move_field(1, window, cx)),
+            )
+            .on_action(
+                cx.listener(|this, _: &PreviousField, window, cx| this.move_field(-1, window, cx)),
             )
             .on_action(cx.listener(Self::replay))
             .on_action(

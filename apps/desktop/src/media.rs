@@ -190,7 +190,10 @@ mod tests {
         assert_eq!(c.bytes(), size(0) + size(2));
         assert_eq!(c.evicted.len(), 1);
         assert_eq!(c.evicted[0].size(0).height.0, 101);
-        assert!(Arc::ptr_eq(&c.get(&store, &shas[0]).unwrap(), &a), "A stayed");
+        assert!(
+            Arc::ptr_eq(&c.get(&store, &shas[0]).unwrap(), &a),
+            "A stayed"
+        );
         // B decodes again on its next use.
         assert!(c.get(&store, &shas[1]).is_some());
         assert_eq!(c.evicted.len(), 2);

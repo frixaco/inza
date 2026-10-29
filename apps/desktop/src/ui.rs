@@ -881,13 +881,7 @@ pub fn select(
 pub fn reveal_button(p: &Palette) -> Stateful<Div> {
     button("reveal", "", Btn::Solid, Size::Xl, p)
         .w_full()
-        .child(text(
-            "Show answer",
-            17.0,
-            20.0,
-            FontWeight::SEMIBOLD,
-            p.bg,
-        ))
+        .child(text("Show answer", 17.0, 20.0, FontWeight::SEMIBOLD, p.bg))
         .child(kbd("Space", p, true))
 }
 

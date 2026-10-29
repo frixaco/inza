@@ -334,7 +334,9 @@ impl Worker {
             return false;
         }
         if self.live.is_some() {
-            let req = self.store().and_then(|s| s.live_request().map_err(|e| e.to_string()));
+            let req = self
+                .store()
+                .and_then(|s| s.live_request().map_err(|e| e.to_string()));
             let sock = self.live.as_mut().expect("checked above");
             match req.map_err(Closed::Failed).and_then(|r| sock.live.send(r)) {
                 Ok(()) => {

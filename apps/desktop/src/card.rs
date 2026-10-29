@@ -517,7 +517,9 @@ fn blocks_col(blocks: &[Block], env: &Env, ctx: &Ctx, centered: bool) -> Div {
 fn leaf_blocks<'a>(blocks: &'a [Block], out: &mut Vec<&'a Block>) {
     for b in blocks {
         match b {
-            Block::Blockquote { blocks, .. } | Block::Div { blocks, .. } => leaf_blocks(blocks, out),
+            Block::Blockquote { blocks, .. } | Block::Div { blocks, .. } => {
+                leaf_blocks(blocks, out)
+            }
             Block::List { items, .. } => {
                 for i in items {
                     leaf_blocks(&i.blocks, out);
