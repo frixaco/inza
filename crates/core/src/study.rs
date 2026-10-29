@@ -445,6 +445,7 @@ impl Store {
 
     /// Sets due dates (`0` today, a range picks a day per card).
     pub fn set_due(&mut self, card_ids: &[String], spec: DueDateSpec) -> Result<()> {
+        spec.validate()?;
         self.schedule_sets(
             "Set due date",
             card_ids,

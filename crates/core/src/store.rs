@@ -406,7 +406,7 @@ CREATE TABLE IF NOT EXISTS core_undo(
                 .filter(|e| e.kind == CardEventKind::Review)
                 .map(|e| (e.grade, e.state.as_slice(), e.time)),
         );
-        let replayed = inza_sched::replay_memory(&reviews, &crate::hooks::utc_boundary(), params)?;
+        let replayed = inza_sched::replay_memory(&reviews, params)?;
         Ok(replayed.or_else(|| {
             state
                 .and_then(|s| s.schedule)

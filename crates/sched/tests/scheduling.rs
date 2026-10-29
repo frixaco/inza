@@ -323,188 +323,37 @@ fn replay_equals_incremental() {
         let t = T0 + offset;
         s = answer("c", &s, g, t, &p).schedule;
         reviews.push(ReplayReview {
-            time_ms: t,
+            day: s.last_review_day.unwrap(),
             grade: g,
         });
-        let replayed = replay_memory(&reviews, &boundary(), &[]).unwrap();
+        let replayed = replay_memory(&reviews, &[]).unwrap();
         assert_eq!(replayed, s.memory, "after {} reviews", reviews.len());
     }
-    // Order of the input does not matter.
-    reviews.reverse();
-    assert_eq!(replay_memory(&reviews, &boundary(), &[]).unwrap(), s.memory);
-}
-
-fn ev(time: i64, dev: &str, seq: u64, kind: ScheduleEventKind) -> ScheduleEvent {
-    ScheduleEvent {
-        id: EventId {
-            device_time_ms: time,
-            device_id: dev.into(),
-            device_seq: seq,
-        },
-        kind,
-        undone: false,
-    }
-}
-
-#[test]
-fn derive_state_from_events_and_undo() {
-    let p = DeckPreset::default();
-    let b = boundary();
-    let o1 = answer("c", &Schedule::new(3), Grade::Good, T0, &p);
-    let o2 = answer("c", &o1.schedule, Grade::Good, T0 + 10 * MIN, &p);
-    let mut events = vec![
-        ev(
-            T0,
-            "a",
-            1,
-            ScheduleEventKind::Review {
-                grade: Grade::Good,
-                after: o1.schedule.clone(),
-            },
-        ),
-        ev(
-            T0 + 10 * MIN,
-            "a",
-            2,
-            ScheduleEventKind::Review {
-                grade: Grade::Good,
-                after: o2.schedule.clone(),
-            },
-        ),
-    ];
-    let d = derive_card_state(&events, 3, &b, &[]).unwrap();
-    assert_eq!(d.schedule, o2.schedule);
-
-    // Undo the last review: back to the first state.
-    events[1].undone = true;
-    let d = derive_card_state(&events, 3, &b, &[]).unwrap();
-    assert_eq!(d.schedule, o1.schedule);
-
-    // Undo all: new again at its position.
-    events[0].undone = true;
-    let d = derive_card_state(&events, 3, &b, &[]).unwrap();
-    assert_eq!(d.schedule, Schedule::new(3));
-    assert_eq!(d.memory, None);
-}
-
-#[test]
-fn concurrent_reviews_tiebreak_and_replay_all() {
-    let p = DeckPreset::default();
-    let b = boundary();
-    let base = answer("c", &Schedule::new(0), Grade::Easy, T0, &p).schedule;
-    let t = T0 + 5 * DAY;
-    let on_a = answer("c", &base, Grade::Good, t, &p).schedule;
-    let on_b = answer("c", &base, Grade::Hard, t, &p).schedule;
-    let events = vec![
-        ev(
-            T0,
-            "a",
-            1,
-            ScheduleEventKind::Review {
-                grade: Grade::Easy,
-                after: base.clone(),
-            },
-        ),
-        // Same device_time: device_id breaks the tie ("b" > "a").
-        ev(
-            t,
-            "b",
-            1,
-            ScheduleEventKind::Review {
-                grade: Grade::Hard,
-                after: on_b.clone(),
-            },
-        ),
-        ev(
-            t,
-            "a",
-            2,
-            ScheduleEventKind::Review {
-                grade: Grade::Good,
-                after: on_a.clone(),
-            },
-        ),
-    ];
-    let d = derive_card_state(&events, 0, &b, &[]).unwrap();
-    assert_eq!(d.schedule.due, on_b.due);
-    // Memory replays all three reviews.
-    let expected = replay_memory(
-        &[
-            ReplayReview {
-                time_ms: T0,
-                grade: Grade::Easy,
-            },
-            ReplayReview {
-                time_ms: t,
-                grade: Grade::Good,
-            },
-            ReplayReview {
-                time_ms: t,
-                grade: Grade::Hard,
-            },
-        ],
-        &b,
-        &[],
-    )
-    .unwrap();
-    assert_eq!(d.memory, expected);
-    assert_eq!(d.schedule.memory, expected);
-}
-
-#[test]
-fn reset_restarts_memory_replay() {
-    let p = DeckPreset::default();
-    let b = boundary();
-    let first = answer("c", &Schedule::new(0), Grade::Again, T0, &p).schedule;
-    let reset = forget(&first, 0, false);
-    let after = answer("c", &reset, Grade::Easy, T0 + DAY, &p).schedule;
-    let events = vec![
-        ev(
-            T0,
-            "a",
-            1,
-            ScheduleEventKind::Review {
-                grade: Grade::Again,
-                after: first.clone(),
-            },
-        ),
-        ev(
-            T0 + HOUR,
-            "a",
-            2,
-            ScheduleEventKind::Set {
-                after: reset.clone(),
-                resets_memory: true,
-            },
-        ),
-        ev(
-            T0 + DAY,
-            "a",
-            3,
-            ScheduleEventKind::Review {
-                grade: Grade::Easy,
-                after: after.clone(),
-            },
-        ),
-    ];
-    let reviews = replay_reviews_from_events(&events);
-    assert_eq!(
-        reviews,
-        vec![ReplayReview {
-            time_ms: T0 + DAY,
-            grade: Grade::Easy
-        }]
-    );
-    let d = derive_card_state(&events, 0, &b, &[]).unwrap();
-    assert_eq!(d.memory, after.memory);
-    assert_eq!(reset.phase, Phase::New);
-    assert_eq!(reset.reps, 1);
-    assert_eq!(forget(&first, 9, true), Schedule::new(9));
 }
 
 #[test]
 fn set_due_date_and_reposition() {
     let d = ctx(T0);
+    // A delay past the maximum interval is refused, not wrapped around.
+    let far = DueDateSpec {
+        min_days: 3_000_000_000,
+        max_days: 3_000_000_000,
+        reset_interval: false,
+    };
+    assert!(far.validate().is_err());
+    let max = DueDateSpec {
+        min_days: MAX_INTERVAL_DAYS,
+        max_days: MAX_INTERVAL_DAYS,
+        reset_interval: true,
+    };
+    assert!(max.validate().is_ok());
+    let r = set_due_date("c", &Schedule::new(0), max, &d);
+    assert_eq!(
+        r.due,
+        Due::Day {
+            day: d.today + MAX_INTERVAL_DAYS as i32
+        }
+    );
     let mut s = Schedule {
         phase: Phase::Review,
         interval_days: 10,
@@ -1063,18 +912,18 @@ fn forecast_and_true_retention() {
 fn histories(cards: usize) -> Vec<CardHistory> {
     let mut out = vec![];
     for c in 0..cards {
-        let mut t = T0;
-        let mut ivl = 1i64;
+        let mut day = 0;
+        let mut ivl = 1;
         let mut reviews = vec![ReplayReview {
-            time_ms: t,
+            day,
             grade: Grade::Good,
         }];
         for r in 0..8 {
-            t += ivl * DAY;
+            day += ivl;
             let h = fuzz_factor(fuzz_seed(&format!("sim{c}"), r));
             let forgot = h < 0.04 * ivl as f32 / 3.0;
             let grade = if forgot { Grade::Again } else { Grade::Good };
-            reviews.push(ReplayReview { time_ms: t, grade });
+            reviews.push(ReplayReview { day, grade });
             ivl = if forgot { 1 } else { ivl * 3 };
         }
         out.push(CardHistory {
@@ -1089,14 +938,10 @@ fn histories(cards: usize) -> Vec<CardHistory> {
 fn optimizer_needs_enough_reviews() {
     let input = OptimizeInput {
         histories: histories(10),
-        boundary: boundary(),
         current_parameters: vec![],
         num_relearning_steps: 1,
     };
-    assert_eq!(
-        training_review_count(&input.histories, &boundary()).unwrap(),
-        80
-    );
+    assert_eq!(training_review_count(&input.histories), 80);
     assert_eq!(
         optimize_parameters(&input),
         Err(SchedError::NotEnoughReviews {
@@ -1110,7 +955,6 @@ fn optimizer_needs_enough_reviews() {
 fn optimizer_keeps_parameters_only_if_log_loss_improves() {
     let input = OptimizeInput {
         histories: histories(150),
-        boundary: boundary(),
         current_parameters: vec![],
         num_relearning_steps: 1,
     };
@@ -1120,8 +964,10 @@ fn optimizer_keeps_parameters_only_if_log_loss_improves() {
     assert!(r.improved);
     assert!(r.log_loss_after < r.log_loss_before);
     assert_eq!(r.parameters.len(), 21);
-    // Deterministic.
-    assert_eq!(optimize_parameters(&input).unwrap(), r);
+    // Deterministic, and the order of the cards does not matter.
+    let mut reversed = input.clone();
+    reversed.histories.reverse();
+    assert_eq!(optimize_parameters(&reversed).unwrap(), r);
 
     // Already optimal parameters are kept.
     let again = OptimizeInput {

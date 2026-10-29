@@ -108,9 +108,9 @@ mod tests {
         assert_ne!(fuzz_seed("card-1", 3), fuzz_seed("card-2", 3));
         // Pinned value: changing the hash changes every stored schedule's
         // reproducibility, so it must be deliberate.
-        assert_eq!(fuzz_seed("", 0), hash_bytes(&[b"", &0u32.to_le_bytes()]));
-        let f = fuzz_factor(fuzz_seed("card-1", 3));
-        assert!((0.0..1.0).contains(&f));
+        assert_eq!(fuzz_seed("", 0), 6_755_500_748_640_720_685);
+        assert_eq!(fuzz_seed("card-1", 3), 15_778_640_400_887_018_123);
+        assert_eq!(fuzz_factor(fuzz_seed("card-1", 3)), 0.640_122_65);
     }
 
     #[test]

@@ -3,7 +3,6 @@
 use fsrs::{ComputeParametersInput, FSRSItem, TrainingConfig, compute_parameters};
 use serde::{Deserialize, Serialize};
 
-use crate::day::DayBoundary;
 use crate::error::SchedError;
 use crate::fuzz::hash_bytes;
 use crate::memory::{ReplayReview, fsrs_reviews, model};
@@ -22,7 +21,6 @@ pub struct CardHistory {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct OptimizeInput {
     pub histories: Vec<CardHistory>,
-    pub boundary: DayBoundary,
     /// The parameters in use. Empty means the defaults.
     pub current_parameters: Vec<f32>,
     pub num_relearning_steps: u32,
@@ -45,39 +43,40 @@ pub fn default_parameters() -> Vec<f32> {
 
 /// One training item per review that is on a later day than the card's
 /// previous review; each item holds the card's history up to that review.
-fn training_items(
-    histories: &[CardHistory],
-    boundary: &DayBoundary,
-) -> Result<(Vec<FSRSItem>, Vec<i64>), SchedError> {
-    let mut items = Vec::new();
-    let mut ids = Vec::new();
+///
+/// fsrs-rs weights an item by its position in the list, recent items most,
+/// so the items are in review order: by day, then by card. The order of
+/// `histories` does not change the result.
+fn training_items(histories: &[CardHistory]) -> (Vec<FSRSItem>, Vec<i64>) {
+    let mut keyed = Vec::new();
     for h in histories {
-        let reviews = fsrs_reviews(&h.reviews, boundary)?;
+        let reviews = fsrs_reviews(&h.reviews);
         let card = hash_bytes(&[h.card_id.as_bytes()]) as i64;
         for i in 1..reviews.len() {
             if reviews[i].delta_t > 0 {
-                items.push(FSRSItem {
+                let item = FSRSItem {
                     reviews: reviews[..=i].to_vec(),
-                });
-                ids.push(card);
+                };
+                keyed.push(((h.reviews[i].day, h.card_id.as_str(), i), card, item));
             }
         }
     }
-    Ok((items, ids))
+    keyed.sort_by(|a, b| a.0.cmp(&b.0));
+    keyed
+        .into_iter()
+        .map(|(_, card, item)| (item, card))
+        .unzip()
 }
 
 /// The number of reviews the optimizer can train on.
-pub fn training_review_count(
-    histories: &[CardHistory],
-    boundary: &DayBoundary,
-) -> Result<u32, SchedError> {
-    Ok(training_items(histories, boundary)?.0.len() as u32)
+pub fn training_review_count(histories: &[CardHistory]) -> u32 {
+    training_items(histories).0.len() as u32
 }
 
 /// Train FSRS parameters from review history. The new parameters are kept
 /// only if their log loss is lower than that of the current parameters.
 pub fn optimize_parameters(input: &OptimizeInput) -> Result<OptimizeResult, SchedError> {
-    let (items, card_ids) = training_items(&input.histories, &input.boundary)?;
+    let (items, card_ids) = training_items(&input.histories);
     let review_count = items.len() as u32;
     if review_count < MIN_TRAINING_REVIEWS {
         return Err(SchedError::NotEnoughReviews {

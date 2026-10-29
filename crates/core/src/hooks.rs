@@ -2,7 +2,7 @@
 //! ([`CoreValidator`]), FSRS memory replay, media references, and the
 //! schema.
 
-use inza_sched::{DayBoundary, Grade, ReplayReview as SchedReview, replay_memory};
+use inza_sched::{Grade, ReplayReview as SchedReview, replay_memory};
 use inza_sync::hooks::{Hooks, MediaRefs, MemoryReplay, ReplayReview};
 use inza_sync::types::{FieldId, Hash, RecordId, RecordType};
 
@@ -28,8 +28,10 @@ pub fn core_hooks() -> Hooks {
 #[derive(Clone, Copy, Debug, Default)]
 pub struct CoreReplay;
 
-/// Reviews for `inza_sched::replay_memory` from the day numbers stored in
-/// the schedule states: day `d` becomes UTC midnight of day `d`.
+/// Reviews for `inza_sched::replay_memory`, with the day numbers stored in
+/// the schedule states, so every replica and every later timezone gets the
+/// same days. A state without a day (not written by Inza) falls back to the
+/// UTC day of the review time.
 pub(crate) fn sched_reviews<'a>(
     reviews: impl Iterator<Item = (u8, &'a [u8], i64)>,
 ) -> Vec<SchedReview> {
@@ -39,24 +41,17 @@ pub(crate) fn sched_reviews<'a>(
             let grade = Grade::from_number(grade as u32)?;
             let day = codec::decode_schedule(after)
                 .ok()
-                .and_then(|s| s.last_review_day);
-            let time_ms = day.map_or(time.div_euclid(DAY_MS) * DAY_MS, |d| d as i64 * DAY_MS);
-            Some(SchedReview { time_ms, grade })
+                .and_then(|s| s.last_review_day)
+                .unwrap_or(time.div_euclid(DAY_MS) as i32);
+            Some(SchedReview { day, grade })
         })
         .collect()
-}
-
-pub(crate) fn utc_boundary() -> DayBoundary {
-    DayBoundary {
-        timezone: "UTC".into(),
-        day_start_hour: 0,
-    }
 }
 
 impl MemoryReplay for CoreReplay {
     fn replay(&self, _card: &RecordId, reviews: &[ReplayReview<'_>]) -> Option<Vec<u8>> {
         let r = sched_reviews(reviews.iter().map(|r| (r.grade, r.state_after, r.time)));
-        let m = replay_memory(&r, &utc_boundary(), &[]).ok()??;
+        let m = replay_memory(&r, &[]).ok()??;
         Some(codec::encode_memory(&m))
     }
 }

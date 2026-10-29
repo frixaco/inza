@@ -5,7 +5,9 @@
 use serde::{Deserialize, Serialize};
 
 use crate::day::DayContext;
+use crate::error::SchedError;
 use crate::fuzz::hash_bytes;
+use crate::settings::MAX_INTERVAL_DAYS;
 use crate::types::{CardFlags, Due, Phase, Schedule};
 
 /// Reset a card to new at `position`. Memory replay starts again after this
@@ -29,11 +31,26 @@ pub struct DueDateSpec {
     pub reset_interval: bool,
 }
 
+impl DueDateSpec {
+    /// A delay is at most [`MAX_INTERVAL_DAYS`].
+    pub fn validate(&self) -> Result<(), SchedError> {
+        let most = self.min_days.max(self.max_days);
+        if most > MAX_INTERVAL_DAYS {
+            return Err(SchedError::InvalidOption {
+                option: "due date",
+                message: format!("{most} days is more than {MAX_INTERVAL_DAYS}"),
+            });
+        }
+        Ok(())
+    }
+}
+
 /// Make a card a review card due in `spec` days. The day is chosen
 /// deterministically from the card ID and today. The interval becomes the
 /// days since the last review plus the delay (as Anki does with FSRS), or
 /// the delay when the card was never reviewed or `reset_interval` is set.
-/// The memory state does not change.
+/// The memory state does not change. `spec` must be valid
+/// ([`DueDateSpec::validate`]).
 pub fn set_due_date(
     card_id: &str,
     schedule: &Schedule,
