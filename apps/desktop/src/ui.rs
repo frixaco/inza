@@ -11,6 +11,9 @@ use crate::theme::{FONT_MONO, FONT_UI, Palette};
 /// A click handler for a component.
 pub type OnClick = Box<dyn Fn(&ClickEvent, &mut Window, &mut App) + 'static>;
 
+/// Called with the grade a grade button stands for.
+pub type OnGrade = std::rc::Rc<dyn Fn(inza_core::sched::Grade, &mut Window, &mut App) + 'static>;
+
 /// Called with `true` to open a popup, `false` to close it.
 pub type OnOpen = std::rc::Rc<dyn Fn(&bool, &mut Window, &mut App) + 'static>;
 
@@ -872,4 +875,101 @@ pub fn select(
         );
     }
     root
+}
+
+/// `.btn--xl.btn--answer`: Show answer, with its key.
+pub fn reveal_button(p: &Palette) -> Stateful<Div> {
+    button("reveal", "", Btn::Solid, Size::Xl, p)
+        .w_full()
+        .child(text(
+            "Show answer",
+            17.0,
+            20.0,
+            FontWeight::SEMIBOLD,
+            p.bg,
+        ))
+        .child(kbd("Space", p, true))
+}
+
+/// `.grades`: Again, Hard, Good, Easy (keys 1–4); Good is the solid, wider
+/// button. `next`: the next interval under each grade's label.
+pub fn grade_bar(next: Option<[String; 4]>, on_grade: OnGrade, p: &Palette) -> Div {
+    use inza_core::sched::Grade;
+    let buttons = Grade::ALL.into_iter().enumerate().map(|(i, grade)| {
+        let n = grade.as_number();
+        let label = match grade {
+            Grade::Again => "Again",
+            Grade::Hard => "Hard",
+            Grade::Good => "Good",
+            Grade::Easy => "Easy",
+        };
+        let good = grade == Grade::Good;
+        // `.grade--*`: the label tone, and the fill while pressed.
+        let (tone, fill, fill_edge, on) = match grade {
+            Grade::Again => (p.again_ink, p.again, p.again_press, p.on_again),
+            Grade::Hard => (p.hard_ink, p.hard, p.hard_press, p.on_hard),
+            Grade::Good => (p.on_good, p.good_press, p.good_press, p.on_good),
+            Grade::Easy => (p.easy_ink, p.easy, p.easy_press, p.on_easy),
+        };
+        let (face, edge, sub, hover) = if good {
+            (p.good, p.good, p.on_good, p.good_press)
+        } else {
+            (p.surface, p.line_strong, p.ink2, p.hover)
+        };
+        let on_grade = on_grade.clone();
+        div()
+            .id(("grade", n as usize))
+            .relative()
+            .h(px(56.0))
+            .flex_basis(px(0.0))
+            .flex_grow(if good { 1.4 } else { 1.0 })
+            .min_w(px(0.0))
+            .px(px(6.0))
+            .flex()
+            .flex_col()
+            .items_center()
+            .justify_center()
+            .gap(px(2.0))
+            .bg(face)
+            .border_1()
+            .border_color(edge)
+            .rounded(px(10.0))
+            .shadow(shadow(p))
+            .text_color(tone)
+            .cursor_pointer()
+            .hover(move |s| s.bg(hover))
+            .active(move |s| s.bg(fill).border_color(fill_edge).text_color(on))
+            .child(
+                div()
+                    .absolute()
+                    .top(px(5.0))
+                    .left(px(8.0))
+                    .font_family(FONT_MONO)
+                    .text_size(px(11.0))
+                    .text_color(sub.opacity(0.6))
+                    .child(n.to_string()),
+            )
+            .child(
+                div()
+                    .font_family(FONT_UI)
+                    .text_size(px(16.0))
+                    .line_height(px(20.0))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .whitespace_nowrap()
+                    .child(label),
+            )
+            .when_some(next.as_ref().map(|n| n[i].clone()), |b, ivl| {
+                b.child(
+                    div()
+                        .font_family(FONT_MONO)
+                        .text_size(px(12.0))
+                        .line_height(px(16.0))
+                        .text_color(sub)
+                        .whitespace_nowrap()
+                        .child(ivl),
+                )
+            })
+            .on_click(move |_, window, cx| on_grade(grade, window, cx))
+    });
+    div().flex().w_full().gap(px(8.0)).children(buttons)
 }

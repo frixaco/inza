@@ -18,7 +18,7 @@ use crate::app::{Navigate, Route};
 use crate::card::{self, Ctx};
 use crate::palette::Command;
 use crate::state::{AppState, StateEvent};
-use crate::theme::{AppTheme, FONT_MONO, Palette};
+use crate::theme::{AppTheme, Palette};
 use crate::ui::{self, Badge, Btn, Size};
 
 actions!(
@@ -697,77 +697,13 @@ impl StudyView {
     }
 
     fn grade_bar(&self, answers: &AllAnswers, p: &Palette, cx: &mut Context<Self>) -> Div {
-        let buttons = Grade::ALL.into_iter().map(|grade| {
-            let n = grade.as_number();
-            let (label, outcome) = match grade {
-                Grade::Again => ("Again", &answers.again),
-                Grade::Hard => ("Hard", &answers.hard),
-                Grade::Good => ("Good", &answers.good),
-                Grade::Easy => ("Easy", &answers.easy),
-            };
-            let good = grade == Grade::Good;
-            // `.grade--*`: the label tone, and the fill while pressed.
-            let (tone, fill, fill_edge, on) = match grade {
-                Grade::Again => (p.again_ink, p.again, p.again_press, p.on_again),
-                Grade::Hard => (p.hard_ink, p.hard, p.hard_press, p.on_hard),
-                Grade::Good => (p.on_good, p.good_press, p.good_press, p.on_good),
-                Grade::Easy => (p.easy_ink, p.easy, p.easy_press, p.on_easy),
-            };
-            let (face, edge, sub, hover) = if good {
-                (p.good, p.good, p.on_good, p.good_press)
-            } else {
-                (p.surface, p.line_strong, p.ink2, p.hover)
-            };
-            div()
-                .id(("grade", n as usize))
-                .relative()
-                .h(px(56.0))
-                .flex_basis(px(0.0))
-                .flex_grow(if good { 1.4 } else { 1.0 })
-                .min_w(px(0.0))
-                .px(px(6.0))
-                .flex()
-                .flex_col()
-                .items_center()
-                .justify_center()
-                .gap(px(2.0))
-                .bg(face)
-                .border_1()
-                .border_color(edge)
-                .rounded(px(10.0))
-                .shadow(card::shadow(p))
-                .text_color(tone)
-                .cursor_pointer()
-                .hover(move |s| s.bg(hover))
-                .active(move |s| s.bg(fill).border_color(fill_edge).text_color(on))
-                .child(
-                    div()
-                        .absolute()
-                        .top(px(5.0))
-                        .left(px(8.0))
-                        .font_family(FONT_MONO)
-                        .text_size(px(11.0))
-                        .text_color(sub.opacity(0.6))
-                        .child(n.to_string()),
-                )
-                .child(
-                    div()
-                        .text_size(px(16.0))
-                        .line_height(px(20.0))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .child(label),
-                )
-                .child(
-                    div()
-                        .font_family(FONT_MONO)
-                        .text_size(px(12.0))
-                        .line_height(px(16.0))
-                        .text_color(sub)
-                        .child(ui::fmt_next(&outcome.schedule)),
-                )
-                .on_click(cx.listener(move |this, _, window, cx| this.answer(grade, window, cx)))
+        let next = [&answers.again, &answers.hard, &answers.good, &answers.easy]
+            .map(|o| ui::fmt_next(&o.schedule));
+        let this = cx.entity().downgrade();
+        let on_grade: ui::OnGrade = Rc::new(move |grade, window, cx| {
+            let _ = this.update(cx, |v, cx| v.answer(grade, window, cx));
         });
-        div().flex().w_full().gap(px(8.0)).children(buttons)
+        ui::grade_bar(Some(next), on_grade, p)
     }
 }
 
@@ -892,16 +828,7 @@ impl Render for StudyView {
         // The dock: the answer bar or the grade bar, then the tools.
         let bar: AnyElement = match &card.back {
             Some(back) => self.grade_bar(&back.answers, &p, cx).into_any_element(),
-            None => ui::button("reveal", "", Btn::Solid, Size::Xl, &p)
-                .w_full()
-                .child(ui::text(
-                    "Show answer",
-                    17.0,
-                    20.0,
-                    FontWeight::SEMIBOLD,
-                    p.bg,
-                ))
-                .child(ui::kbd("Space", &p, true))
+            None => ui::reveal_button(&p)
                 .on_click(cx.listener(|this, _, window, cx| this.reveal(window, cx)))
                 .into_any_element(),
         };

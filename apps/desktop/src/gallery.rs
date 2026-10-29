@@ -10,9 +10,10 @@ use gpui_kit::component::input::InputState;
 use gpui_kit::*;
 use inza_render::Side;
 
-use crate::card::{self, Ctx, legend, shadow};
+use crate::card::{self, Ctx, legend};
 use crate::fixtures::{self, Fixture};
-use crate::theme::{AppTheme, FONT_MONO, FONT_UI, Palette};
+use crate::theme::{AppTheme, FONT_UI, Palette};
+use crate::ui;
 
 /// Width of one card in the gallery.
 pub const CARD_WIDTH: f32 = 520.0;
@@ -271,94 +272,6 @@ impl Gallery {
     }
 }
 
-fn kbd(text: &'static str, p: &Palette, on_solid: bool) -> Div {
-    div()
-        .h(px(22.0))
-        .min_w(px(if text.len() > 1 { 48.0 } else { 22.0 }))
-        .px(px(6.0))
-        .flex()
-        .items_center()
-        .justify_center()
-        .rounded(px(4.0))
-        .border_1()
-        .border_color(if on_solid {
-            p.bg.opacity(0.45)
-        } else {
-            p.line_strong
-        })
-        .bg(if on_solid {
-            transparent_black()
-        } else {
-            p.surface
-        })
-        .font_family(FONT_MONO)
-        .text_size(px(12.0))
-        .text_color(if on_solid { p.bg } else { p.ink3 })
-        .child(text)
-}
-
-fn grade_bar(p: &Palette, cx: &mut Context<Gallery>) -> impl IntoElement {
-    let buttons = GRADES.iter().enumerate().map(|(i, label)| {
-        let grade = i as u8 + 1;
-        let good = grade == 3;
-        let (tone, face, edge) = match grade {
-            1 => (p.again_ink, p.surface, p.line_strong),
-            2 => (p.hard_ink, p.surface, p.line_strong),
-            3 => (p.on_good, p.good, p.good),
-            _ => (p.easy_ink, p.surface, p.line_strong),
-        };
-        let sub = if good { p.on_good } else { p.ink2 };
-        let mut b = div()
-            .id(("grade", i))
-            .relative()
-            .h(px(56.0))
-            .flex_basis(px(0.0))
-            .flex_grow(if good { 1.4 } else { 1.0 })
-            .min_w(px(0.0))
-            .flex()
-            .flex_col()
-            .items_center()
-            .justify_center()
-            .gap(px(2.0))
-            .bg(face)
-            .border_1()
-            .border_color(edge)
-            .rounded(px(10.0))
-            .shadow(shadow(p))
-            .cursor_pointer()
-            .child(
-                div()
-                    .absolute()
-                    .top(px(5.0))
-                    .left(px(8.0))
-                    .font_family(FONT_MONO)
-                    .text_size(px(11.0))
-                    .text_color(sub.opacity(0.6))
-                    .child(grade.to_string()),
-            )
-            .child(
-                div()
-                    .font_family(FONT_UI)
-                    .text_size(px(16.0))
-                    .line_height(px(20.0))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(tone)
-                    .child(*label),
-            )
-            .on_click(cx.listener(move |this, _, window, cx| this.grade(grade, window, cx)));
-        if !good {
-            b = b.hover(|s| s.bg(p.hover));
-        }
-        b
-    });
-    div()
-        .flex()
-        .flex_row()
-        .w_full()
-        .gap(px(8.0))
-        .children(buttons)
-}
-
 impl Render for Gallery {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p = AppTheme::palette(cx);
@@ -390,7 +303,7 @@ impl Render for Gallery {
             .font_weight(FontWeight::MEDIUM)
             .text_color(p.ink2)
             .child(if p.dark { "Light theme" } else { "Dark theme" })
-            .child(kbd("T", &p, false))
+            .child(ui::kbd("T", &p, false))
             .on_click(cx.listener(|_, _, _, cx| {
                 let dark = !AppTheme::palette(cx).dark;
                 AppTheme::set(dark, cx);
@@ -518,29 +431,13 @@ impl Render for Gallery {
             );
 
             let bar = if self.revealed {
-                grade_bar(&p, cx).into_any_element()
+                let this = cx.entity().downgrade();
+                let on_grade: ui::OnGrade = Rc::new(move |grade, window, cx| {
+                    let _ = this.update(cx, |g, cx| g.grade(grade.as_number() as u8, window, cx));
+                });
+                ui::grade_bar(None, on_grade, &p).into_any_element()
             } else {
-                div()
-                    .id("reveal")
-                    .h(px(60.0))
-                    .min_w(px(320.0))
-                    .px(px(24.0))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .gap(px(10.0))
-                    .bg(p.ink)
-                    .border_1()
-                    .border_color(p.ink)
-                    .rounded(px(10.0))
-                    .shadow(shadow(&p))
-                    .cursor_pointer()
-                    .font_family(FONT_UI)
-                    .text_size(px(17.0))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(p.bg)
-                    .child("Show answer")
-                    .child(kbd("Space", &p, true))
+                ui::reveal_button(&p)
                     .on_click(cx.listener(|this, _, window, cx| this.reveal(window, cx)))
                     .into_any_element()
             };
