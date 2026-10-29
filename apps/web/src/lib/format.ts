@@ -77,3 +77,15 @@ export function dayDate(day: number, now = new Date()): string {
   const sameYear = d.getUTCFullYear() === now.getFullYear()
   return d.toLocaleDateString('en-US', { timeZone: 'UTC', month: 'short', day: 'numeric', ...(sameYear ? {} : { year: 'numeric' }) })
 }
+
+/** What the learner can do when the database does not open. */
+export function fatalText(message: string): string {
+  // OPFS allows one open access handle per file: another tab has it.
+  if (/NoModificationAllowedError|Access Handle/i.test(message)) {
+    return 'Another Inza tab in this browser still uses the database, perhaps one of an older version. Close it; Inza opens the database as soon as it is free.'
+  }
+  if (/SecurityError|not allowed|private/i.test(message)) {
+    return `Inza cannot open its database in this browser, which does not allow storage here (a private window?). ${message}`
+  }
+  return `Inza cannot open its database in this browser: ${message}. Inza tries again.`
+}
