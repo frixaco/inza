@@ -40,8 +40,8 @@ use inza_sync::outcome::Outcome;
 use inza_sync::protocol::{EventResult, Message, RepairReport, SyncRequest, SyncResponse};
 use inza_sync::server::live::end_cursor;
 use inza_sync::server::{Server, ServerConfig, ServerError, ServerStore, ServerTx};
-use inza_sync::types::{AccountId, DeviceId, EventId, Hash, Seq};
-use inza_sync::wire::{self, CONTENT_TYPE_CBOR, CONTENT_TYPE_CBOR_ZSTD, MAX_DECOMPRESSED_BYTES};
+use inza_sync::types::{AccountId, DeviceId, EventId, Hash, RecordKey, Seq};
+use inza_sync::wire::{self, CONTENT_TYPE_CBOR, CONTENT_TYPE_CBOR_ZSTD};
 use serde::Deserialize;
 use sqlx_core::query::query;
 use sqlx_postgres::Postgres;
@@ -90,6 +90,7 @@ struct Inner {
     push: Arc<dyn PushSender>,
     limiter: RateLimiter,
     snapshot_builds: snapshot::Builds,
+    timeouts: crate::config::Timeouts,
 }
 
 impl FromRef<AppState> for AuthContext {
@@ -109,6 +110,7 @@ pub struct StateParts {
     /// Sync requests per second and burst per account (§9.7). A rate of 0
     /// turns the limit off.
     pub rate: (f64, f64),
+    pub timeouts: crate::config::Timeouts,
 }
 
 impl AppState {
@@ -124,6 +126,7 @@ impl AppState {
                 push: p.push,
                 limiter: RateLimiter::new(p.rate.0, p.rate.1),
                 snapshot_builds: snapshot::Builds::default(),
+                timeouts: p.timeouts,
             }),
         }
     }
@@ -150,6 +153,10 @@ impl AppState {
 
     pub fn auth(&self) -> &AuthContext {
         &self.inner.auth
+    }
+
+    pub fn timeouts(&self) -> crate::config::Timeouts {
+        self.inner.timeouts
     }
 
     pub(crate) fn snapshot_builds(&self) -> &snapshot::Builds {
@@ -206,16 +213,21 @@ impl AppState {
         if bodies.is_empty() {
             return Ok(Vec::new());
         }
-        let a = account.clone();
-        let (out, head) = self
-            .blocking(move |mut s| {
-                let out = s.write(&a, bodies, group, now_ms())?;
-                let head = s.store.begin(&a, false)?.account()?.head_seq;
-                Ok((out, head))
-            })
-            .await?;
-        self.committed(&account, None, head);
-        Ok(out)
+        // In a task of its own, as for `sync`.
+        let st = self.clone();
+        detached(async move {
+            let a = account.clone();
+            let (out, head) = st
+                .blocking(move |mut s| {
+                    let out = s.write(&a, bodies, group, now_ms())?;
+                    let head = s.store.begin(&a, false)?.account()?.head_seq;
+                    Ok((out, head))
+                })
+                .await?;
+            st.committed(&account, None, head);
+            Ok(out)
+        })
+        .await
     }
 
     /// One sync request (§8.3), for `POST /v1/sync` and the live socket.
@@ -225,23 +237,35 @@ impl AppState {
         req: SyncRequest,
     ) -> Result<SyncResponse, ServerError> {
         self.inner.limiter.check(account)?;
-        let a = account.clone();
-        let device = req.device_id;
-        let cursor = req.cursor;
-        let resp = self
-            .blocking(move |mut s| s.handle_sync(&a, &req, now_ms()))
-            .await?;
-        if let SyncResponse::Ok(ok) = &resp {
-            self.inner.hub.synced(account, device, end_cursor(ok));
-            let stored = ok
-                .results
-                .iter()
-                .any(|(_, r)| matches!(r, EventResult::Stored { seq, .. } if *seq > cursor));
-            if stored {
-                self.committed(account, Some(device), ok.head);
+        // In a task of its own: when the client goes away during the
+        // request, axum drops the handler, but the commit in the blocking
+        // task happens anyway, and the other devices must still hear of it.
+        let st = self.clone();
+        let account = account.clone();
+        detached(async move {
+            let a = account.clone();
+            let device = req.device_id;
+            let cursor = req.cursor;
+            let card_type = st.inner.hooks.card_type();
+            let resp = st
+                .blocking(move |mut s| {
+                    s.store.prefetch(batch_keys(&req.batch, card_type));
+                    s.handle_sync(&a, &req, now_ms())
+                })
+                .await?;
+            if let SyncResponse::Ok(ok) = &resp {
+                st.inner.hub.synced(&account, device, end_cursor(ok));
+                let stored = ok
+                    .results
+                    .iter()
+                    .any(|(_, r)| matches!(r, EventResult::Stored { seq, .. } if *seq > cursor));
+                if stored {
+                    st.committed(&account, Some(device), ok.head);
+                }
             }
-        }
-        Ok(resp)
+            Ok(resp)
+        })
+        .await
     }
 
     /// After a commit with new events (§8.3 step 7): wakes the live sockets
@@ -251,15 +275,30 @@ impl AppState {
         let st = self.clone();
         let account = account.clone();
         tokio::spawn(async move {
-            let r = query::<Postgres>("SELECT pg_notify($1, $2)")
-                .bind(CHANNEL)
-                .bind(&account.0)
-                .execute(&st.inner.store.pool)
-                .await;
-            if let Err(e) = r {
-                // The sockets of this instance still get the change.
-                tracing::warn!("NOTIFY failed: {e}");
-                st.inner.hub.publish(&account.0);
+            let key = live::channel_key(&account);
+            let mut wait = std::time::Duration::from_millis(100);
+            for attempt in 1.. {
+                let r = query::<Postgres>("SELECT pg_notify($1, $2)")
+                    .bind(CHANNEL)
+                    .bind(&key)
+                    .execute(&st.inner.store.pool)
+                    .await;
+                match r {
+                    Ok(_) => break,
+                    Err(e) if attempt < NOTIFY_ATTEMPTS => {
+                        tracing::debug!("NOTIFY failed, trying again: {e}");
+                        tokio::time::sleep(wait).await;
+                        wait *= 4;
+                    }
+                    Err(e) => {
+                        // The sockets of this instance still get the
+                        // change; those of other instances get it with
+                        // their device's next sync.
+                        tracing::warn!("NOTIFY failed: {e}");
+                        st.inner.hub.publish(&key);
+                        break;
+                    }
+                }
             }
             let targets = match st.inner.store.push_targets(&account).await {
                 Ok(t) => t,
@@ -298,6 +337,50 @@ impl AppState {
             }
         });
     }
+}
+
+/// `NOTIFY` attempts after a commit (100 ms, then 400 ms apart).
+const NOTIFY_ATTEMPTS: u32 = 3;
+
+/// Runs `f` in a task of its own, so dropping the caller does not cancel
+/// it.
+async fn detached<T: Send + 'static>(
+    f: impl std::future::Future<Output = Result<T, ServerError>> + Send + 'static,
+) -> Result<T, ServerError> {
+    tokio::spawn(f).await.unwrap_or_else(|e| {
+        Err(ServerError::Internal(Error::Storage(format!(
+            "task failed: {e}"
+        ))))
+    })
+}
+
+/// The records that the events of a batch name: their targets and cards.
+/// Events that do not decode name nothing (the sync logic rejects them).
+fn batch_keys(batch: &[Vec<u8>], card_type: inza_sync::types::RecordType) -> Vec<RecordKey> {
+    let card = |c: &inza_sync::types::RecordId| RecordKey {
+        rtype: card_type,
+        id: c.clone(),
+    };
+    let mut keys = Vec::new();
+    for b in batch {
+        let Ok(ev) = inza_sync::event::Event::decode(b) else {
+            continue;
+        };
+        match &ev.body {
+            EventBody::RecordCreate { key, .. }
+            | EventBody::RecordEdit { key, .. }
+            | EventBody::RecordDelete { key, .. }
+            | EventBody::RecordArchive { key, .. }
+            | EventBody::RecordRestore { key, .. }
+            | EventBody::TagsChange { key, .. } => keys.push(key.clone()),
+            EventBody::Review { card: c, .. } | EventBody::ScheduleSet { card: c, .. } => {
+                keys.push(card(c))
+            }
+            EventBody::CardRemap { old, new } => keys.extend([card(old), card(new)]),
+            _ => {}
+        }
+    }
+    keys
 }
 
 /// A token bucket per account for sync requests (§9.7). The sync logic
@@ -547,9 +630,10 @@ async fn push_register(
 // ---- health ----
 
 async fn healthz(State(st): State<AppState>) -> Response {
-    match query::<Postgres>("SELECT 1")
-        .execute(&st.inner.store.pool)
+    let check = query::<Postgres>("SELECT 1").execute(&st.inner.store.pool);
+    match tokio::time::timeout(std::time::Duration::from_secs(5), check)
         .await
+        .unwrap_or(Err(sqlx_core::Error::PoolTimedOut))
     {
         Ok(_) => "ok".into_response(),
         Err(e) => {
@@ -559,10 +643,16 @@ async fn healthz(State(st): State<AppState>) -> Response {
     }
 }
 
+/// The largest body of a sync, media or push request, and of a live
+/// message. A batch and the events of a response are at most 1 MiB, and a
+/// body of 256 bytes or more is zstd (§8.6, §12), so a valid body is far
+/// smaller. The 16 MiB decompression limit applies after this one.
+pub const MAX_SYNC_BODY_BYTES: usize = 4 * 1024 * 1024;
+
 /// The router: sync, snapshots, media, push, health, resource metadata,
 /// the API, MCP, and the web app.
 pub fn router(st: AppState, web_dir: Option<&std::path::Path>) -> Router {
-    let limit = DefaultBodyLimit::max(MAX_DECOMPRESSED_BYTES + 64 * 1024);
+    let limit = DefaultBodyLimit::max(MAX_SYNC_BODY_BYTES);
     let sync_routes = Router::new()
         .route("/v1/sync", post(sync))
         .route("/v1/sync/live", get(live::live))
@@ -596,7 +686,15 @@ pub fn router(st: AppState, web_dir: Option<&std::path::Path>) -> Router {
         let index = dir.join("index.html");
         app = app.fallback_service(ServeDir::new(dir).fallback(ServeFile::new(index)));
     }
-    app.layer(TraceLayer::new_for_http())
+    // A slow body cannot hold a request open (Timeouts).
+    let t = st.timeouts();
+    app.layer(tower_http::timeout::RequestBodyTimeoutLayer::new(
+        t.body_idle,
+    ))
+    .layer(tower_http::timeout::RequestBodyDeadlineLayer::new(
+        t.body_deadline,
+    ))
+    .layer(TraceLayer::new_for_http())
 }
 
 #[cfg(test)]

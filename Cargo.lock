@@ -4605,10 +4605,13 @@ dependencies = [
  "base64 0.22.1",
  "ciborium",
  "futures-util",
+ "hyper",
+ "hyper-util",
  "inza-core",
  "inza-server",
  "inza-sync",
  "jsonwebtoken",
+ "proptest",
  "reqwest",
  "rmcp",
  "rusqlite",
@@ -4624,6 +4627,7 @@ dependencies = [
  "tracing-subscriber",
  "uuid",
  "workos",
+ "zstd",
 ]
 
 [[package]]

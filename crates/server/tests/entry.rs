@@ -918,3 +918,77 @@ fn deleting_review_history_deletes_only_what_the_dry_run_listed() {
             .is_empty()
     );
 }
+
+/// Before, errors from outside the API handlers were plain text or empty:
+/// a missing token (401), an unknown route (404), a wrong method (405), a
+/// body over the limit (413). The API documents JSON errors.
+#[test]
+fn api_errors_are_json_also_outside_the_handlers() {
+    let ts = TestServer::start();
+    let tok = ts.token("errors");
+    let check = |r: reqwest::blocking::Response, status: u16, kind: &str| {
+        assert_eq!(r.status().as_u16(), status);
+        let www = r.headers().get("www-authenticate").cloned();
+        let ct = r.headers()["content-type"].to_str().unwrap().to_string();
+        assert!(ct.starts_with("application/json"), "{ct}");
+        let v: Value = r.json().unwrap();
+        assert_eq!(v["kind"], kind, "{v}");
+        assert!(!v["message"].as_str().unwrap().is_empty(), "{v}");
+        www
+    };
+    let url = |p: &str| format!("{}{p}", ts.url);
+    let www = check(
+        ts.http.get(url("/v1/api/me")).send().unwrap(),
+        401,
+        "unauthorized",
+    );
+    assert!(www.is_some(), "WWW-Authenticate kept");
+    check(
+        ts.http
+            .get(url("/v1/api/me"))
+            .bearer_auth("not-a-jwt")
+            .send()
+            .unwrap(),
+        401,
+        "unauthorized",
+    );
+    check(
+        ts.http
+            .get(url("/v1/api/nothing/here"))
+            .bearer_auth(&tok)
+            .send()
+            .unwrap(),
+        404,
+        "not_found",
+    );
+    check(
+        ts.http
+            .delete(url("/v1/api/tools/list_decks"))
+            .bearer_auth(&tok)
+            .send()
+            .unwrap(),
+        405,
+        "method_not_allowed",
+    );
+    check(
+        ts.http
+            .post(url("/v1/api/tools/list_decks"))
+            .bearer_auth(&tok)
+            .body(vec![b' '; inza_server::api::MAX_BODY_BYTES + 1])
+            .send()
+            .unwrap(),
+        413,
+        "too_large",
+    );
+    // Errors of the handlers keep their own JSON.
+    let r = ts
+        .http
+        .post(url("/v1/api/tools/no_such_tool"))
+        .bearer_auth(&tok)
+        .json(&json!({}))
+        .send()
+        .unwrap();
+    assert!(r.status().is_client_error());
+    let v: Value = r.json().unwrap();
+    assert!(v["kind"].is_string(), "{v}");
+}

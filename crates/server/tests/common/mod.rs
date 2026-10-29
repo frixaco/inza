@@ -244,6 +244,12 @@ pub struct Options {
     pub push: Arc<dyn PushSender>,
     /// A JWKS URL instead of the dev issuer's own.
     pub jwks_url: Option<String>,
+    pub timeouts: inza_server::config::Timeouts,
+    /// An S3 endpoint instead of the test MinIO (a proxy in front of it).
+    pub s3_endpoint: Option<String>,
+    /// Trust the tokens of this test server's dev issuer instead of its
+    /// own (a second instance of the same deployment).
+    pub issuer_of: Option<String>,
 }
 
 impl Default for Options {
@@ -255,6 +261,9 @@ impl Default for Options {
             rate: (0.0, 0.0),
             push: Arc::new(LogSender),
             jwks_url: None,
+            timeouts: Default::default(),
+            s3_endpoint: None,
+            issuer_of: None,
         }
     }
 }
@@ -298,7 +307,7 @@ impl TestServer {
             database_url: db.1.clone(),
             database_max_connections: 10,
             s3: S3Config {
-                endpoint: Some(i.minio_endpoint.clone()),
+                endpoint: Some(o.s3_endpoint.unwrap_or_else(|| i.minio_endpoint.clone())),
                 public_endpoint: None,
                 bucket: bucket.clone(),
                 access_key_id: MINIO_USER.into(),
@@ -308,9 +317,11 @@ impl TestServer {
                 create_bucket: true,
             },
             auth: AuthConfig {
-                issuer: format!("{url}/dev-issuer"),
-                audiences: vec![url.clone()],
-                jwks_url: o.jwks_url,
+                issuer: format!("{}/dev-issuer", o.issuer_of.as_deref().unwrap_or(&url)),
+                audiences: vec![o.issuer_of.clone().unwrap_or_else(|| url.clone())],
+                jwks_url: o
+                    .jwks_url
+                    .or_else(|| o.issuer_of.as_ref().map(|u| format!("{u}/dev-issuer/jwks"))),
                 workos_client_id: None,
                 scopes_supported: vec!["sync".into()],
             },
@@ -318,11 +329,17 @@ impl TestServer {
             dev_issuer: true,
             rate_per_second: o.rate.0,
             rate_burst: o.rate.1,
+            timeouts: o.timeouts,
         };
         let (router, state) = rt
             .block_on(inza_server::build(&cfg, o.push))
             .expect("build server");
-        rt.spawn(async move { axum::serve(listener, router).await.unwrap() });
+        rt.spawn(inza_server::serve(
+            listener,
+            router,
+            o.timeouts.header_read,
+            std::future::pending(),
+        ));
         TestServer {
             rt,
             url,
@@ -424,6 +441,11 @@ fn http_err(r: &reqwest::blocking::Response) -> Error {
 }
 
 impl HttpTransport {
+    /// `GET /v1/snapshot`.
+    pub fn snapshot_info_pub(&mut self) -> SnapshotInfo {
+        self.snapshot_info().expect("snapshot info")
+    }
+
     fn send<R: Message>(&self, rb: reqwest::blocking::RequestBuilder) -> Result<R> {
         let r = rb
             .bearer_auth(&self.token)
@@ -562,4 +584,223 @@ pub fn sync_done(d: &mut Device, t: &mut dyn Transport) {
     let r = d.sync(t).expect("sync");
     assert!(r.done, "{r:?}");
     assert_eq!(r.repairs, 0, "a digest repair is a bug");
+}
+
+/// A TCP proxy in front of a service (Postgres, MinIO) for fault tests: it
+/// adds latency to each chunk sent to the service, holds all traffic while
+/// paused (a hung service), and cuts every connection while down (a
+/// restart or a failover).
+pub struct Proxy {
+    pub port: u16,
+    /// Delay before each chunk that goes to the service, in microseconds.
+    pub delay_us: Arc<std::sync::atomic::AtomicU64>,
+    pub paused: Arc<std::sync::atomic::AtomicBool>,
+    down: Arc<std::sync::atomic::AtomicBool>,
+    /// Bumped on `cut`: connections of an older generation close.
+    generation: Arc<std::sync::atomic::AtomicU64>,
+    _rt: tokio::runtime::Runtime,
+}
+
+impl Proxy {
+    pub fn start(target_port: u16) -> Proxy {
+        use std::sync::atomic::{AtomicBool, AtomicU64};
+        let rt = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(2)
+            .enable_all()
+            .build()
+            .unwrap();
+        let l = listen();
+        l.set_nonblocking(true).unwrap();
+        let port = l.local_addr().unwrap().port();
+        let delay_us = Arc::new(AtomicU64::new(0));
+        let paused = Arc::new(AtomicBool::new(false));
+        let down = Arc::new(AtomicBool::new(false));
+        let generation = Arc::new(AtomicU64::new(0));
+        let (d, p, dn, g) = (
+            delay_us.clone(),
+            paused.clone(),
+            down.clone(),
+            generation.clone(),
+        );
+        rt.spawn(async move {
+            let l = tokio::net::TcpListener::from_std(l).unwrap();
+            loop {
+                let Ok((client, _)) = l.accept().await else {
+                    continue;
+                };
+                if dn.load(Ordering::SeqCst) {
+                    drop(client);
+                    continue;
+                }
+                let (d, p, g) = (d.clone(), p.clone(), g.clone());
+                tokio::spawn(async move {
+                    let Ok(server) =
+                        tokio::net::TcpStream::connect(("127.0.0.1", target_port)).await
+                    else {
+                        return;
+                    };
+                    let _ = client.set_nodelay(true);
+                    let _ = server.set_nodelay(true);
+                    let mine = g.load(Ordering::SeqCst);
+                    let (cr, cw) = client.into_split();
+                    let (sr, sw) = server.into_split();
+                    let up = pipe(cr, sw, d.clone(), p.clone(), g.clone(), mine);
+                    let back = pipe(sr, cw, Arc::new(AtomicU64::new(0)), p, g, mine);
+                    tokio::select! { _ = up => {}, _ = back => {} }
+                });
+            }
+        });
+        Proxy {
+            port,
+            delay_us,
+            paused,
+            down,
+            generation,
+            _rt: rt,
+        }
+    }
+
+    pub fn set_delay(&self, d: Duration) {
+        self.delay_us.store(d.as_micros() as u64, Ordering::SeqCst);
+    }
+
+    pub fn pause(&self, on: bool) {
+        self.paused.store(on, Ordering::SeqCst);
+    }
+
+    /// Closes every open connection; while `down`, new ones close at once.
+    pub fn cut(&self, down: bool) {
+        self.down.store(down, Ordering::SeqCst);
+        self.generation.fetch_add(1, Ordering::SeqCst);
+    }
+
+    /// The URL of a test database through this proxy.
+    pub fn pg_url(&self, db: &str) -> String {
+        format!("postgres://postgres:pw@127.0.0.1:{}/{db}", self.port)
+    }
+}
+
+async fn pipe(
+    mut r: tokio::net::tcp::OwnedReadHalf,
+    mut w: tokio::net::tcp::OwnedWriteHalf,
+    delay_us: Arc<std::sync::atomic::AtomicU64>,
+    paused: Arc<std::sync::atomic::AtomicBool>,
+    generation: Arc<std::sync::atomic::AtomicU64>,
+    mine: u64,
+) {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let mut buf = vec![0u8; 64 * 1024];
+    loop {
+        let n = tokio::select! {
+            n = r.read(&mut buf) => match n { Ok(0) | Err(_) => return, Ok(n) => n },
+            _ = tokio::time::sleep(Duration::from_millis(50)) => {
+                if generation.load(Ordering::SeqCst) != mine { return; }
+                continue;
+            }
+        };
+        while paused.load(Ordering::SeqCst) {
+            if generation.load(Ordering::SeqCst) != mine {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        if generation.load(Ordering::SeqCst) != mine {
+            return;
+        }
+        let d = delay_us.load(Ordering::SeqCst);
+        if d > 0 {
+            tokio::time::sleep(Duration::from_micros(d)).await;
+        }
+        if w.write_all(&buf[..n]).await.is_err() {
+            return;
+        }
+    }
+}
+
+// ---- live sockets ----
+
+pub type WsStream =
+    tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>;
+
+/// A §12 message of a socket, decompressed.
+pub fn decode_ws(b: &[u8]) -> Vec<u8> {
+    let ct = if b.starts_with(&wire::ZSTD_MAGIC) {
+        wire::CONTENT_TYPE_CBOR_ZSTD
+    } else {
+        wire::CONTENT_TYPE_CBOR
+    };
+    wire::decode_bytes(ct, b).unwrap()
+}
+
+/// Opens a live socket; `Err` with the HTTP status if refused.
+pub fn try_open_ws(ts: &TestServer, tok: &str) -> std::result::Result<WsStream, u16> {
+    use tokio_tungstenite::tungstenite::client::IntoClientRequest;
+    let mut req = (ts.url.replace("http://", "ws://") + "/v1/sync/live")
+        .into_client_request()
+        .unwrap();
+    req.headers_mut()
+        .insert("authorization", format!("Bearer {tok}").parse().unwrap());
+    match ts.rt.block_on(tokio_tungstenite::connect_async(req)) {
+        Ok((ws, _)) => Ok(ws),
+        Err(tokio_tungstenite::tungstenite::Error::Http(r)) => Err(r.status().as_u16()),
+        Err(e) => panic!("open socket: {e}"),
+    }
+}
+
+/// The next binary message within `within`; `None` if none came.
+pub fn next_binary_within(ts: &TestServer, ws: &mut WsStream, within: Duration) -> Option<Vec<u8>> {
+    use futures_util::StreamExt;
+    use tokio_tungstenite::tungstenite::Message as Ws;
+    ts.rt.block_on(async {
+        let end = tokio::time::Instant::now() + within;
+        loop {
+            match tokio::time::timeout_at(end, ws.next()).await {
+                Ok(Some(Ok(Ws::Binary(b)))) => return Some(decode_ws(&b)),
+                Ok(Some(Ok(Ws::Ping(_) | Ws::Pong(_) | Ws::Frame(_)))) => continue,
+                Err(_) => return None,
+                Ok(other) => {
+                    eprintln!("socket ended: {other:?}");
+                    return None;
+                }
+            }
+        }
+    })
+}
+
+/// One request of a device over its socket; applies the reply.
+pub fn ws_sync(ts: &TestServer, ws: &mut WsStream, d: &mut Device) {
+    use futures_util::SinkExt;
+    use inza_sync::device::Next;
+    use tokio_tungstenite::tungstenite::Message as Ws;
+    let r = d.build_request().unwrap();
+    ts.rt
+        .block_on(ws.send(Ws::Binary(wire::encode(&r).bytes.into())))
+        .unwrap();
+    let b = next_binary_within(ts, ws, Duration::from_secs(30)).expect("reply");
+    let resp = SyncResponse::from_cbor(&b).unwrap();
+    assert_eq!(d.handle_response(resp).unwrap(), Next::Done);
+}
+
+/// Waits for a live push on the socket and applies it.
+pub fn ws_push(ts: &TestServer, ws: &mut WsStream, d: &mut Device, within: Duration) -> bool {
+    match next_binary_within(ts, ws, within) {
+        Some(b) => {
+            let ok = inza_sync::protocol::SyncOk::from_cbor(&b).unwrap();
+            d.handle_live(ok).unwrap();
+            true
+        }
+        None => false,
+    }
+}
+
+/// Waits until `f` holds, for at most `within`.
+pub fn eventually(within: Duration, mut f: impl FnMut() -> bool) -> bool {
+    let end = Instant::now() + within;
+    while Instant::now() < end {
+        if f() {
+            return true;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    f()
 }

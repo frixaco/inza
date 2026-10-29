@@ -21,9 +21,21 @@
 //!
 //! # Fan-out
 //!
-//! After each commit the server sends `NOTIFY inza_sync, '<account>'`. A
-//! `LISTEN` task on every server instance wakes the sockets of that account
-//! in its [`Hub`], so this works with more than one instance.
+//! After each commit the server sends `NOTIFY inza_sync, '<key>'`, where
+//! the key is a hash of the account ID ([`channel_key`]: an account ID can
+//! be longer than a notification payload may be). A `LISTEN` task on
+//! every server instance wakes the sockets of that account in its [`Hub`],
+//! so this works with more than one instance. If `NOTIFY` fails after
+//! retries, the sockets of this instance still get the change.
+//!
+//! # Limits
+//!
+//! - At most [`MAX_SOCKETS_PER_ACCOUNT`] sockets per account and instance;
+//!   more get HTTP 429 (§9.7).
+//! - The server pings every `ws_ping`; a socket that sends nothing, not
+//!   even a pong, for three intervals is closed (a half-open connection).
+//! - A message that the client does not take within `ws_send` closes the
+//!   socket (see [`crate::config::Timeouts`]).
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -36,9 +48,7 @@ use axum::response::Response;
 use inza_sync::protocol::{Message, SyncRequest, SyncResponse};
 use inza_sync::server::live::end_cursor;
 use inza_sync::types::{AccountId, DeviceId};
-use inza_sync::wire::{
-    self, CLOSE_TOKEN_EXPIRED, CONTENT_TYPE_CBOR, CONTENT_TYPE_CBOR_ZSTD, MAX_DECOMPRESSED_BYTES,
-};
+use inza_sync::wire::{self, CLOSE_TOKEN_EXPIRED, CONTENT_TYPE_CBOR, CONTENT_TYPE_CBOR_ZSTD};
 use sqlx_postgres::PgListener;
 use tokio::sync::broadcast;
 
@@ -50,30 +60,86 @@ pub const CHANNEL: &str = "inza_sync";
 
 const ZSTD_MAGIC: [u8; 4] = [0x28, 0xB5, 0x2F, 0xFD];
 
+/// Open sockets of one account and instance.
+pub const MAX_SOCKETS_PER_ACCOUNT: usize = 50;
+
+/// The notification payload of an account: hex BLAKE3 of the account ID,
+/// 32 characters.
+pub fn channel_key(account: &AccountId) -> String {
+    inza_sync::types::hex(&inza_sync::types::blake3_hash(account.0.as_bytes())[..16])
+}
+
 /// Open sockets of this instance.
 #[derive(Default)]
 pub struct Hub {
+    /// By [`channel_key`].
     channels: Mutex<HashMap<String, broadcast::Sender<()>>>,
     /// Per open socket: the cursor up to which the device has events.
     cursors: Mutex<HashMap<(String, DeviceId), Arc<AtomicU64>>>,
+    /// Open sockets per account.
+    open: Arc<Mutex<HashMap<String, usize>>>,
+}
+
+/// One open socket of an account; dropping it frees the place.
+pub struct SocketSlot {
+    open: Arc<Mutex<HashMap<String, usize>>>,
+    account: String,
+}
+
+impl Drop for SocketSlot {
+    fn drop(&mut self) {
+        let mut o = self.open.lock().unwrap();
+        if let Some(n) = o.get_mut(&self.account) {
+            *n -= 1;
+            if *n == 0 {
+                o.remove(&self.account);
+            }
+        }
+    }
 }
 
 impl Hub {
     pub fn subscribe(&self, account: &AccountId) -> broadcast::Receiver<()> {
         let mut c = self.channels.lock().unwrap();
-        c.entry(account.0.clone())
+        c.entry(channel_key(account))
             .or_insert_with(|| broadcast::channel(16).0)
             .subscribe()
     }
 
-    /// Wakes the sockets of an account.
-    pub fn publish(&self, account: &str) {
+    /// A place for one more socket of the account, if it has fewer than
+    /// [`MAX_SOCKETS_PER_ACCOUNT`].
+    pub fn open_socket(&self, account: &AccountId) -> Option<SocketSlot> {
+        let mut o = self.open.lock().unwrap();
+        let n = o.entry(account.0.clone()).or_default();
+        if *n >= MAX_SOCKETS_PER_ACCOUNT {
+            return None;
+        }
+        *n += 1;
+        Some(SocketSlot {
+            open: self.open.clone(),
+            account: account.0.clone(),
+        })
+    }
+
+    /// Open sockets of this instance.
+    pub fn sockets(&self) -> usize {
+        self.open.lock().unwrap().values().sum()
+    }
+
+    /// Wakes the sockets of an account, by [`channel_key`] (a notification
+    /// payload).
+    pub fn publish(&self, key: &str) {
         let mut c = self.channels.lock().unwrap();
-        if let Some(tx) = c.get(account)
+        if let Some(tx) = c.get(key)
             && tx.send(()).is_err()
         {
-            c.remove(account);
+            c.remove(key);
         }
+    }
+
+    /// Wakes the sockets of an account.
+    pub fn publish_account(&self, account: &AccountId) {
+        self.publish(&channel_key(account));
     }
 
     /// Wakes every socket (after the `LISTEN` connection was lost, when
@@ -150,10 +216,26 @@ pub async fn live(
     AuthedSocket(claims): AuthedSocket,
     ws: WebSocketUpgrade,
 ) -> Response {
-    ws.max_message_size(MAX_DECOMPRESSED_BYTES + 64 * 1024)
+    let Some(slot) = st.hub().open_socket(&claims.account) else {
+        return crate::app::error_response(inza_sync::server::ServerError::TooManyRequests {
+            retry_after_ms: 10_000,
+        });
+    };
+    ws.max_message_size(crate::app::MAX_SYNC_BODY_BYTES)
+        .max_frame_size(crate::app::MAX_SYNC_BODY_BYTES)
         .on_upgrade(move |socket| async move {
             run(st, claims.account, claims.exp, socket).await;
+            drop(slot);
         })
+}
+
+/// Sends one message, or fails when the client does not take it within
+/// `limit`.
+async fn send(socket: &mut WebSocket, m: WsMessage, limit: Duration) -> bool {
+    matches!(
+        tokio::time::timeout(limit, socket.send(m)).await,
+        Ok(Ok(()))
+    )
 }
 
 fn decode_request(bytes: &[u8]) -> Result<SyncRequest, String> {
@@ -170,12 +252,11 @@ fn encode<M: Message>(m: &M) -> WsMessage {
 }
 
 async fn close(socket: &mut WebSocket, code: u16, reason: &'static str) {
-    let _ = socket
-        .send(WsMessage::Close(Some(CloseFrame {
-            code,
-            reason: reason.into(),
-        })))
-        .await;
+    let m = WsMessage::Close(Some(CloseFrame {
+        code,
+        reason: reason.into(),
+    }));
+    let _ = tokio::time::timeout(Duration::from_secs(5), socket.send(m)).await;
 }
 
 async fn run(st: AppState, account: AccountId, exp: u64, mut socket: WebSocket) {
@@ -185,6 +266,10 @@ async fn run(st: AppState, account: AccountId, exp: u64, mut socket: WebSocket) 
         .map_or(0, |d| d.as_secs());
     let expiry = tokio::time::sleep(Duration::from_secs(exp.saturating_sub(now_s)));
     tokio::pin!(expiry);
+    let t = st.timeouts();
+    let mut ping = tokio::time::interval_at(tokio::time::Instant::now() + t.ws_ping, t.ws_ping);
+    ping.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    let mut heard = tokio::time::Instant::now();
     // The device of this socket and its cursor, after its first request.
     let mut dev: Option<(DeviceId, Arc<AtomicU64>)> = None;
     loop {
@@ -193,7 +278,17 @@ async fn run(st: AppState, account: AccountId, exp: u64, mut socket: WebSocket) 
                 close(&mut socket, CLOSE_TOKEN_EXPIRED, "token expired").await;
                 break;
             }
+            _ = ping.tick() => {
+                if heard.elapsed() >= t.ws_ping * 3 {
+                    tracing::debug!(account = %account.0, "live socket silent; closing");
+                    break;
+                }
+                if !send(&mut socket, WsMessage::Ping(Vec::new().into()), t.ws_send).await {
+                    break;
+                }
+            }
             msg = socket.recv() => {
+                heard = tokio::time::Instant::now();
                 let bytes = match msg {
                     Some(Ok(WsMessage::Binary(b))) => b,
                     Some(Ok(WsMessage::Text(_))) => {
@@ -232,7 +327,7 @@ async fn run(st: AppState, account: AccountId, exp: u64, mut socket: WebSocket) 
                         None => dev = Some((req.device_id, st.hub().register(&account, req.device_id, end))),
                     }
                 }
-                if socket.send(encode(&resp)).await.is_err() {
+                if !send(&mut socket, encode(&resp), t.ws_send).await {
                     break;
                 }
             }
@@ -248,7 +343,7 @@ async fn run(st: AppState, account: AccountId, exp: u64, mut socket: WebSocket) 
                     Ok(Some(ok)) => {
                         // Only advance if no request moved the cursor meanwhile.
                         let _ = cursor.compare_exchange(from, end_cursor(&ok), Ordering::SeqCst, Ordering::SeqCst);
-                        if socket.send(encode(&ok)).await.is_err() {
+                        if !send(&mut socket, encode(&ok), t.ws_send).await {
                             break;
                         }
                     }

@@ -12,7 +12,9 @@
 //!
 //! Errors are JSON `{kind, message, problems?, text?}` with 4xx/5xx status;
 //! deck format errors carry the validator's problems, as `inza deck check
-//! --json` does.
+//! --json` does. Errors from outside the handlers (no or a bad token, an
+//! unknown route or method, a body over the limit) have the same form
+//! ([`json_errors`]), and keep their headers (`WWW-Authenticate`).
 
 use axum::body::Bytes;
 use axum::extract::{Path, State};
@@ -38,8 +40,55 @@ pub fn routes(ops: CoreOps) -> Router {
         .route("/v1/api/ops/{op}", post(call_op))
         .route("/v1/api/help", get(help_index))
         .route("/v1/api/help/{topic}", get(help_topic))
+        .route(
+            "/v1/api/{*rest}",
+            axum::routing::any(|| async { axum::http::StatusCode::NOT_FOUND }),
+        )
         .layer(axum::extract::DefaultBodyLimit::max(MAX_BODY_BYTES))
+        .layer(axum::middleware::map_response(json_errors))
         .with_state(ops)
+}
+
+/// Gives an error response that is not JSON the JSON form of the API
+/// errors: `{kind, message}`, with the original text as the message.
+async fn json_errors(r: Response) -> Response {
+    use axum::http::StatusCode;
+    let status = r.status();
+    let is_json = r
+        .headers()
+        .get(axum::http::header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|c| c.starts_with("application/json"));
+    if !(status.is_client_error() || status.is_server_error()) || is_json {
+        return r;
+    }
+    let kind = match status {
+        StatusCode::UNAUTHORIZED => "unauthorized",
+        StatusCode::NOT_FOUND => "not_found",
+        StatusCode::METHOD_NOT_ALLOWED => "method_not_allowed",
+        StatusCode::PAYLOAD_TOO_LARGE => "too_large",
+        StatusCode::TOO_MANY_REQUESTS => "rate_limited",
+        StatusCode::SERVICE_UNAVAILABLE => "unavailable",
+        s if s.is_server_error() => "internal",
+        _ => "invalid",
+    };
+    let (mut parts, body) = r.into_parts();
+    let text = axum::body::to_bytes(body, 64 * 1024)
+        .await
+        .unwrap_or_default();
+    let text = String::from_utf8_lossy(&text).trim().to_string();
+    let message = if text.is_empty() {
+        status.canonical_reason().unwrap_or("error").to_lowercase()
+    } else {
+        text
+    };
+    parts.headers.remove(axum::http::header::CONTENT_LENGTH);
+    parts.headers.insert(
+        axum::http::header::CONTENT_TYPE,
+        axum::http::HeaderValue::from_static("application/json"),
+    );
+    let body = json!({"kind": kind, "message": message}).to_string();
+    Response::from_parts(parts, axum::body::Body::from(body))
 }
 
 impl axum::extract::FromRef<CoreOps> for crate::auth::AuthContext {

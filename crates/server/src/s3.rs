@@ -42,7 +42,7 @@ fn status<E>(e: &SdkError<E, Resp>) -> Option<u16> {
     e.raw_response().map(|r| r.status().as_u16())
 }
 
-fn client(cfg: &S3Config, endpoint: Option<&str>) -> Client {
+fn client(cfg: &S3Config, endpoint: Option<&str>, timeout: Duration) -> Client {
     let creds = Credentials::new(
         cfg.access_key_id.clone(),
         cfg.secret_access_key.clone(),
@@ -60,7 +60,17 @@ fn client(cfg: &S3Config, endpoint: Option<&str>) -> Client {
         // send, and S3-compatible stores without the newer checksum
         // support keep working.
         .request_checksum_calculation(RequestChecksumCalculation::WhenRequired)
-        .response_checksum_validation(ResponseChecksumValidation::WhenRequired);
+        .response_checksum_validation(ResponseChecksumValidation::WhenRequired)
+        // A store that is down answers at once; one that hangs must not
+        // hold a request (and the blocking thread under it) for ever.
+        .timeout_config(
+            aws_sdk_s3::config::timeout::TimeoutConfig::builder()
+                .connect_timeout(Duration::from_secs(5).min(timeout))
+                .read_timeout(Duration::from_secs(60).min(timeout))
+                .operation_attempt_timeout(timeout)
+                .operation_timeout(timeout * 2)
+                .build(),
+        );
     if let Some(e) = endpoint {
         b = b.endpoint_url(e);
     }
@@ -70,12 +80,13 @@ fn client(cfg: &S3Config, endpoint: Option<&str>) -> Client {
 impl S3Store {
     /// Must be called inside the tokio runtime that later drives the
     /// blocking calls.
-    pub fn new(cfg: &S3Config) -> S3Store {
+    /// `timeout`: how long one request may take.
+    pub fn new(cfg: &S3Config, timeout: Duration) -> S3Store {
         let internal = cfg.endpoint.as_deref();
         let public = cfg.public_endpoint.as_deref().or(internal);
         S3Store {
-            client: client(cfg, internal),
-            presign: client(cfg, public),
+            client: client(cfg, internal, timeout),
+            presign: client(cfg, public, timeout),
             bucket: cfg.bucket.clone(),
             rt: Handle::current(),
         }
