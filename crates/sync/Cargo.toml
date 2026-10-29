@@ -1,0 +1,25 @@
+[package]
+name = "inza-sync"
+edition.workspace = true
+version.workspace = true
+rust-version.workspace = true
+license = "MIT"
+description = "Inza sync protocol, device sync engine, server sync logic, and simulation harness"
+
+[dependencies]
+ciborium = "0.2"
+blake3 = { version = "1", default-features = false, features = ["std"] }
+sha2 = "0.11"
+zstd = { version = "0.14", default-features = false }
+uuid = { version = "1", default-features = false, features = ["std"] }
+# On native targets `bundled` compiles SQLite with libsqlite3-sys. On
+# wasm32-unknown-unknown the default `ffi-sqlite-wasm-rs` feature switches
+# rusqlite to the `sqlite-wasm-rs` crate instead.
+rusqlite = { version = "0.41", features = ["bundled", "serialize"] }
+
+[target.'cfg(all(target_arch = "wasm32", target_os = "unknown"))'.dependencies]
+sqlite-wasm-rs = { version = "0.6", features = ["wasm-bindgen"] }
+sqlite-wasm-vfs = { version = "0.3", features = ["sahpool"] }
+
+[dev-dependencies]
+proptest = "1"

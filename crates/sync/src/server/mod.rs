@@ -1,0 +1,664 @@
+//! Server sync logic (§8.3, §9, §11) over a [`ServerStore`].
+//!
+//! The HTTP layer (axum) calls [`Server::handle_sync`] for `POST /v1/sync`
+//! and for each WebSocket message, and maps [`ServerError`] to a status.
+
+pub mod live;
+pub mod mem;
+pub mod store;
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
+
+pub use live::LiveHub;
+pub use mem::MemServerStore;
+pub use store::{AccountRow, DeviceRow, ServerStore, ServerTx, StoredEvent};
+
+use crate::check::decide;
+use crate::digest::Digest;
+use crate::error::Error;
+use crate::event::{Body, Envelope, Event, Kind, MAX_EVENT_BYTES, body_hash};
+use crate::fault::Faults;
+use crate::hooks::Hooks;
+use crate::outcome::Outcome;
+use crate::protocol::{
+    BucketDigests, BucketItems, EventResult, PROTOCOL_VERSION, PulledEvent, RepairReport, ResetInfo, ResetReason,
+    SnapshotInfo, SyncOk, SyncRequest, SyncResponse,
+};
+use crate::record::Rejection;
+use crate::replica::apply_bytes;
+use crate::snapshot::{self, PendingEvent, SnapshotData};
+use crate::state::{StateStore, Tracked, record_media_refs, state_digest};
+use crate::types::{
+    AccountId, DeviceId, EPOCH_HEAD_JUMP, Epoch, EventId, GroupId, Hash, Seq, Version, blake3_hash,
+};
+use crate::wire::{MAX_BATCH_BYTES, MAX_BATCH_EVENTS};
+
+/// Log retention for events that are not kept for the life of the account
+/// (§11).
+pub const LOG_RETENTION_MS: i64 = 90 * 24 * 3600 * 1000;
+
+/// A token bucket per account (§9.7).
+#[derive(Clone, Copy, Debug)]
+pub struct RateLimit {
+    pub burst: f64,
+    pub per_second: f64,
+}
+
+#[derive(Clone, Debug)]
+pub struct ServerConfig {
+    /// Kinds and kind versions that this server knows (§9.6).
+    pub supported: BTreeSet<(u16, u8)>,
+    /// A device with cursor 0 gets `snapshot_required` when the account has
+    /// at least this many events (0: never).
+    pub snapshot_min_events: u64,
+    /// A cached snapshot is reused until the account has this many newer
+    /// events.
+    pub snapshot_reuse_events: u64,
+    pub log_retention_ms: i64,
+    pub rate_limit: Option<RateLimit>,
+}
+
+impl Default for ServerConfig {
+    fn default() -> Self {
+        ServerConfig {
+            supported: Kind::ALL.iter().map(|k| (*k as u16, k.current_version())).collect(),
+            snapshot_min_events: 1000,
+            snapshot_reuse_events: 1000,
+            log_retention_ms: LOG_RETENTION_MS,
+            rate_limit: None,
+        }
+    }
+}
+
+/// Request-level errors, with their HTTP status.
+#[derive(Debug)]
+pub enum ServerError {
+    /// HTTP 426: the client protocol is too old (§9.6).
+    UpgradeRequired,
+    /// HTTP 429 with `Retry-After` (§9.7).
+    TooManyRequests { retry_after_ms: u64 },
+    /// HTTP 413.
+    PayloadTooLarge,
+    /// HTTP 400.
+    BadRequest(String),
+    /// HTTP 404.
+    NotFound,
+    /// HTTP 500. Includes injected crashes.
+    Internal(Error),
+}
+
+impl ServerError {
+    pub fn http_status(&self) -> u16 {
+        match self {
+            ServerError::UpgradeRequired => 426,
+            ServerError::TooManyRequests { .. } => 429,
+            ServerError::PayloadTooLarge => 413,
+            ServerError::BadRequest(_) => 400,
+            ServerError::NotFound => 404,
+            ServerError::Internal(_) => 500,
+        }
+    }
+}
+
+impl From<Error> for ServerError {
+    fn from(e: Error) -> Self {
+        ServerError::Internal(e)
+    }
+}
+
+impl From<rusqlite::Error> for ServerError {
+    fn from(e: rusqlite::Error) -> Self {
+        ServerError::Internal(Error::Sqlite(e))
+    }
+}
+
+type SResult<T> = std::result::Result<T, ServerError>;
+
+/// The reserved device ID of the server for an account (§3).
+pub fn server_device_id(account: &AccountId) -> DeviceId {
+    let h = blake3_hash(format!("inza-server-device:{}", account.0).as_bytes());
+    let mut b = [0u8; 16];
+    b.copy_from_slice(&h[..16]);
+    b[6] = (b[6] & 0x0f) | 0x70;
+    b[8] = (b[8] & 0x3f) | 0x80;
+    DeviceId(b)
+}
+
+/// The cursor hash of a head jump (§9.2), where no event exists.
+pub fn jump_hash(epoch: &Epoch, seq: Seq) -> Hash {
+    let mut h = blake3::Hasher::new();
+    h.update(b"inza-sync-jump");
+    h.update(&epoch.0);
+    h.update(&seq.to_be_bytes());
+    *h.finalize().as_bytes()
+}
+
+/// The hash that a device must send as `cursor_hash` for `seq`.
+fn point_hash(tx: &mut impl ServerTx, row: &AccountRow, seq: Seq) -> SResult<Option<Hash>> {
+    if seq == 0 {
+        return Ok(Some([0; 32]));
+    }
+    if let Some(e) = tx.event_at(seq)? {
+        return Ok(Some(e.body_hash));
+    }
+    Ok(row.jumps.iter().find(|(s, _)| *s == seq).map(|(s, e)| jump_hash(e, *s)))
+}
+
+/// Moves the head up by 2^40 at the first write on a new epoch (§9.2).
+fn ensure_epoch(tx: &mut impl ServerTx, epoch: Epoch) -> SResult<AccountRow> {
+    let mut row = tx.account()?;
+    if row.epoch != Some(epoch) {
+        if row.epoch.is_some() {
+            row.head_seq += EPOCH_HEAD_JUMP;
+            row.jumps.push((row.head_seq, epoch));
+        }
+        row.epoch = Some(epoch);
+        tx.put_account(&row)?;
+    }
+    Ok(row)
+}
+
+fn apply_tracked(hooks: &Hooks, tx: &mut impl ServerTx, now: i64, f: impl FnOnce(&mut Tracked<'_>) -> crate::Result<()>) -> SResult<()> {
+    let media = {
+        let mut t = Tracked::new(tx, hooks, true, true);
+        f(&mut t)?;
+        t.finish()?
+    };
+    for (h, d) in media {
+        tx.adjust_media_ref(&h, d, now)?;
+    }
+    Ok(())
+}
+
+/// Completes a group: decides and applies every member, then the last
+/// event. If any member is rejected, the whole group is rejected (§5.3).
+fn complete_group(
+    hooks: &Hooks,
+    tx: &mut impl ServerTx,
+    env: &Envelope,
+    group: &GroupId,
+    bytes: &[u8],
+    seq: Seq,
+    now: i64,
+) -> SResult<Outcome> {
+    let members = tx.group_members(&env.id.device, group)?;
+    let mut all: Vec<(Seq, Arc<[u8]>)> = Vec::new();
+    for m in &members {
+        let b = m.bytes.clone().ok_or_else(|| ServerError::Internal(Error::Storage("pending member without body".into())))?;
+        all.push((m.seq, b));
+    }
+    all.push((seq, Arc::from(bytes)));
+    tx.savepoint()?;
+    let mut outs: Vec<(u64, Outcome)> = Vec::new();
+    let mut failure = None;
+    for (mseq, b) in &all {
+        let ev = match Event::decode(b) {
+            Ok(ev) => ev,
+            Err(e) => {
+                failure = Some(format!("malformed group member: {e}"));
+                break;
+            }
+        };
+        let out = decide(tx, hooks, &ev, b.len(), now)?;
+        if let Some(r) = out.rejection() {
+            failure = Some(format!("group member {} rejected: {r}", ev.id.seq));
+            break;
+        }
+        apply_tracked(hooks, tx, now, |t| crate::state::apply_event(t, &ev, &out, Version::Seq(seq), *mseq))?;
+        outs.push((ev.id.seq, out));
+    }
+    let mut end = match failure {
+        Some(reason) => {
+            tx.rollback_to_savepoint()?;
+            let mut outs = Vec::new();
+            apply_tracked(hooks, tx, now, |t| {
+                for (mseq, b) in &all {
+                    let env = Event::decode_envelope(b)?;
+                    t.add_rejection(&Rejection { event: env.id, seq: *mseq, kind: env.kind, reason: reason.clone() })?;
+                    outs.push((env.id.seq, Outcome::rejected(reason.clone())));
+                }
+                Ok(())
+            })?;
+            outs.pop();
+            let mut end = Outcome::rejected(reason);
+            end.group = outs;
+            return Ok(end);
+        }
+        None => {
+            tx.release_savepoint()?;
+            outs.pop().map(|(_, o)| o).unwrap_or_default()
+        }
+    };
+    end.group = outs;
+    Ok(end)
+}
+
+/// Processes one new event with the next `seq` (§8.3 step 4, last case).
+fn process_one(hooks: &Hooks, tx: &mut impl ServerTx, env: &Envelope, bytes: &[u8], hash: Hash, seq: Seq, now: i64) -> SResult<Outcome> {
+    let outcome = match (env.group_id, env.group_end) {
+        (Some(_), false) => Outcome::pending(),
+        (Some(g), true) => complete_group(hooks, tx, env, &g, bytes, seq, now)?,
+        (None, _) => {
+            let out = match Event::decode(bytes) {
+                Err(e) => Outcome::rejected(format!("malformed event: {e}")),
+                Ok(ev) => decide(tx, hooks, &ev, bytes.len(), now)?,
+            };
+            apply_tracked(hooks, tx, now, |t| apply_bytes(t, bytes, &out, Version::Seq(seq), seq))?;
+            out
+        }
+    };
+    tx.insert_event(&StoredEvent {
+        seq,
+        id: env.id,
+        kind: env.kind,
+        kind_version: env.kind_version,
+        group_id: env.group_id,
+        group_end: env.group_end,
+        device_time: env.device_time,
+        server_time: now,
+        body_hash: hash,
+        bytes: Some(Arc::from(bytes)),
+        outcome: outcome.clone(),
+    })?;
+    Ok(outcome)
+}
+
+/// §8.3 step 4 for a whole batch.
+fn process_batch(
+    hooks: &Hooks,
+    cfg: &ServerConfig,
+    tx: &mut impl ServerTx,
+    row: &mut AccountRow,
+    batch: &[Vec<u8>],
+    now: i64,
+) -> SResult<Vec<(EventId, EventResult)>> {
+    let envs: Vec<Envelope> = batch
+        .iter()
+        .map(|b| Event::decode_envelope(b).map_err(|e| ServerError::BadRequest(format!("event envelope: {e}"))))
+        .collect::<SResult<_>>()?;
+    let mut results = Vec::with_capacity(batch.len());
+    for (env, bytes) in envs.iter().zip(batch) {
+        let hash = body_hash(bytes);
+        if let Some(e) = tx.event_by_id(&env.id)? {
+            if e.body_hash == hash {
+                results.push((env.id, EventResult::Stored { seq: e.seq, outcome: e.outcome }));
+                continue;
+            }
+            results.push((env.id, EventResult::DeviceIdClash));
+            break;
+        }
+        let mut dev = tx.device(&env.id.device)?.unwrap_or(DeviceRow {
+            device_id: env.id.device,
+            high_seq: 0,
+            last_seen: now,
+            push_token: None,
+        });
+        if env.id.seq != dev.high_seq + 1 {
+            results.push((env.id, EventResult::Gap));
+            break;
+        }
+        if !cfg.supported.contains(&(env.kind, env.kind_version)) {
+            results.push((env.id, EventResult::Unsupported));
+            break;
+        }
+        let seq = row.head_seq + 1;
+        row.head_seq = seq;
+        row.event_count += 1;
+        let outcome = process_one(hooks, tx, env, bytes, hash, seq, now)?;
+        dev.high_seq = env.id.seq;
+        dev.last_seen = now;
+        tx.put_device(&dev)?;
+        results.push((env.id, EventResult::Stored { seq, outcome }));
+    }
+    Ok(results)
+}
+
+struct CachedSnapshot {
+    info: SnapshotInfo,
+    bytes: Arc<Vec<u8>>,
+    refs: BTreeSet<Hash>,
+}
+
+/// The server sync logic.
+pub struct Server<S: ServerStore> {
+    pub store: S,
+    pub hooks: Hooks,
+    pub cfg: ServerConfig,
+    /// Crash injection at the commit of a sync request.
+    pub faults: Faults,
+    /// Digest repairs that devices reported (§9.1). Each one is a bug.
+    pub repairs: Vec<(AccountId, RepairReport)>,
+    snapshots: BTreeMap<AccountId, CachedSnapshot>,
+    limiter: BTreeMap<AccountId, (f64, i64)>,
+}
+
+impl<S: ServerStore> Server<S> {
+    pub fn new(store: S, hooks: Hooks, cfg: ServerConfig) -> Server<S> {
+        Server {
+            store,
+            hooks,
+            cfg,
+            faults: Faults::none(),
+            repairs: Vec::new(),
+            snapshots: BTreeMap::new(),
+            limiter: BTreeMap::new(),
+        }
+    }
+
+    fn check_rate(&mut self, account: &AccountId, now: i64) -> SResult<()> {
+        let Some(rl) = self.cfg.rate_limit else { return Ok(()) };
+        let (tokens, last) = self.limiter.entry(account.clone()).or_insert((rl.burst, now));
+        *tokens = (*tokens + (now - *last).max(0) as f64 / 1000.0 * rl.per_second).min(rl.burst);
+        *last = now;
+        if *tokens < 1.0 {
+            let wait = ((1.0 - *tokens) / rl.per_second * 1000.0).ceil() as u64;
+            return Err(ServerError::TooManyRequests { retry_after_ms: wait });
+        }
+        *tokens -= 1.0;
+        Ok(())
+    }
+
+    /// `POST /v1/sync` and WebSocket messages (§8.3).
+    pub fn handle_sync(&mut self, account: &AccountId, req: &SyncRequest, now: i64) -> SResult<SyncResponse> {
+        if req.protocol + 1 < PROTOCOL_VERSION {
+            return Err(ServerError::UpgradeRequired);
+        }
+        if req.protocol > PROTOCOL_VERSION {
+            return Err(ServerError::BadRequest(format!("unknown protocol {}", req.protocol)));
+        }
+        if req.batch.len() > MAX_BATCH_EVENTS {
+            return Err(ServerError::PayloadTooLarge);
+        }
+        let size: usize = req.batch.iter().map(|b| b.len()).sum();
+        if size > MAX_BATCH_BYTES && req.batch.len() > 1 || req.batch.iter().any(|b| b.len() > MAX_BATCH_BYTES) {
+            return Err(ServerError::PayloadTooLarge);
+        }
+        self.check_rate(account, now)?;
+        let epoch = self.store.current_epoch()?;
+        let hooks = self.hooks.clone();
+        let mut tx = self.store.begin(account, true)?;
+        let mut row = ensure_epoch(&mut tx, epoch)?;
+        let high = tx.device(&req.device_id)?.map_or(0, |d| d.high_seq);
+        let reset = |reason| SyncResponse::Reset(ResetInfo { epoch, device_high_seq: high, head: row.head_seq, reason });
+        let early = if req.epoch.is_some_and(|e| e != epoch) {
+            Some(reset(ResetReason::Epoch))
+        } else if req.cursor > row.head_seq {
+            Some(reset(ResetReason::CursorAhead))
+        } else if point_hash(&mut tx, &row, req.cursor)? != Some(req.cursor_hash) {
+            Some(reset(ResetReason::CursorHash))
+        } else if req.cursor < row.log_horizon
+            || (req.cursor == 0 && self.cfg.snapshot_min_events > 0 && row.event_count >= self.cfg.snapshot_min_events)
+        {
+            Some(SyncResponse::SnapshotRequired { epoch, head: row.head_seq })
+        } else {
+            None
+        };
+        if let Some(r) = early {
+            tx.commit()?;
+            return Ok(r);
+        }
+        let results = process_batch(&hooks, &self.cfg, &mut tx, &mut row, &req.batch, now)?;
+        tx.put_account(&row)?;
+        let mut dev = tx.device(&req.device_id)?.unwrap_or(DeviceRow {
+            device_id: req.device_id,
+            high_seq: 0,
+            last_seen: now,
+            push_token: None,
+        });
+        dev.last_seen = now;
+        tx.put_device(&dev)?;
+        self.faults.check("server.before_commit")?;
+        tx.commit()?;
+        self.faults.check("server.after_commit")?;
+        let ok = self.read_events(account, epoch, req.device_id, req.cursor, req.full_bodies, results)?;
+        Ok(SyncResponse::Ok(ok))
+    }
+
+    /// §8.3 step 6: one read-only transaction for the events after the
+    /// cursor and the digest.
+    fn read_events(
+        &mut self,
+        account: &AccountId,
+        epoch: Epoch,
+        device: DeviceId,
+        cursor: Seq,
+        full_bodies: bool,
+        results: Vec<(EventId, EventResult)>,
+    ) -> SResult<SyncOk> {
+        let mut tx = self.store.begin(account, false)?;
+        let row = tx.account()?;
+        let (evs, more) = tx.events_after(cursor, MAX_BATCH_BYTES)?;
+        let mut events = Vec::with_capacity(evs.len());
+        for e in evs {
+            let own = e.id.device == device && !full_bodies;
+            let bytes = if own {
+                None
+            } else {
+                Some(e.bytes.as_ref().ok_or_else(|| ServerError::Internal(Error::Storage("pulled a pruned event".into())))?.to_vec())
+            };
+            events.push(PulledEvent { seq: e.seq, id: e.id, body_hash: e.body_hash, bytes, outcome: e.outcome });
+        }
+        let digest = if more { None } else { Some(state_digest(&mut tx)?) };
+        let device_high_seq = tx.device(&device)?.map_or(0, |d| d.high_seq);
+        Ok(SyncOk {
+            epoch: row.epoch.unwrap_or(epoch),
+            from_cursor: cursor,
+            device_high_seq,
+            results,
+            events,
+            head: row.head_seq,
+            digest,
+        })
+    }
+
+    /// A live message for one socket: the events after `from` (§8.7).
+    /// `None` when there is nothing new.
+    pub fn live_message(&mut self, account: &AccountId, device: DeviceId, from: Seq) -> SResult<Option<SyncOk>> {
+        let epoch = self.store.current_epoch()?;
+        let ok = self.read_events(account, epoch, device, from, false, Vec::new())?;
+        Ok(if ok.events.is_empty() { None } else { Some(ok) })
+    }
+
+    /// Writes events as the server device (MCP, CLI, API) and returns their
+    /// outcomes. `group` puts all bodies in one group.
+    pub fn write(&mut self, account: &AccountId, bodies: Vec<Body>, group: bool, now: i64) -> SResult<Vec<(EventId, Outcome)>> {
+        for b in &bodies {
+            let k = b.kind();
+            if !self.cfg.supported.contains(&(k as u16, k.current_version())) {
+                return Err(ServerError::BadRequest(format!("this server cannot write {k:?}")));
+            }
+        }
+        let epoch = self.store.current_epoch()?;
+        let hooks = self.hooks.clone();
+        let dev = server_device_id(account);
+        let mut tx = self.store.begin(account, true)?;
+        let mut row = ensure_epoch(&mut tx, epoch)?;
+        let high = tx.device(&dev)?.map_or(0, |d| d.high_seq);
+        let gid = group.then(|| {
+            let h = blake3_hash(&EventId::new(dev, high + 1).to_bytes());
+            let mut g = [0u8; 16];
+            g.copy_from_slice(&h[..16]);
+            g
+        });
+        let n = bodies.len();
+        let mut batch = Vec::with_capacity(n);
+        for (i, body) in bodies.into_iter().enumerate() {
+            let ev = Event {
+                id: EventId::new(dev, high + 1 + i as u64),
+                kind_version: body.kind().current_version(),
+                device_time: now,
+                group_id: gid,
+                group_end: gid.is_some() && i + 1 == n,
+                body,
+            };
+            let b = ev.encode();
+            if b.len() > MAX_EVENT_BYTES {
+                return Err(ServerError::BadRequest("event too large".into()));
+            }
+            batch.push(b);
+        }
+        let results = process_batch(&hooks, &self.cfg, &mut tx, &mut row, &batch, now)?;
+        tx.put_account(&row)?;
+        tx.commit()?;
+        let mut out = Vec::new();
+        for (id, r) in results {
+            match r {
+                EventResult::Stored { outcome, .. } => out.push((id, outcome)),
+                other => return Err(ServerError::Internal(Error::Invalid(format!("server write: {other:?}")))),
+            }
+        }
+        Ok(out)
+    }
+
+    /// Builds or reuses a snapshot of the confirmed state (§11).
+    pub fn snapshot_info(&mut self, account: &AccountId) -> SResult<SnapshotInfo> {
+        let epoch = self.store.current_epoch()?;
+        let ct = self.hooks.schema.card_type;
+        let row = {
+            let mut tx = self.store.begin(account, true)?;
+            let row = ensure_epoch(&mut tx, epoch)?;
+            tx.commit()?;
+            row
+        };
+        if let Some(c) = self.snapshots.get(account)
+            && c.info.epoch == epoch
+            && c.info.seq >= row.log_horizon
+            && c.info.seq <= row.head_seq
+            && row.head_seq - c.info.seq < self.cfg.snapshot_reuse_events
+        {
+            return Ok(c.info.clone());
+        }
+        let (data, refs) = {
+            let mut tx = self.store.begin(account, false)?;
+            let row = tx.account()?;
+            let seq = row.head_seq;
+            let cursor_hash = point_hash(&mut tx, &row, seq)?
+                .ok_or_else(|| ServerError::Internal(Error::Storage("no hash at head".into())))?;
+            let mut buckets = Vec::with_capacity(256);
+            let mut digest = Digest::ZERO;
+            let mut refs = BTreeSet::new();
+            for b in 0..=255u8 {
+                let c = tx.bucket_contents(b)?;
+                digest.add_digest(&c.digest(ct));
+                for (k, r) in &c.records {
+                    refs.extend(record_media_refs(&self.hooks, k, r));
+                }
+                buckets.push(c);
+            }
+            let pending = tx
+                .open_group_members()?
+                .into_iter()
+                .map(|e| {
+                    Ok(PendingEvent {
+                        seq: e.seq,
+                        id: e.id,
+                        body_hash: e.body_hash,
+                        bytes: e.bytes.ok_or_else(|| ServerError::Internal(Error::Storage("pending member without body".into())))?.to_vec(),
+                        outcome: e.outcome,
+                    })
+                })
+                .collect::<SResult<Vec<_>>>()?;
+            (SnapshotData { epoch, seq, cursor_hash, digest, buckets, pending }, refs)
+        };
+        let bytes = snapshot::build(&data, ct)?;
+        let info = SnapshotInfo {
+            epoch,
+            seq: data.seq,
+            cursor_hash: data.cursor_hash,
+            size: bytes.len() as u64,
+            hash: blake3_hash(&bytes),
+            digest: data.digest,
+        };
+        // Retained snapshots count as media references (§10).
+        let old = self.snapshots.remove(account).map(|c| c.refs).unwrap_or_default();
+        if old != refs {
+            let mut tx = self.store.begin(account, true)?;
+            for h in refs.difference(&old) {
+                tx.adjust_media_ref(h, 1, 0)?;
+            }
+            for h in old.difference(&refs) {
+                tx.adjust_media_ref(h, -1, 0)?;
+            }
+            tx.commit()?;
+        }
+        self.snapshots.insert(account.clone(), CachedSnapshot { info: info.clone(), bytes: Arc::new(bytes), refs });
+        Ok(info)
+    }
+
+    /// One range of a snapshot file (downloads resume, §11).
+    pub fn snapshot_range(&mut self, account: &AccountId, hash: &Hash, offset: u64, len: u64) -> SResult<Vec<u8>> {
+        let c = self.snapshots.get(account).filter(|c| c.info.hash == *hash).ok_or(ServerError::NotFound)?;
+        let lo = (offset as usize).min(c.bytes.len());
+        let hi = (offset.saturating_add(len) as usize).min(c.bytes.len());
+        Ok(c.bytes[lo..hi].to_vec())
+    }
+
+    /// The 256 bucket digests at head (§9.1).
+    pub fn bucket_digests(&mut self, account: &AccountId) -> SResult<BucketDigests> {
+        let epoch = self.store.current_epoch()?;
+        let mut tx = self.store.begin(account, false)?;
+        let row = tx.account()?;
+        let digests = (0..=255u8).map(|b| tx.bucket_digest(b)).collect::<crate::Result<Vec<_>>>()?;
+        Ok(BucketDigests { epoch: row.epoch.unwrap_or(epoch), head: row.head_seq, digests })
+    }
+
+    /// All items of the given buckets at head (§9.1).
+    pub fn bucket_items(&mut self, account: &AccountId, buckets: &[u8]) -> SResult<BucketItems> {
+        let epoch = self.store.current_epoch()?;
+        let mut tx = self.store.begin(account, false)?;
+        let row = tx.account()?;
+        let buckets = buckets.iter().map(|b| tx.bucket_contents(*b)).collect::<crate::Result<Vec<_>>>()?;
+        Ok(BucketItems { epoch: row.epoch.unwrap_or(epoch), head: row.head_seq, buckets })
+    }
+
+    /// Drops cached snapshots (after the store was replaced by a backup).
+    pub fn clear_caches(&mut self) {
+        self.snapshots.clear();
+        self.limiter.clear();
+    }
+
+    pub fn report_repair(&mut self, account: &AccountId, report: RepairReport) {
+        self.repairs.push((account.clone(), report));
+    }
+
+    /// Log retention (§11): drops the bodies of events older than the
+    /// retention that are not kept for the life of the account. Returns the
+    /// new log horizon.
+    pub fn prune_log(&mut self, account: &AccountId, now: i64) -> SResult<Seq> {
+        let cutoff = now - self.cfg.log_retention_ms;
+        let mut tx = self.store.begin(account, true)?;
+        let mut row = tx.account()?;
+        let mut after = row.log_horizon;
+        'outer: loop {
+            let (evs, more) = tx.events_after(after, MAX_BATCH_BYTES)?;
+            for e in evs {
+                if e.server_time >= cutoff {
+                    break 'outer;
+                }
+                after = e.seq;
+                let keep = matches!(Kind::from_u16(e.kind), Some(Kind::Review | Kind::ReviewUndo | Kind::RecordDelete))
+                    || e.outcome.rejection().is_some()
+                    || e.outcome.is_pending()
+                    || !e.outcome.conflicts.is_empty()
+                    || e.outcome.group.iter().any(|(_, o)| !o.conflicts.is_empty() || o.rejection().is_some());
+                if !keep && e.bytes.is_some() {
+                    tx.drop_body(e.seq)?;
+                    row.log_horizon = e.seq;
+                }
+            }
+            if !more {
+                break;
+            }
+        }
+        tx.put_account(&row)?;
+        tx.commit()?;
+        if self.snapshots.get(account).is_some_and(|c| c.info.seq < row.log_horizon) {
+            self.snapshots.remove(account);
+        }
+        Ok(row.log_horizon)
+    }
+}
+
+#[cfg(test)]
+mod tests;
