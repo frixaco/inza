@@ -3,6 +3,10 @@
 //! its own database and bucket, and an HTTP transport for inza-sync devices.
 //!
 //! Set `INZA_TEST_KEEP_CONTAINERS=1` to keep the containers for debugging.
+//!
+//! Every port (containers and test servers) comes from [`PORTS`], so the
+//! tests stay out of ports that other services on the machine use. Set
+//! `INZA_TEST_PORTS=<first>-<last>` to use another range.
 
 #![allow(dead_code)]
 
@@ -23,6 +27,8 @@ use inza_sync::wire;
 
 pub const MINIO_USER: &str = "minio";
 pub const MINIO_PASSWORD: &str = "minio-secret";
+/// The same image as `docker-compose.yml`.
+pub const MINIO_IMAGE: &str = "pgsty/minio:latest";
 
 static CONTAINERS: Mutex<Vec<String>> = Mutex::new(Vec::new());
 
@@ -46,10 +52,52 @@ fn docker(args: &[&str]) -> String {
     String::from_utf8_lossy(&out.stdout).trim().to_string()
 }
 
-fn host_port(name: &str, port: &str) -> String {
-    let p = docker(&["port", name, port]);
-    let first = p.lines().next().expect("port mapping");
-    first.rsplit(':').next().unwrap().to_string()
+/// The default port range of the tests.
+pub const PORTS: (u16, u16) = (18100, 18179);
+
+fn port_range() -> (u16, u16) {
+    std::env::var("INZA_TEST_PORTS")
+        .ok()
+        .and_then(|v| {
+            let (a, b) = v.split_once('-')?;
+            Some((a.trim().parse().ok()?, b.trim().parse().ok()?))
+        })
+        .unwrap_or(PORTS)
+}
+
+/// A listener on a free port of the range. Ports are tried in turn from
+/// where the last call stopped, so parallel tests get different ports.
+pub fn listen() -> std::net::TcpListener {
+    static NEXT: AtomicU32 = AtomicU32::new(0);
+    let (lo, hi) = port_range();
+    let n = u32::from(hi - lo) + 1;
+    for _ in 0..n {
+        let port = lo + (NEXT.fetch_add(1, Ordering::SeqCst) % n) as u16;
+        if let Ok(l) = std::net::TcpListener::bind(("127.0.0.1", port)) {
+            return l;
+        }
+    }
+    panic!("no free port in {lo}-{hi}");
+}
+
+/// Starts a container with `inner` published on a free port of the range.
+/// Returns the host port.
+fn run_container(name: &str, inner: u16, args: &[&str]) -> u16 {
+    for _ in 0..20 {
+        let port = listen().local_addr().unwrap().port();
+        let publish = format!("127.0.0.1:{port}:{inner}");
+        let mut all = vec!["run", "-d", "--rm", "--name", name, "-p", &publish];
+        all.extend_from_slice(args);
+        let out = Command::new("docker").args(&all).output().expect("docker");
+        if out.status.success() {
+            return port;
+        }
+        let err = String::from_utf8_lossy(&out.stderr).to_string();
+        // A race for the port with another process: try the next one.
+        let _ = Command::new("docker").args(["rm", "-f", name]).output();
+        assert!(err.contains("port is already allocated") || err.contains("address already in use"), "docker run {name}: {err}");
+    }
+    panic!("could not publish a port for {name}");
 }
 
 pub struct Infra {
@@ -71,17 +119,18 @@ pub fn infra() -> &'static Infra {
         let minio = format!("inza-test-minio-{id}");
         unsafe { atexit(remove_containers) };
         CONTAINERS.lock().unwrap().push(pg.clone());
-        docker(&["run", "-d", "--rm", "--name", &pg, "-e", "POSTGRES_PASSWORD=pw", "-p", "127.0.0.1::5432", "postgres:17"]);
+        let pg_port = run_container(&pg, 5432, &["-e", "POSTGRES_PASSWORD=pw", "postgres:17"]).to_string();
         CONTAINERS.lock().unwrap().push(minio.clone());
-        docker(&[
-            "run", "-d", "--rm", "--name", &minio,
-            "-e", &format!("MINIO_ROOT_USER={MINIO_USER}"),
-            "-e", &format!("MINIO_ROOT_PASSWORD={MINIO_PASSWORD}"),
-            "-p", "127.0.0.1::9000",
-            "pgsty/minio:latest", "server", "/data",
-        ]);
-        let pg_port = host_port(&pg, "5432/tcp");
-        let minio_endpoint = format!("http://127.0.0.1:{}", host_port(&minio, "9000/tcp"));
+        let minio_port = run_container(
+            &minio,
+            9000,
+            &[
+                "-e", &format!("MINIO_ROOT_USER={MINIO_USER}"),
+                "-e", &format!("MINIO_ROOT_PASSWORD={MINIO_PASSWORD}"),
+                MINIO_IMAGE, "server", "/data",
+            ],
+        );
+        let minio_endpoint = format!("http://127.0.0.1:{minio_port}");
         let start = Instant::now();
         loop {
             // Over TCP: the init phase of the image only listens on the socket.
@@ -158,7 +207,9 @@ impl TestServer {
         let db = o.db.unwrap_or_else(new_database);
         let bucket = o.bucket.unwrap_or_else(|| format!("b-{}", db.0.replace('_', "-")));
         let rt = tokio::runtime::Builder::new_multi_thread().worker_threads(4).enable_all().build().unwrap();
-        let listener = rt.block_on(tokio::net::TcpListener::bind("127.0.0.1:0")).unwrap();
+        let listener = listen();
+        listener.set_nonblocking(true).unwrap();
+        let listener = rt.block_on(async { tokio::net::TcpListener::from_std(listener) }).unwrap();
         let port = listener.local_addr().unwrap().port();
         let url = format!("http://127.0.0.1:{port}");
         let cfg = Config {
