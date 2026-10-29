@@ -1,0 +1,125 @@
+import { Link, createFileRoute, useNavigate } from '@tanstack/react-router'
+import { useEffect } from 'react'
+import { core } from '../core/client'
+import { useCore } from '../core/hooks'
+import type { DeckView, DueCounts, StudyQueue } from '../core/types'
+import { fmtInt } from '../lib/format'
+
+export const Route = createFileRoute('/')({ component: Decks })
+
+interface DeckRowData {
+  deck: DeckView
+  counts: DueCounts
+  total: number
+  done: number
+  cards: number
+}
+
+/** The DeckRow progress rule: today's answers out of today's work. */
+function Meter({ done, left }: { done: number; left: number }) {
+  const n = 48
+  const all = done + left
+  const on = all ? Math.round((done / all) * n) : 0
+  return (
+    <div className="meter meter--rule" aria-hidden="true">
+      {Array.from({ length: n }, (_, i) => <i key={i} className={i < on ? 'on' : undefined} />)}
+    </div>
+  )
+}
+
+async function loadDecks(): Promise<{ rows: DeckRowData[]; all: DueCounts }> {
+  const decks = (await core.call<DeckView[]>('decks')).filter((d) => d.status === 'live')
+  const rows: DeckRowData[] = []
+  for (const deck of decks) {
+    const filter = { decks: [deck.id] }
+    const q = await core.run<StudyQueue>('queue', { filter })
+    const st = await core.call<{ reviews_today: number; total_cards: number }>('stats', { filter, days: 1 })
+    rows.push({
+      deck,
+      counts: q.counts,
+      total: q.counts.new + q.counts.learning + q.counts.review,
+      done: st.reviews_today,
+      cards: st.total_cards,
+    })
+  }
+  rows.sort((a, b) => a.deck.title.localeCompare(b.deck.title))
+  const all = (await core.run<StudyQueue>('queue', { filter: {} })).counts
+  return { rows, all }
+}
+
+function Count({ n, cls }: { n: number; cls: string }) {
+  return <span className={n ? cls : 'c-zero'}>{fmtInt(n)}</span>
+}
+
+function Decks() {
+  const { data, error, loading } = useCore(loadDecks, [])
+  const nav = useNavigate()
+
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.metaKey || e.ctrlKey || e.altKey || (e.target as HTMLElement).closest('input, textarea, select')) return
+      if (e.key === 'i') nav({ to: '/import' })
+    }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [nav])
+
+  const all = data?.all
+  const due = all ? all.new + all.learning + all.review : 0
+  return (
+    <main className="main">
+      <div className="page-head">
+        <h1 className="t-title">Decks</h1>
+        <span className="hint-side">
+          <Link to="/import" className="btn btn--ghost">Import</Link>
+          <kbd className="kbd" aria-hidden="true">I</kbd>
+        </span>
+        {due > 0 ? (
+          <span className="hint-side">
+            <Link to="/study" search={{ deck: undefined }} className="btn btn--solid">Study all</Link>
+          </span>
+        ) : null}
+      </div>
+      {error ? <div className="notice notice--error"><span className="error-text">{error.message}</span></div> : null}
+      {data && data.rows.length === 0 ? (
+        <div className="empty">
+          <p className="t-body" style={{ margin: 0 }}>No decks yet. Import a deck package (a folder or a ZIP).</p>
+          <Link to="/import" className="btn btn--solid">Import a deck</Link>
+        </div>
+      ) : null}
+      {data && data.rows.length > 0 ? (
+        <div className="decks">
+          <div className="decks__head" aria-hidden="true">
+            <div className="counts__row counts__row--head"><span>New</span><span>Lrn</span><span>Due</span></div>
+          </div>
+          {data.rows.map((r) => (
+            <Link
+              key={r.deck.id}
+              to="/study"
+              search={{ deck: r.deck.id }}
+              className="deck-row"
+              aria-label={`${r.deck.title}: ${r.counts.new} new, ${r.counts.learning} learning, ${r.counts.review} due`}
+            >
+              <div className="deck-row__main">
+                <div className="deck-row__text">
+                  <span className="deck-row__title">{r.deck.title}</span>
+                  <span className="deck-row__sub">
+                    <strong>{fmtInt(r.done)} / {fmtInt(r.done + r.total)}</strong>
+                    <span>{fmtInt(r.cards)} cards</span>
+                  </span>
+                </div>
+                <div className="counts__row">
+                  <Count n={r.counts.new} cls="c-new" />
+                  <Count n={r.counts.learning} cls="c-learn" />
+                  <Count n={r.counts.review} cls="c-review" />
+                </div>
+              </div>
+              <Meter done={r.done} left={r.total} />
+            </Link>
+          ))}
+        </div>
+      ) : null}
+      {loading && !data ? <p className="t-meta">Opening the database…</p> : null}
+    </main>
+  )
+}

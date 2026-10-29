@@ -1,0 +1,137 @@
+import { useNavigate } from '@tanstack/react-router'
+import { useEffect, useMemo, useRef, useState } from 'react'
+import { core } from '../core/client'
+import type { DeckView, StudyQueue } from '../core/types'
+import { fmtInt } from '../lib/format'
+import { getTheme, setTheme } from '../lib/theme'
+
+interface Cmd {
+  verb: string
+  deck?: string
+  rest?: string
+  meta: string
+  run: () => void
+}
+
+/** ⌘K command palette (design system B.10). */
+export function Palette({ onClose }: { onClose: () => void }) {
+  const nav = useNavigate()
+  const [q, setQ] = useState('')
+  const [sel, setSel] = useState(0)
+  const [decks, setDecks] = useState<{ d: DeckView; left: number; counts: string }[]>([])
+  const input = useRef<HTMLInputElement>(null)
+  const last = useRef<Element | null>(null)
+
+  useEffect(() => {
+    last.current = document.activeElement
+    input.current?.focus()
+    let live = true
+    ;(async () => {
+      const ds = (await core.call<DeckView[]>('decks')).filter((d) => d.status === 'live')
+      const out = []
+      for (const d of ds) {
+        const c = (await core.run<StudyQueue>('queue', { filter: { decks: [d.id] } })).counts
+        out.push({ d, left: c.new + c.learning + c.review, counts: `${c.new} · ${c.learning} · ${c.review}` })
+      }
+      if (live) setDecks(out)
+    })().catch(() => {})
+    return () => {
+      live = false
+      ;(last.current as HTMLElement | null)?.focus?.()
+    }
+  }, [])
+
+  const go = (f: () => void) => () => {
+    onClose()
+    f()
+  }
+  const commands: Cmd[] = useMemo(
+    () => [
+      ...decks.map(({ d, left }) => ({ verb: 'Study', deck: d.title, meta: `${fmtInt(left)} left`, run: go(() => nav({ to: '/study', search: { deck: d.id } })) })),
+      ...decks.map(({ d, counts }) => ({ verb: 'Browse', deck: d.title, meta: counts, run: go(() => nav({ to: '/browse', search: { deck: d.id } })) })),
+      { verb: 'Import', deck: 'deck package…', meta: '', run: go(() => nav({ to: '/import' })) },
+      { verb: 'Open', deck: 'conflicts', meta: '', run: go(() => nav({ to: '/conflicts' })) },
+      { verb: 'Open', deck: 'settings', meta: '', run: go(() => nav({ to: '/settings' })) },
+      { verb: 'Sync', deck: 'now', meta: '', run: go(() => core.syncSoon(0)) },
+      { verb: 'Switch', deck: getTheme() === 'dark' ? 'to light theme' : 'to dark theme', meta: '', run: go(() => setTheme(getTheme() === 'dark' ? 'light' : 'dark')) },
+    ],
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [decks],
+  )
+
+  const needle = q.trim().toLowerCase()
+  const items = commands.filter((c) => !needle || (c.deck ?? '').toLowerCase().includes(needle) || c.verb.toLowerCase().startsWith(needle))
+  const cur = Math.min(sel, Math.max(items.length - 1, 0))
+
+  const mark = (s: string) => {
+    const at = needle ? s.toLowerCase().indexOf(needle) : -1
+    if (at < 0) return s
+    return <>{s.slice(0, at)}<b>{s.slice(at, at + needle.length)}</b>{s.slice(at + needle.length)}</>
+  }
+
+  return (
+    <div className="scrim" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
+      <div className="palette" role="dialog" aria-modal="true" aria-label="Command palette">
+        <div className="palette__input">
+          <input
+            ref={input}
+            type="text"
+            spellCheck={false}
+            autoComplete="off"
+            placeholder="Search decks and commands"
+            aria-label="Search"
+            role="combobox"
+            aria-expanded="true"
+            value={q}
+            onChange={(e) => {
+              setQ(e.target.value)
+              setSel(0)
+            }}
+            onKeyDown={(e) => {
+              e.stopPropagation()
+              if (e.key === 'ArrowDown') {
+                e.preventDefault()
+                if (items.length) setSel((cur + 1) % items.length)
+              } else if (e.key === 'ArrowUp') {
+                e.preventDefault()
+                if (items.length) setSel((cur - 1 + items.length) % items.length)
+              } else if (e.key === 'Escape') onClose()
+              else if (e.key === 'Enter') items[cur]?.run()
+              else if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
+                e.preventDefault()
+                onClose()
+              }
+            }}
+          />
+          <kbd className="kbd">Esc</kbd>
+        </div>
+        <div className="palette__group legend">Decks and commands</div>
+        <ul className="palette__list" role="listbox">
+          {items.length ? (
+            items.map((c, i) => (
+              <li
+                key={`${c.verb}${c.deck}${i}`}
+                className="palette__item"
+                role="option"
+                aria-selected={i === cur}
+                onMouseMove={() => i !== cur && setSel(i)}
+                onClick={c.run}
+              >
+                <span>{c.verb} {mark(c.deck ?? '')}{c.rest}</span>
+                <span className="t-meta">{c.meta}</span>
+                <kbd className="kbd">↵</kbd>
+              </li>
+            ))
+          ) : (
+            <li className="palette__empty">No deck or command matches “{q}”.</li>
+          )}
+        </ul>
+        <div className="palette__foot">
+          <span><kbd className="kbd">↑</kbd><kbd className="kbd">↓</kbd> move</span>
+          <span><kbd className="kbd">↵</kbd> run</span>
+          <span><kbd className="kbd">Esc</kbd> close</span>
+        </div>
+      </div>
+    </div>
+  )
+}

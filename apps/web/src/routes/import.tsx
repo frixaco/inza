@@ -1,0 +1,473 @@
+import { Link, createFileRoute, useNavigate } from '@tanstack/react-router'
+import { type ReactNode, useEffect, useRef, useState } from 'react'
+import { core, CoreCallError } from '../core/client'
+import type { CoreError, ImportChoices, ImportPreview, MissingChoice, Pick, PreparedInfo } from '../core/types'
+import { contentText, fmtBytes, fmtInt } from '../lib/format'
+
+export const Route = createFileRoute('/import')({ component: Import })
+
+type Stage =
+  | { kind: 'pick' }
+  | { kind: 'reading'; name: string }
+  | { kind: 'preview'; pkg: PreparedInfo; preview: ImportPreview }
+  | { kind: 'applying'; pkg: PreparedInfo; preview: ImportPreview }
+  | { kind: 'done'; deckId: string; title: string; added: number; updated: number }
+
+const plural = (n: number, word: string) => `${fmtInt(n)} ${word}${n === 1 ? '' : 's'}`
+
+function errOf(e: unknown): CoreError {
+  return e instanceof CoreCallError ? e.core : { kind: 'internal', message: String((e as Error)?.message ?? e) }
+}
+
+/** Files of a picked folder, relative to the package root (the folder that
+ *  holds deck.yaml). */
+async function readFolder(files: File[]): Promise<Record<string, ArrayBuffer>> {
+  const rel = (f: File) => (f as File & { webkitRelativePath?: string }).webkitRelativePath || f.name
+  const deckYaml = files.map(rel).filter((p) => p.endsWith('deck.yaml')).sort((a, b) => a.length - b.length)[0]
+  const root = deckYaml ? deckYaml.slice(0, -'deck.yaml'.length) : ''
+  const out: Record<string, ArrayBuffer> = {}
+  for (const f of files) {
+    const p = rel(f)
+    if (!p.startsWith(root)) continue
+    const r = p.slice(root.length)
+    if (r.split('/').some((s) => s.startsWith('.'))) continue
+    out[r] = await f.arrayBuffer()
+  }
+  return out
+}
+
+function Import() {
+  const [stage, setStage] = useState<Stage>({ kind: 'pick' })
+  const [error, setError] = useState<CoreError | null>(null)
+  const [choices, setChoices] = useState<ImportChoices>({})
+  const [over, setOver] = useState(false)
+  const zipRef = useRef<HTMLInputElement>(null)
+  const dirRef = useRef<HTMLInputElement>(null)
+  const nav = useNavigate()
+
+  useEffect(() => {
+    dirRef.current?.setAttribute('webkitdirectory', '')
+  }, [stage.kind])
+
+  // Free the prepared package when leaving the screen.
+  const handle = stage.kind === 'preview' ? stage.pkg.handle : null
+  useEffect(() => {
+    if (handle == null) return
+    return () => {
+      core.run('dropPackage', { handle }).catch(() => {})
+    }
+  }, [handle])
+
+  const prepare = async (name: string, op: 'prepareZip' | 'prepareFiles', args: Record<string, unknown>) => {
+    setError(null)
+    setStage({ kind: 'reading', name })
+    try {
+      const pkg = await core.run<PreparedInfo>(op, args)
+      const c: ImportChoices = {}
+      const preview = await core.run<ImportPreview>('previewImport', { handle: pkg.handle, choices: c })
+      setChoices(c)
+      setStage({ kind: 'preview', pkg, preview })
+    } catch (e) {
+      setError(errOf(e))
+      setStage({ kind: 'pick' })
+    }
+  }
+
+  const onZip = async (f: File) => prepare(f.name, 'prepareZip', { bytes: await f.arrayBuffer() })
+  const onFolder = async (files: File[]) => prepare('folder', 'prepareFiles', { files: await readFolder(files) })
+
+  const update = async (c: ImportChoices) => {
+    if (stage.kind !== 'preview') return
+    setChoices(c)
+    try {
+      const preview = await core.run<ImportPreview>('previewImport', { handle: stage.pkg.handle, choices: c })
+      setStage({ ...stage, preview })
+    } catch (e) {
+      setError(errOf(e))
+    }
+  }
+
+  const apply = async () => {
+    if (stage.kind !== 'preview') return
+    const { pkg, preview } = stage
+    setStage({ kind: 'applying', pkg, preview })
+    try {
+      const r = await core.run<{ deck_id: string; preview: ImportPreview }>('applyImport', { handle: pkg.handle, choices })
+      setStage({
+        kind: 'done',
+        deckId: r.deck_id,
+        title: r.preview.title,
+        added: r.preview.added.length,
+        updated: r.preview.updated.length,
+      })
+    } catch (e) {
+      setError(errOf(e))
+      setStage({ kind: 'preview', pkg, preview })
+    }
+  }
+
+  return (
+    <main className="main">
+      <div className="page-head"><h1 className="t-title">Import</h1></div>
+      {error ? <ErrorBox e={error} /> : null}
+
+      {stage.kind === 'pick' ? (
+        <div
+          className={`drop${over ? ' is-over' : ''}`}
+          onDragOver={(e) => {
+            e.preventDefault()
+            setOver(true)
+          }}
+          onDragLeave={() => setOver(false)}
+          onDrop={(e) => {
+            e.preventDefault()
+            setOver(false)
+            const f = e.dataTransfer.files[0]
+            if (f) onZip(f)
+          }}
+        >
+          <p className="t-heading" style={{ margin: 0 }}>Choose a deck package</p>
+          <p className="t-small">A ZIP file or a folder with <span className="mono">deck.yaml</span>. Nothing is written until you confirm.</p>
+          <div className="row" style={{ justifyContent: 'center' }}>
+            <button className="btn btn--solid" onClick={() => zipRef.current?.click()}>Choose ZIP</button>
+            <button className="btn" onClick={() => dirRef.current?.click()}>Choose folder</button>
+          </div>
+          <input
+            ref={zipRef}
+            type="file"
+            accept=".zip,application/zip"
+            hidden
+            onChange={(e) => {
+              const f = e.target.files?.[0]
+              e.target.value = ''
+              if (f) onZip(f)
+            }}
+          />
+          <input
+            ref={dirRef}
+            type="file"
+            multiple
+            hidden
+            onChange={(e) => {
+              const fs = [...(e.target.files ?? [])]
+              e.target.value = ''
+              if (fs.length) onFolder(fs)
+            }}
+          />
+        </div>
+      ) : null}
+
+      {stage.kind === 'reading' ? <p className="t-body">Reading and checking {stage.name}…</p> : null}
+
+      {stage.kind === 'preview' || stage.kind === 'applying' ? (
+        <Preview
+          preview={stage.preview}
+          choices={choices}
+          busy={stage.kind === 'applying'}
+          onChoices={update}
+          onApply={apply}
+          onCancel={() => setStage({ kind: 'pick' })}
+        />
+      ) : null}
+
+      {stage.kind === 'done' ? (
+        <div className="empty">
+          <p className="t-heading" style={{ margin: 0 }}>Imported {stage.title}</p>
+          <p className="t-body" style={{ margin: 0 }}>
+            {fmtInt(stage.added)} notes added, {fmtInt(stage.updated)} updated.
+          </p>
+          <div className="row">
+            <button className="btn btn--solid" onClick={() => nav({ to: '/study', search: { deck: stage.deckId } })}>Study</button>
+            <Link to="/" className="btn">Decks</Link>
+            <button className="btn btn--ghost" onClick={() => setStage({ kind: 'pick' })}>Import another</button>
+          </div>
+        </div>
+      ) : null}
+    </main>
+  )
+}
+
+function ErrorBox({ e }: { e: CoreError }) {
+  return (
+    <div className="notice notice--error" role="alert">
+      <div className="stack">
+        <span className="error-text">{e.problems?.length ? `The package has ${e.problems.length} problem${e.problems.length > 1 ? 's' : ''}. Nothing was imported.` : e.message}</span>
+        {e.problems?.length ? (
+          <ul className="problems">
+            {e.problems.slice(0, 50).map((p, i) => (
+              <li key={i}>
+                <span className="mono c-ink-3">{[p.file, p.note_id, p.field].filter(Boolean).join(' · ')}{p.line ? `:${p.line}` : ''}</span>
+                <span className="t-small c-ink">{p.message}</span>
+                {p.fix ? <span className="mono c-good">{p.fix}</span> : null}
+              </li>
+            ))}
+          </ul>
+        ) : null}
+      </div>
+    </div>
+  )
+}
+
+function Stat({ label, value, cls }: { label: string; value: number; cls?: string }) {
+  return (
+    <div className="stat">
+      <span className="legend">{label}</span>
+      <span className={`stat__value ${value ? cls ?? '' : 'c-zero'}`}>{fmtInt(value)}</span>
+    </div>
+  )
+}
+
+function Section({ title, meta, children }: { title: string; meta?: ReactNode; children: ReactNode }) {
+  return (
+    <section className="section">
+      <div className="section__head"><span className="legend legend--ink">{title}</span>{meta ? <span className="legend">{meta}</span> : null}</div>
+      {children}
+    </section>
+  )
+}
+
+function Seg<T extends string>({ value, options, onChange, label }: { value: T; options: [T, string][]; onChange: (v: T) => void; label: string }) {
+  return (
+    <div className="seg" role="group" aria-label={label}>
+      {options.map(([v, l]) => (
+        <button key={v} type="button" aria-pressed={value === v} onClick={() => onChange(v)}>{l}</button>
+      ))}
+    </div>
+  )
+}
+
+function Ids({ ids, more }: { ids: string[]; more?: number }) {
+  const [all, setAll] = useState(false)
+  const n = more ?? 8
+  const shown = all ? ids : ids.slice(0, n)
+  return (
+    <div className="list">
+      {shown.map((id) => <div key={id} className="list__item"><span className="list__title mono">{id}</span></div>)}
+      {ids.length > n && !all ? (
+        <div className="list__more"><button className="btn btn--ghost btn--sm" onClick={() => setAll(true)}>Show all {fmtInt(ids.length)}</button></div>
+      ) : null}
+    </div>
+  )
+}
+
+function Preview({
+  preview: p, choices, busy, onChoices, onApply, onCancel,
+}: {
+  preview: ImportPreview
+  choices: ImportChoices
+  busy: boolean
+  onChoices: (c: ImportChoices) => void
+  onApply: () => void
+  onCancel: () => void
+}) {
+  const conflicts = [...p.updated, ...p.learner_created].filter((u) => u.conflicts.length)
+  const nConflicts = conflicts.reduce((a, u) => a + u.conflicts.length, 0)
+  const asking = p.missing.filter((m) => !m.remembered)
+  const changedUpdates = p.updated.filter((u) => u.package_fields.length || u.tags_added.length || u.tags_removed.length || u.type_change || u.restored)
+  const mode = p.target.mode
+  const assetsN = p.assets.added.length + p.assets.replaced.length + p.assets.removed.length
+
+  const setPick = (note: string, field: string, pick: Pick) =>
+    onChoices({ ...choices, conflicts: { ...choices.conflicts, [note]: { ...choices.conflicts?.[note], [field]: pick } } })
+  const setMissing = (note: string, c: MissingChoice) => onChoices({ ...choices, missing: { ...choices.missing, [note]: c } })
+
+  return (
+    <>
+      <div className="stack">
+        <span className="legend">{p.package_id}</span>
+        <h2 className="t-heading" style={{ margin: 0 }}>{p.title}</h2>
+        <span className="t-small">
+          {mode === 'new' ? 'A new deck.' : mode === 'update' ? `Updates your deck ${p.target.candidates.find((d) => d.id === p.target.deck_id)?.title ?? p.target.deck_id}.` : 'Imported as a separate deck.'}
+        </span>
+      </div>
+
+      {p.target.candidates.length ? (
+        <div className={`notice${p.target.title_differs ? ' notice--warn' : ''}`}>
+          <div className="stack grow">
+            <span className="t-small c-ink">
+              {p.target.title_differs ? 'A deck with this ID exists, but its title differs. The decks may be unrelated.' : 'You already have this deck.'}
+            </span>
+            <Seg
+              label="Target deck"
+              value={mode === 'update' ? 'update' : 'separate'}
+              options={[['update', 'Update this deck'], ['separate', 'Import as a separate deck']]}
+              onChange={(v) =>
+                onChoices({ ...choices, target: v === 'update' ? { mode: 'update', deck_id: p.target.candidates[0].id } : { mode: 'separate' } })
+              }
+            />
+          </div>
+        </div>
+      ) : null}
+
+      <div className="sum">
+        <Stat label="Added" value={p.added.length} cls="c-new" />
+        <Stat label="Updated" value={changedUpdates.length} cls="c-good" />
+        <Stat label="Conflicts" value={nConflicts} cls="c-hard" />
+        <Stat label="Missing" value={p.missing.length} cls="c-again" />
+      </div>
+      <p className="t-small">
+        {fmtInt(p.cards.new.length)} new cards · {fmtInt(p.cards.kept.length)} kept
+        {p.cards.restored.length ? ` · ${fmtInt(p.cards.restored.length)} restored` : ''}
+        {p.cards.archived.length ? ` · ${fmtInt(p.cards.archived.length)} archived` : ''}
+        {p.cards.deleted.length ? ` · ${fmtInt(p.cards.deleted.length)} deleted` : ''}
+        {p.unchanged.length ? ` · ${fmtInt(p.unchanged.length)} notes unchanged` : ''}
+        {assetsN ? ` · ${fmtInt(assetsN)} media files` : ''}
+      </p>
+
+      {conflicts.length ? (
+        <Section
+          title="Conflicts"
+          meta={
+            <span className="row">
+              Your edit and the package changed the same field
+              <button className="btn btn--ghost btn--sm" onClick={() => onChoices({ ...choices, conflicts: {}, note_conflicts: {}, all_conflicts: 'learner' })}>All mine</button>
+              <button className="btn btn--ghost btn--sm" onClick={() => onChoices({ ...choices, conflicts: {}, note_conflicts: {}, all_conflicts: 'package' })}>All package</button>
+            </span>
+          }
+        >
+          <div className="list">
+            {conflicts.flatMap((u) =>
+              u.conflicts.map((c) => (
+                <div key={`${u.note_id}/${c.field}`} className="list__item list__item--col">
+                  <span className="row"><span className="mono c-ink">{u.note_id}</span><span className="badge badge--neutral">{c.field === '*' ? 'whole note' : c.field}</span></span>
+                  <div className="versions">
+                    <button className="version" aria-pressed={c.chosen === 'learner'} onClick={() => setPick(u.note_id, c.field, 'learner')}>
+                      <span className="legend">Your version</span>
+                      <span className="version__value">{contentText(c.learner) || '—'}</span>
+                    </button>
+                    <button className="version" aria-pressed={c.chosen === 'package'} onClick={() => setPick(u.note_id, c.field, 'package')}>
+                      <span className="legend">Package version</span>
+                      <span className="version__value">{contentText(c.package) || '—'}</span>
+                    </button>
+                  </div>
+                </div>
+              )),
+            )}
+          </div>
+        </Section>
+      ) : null}
+
+      {p.missing.length ? (
+        <Section
+          title="Missing from the package"
+          meta={
+            asking.length > 1 ? (
+              <span className="row">
+                <button className="btn btn--ghost btn--sm" onClick={() => onChoices({ ...choices, missing: {}, all_missing: 'keep' })}>Keep all</button>
+                <button className="btn btn--ghost btn--sm" onClick={() => onChoices({ ...choices, missing: {}, all_missing: 'remove' })}>Remove all</button>
+              </span>
+            ) : 'Removed notes go to the archive'
+          }
+        >
+          <div className="list">
+            {p.missing.map((m) => (
+              <div key={m.note_id} className="list__item">
+                <span className="list__title mono">{m.note_id}</span>
+                {m.remembered ? <span className="t-meta">Kept earlier</span> : null}
+                <Seg label={`Note ${m.note_id}`} value={m.choice} options={[['keep', 'Keep'], ['remove', 'Remove']]} onChange={(v) => setMissing(m.note_id, v)} />
+              </div>
+            ))}
+          </div>
+        </Section>
+      ) : null}
+
+      {p.deleted.length ? (
+        <Section title="Notes you deleted" meta="Not added back unless you restore them">
+          <div className="list">
+            {p.deleted.map((id) => {
+              const on = choices.restore_deleted?.includes(id) ?? false
+              return (
+                <div key={id} className="list__item">
+                  <span className="list__title mono">{id}</span>
+                  <Seg
+                    label={`Deleted note ${id}`}
+                    value={on ? 'restore' : 'skip'}
+                    options={[['skip', 'Skip'], ['restore', 'Restore']]}
+                    onChange={(v) => {
+                      const s = new Set(choices.restore_deleted ?? [])
+                      if (v === 'restore') s.add(id)
+                      else s.delete(id)
+                      onChoices({ ...choices, restore_deleted: [...s] })
+                    }}
+                  />
+                </div>
+              )
+            })}
+          </div>
+        </Section>
+      ) : null}
+
+      {p.renames.length ? (
+        <Section title="Possible renames" meta="Same content, new ID: scheduling moves to the new note">
+          <div className="list">
+            {p.renames.map((r) => (
+              <div key={r.new_note} className="list__item">
+                <span className="list__title mono">{r.old_note} → {r.new_note}</span>
+                <Seg
+                  label={`Rename ${r.old_note}`}
+                  value={r.accepted ? 'move' : 'separate'}
+                  options={[['move', 'Move history'], ['separate', 'Keep separate']]}
+                  onChange={(v) => {
+                    const s = new Set(choices.rejected_renames ?? [])
+                    if (v === 'separate') s.add(r.new_note)
+                    else s.delete(r.new_note)
+                    onChoices({ ...choices, rejected_renames: [...s] })
+                  }}
+                />
+              </div>
+            ))}
+          </div>
+        </Section>
+      ) : null}
+
+      {p.added.length ? (
+        <Section title="Added" meta={plural(p.added.length, 'note')}><Ids ids={p.added} /></Section>
+      ) : null}
+
+      {changedUpdates.length ? (
+        <Section title="Updated" meta={plural(changedUpdates.length, 'note')}>
+          <div className="list">
+            {changedUpdates.slice(0, 50).map((u) => (
+              <div key={u.note_id} className="list__item">
+                <span className="list__title mono">{u.note_id}</span>
+                <span className="t-meta">
+                  {[
+                    u.package_fields.length ? u.package_fields.join(', ') : '',
+                    u.tags_added.length ? `+${u.tags_added.join(' +')}` : '',
+                    u.tags_removed.length ? `−${u.tags_removed.join(' −')}` : '',
+                    u.type_change ? `${u.type_change.from} → ${u.type_change.to}` : '',
+                    u.restored ? 'restored' : '',
+                  ].filter(Boolean).join(' · ')}
+                </span>
+              </div>
+            ))}
+          </div>
+        </Section>
+      ) : null}
+
+      {assetsN ? (
+        <Section title="Media">
+          <div className="list">
+            {[
+              ...p.assets.added.map((a) => ['added', a] as const),
+              ...p.assets.replaced.map((a) => ['replaced', a] as const),
+              ...p.assets.removed.map((a) => ['removed', a] as const),
+            ].map(([k, a]) => (
+              <div key={`${k}${a.path}`} className="list__item">
+                <span className="list__title mono">{a.path}</span>
+                <span className="t-meta">{k} · {fmtBytes(a.size)}</span>
+              </div>
+            ))}
+          </div>
+        </Section>
+      ) : null}
+
+      <div className="row import-actions">
+        <button className="btn btn--solid btn--lg" onClick={onApply} disabled={busy}>
+          {busy ? 'Importing…' : mode === 'update' ? 'Update deck' : 'Import deck'}
+        </button>
+        <button className="btn btn--ghost btn--lg" onClick={onCancel} disabled={busy}>Cancel</button>
+      </div>
+    </>
+  )
+}

@@ -1,0 +1,8 @@
+node_modules
+dist
+.output
+.tanstack
+.nitro
+*.local
+.env
+.DS_Store
