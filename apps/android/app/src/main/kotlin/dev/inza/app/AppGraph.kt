@@ -14,6 +14,7 @@ import dev.inza.app.media.MediaRepository
 import dev.inza.app.media.Playback
 import dev.inza.app.sync.SharedHttp
 import dev.inza.app.sync.SyncController
+import dev.inza.app.ui.Nav
 import dev.inza.cardview.CardViewHooks
 import dev.inza.cardview.GlyphMathPainter
 import dev.inza.cardview.MathPainter
@@ -49,6 +50,9 @@ class AppGraph(context: Context, val scope: CoroutineScope) {
     val media = MediaRepository(core, sync::fetchMedia, context.cacheDir)
     val playback = Playback(context, media, scope)
     val math: MathPainter = GlyphMathPainter(CoreMathEngine)
+
+    /** The screens; they outlive a recreated activity. */
+    val nav = Nav()
 
     /** Painter hooks for cards outside study (browse, gallery): no playback. */
     val previewHooks = CardViewHooks(math = math, comparer = CoreTypedComparer)

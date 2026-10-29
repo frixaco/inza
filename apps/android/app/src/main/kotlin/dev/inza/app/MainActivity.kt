@@ -15,14 +15,12 @@ import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawingPadding
-import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.lifecycleScope
 import dev.inza.app.core.userMessage
 import dev.inza.app.ui.Host
 import dev.inza.app.ui.InzaApp
-import dev.inza.app.ui.Nav
 import dev.inza.app.ui.Notice
 import dev.inza.app.ui.components.T
 import dev.inza.app.ui.components.Type
@@ -57,11 +55,23 @@ class MainActivity : ComponentActivity(), Host {
             setContent { Unavailable(e.userMessage()) }
             return
         }
+        val nav = graph.nav
+        when {
+            // A new start: the deck list.
+            savedInstanceState == null -> nav.reset()
+            // The process was killed in the background: the saved screens.
+            nav.stack.size == 1 -> savedInstanceState.getStringArrayList(ROUTES)?.let(nav::restore)
+            // Else the activity was recreated in this process: the graph kept the screens.
+        }
         handleRedirect(intent)
         setContent {
-            val nav = remember { Nav() }
             InzaApp(graph, this, fixtures = { loadAssetFixtures(assets) }, nav = nav, notices = notices)
         }
+    }
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        graph.getOrNull()?.let { outState.putStringArrayList(ROUTES, it.nav.save()) }
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -119,6 +129,8 @@ class MainActivity : ComponentActivity(), Host {
         enableEdgeToEdge(style, style)
     }
 }
+
+private const val ROUTES = "routes"
 
 /** Shown when the account cannot be opened: the native core did not load, or the database is broken. */
 @androidx.compose.runtime.Composable

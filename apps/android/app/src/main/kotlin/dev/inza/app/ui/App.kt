@@ -42,7 +42,10 @@ import dev.inza.app.ui.components.noticeArea
 import dev.inza.app.ui.components.TwoPaneWidth
 import dev.inza.cardview.theme.InzaTheme
 import dev.inza.cardview.theme.LocalInzaColors
+import dev.inza.app.core.AppJson
 import kotlinx.coroutines.delay
+import kotlinx.serialization.builtins.ListSerializer
+import kotlinx.serialization.builtins.serializer
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 
@@ -83,6 +86,11 @@ sealed interface Route {
  * A back stack of routes. Only the top route is composed, so state that must
  * outlive a visit to another screen (the card being studied while its note
  * is edited) is [retain]ed here, for as long as its route stays on the stack.
+ *
+ * The app graph holds it, so a recreated activity (a font size or locale
+ * change, a low-memory restart of the activity) keeps the screens and their
+ * retained state; the routes also go into the activity's saved state for a
+ * process that the system killed in the background.
  */
 class Nav {
     val stack = mutableStateListOf<Route>(Route.Home)
@@ -114,6 +122,45 @@ class Nav {
 
     private fun forgetAbove(size: Int) {
         retained.keys.removeAll { it.first >= size }
+    }
+
+    /** The routes, for the activity's saved state; an import of a picked file is left out (its file grant ends with the process). */
+    fun save(): ArrayList<String> = stack.mapNotNullTo(ArrayList()) { route ->
+        when (route) {
+            Route.Home -> listOf("home")
+            is Route.Study -> listOf("study", route.deckId, route.title)
+            is Route.Import -> if (route.source == ImportSource.Sample) listOf("import-sample") else null
+            is Route.Browse -> listOfNotNull("browse", route.deckId)
+            is Route.EditNote -> listOf("edit", route.key)
+            is Route.DeckOptions -> listOf("options", route.deckId)
+            is Route.Stats -> listOfNotNull("stats", route.deckId)
+            Route.Issues -> listOf("issues")
+            Route.Settings -> listOf("settings")
+            Route.Gallery -> listOf("gallery")
+        }?.let { AppJson.encodeToString(ListSerializer(String.serializer()), it) }
+    }
+
+    /** Puts back the routes of [save] (after the process was killed in the background). */
+    fun restore(saved: List<String>) {
+        val routes = saved.mapNotNull { runCatching { AppJson.decodeFromString(ListSerializer(String.serializer()), it) }.getOrNull() }.mapNotNull { r ->
+            when (r.first()) {
+                "home" -> Route.Home
+                "study" -> Route.Study(r[1], r[2])
+                "import-sample" -> Route.Import(ImportSource.Sample)
+                "browse" -> Route.Browse(r.getOrNull(1))
+                "edit" -> Route.EditNote(r[1])
+                "options" -> Route.DeckOptions(r[1])
+                "stats" -> Route.Stats(r.getOrNull(1))
+                "issues" -> Route.Issues
+                "settings" -> Route.Settings
+                "gallery" -> Route.Gallery
+                else -> null
+            }
+        }
+        if (routes.firstOrNull() != Route.Home) return
+        stack.clear()
+        stack.addAll(routes)
+        forgetAbove(0)
     }
 }
 
