@@ -4,7 +4,7 @@
 //! The queue is cheap to build. A client builds it again after each answer
 //! (the answered card's schedule changed), so it never goes stale.
 
-use std::cmp::{Ordering, Reverse};
+use std::cmp::Reverse;
 use std::collections::{HashMap, HashSet};
 
 use serde::{Deserialize, Serialize};
@@ -158,6 +158,12 @@ impl Limit {
     }
 }
 
+/// An integer that orders like `f32::total_cmp`.
+fn total_order_key(f: f32) -> i64 {
+    let b = f.to_bits() as i32;
+    i64::from(b ^ (((b >> 31) as u32) >> 1) as i32)
+}
+
 fn day_hash(id: &str, today: i32, salt: u8) -> u64 {
     hash_bytes(&[id.as_bytes(), &today.to_le_bytes(), &[salt]])
 }
@@ -242,6 +248,14 @@ fn entry(card: &QueueCard, kind: QueueEntryKind, due_ms: Option<i64>) -> QueueEn
 ///   card due as new is due today; a review card due at a time is due on
 ///   the day of that time.
 pub fn build_queue(req: &QueueRequest) -> StudyQueue {
+    let cards: Vec<&QueueCard> = req.cards.iter().collect();
+    build_queue_of(req, &cards)
+}
+
+/// [`build_queue`] over borrowed cards: `cards` takes the place of
+/// `req.cards`, which is ignored. A caller that keeps its cards in memory
+/// builds a queue with no copy of them.
+pub fn build_queue_of(req: &QueueRequest, cards: &[&QueueCard]) -> StudyQueue {
     let day = &req.day;
     let today = day.today;
     let deck_index: HashMap<&str, usize> = req
@@ -260,7 +274,7 @@ pub fn build_queue(req: &QueueRequest) -> StudyQueue {
         seen: HashSet::new(),
         answered: HashMap::new(),
     };
-    for c in &req.cards {
+    for &c in cards {
         if c.schedule.last_review_day == Some(today) {
             burying
                 .answered
@@ -274,7 +288,7 @@ pub fn build_queue(req: &QueueRequest) -> StudyQueue {
     let mut interday = Vec::new();
     let mut reviews = Vec::new();
     let mut new = Vec::new();
-    for c in &req.cards {
+    for &c in cards {
         let Some(&deck) = deck_index.get(c.deck_id.as_str()) else {
             continue;
         };
@@ -316,24 +330,21 @@ pub fn build_queue(req: &QueueRequest) -> StudyQueue {
             })
             .unwrap_or(1.0)
     };
-    let review_cmp = |a: &(&QueueCard, usize, i32), b: &(&QueueCard, usize, i32)| -> Ordering {
-        let ra = day_hash(&a.0.card_id, today, b'r');
-        let rb = day_hash(&b.0.card_id, today, b'r');
-        let ia = a.0.schedule.interval_days;
-        let ib = b.0.schedule.interval_days;
-        match order.review_order {
-            ReviewOrder::DueThenRandom => (a.2, ra).cmp(&(b.2, rb)),
-            ReviewOrder::IntervalsAscending => (ia, ra).cmp(&(ib, rb)),
-            ReviewOrder::IntervalsDescending => (Reverse(ia), ra).cmp(&(Reverse(ib), rb)),
-            ReviewOrder::RetrievabilityAscending => retrievability(a.0, a.1)
-                .total_cmp(&retrievability(b.0, b.1))
-                .then(ra.cmp(&rb)),
-            ReviewOrder::Random => ra.cmp(&rb),
-        }
-        .then_with(|| a.0.card_id.cmp(&b.0.card_id))
+    // One key per card (the comparison would hash and compute
+    // retrievability again for each pair): the order, then a hash of the
+    // card and day, then the card ID.
+    let review_key = |&(c, deck, due): &(&QueueCard, usize, i32)| -> (i64, u64, String) {
+        let first = match order.review_order {
+            ReviewOrder::DueThenRandom => i64::from(due),
+            ReviewOrder::IntervalsAscending => i64::from(c.schedule.interval_days),
+            ReviewOrder::IntervalsDescending => -i64::from(c.schedule.interval_days),
+            ReviewOrder::RetrievabilityAscending => total_order_key(retrievability(c, deck)),
+            ReviewOrder::Random => 0,
+        };
+        (first, day_hash(&c.card_id, today, b'r'), c.card_id.clone())
     };
-    interday.sort_by(review_cmp);
-    reviews.sort_by(review_cmp);
+    interday.sort_by_cached_key(review_key);
+    reviews.sort_by_cached_key(review_key);
 
     let ignore = req.user.new_cards_ignore_review_limit;
     let mut deck_limits: Vec<Limit> = req
@@ -385,20 +396,22 @@ pub fn build_queue(req: &QueueRequest) -> StudyQueue {
     }
     let [interday_entries, review_entries] = due_entries;
 
+    // Keys compare by reference: no card ID is copied while sorting.
     match order.new_gather {
-        NewGatherOrder::Deck => new.sort_by_key(|(c, deck, pos)| (*deck, *pos, c.card_id.clone())),
+        NewGatherOrder::Deck => {
+            new.sort_unstable_by(|a, b| (a.1, a.2, &a.0.card_id).cmp(&(b.1, b.2, &b.0.card_id)));
+        }
         NewGatherOrder::PositionAscending => {
-            new.sort_by_key(|(c, deck, pos)| (*pos, *deck, c.card_id.clone()));
+            new.sort_unstable_by(|a, b| (a.2, a.1, &a.0.card_id).cmp(&(b.2, b.1, &b.0.card_id)));
         }
-        NewGatherOrder::PositionDescending => {
-            new.sort_by_key(|(c, deck, pos)| (Reverse(*pos), *deck, c.card_id.clone()));
-        }
-        NewGatherOrder::RandomNotes => new.sort_by_key(|(c, _, pos)| {
+        NewGatherOrder::PositionDescending => new.sort_unstable_by(|a, b| {
+            (Reverse(a.2), a.1, &a.0.card_id).cmp(&(Reverse(b.2), b.1, &b.0.card_id))
+        }),
+        NewGatherOrder::RandomNotes => new.sort_by_cached_key(|(c, _, pos)| {
             (day_hash(&c.note_id, today, b'n'), *pos, c.card_id.clone())
         }),
-        NewGatherOrder::RandomCards => {
-            new.sort_by_key(|(c, _, _)| (day_hash(&c.card_id, today, b'c'), c.card_id.clone()));
-        }
+        NewGatherOrder::RandomCards => new
+            .sort_by_cached_key(|(c, _, _)| (day_hash(&c.card_id, today, b'c'), c.card_id.clone())),
     }
     let mut new_entries = Vec::new();
     for (c, deck, _) in new {

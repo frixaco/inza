@@ -1,6 +1,7 @@
 //! The account store: a sync [`Device`] with the core hooks, plus the core's
 //! own tables (media blobs, undo log) in the same SQLite database.
 
+use std::cell::{Ref, RefCell};
 use std::collections::{BTreeMap, BTreeSet};
 
 use inza_sync::device::{Device, DeviceConfig, Env, SyncReport, Transport};
@@ -13,6 +14,7 @@ use serde::{Deserialize, Serialize};
 use crate::codec;
 use crate::error::{Error, Result, not_found};
 use crate::hooks::core_hooks;
+use crate::index::StudyIndex;
 use crate::model::{
     self, CardRecordView, DeckView, NoteView, PresetView, Reader, UserSettingsView,
 };
@@ -30,6 +32,8 @@ pub const UNDO_LIMIT: i64 = 200;
 /// One account replica on a device.
 pub struct Store {
     pub(crate) device: Device,
+    /// The study index, read on first use ([`crate::index`]).
+    index: RefCell<Option<StudyIndex>>,
 }
 
 /// All live (and archived, and deleted) records of one type, read in bulk.
@@ -41,6 +45,15 @@ pub(crate) type ReviewRow = (RecordId, i64, u8, Vec<u8>, Vec<u8>);
 impl Store {
     /// Opens (or creates) the store in a database connection.
     pub fn open(conn: Connection, env: Box<dyn Env>) -> Result<Store> {
+        // Statement journals and savepoint journals in memory: in a file,
+        // writing them took three quarters of an import. A larger page
+        // cache keeps a large commit from spilling pages to the file in
+        // the middle of the transaction.
+        conn.execute_batch("PRAGMA temp_store = MEMORY; PRAGMA cache_size = -16384;")?;
+        // Every query of the store and the sync device is cached; the
+        // default cache (16) is smaller than the set of queries one study
+        // step runs, so each call prepared most of them again.
+        conn.set_prepared_statement_cache_capacity(256);
         conn.execute_batch(
             "
 CREATE TABLE IF NOT EXISTS core_media(sha256 BLOB PRIMARY KEY NOT NULL, bytes BLOB NOT NULL) WITHOUT ROWID;
@@ -53,7 +66,11 @@ CREATE TABLE IF NOT EXISTS core_undo(
             ..DeviceConfig::default()
         };
         let device = Device::open(conn, core_hooks(), cfg, env)?;
-        Ok(Store { device })
+        crate::index::install(device.connection())?;
+        Ok(Store {
+            device,
+            index: RefCell::new(None),
+        })
     }
 
     /// An in-memory store (tests, previews).
@@ -92,11 +109,21 @@ CREATE TABLE IF NOT EXISTS core_undo(
 
     /// Runs `f` in one SQLite transaction: its commits and its writes to
     /// the core tables (media, undo log) all land, or none does.
+    ///
+    /// The error is the first one. SQLite rolls back by itself after some
+    /// errors (a full disk, an I/O error), so the rollback here is only for
+    /// a transaction that is still open, and its own error never hides the
+    /// cause.
     pub(crate) fn atomically<T>(&mut self, f: impl FnOnce(&mut Store) -> Result<T>) -> Result<T> {
         self.device.connection().execute_batch("BEGIN IMMEDIATE")?;
-        let result = f(self);
-        let end = if result.is_ok() { "COMMIT" } else { "ROLLBACK" };
-        self.device.connection().execute_batch(end)?;
+        let result = f(self).and_then(|v| {
+            self.device.connection().execute_batch("COMMIT")?;
+            Ok(v)
+        });
+        let c = self.device.connection();
+        if result.is_err() && !c.is_autocommit() {
+            let _ = c.execute_batch("ROLLBACK");
+        }
         result
     }
 
@@ -116,6 +143,32 @@ CREATE TABLE IF NOT EXISTS core_undo(
     }
 
     // ---- reads ----
+
+    /// The study index, up to date with the local view.
+    pub(crate) fn index(&self) -> Result<Ref<'_, StudyIndex>> {
+        {
+            let c = self.device.connection();
+            let mut ix = self.index.borrow_mut();
+            let fresh = match ix.as_mut() {
+                Some(i) => i.refresh(c)?,
+                None => false,
+            };
+            if !fresh {
+                *ix = None;
+                *ix = Some(StudyIndex::load(c)?);
+            }
+        }
+        Ok(Ref::map(self.index.borrow(), |i| {
+            i.as_ref().expect("the index was loaded")
+        }))
+    }
+
+    /// Checks that the study index agrees with the records (tests).
+    #[doc(hidden)]
+    pub fn check_study_index(&self) -> Result<Option<String>> {
+        let ix = self.index()?;
+        Ok(ix.diff(&StudyIndex::load(self.device.connection())?))
+    }
 
     pub(crate) fn record(&self, key: &RecordKey) -> Result<Option<Record>> {
         Ok(self.device.record(key)?)

@@ -135,25 +135,29 @@ impl HttpClient for Foreign {
 
     /// Media transfers in parallel, one thread each (at most 6, §10).
     fn request_many(&mut self, reqs: Vec<HttpRequest>) -> Vec<Result<HttpResponse, String>> {
-        if reqs.len() < 2 {
-            return reqs.into_iter().map(|r| self.request(r)).collect();
-        }
+        let mut reqs = reqs.into_iter();
+        // The first callback runs alone. JNA before 5.18.1 computes a
+        // Structure layout without a lock the first time it sees the class
+        // (jna#1687); first callbacks on several threads at once could get
+        // a wrong layout, and Rust then read an empty reply ("not enough
+        // bytes remaining").
+        let Some(first) = reqs.next() else {
+            return Vec::new();
+        };
+        let mut out = vec![self.request(first)];
         std::thread::scope(|sc| {
             let handles: Vec<_> = reqs
-                .into_iter()
                 .map(|r| {
                     let mut f = Foreign(self.0.clone());
                     sc.spawn(move || f.request(r))
                 })
                 .collect();
-            handles
-                .into_iter()
-                .map(|h| {
-                    h.join()
-                        .unwrap_or_else(|_| Err("HTTP callback panicked".into()))
-                })
-                .collect()
-        })
+            out.extend(handles.into_iter().map(|h| {
+                h.join()
+                    .unwrap_or_else(|_| Err("HTTP callback panicked".into()))
+            }));
+        });
+        out
     }
 }
 

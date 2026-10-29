@@ -19,7 +19,7 @@
 //! | `rename_tag` | `from`, `to` | notes changed |
 //! | `tags` | | `[[tag, count]]` |
 //! | `queue` | `filter?` | `StudyQueue` |
-//! | `deck_counts` | | `[DeckCounts]`: per live deck, the counts of `queue` for that deck alone |
+//! | `deck_counts` | | `[DeckCounts]`: per live deck, the counts of `queue` for that deck alone, `reviews_today`, and `total_cards` (as `stats` of the deck) |
 //! | `next_card` | `filter?` | `QueueEntry` or null |
 //! | `show_card` | `card`, `back?` | `ShownCard` |
 //! | `preview_answers` | `card` | `AllAnswers` |

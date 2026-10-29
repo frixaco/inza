@@ -937,6 +937,7 @@ impl Store {
                 });
             }
         }
+        check_event_sizes(&bodies)?;
         pv.events = bodies.len();
         Ok((pv, bodies))
     }
@@ -1270,6 +1271,57 @@ enum UpdateKind {
     Unchanged,
     Updated(NoteUpdate),
     LearnerCreated(NoteUpdate),
+}
+
+/// Refuses an import with a note too large for one event (SYNC §8.6),
+/// before anything is written: the preview names each such note.
+fn check_event_sizes(bodies: &[Body]) -> Result<()> {
+    use inza_sync::event::{Event, MAX_EVENT_BYTES};
+    use inza_sync::types::{DeviceId, EventId};
+    let mut big = Vec::new();
+    for b in bodies {
+        let (key, raw) = match b {
+            Body::RecordCreate { key, fields, .. } => {
+                (key, fields.iter().map(|(_, v)| v.len()).sum::<usize>())
+            }
+            Body::RecordEdit { key, fields, .. } => {
+                (key, fields.iter().map(|f| f.value.len()).sum::<usize>())
+            }
+            _ => continue,
+        };
+        // Only a body near the limit is encoded here (encoding all of them
+        // twice would slow every import).
+        if raw + 64 * 1024 < MAX_EVENT_BYTES {
+            continue;
+        }
+        let ev = Event {
+            id: EventId::new(DeviceId([0xff; 16]), u64::MAX),
+            kind_version: b.kind().current_version(),
+            device_time: i64::MAX,
+            group_id: Some([0xff; 16]),
+            group_end: true,
+            body: b.clone(),
+        };
+        let n = ev.encode().len();
+        if n > MAX_EVENT_BYTES {
+            let what = match key.rtype {
+                NOTE => format!(
+                    "note `{}`",
+                    schema::parse_note_id(&key.id).map_or_else(|| schema::id_str(&key.id), |x| x.1)
+                ),
+                _ => schema::id_str(&key.id),
+            };
+            big.push(format!("{what} ({} KiB)", n.div_ceil(1024)));
+        }
+    }
+    if big.is_empty() {
+        return Ok(());
+    }
+    Err(invalid(format!(
+        "a note can be at most 512 KiB, with its import bookkeeping; too large: {}. \
+         Split the note, or move large content into media files",
+        big.join(", ")
+    )))
 }
 
 fn merge_changes(into: &mut CardChanges, ch: CardChanges) {

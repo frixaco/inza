@@ -29,17 +29,13 @@ function Meter({ done, left }: { done: number; left: number }) {
 
 async function loadDecks(): Promise<{ rows: DeckRowData[]; all: DueCounts }> {
   const decks = (await core.call<DeckView[]>('decks')).filter((d) => d.status === 'live')
-  // The counts of every deck in one call. Today's answers and the card
-  // count have no such call yet, so they still come from one stats call
-  // per deck (days: 0, no forecast).
-  const [counts, stats] = await Promise.all([
-    core.call<DeckCounts[]>('deck_counts'),
-    Promise.all(decks.map((d) => core.call<{ reviews_today: number; total_cards: number }>('stats', { filter: { decks: [d.id] }, days: 0 }))),
-  ])
-  const byDeck = new Map(counts.map((c) => [c.deck_id, c.counts]))
-  const rows = decks.map((deck, i): DeckRowData => {
-    const c = byDeck.get(deck.id) ?? { new: 0, learning: 0, review: 0 }
-    return { deck, counts: c, total: c.new + c.learning + c.review, done: stats[i].reviews_today, cards: stats[i].total_cards }
+  // The counts, today's answers and the card count of every deck in one call.
+  const counts = await core.call<DeckCounts[]>('deck_counts')
+  const byDeck = new Map(counts.map((c) => [c.deck_id, c]))
+  const rows = decks.map((deck): DeckRowData => {
+    const d = byDeck.get(deck.id)
+    const c = d?.counts ?? { new: 0, learning: 0, review: 0 }
+    return { deck, counts: c, total: c.new + c.learning + c.review, done: d?.reviews_today ?? 0, cards: d?.total_cards ?? 0 }
   })
   rows.sort((a, b) => a.deck.title.localeCompare(b.deck.title))
   // Something is due in all decks exactly when something is due in one

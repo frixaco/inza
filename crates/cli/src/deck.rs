@@ -7,10 +7,7 @@ use std::process::ExitCode;
 
 use inza_core::import::{DeckTarget, ImportPreview, MissingChoice, Pick, TargetMode};
 use inza_core::sched::DueCounts;
-use inza_core::sync::types::Status;
-use inza_core::{
-    DeckEdit, DeckView, ExportOptions, ImportChoices, RecordStatus, deck as format, schema,
-};
+use inza_core::{DeckEdit, DeckView, ExportOptions, ImportChoices, RecordStatus, deck as format};
 use serde::Serialize;
 use serde_json::json;
 
@@ -385,7 +382,8 @@ fn check(cx: &Ctx, path: &Path) -> ExitCode {
         Ok(p) => Check {
             valid: true,
             notes: Some(p.notes().count()),
-            cards: Some(p.cards().len()),
+            // A count only: `cards()` would build every card ID.
+            cards: Some(p.notes().map(|n| n.variant_ids().len()).sum()),
             problems: Vec::new(),
         },
         Err(report) => Check {
@@ -423,23 +421,25 @@ fn check(cx: &Ctx, path: &Path) -> ExitCode {
 fn import(cx: &mut Ctx, path: &Path, ch: &ImportChoices, preview_only: bool, yes: bool) -> Result {
     let prepared = inza_core::import::prepare(&load_package(path)?)?;
     let mut s = cx.store()?;
-    let preview = s.preview_import(&prepared, ch)?;
     #[derive(Serialize)]
     struct NotApplied<'a> {
         applied: bool,
         preview: &'a ImportPreview,
     }
-    if preview_only {
-        cx.out.emit(
-            &NotApplied {
-                applied: false,
-                preview: &preview,
-            },
-            |a| preview_text(&preview, a),
-        );
-        return Ok(());
-    }
-    if !yes {
+    // `apply_import` plans the import again and returns its preview, so
+    // with --yes a preview first would only double the work.
+    if preview_only || !yes {
+        let preview = s.preview_import(&prepared, ch)?;
+        if preview_only {
+            cx.out.emit(
+                &NotApplied {
+                    applied: false,
+                    preview: &preview,
+                },
+                |a| preview_text(&preview, a),
+            );
+            return Ok(());
+        }
         if cx.out.json || !std::io::stdin().is_terminal() {
             cx.out.emit(
                 &NotApplied {
@@ -713,25 +713,14 @@ fn list(cx: &mut Ctx, archived: bool) -> Result {
         .into_iter()
         .map(|c| (c.deck_id, c.counts))
         .collect();
-    let mut notes: BTreeMap<String, usize> = BTreeMap::new();
-    for (id, r) in s
-        .device()
-        .records(schema::NOTE)
-        .map_err(inza_core::Error::from)?
-    {
-        if r.status == Status::Live
-            && let Some((deck, _)) = schema::parse_note_id(&id)
-        {
-            *notes.entry(deck).or_default() += 1;
-        }
-    }
+    let mut notes = s.deck_note_counts()?;
     let mut rows = Vec::new();
     for d in s.decks()? {
         if d.status == RecordStatus::Deleted || (d.status == RecordStatus::Archived && !archived) {
             continue;
         }
         rows.push(DeckRow {
-            notes: notes.remove(&d.id).unwrap_or(0),
+            notes: notes.remove(&d.id).map_or(0, |n| n as usize),
             // An archived deck is out of study: nothing is due.
             due: due.remove(&d.id).unwrap_or_default(),
             deck: d,

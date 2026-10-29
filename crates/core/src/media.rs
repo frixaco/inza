@@ -30,7 +30,7 @@ use inza_sync::media::{
     PARALLEL_TRANSFERS, PREFETCH_MS, UploadPlan,
 };
 use inza_sync::protocol::Message;
-use inza_sync::types::{Hash, RecordId, Status, sha256};
+use inza_sync::types::{Hash, RecordKey, Status, sha256};
 use inza_sync::wire;
 use rusqlite::params;
 use serde::{Deserialize, Serialize};
@@ -38,8 +38,8 @@ use serde::{Deserialize, Serialize};
 use crate::codec::{hex, unhex};
 use crate::error::{Error, Result};
 use crate::http::{HttpClient, HttpRequest, HttpResponse};
-use crate::model::{self, CardRecordView};
-use crate::schema::{self, CARD, NOTE};
+use crate::model;
+use crate::schema::{self, NOTE};
 use crate::store::{MEDIA_UPLOADED, Store};
 use crate::study::StudyFilter;
 
@@ -270,33 +270,30 @@ impl Store {
         let day = self.today()?;
         let horizon_ms = day.now_ms + PREFETCH_MS;
         let horizon_day = day.today + (PREFETCH_MS / (24 * 3600 * 1000)) as i32;
-        let states = self.card_states()?;
         let mut notes = BTreeSet::new();
-        for (id, rec) in self.records(CARD)? {
-            if rec.status != Status::Live {
+        for c in self.index()?.cards() {
+            if c.status != Status::Live {
                 continue;
             }
-            let c = CardRecordView::from_record(&id, &rec);
-            let soon = match self.schedule_of(&c, states.get(&id)).due {
+            let soon = match c.queue.schedule.due {
                 Due::Day { day } => day <= horizon_day,
                 Due::At { ms } => ms <= horizon_ms,
                 Due::New { .. } => false,
             };
             if soon {
-                notes.insert(schema::note_key(&c.deck_id, &c.note_id).id);
+                // `note_id` is the note key (`deck:note`).
+                notes.insert(c.queue.note_id.clone());
             }
         }
         let q = self.queue(&StudyFilter::default())?;
         for e in q.learning.iter().chain(&q.main) {
-            // `note_id` is the note key (`deck:note`).
             if e.kind == QueueEntryKind::New {
-                notes.insert(RecordId::from(e.note_id.as_str()));
+                notes.insert(e.note_id.clone());
             }
         }
-        let records = self.records(NOTE)?;
         let mut out = BTreeSet::new();
         for n in notes {
-            if let Some(r) = records.get(&n) {
+            if let Some(r) = self.record(&RecordKey::new(NOTE, n))? {
                 out.extend(
                     model::decode_assets(r.value(schema::note::ASSETS))
                         .into_values()

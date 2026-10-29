@@ -15,9 +15,18 @@
 //! | `LOAD_SOCKETS` | 1000 | Live sockets in the socket phase |
 //! | `LOAD_WORKERS` | 4 | Tokio worker threads of the server |
 //! | `LOAD_PG_CONNECTIONS` | 20 | `DATABASE_MAX_CONNECTIONS` of the server |
+//! | `LOAD_IMPORTS` | 2000,5000 | Notes per deck import from a device (one run each, alone) |
+//! | `LOAD_API_IMPORT` | 2000 | Notes of one `import_package` call through the API |
+//! | `LOAD_BIG_PUSH` | 1 | `0`: no large pushes during the steady phase |
+//! | `LOAD_SERVER_BIN` | this build | Another `inza-server` binary (to compare two builds in the same conditions) |
 //!
-//! It prints throughput, latency percentiles, the server's peak RSS, the
-//! peak number of Postgres connections, and the machine load.
+//! It prints, per phase: throughput, latency percentiles, where the server
+//! spent the time of a sync request (its `Server-Timing` header: waiting
+//! for a pooled connection, waiting for the account lock, other database
+//! calls, its own work, and the rest outside the server), the statements
+//! with the most database time (`pg_stat_statements`), the server's peak
+//! RSS and threads, the peak number of Postgres connections, and the
+//! machine load.
 
 mod common;
 
@@ -38,6 +47,9 @@ use inza_sync::protocol::{
 use inza_sync::types::{Hash, RecordKey};
 use inza_sync::wire;
 use tokio_tungstenite::tungstenite::Message as Ws;
+
+use inza_core::Store;
+use inza_core::sync::device::SystemEnv;
 
 const NOTE: u16 = inza_core::schema::DECK;
 
@@ -80,7 +92,9 @@ impl ServerProc {
         let (db, url) = new_database();
         let port = listen().local_addr().unwrap().port();
         let public = format!("http://127.0.0.1:{port}");
-        let child = Command::new(env!("CARGO_BIN_EXE_inza-server"))
+        let bin = std::env::var("LOAD_SERVER_BIN")
+            .unwrap_or_else(|_| env!("CARGO_BIN_EXE_inza-server").to_string());
+        let child = Command::new(bin)
             .env("BIND", "127.0.0.1")
             .env("PORT", port.to_string())
             .env("PUBLIC_URL", &public)
@@ -142,6 +156,15 @@ impl ServerProc {
             .unwrap_or(0)
     }
 
+    /// Threads of the server process.
+    fn threads(&self) -> u64 {
+        let out = Command::new("ps")
+            .args(["-M", "-p", &self.child.id().to_string()])
+            .output()
+            .unwrap();
+        (String::from_utf8_lossy(&out.stdout).lines().count() as u64).saturating_sub(1)
+    }
+
     fn pg_connections(&self) -> u64 {
         psql(
             "postgres",
@@ -154,7 +177,7 @@ impl ServerProc {
         .unwrap_or(0)
     }
 
-    fn transport(&self, token: &str, lat: Arc<Mutex<Vec<Duration>>>) -> Timed {
+    fn transport(&self, token: &str, lat: Samples) -> Timed {
         Timed {
             inner: HttpTransport {
                 url: self.url.clone(),
@@ -167,22 +190,116 @@ impl ServerProc {
             lat,
         }
     }
+
+    /// The statements of this server's database with the most total time
+    /// since the last [`ServerProc::reset_statements`].
+    fn top_statements(&self, n: usize) -> String {
+        psql(
+            &self.db,
+            &format!(
+                "SELECT lpad(calls::text, 7) || ' calls ' || lpad(round(total_exec_time)::text, 7) || ' ms (mean '
+                        || round(mean_exec_time::numeric, 3) || ' ms, ' || rows || ' rows)  '
+                        || left(regexp_replace(query, '\\s+', ' ', 'g'), 110)
+                 FROM pg_stat_statements s JOIN pg_database d ON d.oid = s.dbid
+                 WHERE d.datname = current_database()
+                 ORDER BY total_exec_time DESC LIMIT {n}"
+            ),
+        )
+    }
+
+    fn reset_statements(&self) {
+        psql(
+            &self.db,
+            "CREATE EXTENSION IF NOT EXISTS pg_stat_statements",
+        );
+        psql(&self.db, "SELECT pg_stat_statements_reset()");
+    }
 }
 
-/// An HTTP transport that records the latency of each sync request.
+/// One sync request as the client saw it, with the parts of the server's
+/// `Server-Timing` header (milliseconds).
+#[derive(Clone, Copy, Debug, Default)]
+struct Sample {
+    total: Duration,
+    events: usize,
+    pool: f64,
+    lock: f64,
+    db: f64,
+    app: f64,
+    server: f64,
+}
+
+type Samples = Arc<Mutex<Vec<Sample>>>;
+
+fn samples() -> Samples {
+    Arc::new(Mutex::new(Vec::new()))
+}
+
+fn server_timing(h: &str) -> Sample {
+    let mut s = Sample::default();
+    for part in h.split(',') {
+        let mut it = part.trim().split(";dur=");
+        let (Some(name), Some(v)) = (it.next(), it.next().and_then(|v| v.parse::<f64>().ok()))
+        else {
+            continue;
+        };
+        match name {
+            "pool" => s.pool = v,
+            "lock" => s.lock = v,
+            "db" => s.db = v,
+            "app" => s.app = v,
+            "total" => s.server = v,
+            _ => {}
+        }
+    }
+    s
+}
+
+/// An HTTP transport that records each sync request ([`Sample`]).
 struct Timed {
     inner: HttpTransport,
-    lat: Arc<Mutex<Vec<Duration>>>,
+    lat: Samples,
 }
 
 impl Transport for Timed {
     fn sync(&mut self, req: &SyncRequest) -> inza_sync::Result<SyncResponse> {
         let t = Instant::now();
-        let r = self.inner.sync(req);
-        if r.is_ok() {
-            self.lat.lock().unwrap().push(t.elapsed());
+        let b = wire::encode(req);
+        let r = self
+            .inner
+            .http
+            .post(format!("{}/v1/sync", self.inner.url))
+            .bearer_auth(&self.inner.token)
+            .header("content-type", b.content_type)
+            .body(b.bytes)
+            .send()
+            .map_err(|e| inza_sync::Error::Network(format!("{e:?}")))?;
+        if r.status().as_u16() != 200 {
+            return Err(inza_sync::Error::Http {
+                status: r.status().as_u16(),
+                retry_after_ms: None,
+            });
         }
-        r
+        let mut sample = r
+            .headers()
+            .get("server-timing")
+            .and_then(|v| v.to_str().ok())
+            .map(server_timing)
+            .unwrap_or_default();
+        let ct = r
+            .headers()
+            .get("content-type")
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or("")
+            .to_string();
+        let body = r
+            .bytes()
+            .map_err(|e| inza_sync::Error::Network(format!("{e:?}")))?;
+        let resp = wire::decode(&ct, &body)?;
+        sample.total = t.elapsed();
+        sample.events = req.batch.len();
+        self.lat.lock().unwrap().push(sample);
+        Ok(resp)
     }
     fn snapshot_info(&mut self) -> inza_sync::Result<SnapshotInfo> {
         self.inner.snapshot_info()
@@ -201,12 +318,41 @@ impl Transport for Timed {
     }
 }
 
+/// Where the time of `v` went, as means in milliseconds: all requests, and
+/// the slowest 10 %.
+fn split(v: &[Sample]) -> String {
+    let mean = |v: &[&Sample]| {
+        let n = v.len().max(1) as f64;
+        let f = |g: fn(&Sample) -> f64| v.iter().map(|s| g(s)).sum::<f64>() / n;
+        format!(
+            "pool {:.1}, lock {:.1}, db {:.1}, server work {:.1}, outside the server {:.1}",
+            f(|s| s.pool),
+            f(|s| s.lock),
+            f(|s| s.db),
+            f(|s| s.app),
+            f(|s| (s.total.as_secs_f64() * 1000.0 - s.server).max(0.0)),
+        )
+    };
+    let mut all: Vec<&Sample> = v.iter().collect();
+    all.sort_by_key(|s| s.total);
+    let slow = &all[all.len() - all.len().div_ceil(10)..];
+    format!(
+        "  time split, mean ms (all requests): {}\n  time split, mean ms (slowest 10 %): {}",
+        mean(&all),
+        mean(slow)
+    )
+}
+
 fn pct(v: &mut [Duration], p: f64) -> Duration {
     if v.is_empty() {
         return Duration::ZERO;
     }
     v.sort();
     v[((v.len() as f64 - 1.0) * p).round() as usize]
+}
+
+fn totals(v: &[Sample]) -> Vec<Duration> {
+    v.iter().map(|s| s.total).collect()
 }
 
 fn loadavg() -> String {
@@ -220,13 +366,117 @@ fn loadavg() -> String {
         .to_string()
 }
 
-/// Samples the server's RSS and Postgres connections until `stop`.
-fn sampler(s: &ServerProc, stop: &AtomicBool, rss: &AtomicU64, conns: &AtomicU64) {
+/// Samples the server's RSS, threads and Postgres connections until `stop`.
+fn sampler(s: &ServerProc, stop: &AtomicBool, peak: &Peaks) {
     while !stop.load(Ordering::SeqCst) {
-        rss.fetch_max(s.rss_kib(), Ordering::SeqCst);
-        conns.fetch_max(s.pg_connections(), Ordering::SeqCst);
-        std::thread::sleep(Duration::from_millis(500));
+        peak.rss.fetch_max(s.rss_kib(), Ordering::SeqCst);
+        peak.threads.fetch_max(s.threads(), Ordering::SeqCst);
+        peak.conns.fetch_max(s.pg_connections(), Ordering::SeqCst);
+        std::thread::sleep(Duration::from_millis(250));
     }
+}
+
+#[derive(Default)]
+struct Peaks {
+    rss: AtomicU64,
+    threads: AtomicU64,
+    conns: AtomicU64,
+}
+
+impl Peaks {
+    fn line(&self) -> String {
+        format!(
+            "server peak RSS {} MiB, peak threads {}, peak Postgres connections {}",
+            self.rss.load(Ordering::SeqCst) / 1024,
+            self.threads.load(Ordering::SeqCst),
+            self.conns.load(Ordering::SeqCst)
+        )
+    }
+}
+
+/// A deck package with `n` notes, as an author would write it.
+fn package(name: &str, n: u64) -> inza_core::deck::Files {
+    let mut notes = String::from("notes:\n");
+    for i in 0..n {
+        notes.push_str(&format!(
+            "  - id: n{i:05}\n    type: prompt_response\n    tags: [load, part/{}]\n    prompt: What is item <b>{i}</b> of the list?\n    answer: It is the answer for item {i}, with some words.\n",
+            i % 20
+        ));
+    }
+    let mut f = inza_core::deck::Files::new();
+    f.insert(
+        "deck.yaml".into(),
+        format!("format: open-deck\nid: load/{name}\ntitle: Load {name}\n").into_bytes(),
+    );
+    f.insert("notes/a.yaml".into(), notes.into_bytes());
+    f
+}
+
+/// Deck imports, alone on the server: an import on a device (as the
+/// apps and the CLI do) and its sync, then one import through the API.
+fn imports(s: &ServerProc) {
+    let sizes: Vec<u64> = std::env::var("LOAD_IMPORTS")
+        .unwrap_or_else(|_| "2000,5000".into())
+        .split(',')
+        .filter_map(|v| v.trim().parse().ok())
+        .collect();
+    for n in sizes {
+        let tok = s.token(&format!("import-{n}"));
+        let mut store = Store::open_in_memory(Box::new(SystemEnv::default())).unwrap();
+        let prepared = inza_core::import::prepare(&package(&format!("d{n}"), n)).unwrap();
+        store
+            .apply_import(&prepared, &inza_core::ImportChoices::default())
+            .unwrap();
+        let lat = samples();
+        let mut t = s.transport(&tok, lat.clone());
+        s.reset_statements();
+        let load = loadavg();
+        let t0 = Instant::now();
+        let r = store.sync(&mut t).unwrap();
+        let took = t0.elapsed();
+        assert!(r.done && r.repairs == 0, "{r:?}");
+        let v = lat.lock().unwrap().clone();
+        eprintln!(
+            "\nimport of {n} notes on a device, then sync: {took:?} in {} requests, {} events (machine load before: {load})",
+            v.len(),
+            v.iter().map(|s| s.events).sum::<usize>(),
+        );
+        for x in &v {
+            eprintln!(
+                "  request: {} events, {:?}; pool {:.1} ms, lock {:.1} ms, db {:.1} ms, server work {:.1} ms",
+                x.events, x.total, x.pool, x.lock, x.db, x.app
+            );
+        }
+        eprintln!("  statements with the most time:\n{}", s.top_statements(6));
+    }
+
+    let n = env("LOAD_API_IMPORT", 2000);
+    if n == 0 {
+        return;
+    }
+    let tok = s.token("import-api");
+    let files: serde_json::Map<String, serde_json::Value> = package("api", n)
+        .into_iter()
+        .map(|(k, v)| (k, String::from_utf8(v).unwrap().into()))
+        .collect();
+    s.reset_statements();
+    let load = loadavg();
+    let t0 = Instant::now();
+    let r = reqwest::blocking::Client::builder()
+        .timeout(Duration::from_secs(600))
+        .build()
+        .unwrap()
+        .post(format!("{}/v1/api/tools/import_package", s.url))
+        .bearer_auth(&tok)
+        .json(&serde_json::json!({"files": files, "idempotency_key": "load-import"}))
+        .send()
+        .unwrap();
+    let took = t0.elapsed();
+    assert!(r.status().is_success(), "{:?}", r.text());
+    eprintln!(
+        "\nimport of {n} notes through the API (import_package): {took:?} (machine load before: {load})"
+    );
+    eprintln!("  statements with the most time:\n{}", s.top_statements(6));
 }
 
 #[test]
@@ -241,16 +491,18 @@ fn load() {
     eprintln!("machine load before: {}", loadavg());
     let s = ServerProc::start(workers, pg);
     eprintln!("server RSS at start: {} MiB", s.rss_kib() / 1024);
+    imports(&s);
 
     // ---- steady phase: every device commits and syncs in a loop ----
     let stop = Arc::new(AtomicBool::new(false));
-    let (rss, conns) = (Arc::new(AtomicU64::new(0)), Arc::new(AtomicU64::new(0)));
-    let lat = Arc::new(Mutex::new(Vec::new()));
+    let peaks = Peaks::default();
+    let lat = samples();
     let events = Arc::new(AtomicU64::new(0));
     let errors = Arc::new(AtomicU64::new(0));
+    s.reset_statements();
     let start = Instant::now();
     std::thread::scope(|sc| {
-        sc.spawn(|| sampler(&s, &stop, &rss, &conns));
+        sc.spawn(|| sampler(&s, &stop, &peaks));
         for a in 0..accounts {
             let tok = s.token(&format!("load-{a}"));
             for d in 0..devices {
@@ -289,9 +541,12 @@ fn load() {
         // One large push under the load, three times: 1000 single
         // events, then a group of 1000 events (an import).
         let big = sc.spawn(|| {
+            if env("LOAD_BIG_PUSH", 1) == 0 {
+                return Vec::new();
+            }
             let tok = s.token("load-big");
             let mut dev = device(hooks(), 999_999);
-            let mut t = s.transport(&tok, Arc::new(Mutex::new(Vec::new())));
+            let mut t = s.transport(&tok, samples());
             std::thread::sleep(Duration::from_secs(secs / 4));
             let mut out = Vec::new();
             for round in 0..3 {
@@ -316,9 +571,10 @@ fn load() {
         stop.store(true, Ordering::SeqCst);
         let big = big.join().unwrap();
         let elapsed = start.elapsed();
-        let mut l = lat.lock().unwrap().clone();
+        let v = lat.lock().unwrap().clone();
+        let mut l = totals(&v);
         eprintln!(
-            "\nsteady: {accounts} accounts x {devices} devices, {:.1} s",
+            "\nsteady: {accounts} accounts x {devices} devices, {:.1} s, {workers} server workers, {pg} Postgres connections",
             elapsed.as_secs_f64()
         );
         eprintln!(
@@ -336,15 +592,13 @@ fn load() {
             pct(&mut l, 0.99),
             pct(&mut l, 1.0)
         );
+        eprintln!("{}", split(&v));
         for (what, d, ok) in big {
             eprintln!("  under load, {what}: {d:?} (done: {ok})");
         }
-        eprintln!(
-            "  server peak RSS {} MiB, peak Postgres connections {}",
-            rss.load(Ordering::SeqCst) / 1024,
-            conns.load(Ordering::SeqCst)
-        );
+        eprintln!("  {}", peaks.line());
         eprintln!("  machine load after: {}", loadavg());
+        eprintln!("  statements with the most time:\n{}", s.top_statements(12));
     });
 
     // ---- live sockets: open many, then measure push latency ----
@@ -410,57 +664,63 @@ fn load() {
         s.pg_connections()
     );
     // Every account gets one write at once; each socket must receive it.
-    let lat = Arc::new(Mutex::new(Vec::new()));
-    let (socks, push_lat) = rt.block_on(async {
-        let mut waits = Vec::new();
-        let t0 = Instant::now();
-        for (a, mut ws) in socks {
-            waits.push(tokio::spawn(async move {
-                loop {
-                    match tokio::time::timeout(Duration::from_secs(60), ws.next()).await {
-                        Ok(Some(Ok(Ws::Binary(_)))) => return (a, ws, Some(t0.elapsed())),
-                        Ok(Some(Ok(_))) => continue,
-                        _ => return (a, ws, None),
+    let lat = samples();
+    let (stop, peaks) = (AtomicBool::new(false), Peaks::default());
+    let (socks, push_lat) = std::thread::scope(|sc| {
+        sc.spawn(|| sampler(&s, &stop, &peaks));
+        let r = rt.block_on(async {
+            let mut waits = Vec::new();
+            let t0 = Instant::now();
+            for (a, mut ws) in socks {
+                waits.push(tokio::spawn(async move {
+                    loop {
+                        match tokio::time::timeout(Duration::from_secs(60), ws.next()).await {
+                            Ok(Some(Ok(Ws::Binary(_)))) => return (a, ws, Some(t0.elapsed())),
+                            Ok(Some(Ok(_))) => continue,
+                            _ => return (a, ws, None),
+                        }
                     }
-                }
-            }));
-        }
-        let writers: Vec<_> = (0..socket_accounts as usize)
-            .map(|a| {
-                let tok = tokens[a].clone();
-                let url = s.url.clone();
-                let lat = lat.clone();
-                tokio::task::spawn_blocking(move || {
-                    let mut dev = device(hooks(), 500_000 + a as u64);
-                    dev.commit(vec![create("w", "x")], false).unwrap();
-                    let mut t = Timed {
-                        inner: HttpTransport {
-                            url,
-                            token: tok,
-                            http: reqwest::blocking::Client::new(),
-                        },
-                        lat,
-                    };
-                    dev.sync(&mut t).unwrap();
-                })
-            })
-            .collect();
-        for w in writers {
-            w.await.unwrap();
-        }
-        let mut socks = Vec::new();
-        let mut push = Vec::new();
-        let mut missed = 0;
-        for w in waits {
-            let (a, ws, d) = w.await.unwrap();
-            match d {
-                Some(d) => push.push(d),
-                None => missed += 1,
+                }));
             }
-            socks.push((a, ws));
-        }
-        assert_eq!(missed, 0, "sockets without the push");
-        (socks, push)
+            let writers: Vec<_> = (0..socket_accounts as usize)
+                .map(|a| {
+                    let tok = tokens[a].clone();
+                    let url = s.url.clone();
+                    let lat = lat.clone();
+                    tokio::task::spawn_blocking(move || {
+                        let mut dev = device(hooks(), 500_000 + a as u64);
+                        dev.commit(vec![create("w", "x")], false).unwrap();
+                        let mut t = Timed {
+                            inner: HttpTransport {
+                                url,
+                                token: tok,
+                                http: reqwest::blocking::Client::new(),
+                            },
+                            lat,
+                        };
+                        dev.sync(&mut t).unwrap();
+                    })
+                })
+                .collect();
+            for w in writers {
+                w.await.unwrap();
+            }
+            let mut socks = Vec::new();
+            let mut push = Vec::new();
+            let mut missed = 0;
+            for w in waits {
+                let (a, ws, d) = w.await.unwrap();
+                match d {
+                    Some(d) => push.push(d),
+                    None => missed += 1,
+                }
+                socks.push((a, ws));
+            }
+            assert_eq!(missed, 0, "sockets without the push");
+            (socks, push)
+        });
+        stop.store(true, Ordering::SeqCst);
+        r
     });
     let mut push_lat = push_lat;
     eprintln!(
@@ -470,9 +730,12 @@ fn load() {
         pct(&mut push_lat, 0.99),
         pct(&mut push_lat, 1.0)
     );
+    eprintln!("  during the push: {}", peaks.line());
+    std::thread::sleep(Duration::from_secs(1));
     eprintln!(
-        "  server RSS {} MiB, machine load {}",
+        "  1 s later: server RSS {} MiB, threads {}; machine load {}",
         s.rss_kib() / 1024,
+        s.threads(),
         loadavg()
     );
     drop(socks);
