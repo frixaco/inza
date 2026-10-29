@@ -34,6 +34,20 @@ fn study_keys_reveal_grade_and_undo(cx: &mut TestAppContext) {
     assert!(reps.iter().all(|r| r.reps == 0), "the review was undone");
 }
 
+/// The back is read ahead off the main thread. Keys typed before it
+/// arrives still count, in order: Space Space reveals and answers Good.
+#[gpui_kit::test]
+fn keys_typed_before_the_back_arrives_still_count(cx: &mut TestAppContext) {
+    let mut h = open_with(cx, &[plain_deck("test/fast", "Fast", "f", 3)]);
+    h.go(Route::Study(None));
+    // The second card's back is not read yet when its keys come.
+    h.keys("space 1 space space");
+    let (card, revealed, tally) = h.card();
+    assert_eq!(tally, [1, 0, 1, 0]);
+    assert_eq!(card.as_deref(), Some("test/fast:f-002:"));
+    assert!(!revealed);
+}
+
 #[gpui_kit::test]
 fn keys_typed_in_the_answer_field_stay_there(cx: &mut TestAppContext) {
     let mut h = open(cx);

@@ -33,6 +33,10 @@ actions!(
 
 const ROW_HEIGHT: f32 = 44.0;
 
+/// Typing in the search searches when the keys pause this long: each
+/// search reads every card, and one search per key would queue them.
+const SEARCH_AFTER: std::time::Duration = std::time::Duration::from_millis(200);
+
 /// The state tabs. A card is in exactly one of New, Learning, Review
 /// (by phase); Suspended is across them.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -92,7 +96,7 @@ impl BrowseView {
                 &input,
                 window,
                 |this, _, ev: &InputEvent, window, cx| match ev {
-                    InputEvent::Change => this.reload(cx),
+                    InputEvent::Change => this.search_soon(cx),
                     // ↵ in the search goes to the list.
                     InputEvent::PressEnter { .. } => {
                         this.focus.focus(window, cx);
@@ -137,7 +141,7 @@ impl BrowseView {
     }
 
     /// Cards in the list (the search, deck, and tab).
-    #[cfg(test)]
+    #[cfg(any(test, feature = "screenshot"))]
     pub fn shown_count(&self) -> usize {
         self.shown.len()
     }
@@ -149,9 +153,23 @@ impl BrowseView {
             .map_or("", |(_, n)| n)
     }
 
-    #[cfg(test)]
+    #[cfg(any(test, feature = "screenshot"))]
     pub fn search_input(&self) -> Entity<InputState> {
         self.input.clone()
+    }
+
+    /// Scrolls the list to a row (the bench).
+    #[cfg(feature = "screenshot")]
+    pub fn scroll_to(&mut self, row: usize, cx: &mut Context<Self>) {
+        let row = row.min(self.shown.len().saturating_sub(1));
+        self.scroll.scroll_to_item(row, ScrollStrategy::Top);
+        cx.notify();
+    }
+
+    /// ↓ (the bench).
+    #[cfg(feature = "screenshot")]
+    pub fn select_next(&mut self, _: &mut Window, cx: &mut Context<Self>) {
+        self.step(1, cx);
     }
 
     /// Opened: the search has the focus, the list is fresh.
@@ -164,9 +182,20 @@ impl BrowseView {
         self.focus.focus(window, cx);
     }
 
-    pub fn set_deck(&mut self, deck: Option<String>, cx: &mut Context<Self>) {
+    /// The deck the list shows; [`activate`](Self::activate) or
+    /// [`reload`](Self::reload) reads it (each search reads every card, so
+    /// opening Browse on a deck searches once, not twice).
+    pub fn set_deck(&mut self, deck: Option<String>) {
         self.deck = deck;
-        self.reload(cx);
+    }
+
+    /// Searches when the typing pauses ([`SEARCH_AFTER`]).
+    fn search_soon(&mut self, cx: &mut Context<Self>) {
+        let timer = cx.background_executor().timer(SEARCH_AFTER);
+        self.search = cx.spawn(async move |this, cx| {
+            timer.await;
+            this.update(cx, |this, cx| this.reload(cx)).ok();
+        });
     }
 
     /// Reads the cards again off the main thread (each search reads every
@@ -448,8 +477,12 @@ impl Render for BrowseView {
         if let Some(d) = &self.deck {
             let title = self.state.read(cx).overview.deck_title(d);
             head = head.child(ui::badge(title, Badge::Neutral, &p)).child(
-                ui::button("all-decks", "All decks", Btn::Ghost, Size::Sm, &p)
-                    .on_click(cx.listener(|this, _, _, cx| this.set_deck(None, cx))),
+                ui::button("all-decks", "All decks", Btn::Ghost, Size::Sm, &p).on_click(
+                    cx.listener(|this, _, _, cx| {
+                        this.set_deck(None);
+                        this.reload(cx);
+                    }),
+                ),
             );
         }
         let th = |s: &'static str, w: Option<f32>| {

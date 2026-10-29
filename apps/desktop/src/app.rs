@@ -211,8 +211,8 @@ impl InzaApp {
         }
     }
 
-    /// The screen on show as `V`, for tests.
-    #[cfg(test)]
+    /// The screen on show as `V`, for tests and the bench.
+    #[cfg(any(test, feature = "screenshot"))]
     pub fn page<V: 'static>(&self) -> Option<Entity<V>> {
         self.page.view().downcast::<V>().ok()
     }
@@ -269,7 +269,7 @@ impl InzaApp {
                 Page::Import(self.import.clone())
             }
             Route::Browse(deck) => {
-                self.browse.update(cx, |v, cx| v.set_deck(deck, cx));
+                self.browse.update(cx, |v, _| v.set_deck(deck));
                 Page::Browse(self.browse.clone())
             }
             Route::Stats(deck) => Page::Stats(cx.new(|cx| StatsView::new(state, deck, cx))),
@@ -306,7 +306,10 @@ impl InzaApp {
         self.page = page;
         match &self.page {
             Page::Browse(b) => b.update(cx, |b, cx| b.activate(window, cx)),
-            Page::Decks(d) => d.update(cx, |_, cx| cx.notify()),
+            Page::Decks(d) => {
+                self.state.update(cx, |s, cx| s.reload_if_stale(cx));
+                d.update(cx, |_, cx| cx.notify())
+            }
             _ => {}
         }
         if !matches!(self.page, Page::Browse(_)) {

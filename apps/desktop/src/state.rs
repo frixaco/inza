@@ -54,6 +54,8 @@ pub struct Overview {
     pub open_conflicts: usize,
     /// Local changes the server has not confirmed.
     pub unacked: usize,
+    /// False until the first read finishes.
+    pub loaded: bool,
 }
 
 impl Overview {
@@ -139,6 +141,8 @@ pub struct AppState {
     /// came in since it started.
     reading: Option<Task<()>>,
     read_again: bool,
+    /// A read after local changes, when they pause ([`RELOAD_AFTER`]).
+    read_soon: Option<Task<()>>,
     _events: Option<Task<()>>,
 }
 
@@ -177,12 +181,12 @@ impl AppState {
             error: None,
             reading: None,
             read_again: false,
+            read_soon: None,
             _events: events,
         };
-        // The first read is on the main thread, so the deck list never
-        // opens empty.
-        let first = read_overview(&state.store);
-        state.set_overview(first, cx);
+        // Off the main thread too: on a large store it takes seconds, and
+        // the window opens at once. The deck list waits for it.
+        state.reload(cx);
         state
     }
 
@@ -248,7 +252,34 @@ impl AppState {
         if let Some(s) = &self.sync {
             s.changed();
         }
+        self.read_soon = None;
         self.reload(cx);
+    }
+
+    /// An answer was written: as [`changed`](Self::changed), but the
+    /// numbers refresh when the answers pause. A read per answer would
+    /// hold the database while the learner answers the next card.
+    pub fn answered(&mut self, cx: &mut Context<Self>) {
+        if let Some(s) = &self.sync {
+            s.changed();
+        }
+        let timer = cx.background_executor().timer(RELOAD_AFTER);
+        self.read_soon = Some(cx.spawn(async move |this, cx| {
+            timer.await;
+            this.update(cx, |this, cx| {
+                this.read_soon = None;
+                this.reload(cx);
+            })
+            .ok();
+        }));
+    }
+
+    /// A screen that shows the numbers opens: a read waiting for the
+    /// changes to pause runs now.
+    pub fn reload_if_stale(&mut self, cx: &mut Context<Self>) {
+        if self.read_soon.take().is_some() {
+            self.reload(cx);
+        }
     }
 
     pub fn sync_now(&mut self, cx: &mut Context<Self>) {
@@ -414,6 +445,9 @@ impl AppState {
     }
 }
 
+/// How long local changes pause before the overview is read again.
+const RELOAD_AFTER: Duration = Duration::from_secs(2);
+
 /// The lock is taken per call, so a study answer waits for one call at most.
 fn read_overview(store: &Mutex<Store>) -> inza_core::Result<Overview> {
     let s = || lock(store);
@@ -447,5 +481,6 @@ fn read_overview(store: &Mutex<Store>) -> inza_core::Result<Overview> {
         all,
         open_conflicts,
         unacked,
+        loaded: true,
     })
 }
