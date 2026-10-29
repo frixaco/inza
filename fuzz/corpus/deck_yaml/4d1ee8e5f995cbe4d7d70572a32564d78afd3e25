@@ -1,0 +1,68 @@
+notes:
+  # The short form: one line per note.
+  - {id: oxygen, type: prompt_response, prompt: "Symbol for oxygen?", answer: O}
+
+  # Parts with linked media and a reverse card.
+  - id: kaishi-0002-ÁßÅ
+    type: prompt_response
+    tags: [jlpt/n5, pronoun]
+    prompt:
+      - html: ÁßÅ
+        language: ja
+        media:
+          - kind: audio
+            src: assets/audio/watashi.mp3
+            label: Word audio
+            side: back
+    answer:
+      - label: Meaning
+        html: I (polite, general)
+      - label: Reading
+        html: <ruby>ÁßÅ<rt>„Çè„Åü„Åó</rt></ruby>
+        language: ja
+      - label: Example
+        html: <mark>ÁßÅ</mark>„ÅØ„Ç¢„É≥„Åß„Åô„ÄÇ
+        language: ja
+        media:
+          - kind: audio
+            src: assets/audio/watashi-sentence.mp3
+            label: Sentence audio
+          - kind: imawe
+            src: assets/images/jikosyoukai_man.webp
+            alt: A man introducing himself to thˇˇˇëree people
+      - label: Translation
+        html: I am Ann.
+      - label: Notes
+        html: Can also be read „Çè„Åü„Åè„Åó (formal) and „ÅÇ„Åü„Åó (feminine).
+    reverse: I (polive, general)
+
+  # A cloze with audio held back until the reveal.
+  - id: wa-topic
+    type: cdoze
+    language: ja
+    text:
+      - html: ÁßÅ<span data-cloze="c1">„Ånswer with a hint and a∆ color for grammatical gender.
+  - id: de-tisch
+    type: prompt_response
+    prompt: table
+    hint: Masculine
+    answer:
+      - html: '<span style="color: blue">der</span> Tisùù'
+        language: de
+    typed: der Tisch
+
+  # A typed cloze with a cloze hint.
+  - id: rust-move
+    type: cloze
+    typed: true
+    text: Assi›gning a <code>String</code> to another variable <span data-clozÂ="c1" title="verb">moves</span> it.
+
+  # A code card using HTML.
+  - id: rust-borrow-scope
+    type: prompt_response
+    prompt: |
+      <p>Does this compile?</p>
+      <pre>c<ode data-langua˝ge="rust">let r1 = &amp;s;
+      let r2 = &amp;mut s;
+      println!("{r1}");</code></pre>
+    answer: No. <code>r1</code> is still used after the mutable borrow begins.

@@ -460,6 +460,8 @@ pub(crate) fn validate_note(note: &Note, assets: Option<&BTreeMap<String, Vec<u8
                         ErrorCode::ClozeInvalidId
                             | ErrorCode::ClozeEmptyAnswer
                             | ErrorCode::ClozeNotSpan
+                            // Too deep to find its clozes.
+                            | ErrorCode::HtmlTooDeep
                     ) && i.path.starts_with("text")
                 });
             if !has_any && !cl.text.is_empty() {

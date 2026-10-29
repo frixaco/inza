@@ -5,6 +5,8 @@
 //! documents, non-scalar keys) is reported here; the tree keeps going so that
 //! every problem in a file is listed.
 
+use std::collections::HashMap;
+
 use saphyr_parser::{Event, Parser, ScalarStyle, Span};
 
 use crate::error::{ErrorCode, Problem};
@@ -60,6 +62,30 @@ pub struct ScalarMap {
     block_indent: Option<u32>,
     /// True when offsets map exactly (single-line plain/quoted, literal block).
     exact: bool,
+    /// Every `MARK_EVERY` bytes of the value: the byte offset, the newlines
+    /// before it, and the characters since the last newline. A position is
+    /// then found without scanning the value from its start, so a value with
+    /// many problems stays linear.
+    marks: Vec<(usize, u32, u32)>,
+}
+
+const MARK_EVERY: usize = 256;
+
+fn marks(value: &str) -> Vec<(usize, u32, u32)> {
+    let mut out = vec![(0, 0, 0)];
+    let (mut lines, mut chars) = (0u32, 0u32);
+    for (i, c) in value.char_indices() {
+        if i >= out.last().map_or(0, |m| m.0) + MARK_EVERY {
+            out.push((i, lines, chars));
+        }
+        if c == '\n' {
+            lines += 1;
+            chars = 0;
+        } else {
+            chars += 1;
+        }
+    }
+    out
 }
 
 impl ScalarMap {
@@ -67,10 +93,19 @@ impl ScalarMap {
         if !self.exact {
             return self.start;
         }
-        let before = &value[..offset.min(value.len())];
-        let newlines = before.matches('\n').count() as u32;
-        let last_line = before.rsplit('\n').next().unwrap_or("");
-        let chars = last_line.chars().count() as u32;
+        let offset = value.floor_char_boundary(offset.min(value.len()));
+        let (from, mut newlines, mut chars) = match self.marks.partition_point(|m| m.0 <= offset) {
+            0 => (0, 0, 0),
+            n => self.marks[n - 1],
+        };
+        for c in value[from..offset].chars() {
+            if c == '\n' {
+                newlines += 1;
+                chars = 0;
+            } else {
+                chars += 1;
+            }
+        }
         match self.block_indent {
             Some(indent) => Pos {
                 line: self.start.line + newlines,
@@ -200,6 +235,8 @@ enum Frame {
         pos: Pos,
         entries: Vec<(Key, Node)>,
         pending_key: Option<Option<Key>>,
+        /// The line of each key so far, for duplicate checks.
+        lines: HashMap<String, u32>,
     },
     Seq {
         pos: Pos,
@@ -265,6 +302,11 @@ impl<'s> Builder<'s> {
                     },
                     block_indent: None,
                     exact: single_line && !escapes,
+                    marks: if single_line && !escapes {
+                        marks(value)
+                    } else {
+                        Vec::new()
+                    },
                 }
             }
             ScalarStyle::Literal => {
@@ -294,12 +336,18 @@ impl<'s> Builder<'s> {
                     },
                     block_indent: indent.map(|i| i as u32),
                     exact: indent.is_some(),
+                    marks: if indent.is_some() {
+                        marks(value)
+                    } else {
+                        Vec::new()
+                    },
                 }
             }
             _ => ScalarMap {
                 start,
                 block_indent: None,
                 exact: false,
+                marks: Vec::new(),
             },
         }
     }
@@ -318,6 +366,7 @@ impl<'s> Builder<'s> {
             Some(Frame::Map {
                 entries,
                 pending_key,
+                lines,
                 ..
             }) => match pending_key.take() {
                 // This node is a key.
@@ -336,15 +385,13 @@ impl<'s> Builder<'s> {
                                     "Merge keys (`<<`) are not allowed. Write every field out in full."
                                         .to_string(),
                                 ))
-                            } else if let Some((first, _)) =
-                                entries.iter().find(|(k, _)| k.name == name)
-                            {
+                            } else if let Some(first) = lines.get(&name) {
                                 let message = format!(
-                                    "The key `{name}` appears twice in this mapping (first on line {}). Keep only one.",
-                                    first.pos.line
+                                    "The key `{name}` appears twice in this mapping (first on line {first}). Keep only one.",
                                 );
                                 Some((ErrorCode::YamlDuplicateKey, Some(name), message))
                             } else {
+                                lines.insert(name.clone(), pos.line);
                                 *pending_key = Some(Some(Key { name, pos }));
                                 None
                             }
@@ -376,6 +423,10 @@ impl<'s> Builder<'s> {
         }
     }
 }
+
+/// The deepest nesting of lists and mappings, as deep as the parser allows
+/// flow collections to nest. A deck needs about ten levels.
+const MAX_NESTING: usize = 255;
 
 /// Parses one YAML file strictly. Returns the root node (if any) and every
 /// problem found.
@@ -488,6 +539,19 @@ pub(crate) fn parse(file: &str, src: &str) -> (Option<Node>, Vec<Problem>) {
                 }
             }
             Event::SequenceStart(anchor, ref tag) | Event::MappingStart(anchor, ref tag) => {
+                // The parser limits flow nesting but not block nesting
+                // (`- - - …`); a tree that deep would overflow the stack.
+                if stack.len() >= MAX_NESTING {
+                    b.problem(
+                        ErrorCode::YamlSyntax,
+                        pos,
+                        String::new(),
+                        format!(
+                            "YAML syntax error: values nest more than {MAX_NESTING} levels deep."
+                        ),
+                    );
+                    return (None, b.problems);
+                }
                 if anchor != 0 {
                     b.problem(
                         ErrorCode::YamlAnchor,
@@ -514,6 +578,7 @@ pub(crate) fn parse(file: &str, src: &str) -> (Option<Node>, Vec<Problem>) {
                         pos,
                         entries: Vec::new(),
                         pending_key: None,
+                        lines: HashMap::new(),
                     });
                 }
             }

@@ -4509,6 +4509,7 @@ dependencies = [
  "entities",
  "inza-html",
  "jsonschema",
+ "proptest",
  "saphyr-parser",
  "serde",
  "serde_json",
@@ -4559,6 +4560,7 @@ version = "0.1.0"
 dependencies = [
  "html5ever 0.39.0",
  "markup5ever_rcdom 0.39.0+unofficial",
+ "proptest",
  "serde",
 ]
 
@@ -4566,6 +4568,7 @@ dependencies = [
 name = "inza-math"
 version = "0.1.0"
 dependencies = [
+ "proptest",
  "rustybuzz",
  "serde",
 ]
@@ -4575,6 +4578,7 @@ name = "inza-render"
 version = "0.1.0"
 dependencies = [
  "inza-html",
+ "proptest",
  "serde",
  "serde_json",
  "similar 3.2.1",

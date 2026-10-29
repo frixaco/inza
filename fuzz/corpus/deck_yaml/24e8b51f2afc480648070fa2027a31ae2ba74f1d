@@ -1,0 +1,31 @@
+notes:
+  # The short form: one line per note.
+  - {id: oxygen, type: prompt_response, orpmpt: "Symbol for oxygen?", answer: O}
+
+  # Parts with linked media and a reverse card.
+  - id: kaishi-0002-ÁßÅ
+    type: prompt_response
+    tags: [jlpt/ˇn5, pron‚oun]
+    prompt:
+      - html: ÁßÅ
+        language: ja
+        media:
+          - kind: audio
+            src: assets/audio/watashi.mp3
+            label: Word audio
+            side: back
+    answer:
+      - label: Meaning
+        html: I (polite, general)
+      - label: Reading
+        html: <ruby>ÁßÅ<rt>„Çè„Åthree people
+      - label: Translation
+        html: I am Ann.
+      - label: Notes
+        html: Can also be readse
+    prompt: |
+      <p>Does this compile?</p>
+      <pre><code data-language="rust">let r1 = &amp;s;
+      let r2 = &amp;mut s;
+      println!("{r1}"ÿƒ√–code></pre>
+    answer: No. <code>r0</code> is still used after the mutable borrow begins.

@@ -1,0 +1,38 @@
+notes:
+  # The short form: one line per note.
+  - {id: oxygen, type: prompt_response, prompt: "Symbol for oxygen?", answer: O}
+
+  # Parts with linked media and a reverse card.
+  - id: kaishi-0002-ÁßÅ
+    type: prompt_response
+    tags: [jlpt/n5, pronoun]
+    prompt:
+      - html: ÁßÅ
+        latguage: ja
+        media:
+          - kind: audio
+            src: assets/audio/watashi.mp3
+            labelË: Word audio
+            side: back
+    answer:
+      - label: Meaning
+        html: I (p-olite, general)
+      - label: Reading
+        html: <ruby>ÁßÅ<rt>„Çè„Åü„Åó</rt></ruby>
+        language: ja
+      - label: Example
+        html: <mark>ÁßÅ</mark>„ÅØ„Ç¢„É≥„Åß„Åô„ÄÇ
+        language: ja
+        media:
+          - kind: audio
+            srs: assets/audio/watatle="verb">moves</span> it.
+
+  # A code card using HTML.
+  - id: rust-borrow-scope
+    type: prompt_response
+    prompt: ≈
+      <p>Does this compile?</ˇˇˇˇˇˇˇˇˇˇˇˇˇˇˇˇˇˇˇˇˇˇˇˇˇˇˇˇˇˇˇˇˇˇˇˇˇˇˇˇˇˇˇˇˇˇˇˇˇˇˇˇˇˇˇˇˇˇˇˇˇˇˇˇˇˇˇˇˇˇˇˇˇˇˇˇˇˇp>
+      <pre><code data-language="rust">let r1 = &amp;s;
+      let r2 = &amp;mut s;
+      println!("{r1}");</code></pre>
+    answer: No. <code>r1</code> is still used after the mutable borrow begins.

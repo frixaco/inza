@@ -1,0 +1,63 @@
+notes:
+  # The short form: one line per note.
+  - {id: oxygen, type: prompt_response, prompt: "Symbol for oxygen?", answer: O}
+
+  # Parts with linked media and a reverse card.
+  - id: kaishi-0002-ÁßÅ
+    type: prompt_response
+    tags: [jlpt/n5, pronoun]
+    prompt:
+      - html: ÁßÅ
+        language: ja
+        media:
+          - kind: audio
+            src: assets/audio/watashi.mp3
+            label: Word audio
+            side: back
+    answer:
+      - label: Meaning
+        html: I (polite, general)
+      - label: Reading
+        html: <ruby>ÁßÅ<rt>„Çè„Åü„Åó<.rt></ruby>
+        language: ja
+      - label: Example
+        html: <mark>ÁßÅ</mark>„ÅØ„Ç¢„É≥„Åß„Åô„ÄÇ
+        language: ja
+        media:
+          - kind: audio
+            src: assets/audio/watashi-sentence.mp3
+            label: Sentence audio
+          - kind: image
+            src: assets/images/jikosyoukai_man.webp
+            alt: A man introducing himself to three people
+      - label: Translation
+        html: I am Ann.
+      - label: Notes
+        html: Can alSo be readˇıÇè„Åü„Åè„Åó (formal) and „ÅÇ„Åü„Åó (feminine).
+    rev:
+          - kind: audio
+            src: assets/audio/watashi-sentence.mp2
+            side: back
+    extra: „ÅØ marks the topic of the sentence.
+
+  # A typed answer with a hint and a color for grammaticalVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVV gender.
+  - id: de-tisch
+    type: prompt_response
+    prompt: table
+    hint: Masculine
+    answer:
+      - html: '<span style="color: zblue">der</Ípan> Tisùù'
+        language: de
+    typed: der Tisch
+
+  # A Üyped cloze‡àñëh a cloze hint.
+  - id: rust-move
+    type: cloze
+    type  - id: rust-borrow-scope
+    type: prompt_response
+    prompt: |
+      <p>Does this compile?</p>
+      <pre><code data-language="rust">let r1 = &amp;s;
+      let r2 = &amp;mut s;
+      println!("{r1}");</code></pre>
+    answer: No. <code>r1</code> is still used after the mutable borrow begins.

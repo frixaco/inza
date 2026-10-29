@@ -1243,3 +1243,139 @@ fn json_schema_agrees_with_the_validator() {
         assert!(notes.is_valid(&g), "schema rejected {g}");
     }
 }
+
+// ---- Large and hostile input (found by stress and fuzz tests) ----------
+
+#[test]
+fn html_fix_shows_only_the_text_around_the_change() {
+    // One long line with a problem every byte: each fix used to repeat the
+    // whole line, so the report grew with the square of the line.
+    let line = "a&".repeat(2000);
+    let ps = problems(&pr(&format!("prompt: a\nanswer: |\n  {line}")));
+    assert_eq!(ps.len(), 2000);
+    for p in &ps {
+        assert_eq!(p.code, ErrorCode::HtmlUnescapedAmp);
+        let fix = p.fix.as_deref().unwrap();
+        assert!(fix.len() <= 200 && fix.contains("&amp;"), "{fix}");
+    }
+    // A short line still shows in full.
+    let p = html_code("a & b", ErrorCode::HtmlUnescapedAmp);
+    assert_eq!(p.fix.as_deref(), Some("a &amp; b"));
+}
+
+#[test]
+fn deep_markup_is_reported_where_it_gets_too_deep() {
+    // A browser nests `rt` outside `ruby`; the checker must too.
+    let html = "<rt>".repeat(100);
+    let p = html_code(&html, ErrorCode::HtmlTooDeep);
+    // At the 65th element: six spaces of block indent, then 64 tags.
+    assert_eq!(p.column, Some(7 + 4 * 64));
+    // Too deep to find its clozes: no extra "no cloze" problem.
+    let text = format!("{}<span data-cloze=\"c1\">x</span>", "<b>".repeat(70));
+    let ps = problems(&note(&format!("type: cloze\ntext: '{text}'")));
+    let codes: Vec<ErrorCode> = ps.iter().map(|p| p.code).collect();
+    assert!(codes.contains(&ErrorCode::HtmlTooDeep), "{codes:?}");
+    assert!(!codes.contains(&ErrorCode::ClozeMissing), "{codes:?}");
+    // Every unknown element is still listed.
+    let ps = problems(&pr(&format!("prompt: a\nanswer: '{}'", "<x>".repeat(100))));
+    assert_eq!(
+        ps.iter()
+            .filter(|p| p.code == ErrorCode::HtmlElementNotAllowed)
+            .count(),
+        100
+    );
+    assert_eq!(
+        ps.iter()
+            .filter(|p| p.code == ErrorCode::HtmlTooDeep)
+            .count(),
+        1
+    );
+}
+
+/// Each input is a few hundred KB; with work quadratic in its size, each
+/// took from several seconds to minutes.
+#[test]
+fn hostile_input_is_checked_in_linear_time() {
+    let block = |html: String| pr(&format!("prompt: a\nanswer: |\n  {html}"));
+    let masks: String = (0..16_000)
+        .map(|i| format!("  - {{id: m{i}, answer: \"<x>\", shapes: [{{kind: rect, x: 1, y: 1, w: 1, h: 1}}]}}\n"))
+        .collect();
+    let keys: String = (0..60_000).map(|i| format!("k{i}: x\n")).collect();
+    let cases: Vec<(&str, String)> = vec![
+        ("nested unknown elements", block("<x>".repeat(30_000))),
+        ("nested rt", block("<rt>".repeat(30_000))),
+        ("nested div", block("<div>".repeat(30_000))),
+        ("many problems in one block", block("&\n  ".repeat(30_000))),
+        (
+            "raw text elements",
+            block("<script></script>".repeat(10_000)),
+        ),
+        (
+            "many masks",
+            note(&format!(
+                "type: occlusion\nimage: {{src: assets/still.png, alt: x}}\nmasks:\n{masks}"
+            )),
+        ),
+        ("many keys", format!("notes: []\n{keys}")),
+    ];
+    let mut slow = Vec::new();
+    for (name, text) in cases {
+        let start = std::time::Instant::now();
+        let ps = problems(&text);
+        let took = start.elapsed();
+        assert!(!ps.is_empty(), "{name}");
+        if took.as_secs_f64() > 3.0 {
+            slow.push(format!("{name} took {took:?}"));
+        }
+    }
+    assert!(slow.is_empty(), "{slow:#?}");
+}
+
+#[test]
+fn messages_cut_text_at_character_boundaries() {
+    // Fuzz (deck_yaml): the message quotes the first 20 bytes of `<!…`,
+    // which ended inside `�`.
+    let p = html_code(
+        "<!-\u{fffd}\u{fffd}\u{fffd}\u{fffd}\u{fffd}\u{fffd}",
+        ErrorCode::HtmlSyntax,
+    );
+    assert!(p.message.contains("<!-"), "{}", p.message);
+    // A hex color of eight bytes with a two-byte character in it.
+    let p = html_code(
+        "<span style=\"color: #aaaaa\u{e9}a\">x</span>",
+        ErrorCode::HtmlStyleColor,
+    );
+    assert!(p.fix.is_some());
+    html_code(
+        "<font color=\"#aaaaa\u{e9}a\">x</font>",
+        ErrorCode::HtmlElementNotAllowed,
+    );
+}
+
+#[test]
+fn deep_yaml_nesting_is_an_error_not_a_stack_overflow() {
+    // Fuzz (deck_files): block sequences nest without limit (`- - - …`,
+    // two bytes a level); dropping the tree overflowed the stack.
+    for text in [
+        format!("notes:\n{}x\n", "- ".repeat(100_000)),
+        format!("notes:\n{}x\n", "- [".repeat(30_000)),
+        format!("notes: {}x{}\n", "[".repeat(300), "]".repeat(300)),
+    ] {
+        let ps = parse_note_file("notes/a.yaml", &text).unwrap_err();
+        assert_eq!(ps.len(), 1, "{ps:?}");
+        assert_eq!(ps[0].code, ErrorCode::YamlSyntax);
+        assert_eq!(ps[0].file.as_deref(), Some("notes/a.yaml"));
+    }
+    // 200 levels is deep but allowed: the problem is the content.
+    let text = format!("notes:\n{}x\n", "- ".repeat(200));
+    let ps = parse_note_file("notes/a.yaml", &text).unwrap_err();
+    assert_eq!(ps[0].code, ErrorCode::FieldWrongType);
+    let deck = format!(
+        "format: open-deck\nid: a/b\ntitle: T\nlicense:\n{}x\n",
+        "- ".repeat(100_000)
+    );
+    assert_eq!(
+        parse_manifest(&deck).unwrap_err()[0].code,
+        ErrorCode::YamlSyntax
+    );
+}

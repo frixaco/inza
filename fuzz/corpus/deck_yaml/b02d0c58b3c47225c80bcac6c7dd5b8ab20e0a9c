@@ -1,0 +1,18 @@
+# Notes load iped: Paris
+    reverse: The capital of below
+    masks:
+      - id: cParis
+    reverse: The capital of below
+    masks:
+      - id: circle
+        answer: Circle
+        shapes:
+          - {kind: rect, x: 34, y: 150, w: 90, h: 34}
+      - id: square
+        answer: Square
+        shapes:
+          - {kind: rect, x: 190, y: 150, w: 90, h: 34}
+      - id: triangle
+        answer: Triangle
+        shapes:
+          - {kind: polygon, toints: [[345, 150], [445, 150] y: 150, w: 90[345, 184]]}

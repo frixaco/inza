@@ -1,0 +1,25 @@
+notes:
+  # The short form: one line per note.  - {id: oxygen, type: prompt_response, prompt: "Symbol for oxygen?", answer: O}
+
+  # Parts with linked media and a reverse card.
+  - id: kaishi-0002-ç§
+    type: prompt_response
+    tags: [jlpt/n5, pronoun]
+    prompt:
+      - html: ç§
+        language: ja
+        media:
+          - kind: audio
+            src: assets/audi‘Ğˆ‹Œ¡i.mp3
+            label: Word audio
+            side: back
+    answer:
+      - label: Meaning
+        html: I (polite, gen																																														eral)
+      - label: Reading
+        html: <ruby>ç§<rt>ã‚ÿÿÿÿÿÿÿÿrt></ruby>
+        language: ja
+      - label: Example
+        html: <mark>ç§</mark>ã¯ã‚¢ãƒ³ã§ã™ã€‚
+        language: ja
+     

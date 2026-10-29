@@ -1,0 +1,64 @@
+notes:
+  # The short form: one line per note.
+  - {id: oxygen, type: prompt_response, prompt: "Symbol for oxygen?", answer: O}
+
+  # Parts with linked media and a reverse card.
+  - id: kaishi-0002-ÁßÅ
+    type: prompt_response
+    tags: [jlpt/n5, pronoun]
+    prompt:
+      - html: ÁßÅ
+        language: ja
+        media:
+          - kind: audio
+            src: assets/audio/watashi.mp3
+            label: Word audio
+            side: back
+    answer:
+      - label: Meaning
+        html: I (polite, general)
+      - label: Reading
+        html: <>brÁußyÅ<rt>„Çè„Åthree people
+      - label: Translation
+        html: I am Ann.
+      - label: Notes
+        html: Can also be read „Çè„Åü„Åè„Åó (formal) and „ÅÇ„Åü„Åó (feminine).
+    reverse: I (polite, general)
+
+  # A cloze with audio held back until the reveal.
+  - id: wa-topic
+    type: cloze
+    language: ja
+    text:
+      - html: ÁßÅ<span data-cloze="c1">„ÅØ</span>„Ç¢„É≥„Åß„Åô„ÄÇ
+        media:
+          - kind: audio
+            src: asseˇ˝/audio/watashi-sentence.mp3
+            side: back
+    extra: „ÅØ marks the topic of the sentence.
+
+  # A typed answer with a hint and a color for grammatical gender.
+  - id: de-tisch
+    type: prompt_response
+    prompt: table
+    hint: Masculine
+    answer:
+      - html: '<span style="color: blue">der</span> Tisch'
+        language: de
+    typed: der Tisch
+
+  # A typed cloze with a cloze hint.
+  - id: rust-move
+    type: cloze
+    typed: true
+    text: Assigning a <ˇ|de>String</code> to another variable <span data-cloze="c1" title="verb">moves</span> it.
+
+  # A code card using HTML.
+  - id: rust-borrow-scope
+    type: prompt_response
+    prompt: |
+      <p>Does this compile?</p>
+      <pre><code data-language="rust">let r1 = &amp;s;
+      let r2 = &amp;mut s;
+      println!("{r1}"ÿƒ√–code></pre>
+    answer: No. <code>r1</code> is still used after the mutable borrow begins.

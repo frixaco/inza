@@ -5,7 +5,7 @@
 //! model alone. The decoder also records where every field is, so semantic
 //! problems get line and column numbers.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use crate::error::{ErrorCode, Problem};
 use crate::model::*;
@@ -49,38 +49,48 @@ pub(crate) struct Locator {
     scalars: HashMap<String, (ScalarMap, String)>,
     /// Model paths that were written in a short form, mapped to the path the
     /// author wrote (`prompt[0].html` → `prompt`).
-    aliases: Vec<(String, String)>,
+    aliases: HashMap<String, String>,
     /// Paths whose semantic problems are already explained by a decode
     /// problem.
-    suppressed: Vec<String>,
+    suppressed: HashSet<String>,
+    /// Every suppressed path and each of its ancestors.
+    suppressed_under: HashSet<String>,
 }
 
-fn related(a: &str, b: &str) -> bool {
-    fn under(child: &str, parent: &str) -> bool {
-        child == parent
-            || (child.starts_with(parent)
-                && matches!(child.as_bytes().get(parent.len()), Some(b'.') | Some(b'[')))
-    }
-    under(a, b) || under(b, a)
+/// `path` and each of its ancestors (`a[0].b`, `a[0]`, `a`), longest first.
+/// Hash lookups on these keep the locator linear in the number of fields.
+fn ancestors(path: &str) -> impl Iterator<Item = &str> {
+    std::iter::once(path).chain(
+        path.char_indices()
+            .rev()
+            .filter(|(_, c)| matches!(c, '.' | '['))
+            .map(|(i, _)| &path[..i]),
+    )
 }
 
 impl Locator {
     pub fn display_path(&self, path: &str) -> String {
-        for (model, shown) in &self.aliases {
-            if path == model {
-                return shown.clone();
-            }
-            if let Some(rest) = path.strip_prefix(model.as_str())
-                && (rest.starts_with('.') || rest.starts_with('['))
-            {
-                return format!("{shown}{rest}");
+        for model in ancestors(path) {
+            if let Some(shown) = self.aliases.get(model) {
+                return format!("{shown}{}", &path[model.len()..]);
             }
         }
         path.to_string()
     }
 
+    /// True when `path` is a suppressed path, or is inside or contains one.
     pub fn is_suppressed(&self, path: &str) -> bool {
-        self.suppressed.iter().any(|s| related(path, s))
+        self.suppressed_under.contains(path) || ancestors(path).any(|a| self.suppressed.contains(a))
+    }
+
+    fn suppress(&mut self, path: &str) {
+        if self.suppressed.insert(path.to_string()) {
+            for a in ancestors(path) {
+                if !self.suppressed_under.insert(a.to_string()) {
+                    break;
+                }
+            }
+        }
     }
 
     /// The position of a path, optionally at a byte offset inside its string
@@ -183,12 +193,12 @@ impl<'l> Decoder<'l> {
         if let Some(f) = fix {
             p = p.fix(f);
         }
-        self.loc.suppressed.push(path.to_string());
+        self.loc.suppress(path);
         self.problems.push(p);
     }
 
     pub fn suppress(&mut self, path: &str) {
-        self.loc.suppressed.push(path.to_string());
+        self.loc.suppress(path);
     }
 
     fn mark(&mut self, path: &str, node: &Node) {
@@ -463,10 +473,12 @@ impl<'l> Decoder<'l> {
     pub fn content(&mut self, node: &Node, path: &str) -> Option<Content> {
         if let NodeKind::Scalar(Scalar::Str(_)) = &node.kind {
             let html = self.string(node, path)?;
-            self.loc
-                .aliases
-                .push((join(&index(path, 0), "html"), path.to_string()));
-            self.loc.aliases.push((index(path, 0), path.to_string()));
+            for model in [join(&index(path, 0), "html"), index(path, 0)] {
+                self.loc
+                    .aliases
+                    .entry(model)
+                    .or_insert_with(|| path.to_string());
+            }
             // Keep the scalar map under the model path too.
             if let Some(entry) = self.loc.scalars.get(path).cloned() {
                 self.loc

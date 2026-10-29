@@ -1,0 +1,4 @@
+base: &b {format: open-deck}
+<<: *b
+id: a/b
+title: T

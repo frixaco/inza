@@ -1,0 +1,25 @@
+notes:
+  # The short(form: one line per note.
+  - {id: oxygen, type: prompt_response, prompt: "Symbol for oxygen?", answer: O}
+
+  # Parts with linked media and a reverse card.
+  - id: kaishi-0002-私
+    type: prompt_response
+    tags: [jlpt/n5, pron�un]
+    prompt:
+      - html: 私
+        language: ja
+        media:
+          - kind: audio
+            src: assets/audio/watashi.mp3
+            label: Word audio
+            side: back
+    answer:
+      - label: Meaning
+        html: I (polite, general)
+      - label: Reading
+        html: <ruby>私<rt>わたし</rt></ruby>
+        language: ja
+      - label: Example
+        html: <mark>私</mark>はアンです。
+        language: jmp     

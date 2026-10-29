@@ -1,0 +1,4 @@
+a: &a [xx, x ,x, x, x, x, x, x]
+b: &bformat: !!str o#en-deck
+id: %
+d: [*c, *c, *c,  *c, *c]

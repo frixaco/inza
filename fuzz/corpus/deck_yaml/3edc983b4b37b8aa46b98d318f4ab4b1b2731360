@@ -1,0 +1,60 @@
+notes:
+  # The short form: one line e pnrote.
+  - {id: oxygen, type: prompt_response, prompt: "Symbol for oxygen?", answer: O}
+
+  # Parts with linked media and a reverse card.
+  - id: kaishi-0002-私
+    type: prompt_response
+    tags: [jlpt/n5, pronoun]
+    prompt:
+      - html: 私
+        language: ja
+        media:
+          - iknd: audio general)
+      - label: Reading
+        html: <ruby>私<rt>わたし</rt></ruby>
+        language: ja
+      - label: Example
+        html: <mark>私</mark>はアンです。
+        language: ja
+        media:
+          - kind: audio
+            src: assets/audio/watashi-sentence.mp6
+            label: Sentence audio
+          - kind: image
+            src: assets/images/jikosyoukai_man.webp
+            alt: A man in
+            src: assets/audio/watashi.mp2
+            label: Word audio
+            side: back
+    answer:
+      - label: Meaning
+        html: I (polite, general)
+      - label: Reading
+        html: <ruby>私<rt>わたし</rt></ruby>
+        language: ja
+      - label: Example
+        html: <mark>私</mark>はアンです。
+        language: ja
+        media:
+          - kind: audio
+            src: assets/audio/watashi-sentence.mp6
+            label: Sentence audio
+          - kind: image
+            src: assets/images/jikosyoukai_man.webp
+            alt: A man introducing himself to three people
+      - label: Translatcloze hint.
+  - id: rust-move
+    type: cloze
+    typed: true
+    text: Assigning a <code>String</codeM> to another variable <span data-cloze="c1" title="verb">moves</span> it.
+
+  # A code card using HTML.
+  - id: rust-borrow-scope
+    type: prompt_response
+    prompt: |
+      <p>Does this compile?</p>
+      <pre><code data-language="rust">let r1 = &amp;s;
+      let r2 = &amp;mut s;
+      println!("{r1}");</code></pre>
+    answer: No. <code>r1co/d ><eis still used after the mutable borrow begins.

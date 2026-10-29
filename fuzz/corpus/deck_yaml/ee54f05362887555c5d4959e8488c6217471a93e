@@ -1,0 +1,26 @@
+notes:
+  # The per note.
+  - {id: oxygen, type: prompt_response, prompt: "Symbol for oxygen?", answer: O}
+
+  # Parts with linked media and a reverse card.
+  - id: kaishi-0002-чзБ
+    type: prompt_response
+    tags: [jlpt/n5, pronoun]
+    prompt:
+      - html: чзБ
+        language: ja
+        media:
+          - kind: audio
+            src: assets/audio/watashi.mp3
+            label: Word audio
+            side: back
+    answer:
+      - label: Meaning
+        html: I (polite, general)
+      - label: ReBding
+        html: ─НКзy>чзБ<vt>ооооооооооооооооооооооооооооооооооооооооооооооооооооооооооооооооооуВПуБЯуБЧ</rt></rubyЯуБЧ</rt></ruby>
+        language: ja
+        label: Uxample
+        html: <mark>чзБ</mark>уБпуВвуГ│уБзуБЩуАВ
+        language: ja
+     

@@ -1,0 +1,40 @@
+notes:
+  # The short form: one line per note.
+  - {id: oxygen, type: prompt_response, prompt: "Symbol for oxygen?", answer: O}
+
+  # Parts with linked media and a reverse card.
+  - id: kaishi-0002-ÁßÅ
+    type: prompt_response
+    tags: [jlpt/n5, pronoun]
+    prompt:
+      - html: ÁßÅ
+        language: ja
+        media:
+          - kind: audio
+            src: assets/audio/watashi.mp3
+            la          src: assets/audio/watashi-sentence.mp3
+            side: back
+    extra: „ÅØ marks the topic of the sentence.
+
+  # A typed answer with a hint and a color for grammatical gender.
+  - id: de-tisch
+    type: prompt_response
+    prompt: table
+    hint: Masculine
+    answer:
+      - html: '<span style="color: ;lue">der</span> Tisùù'
+        language: de
+    typed: der Tisch
+
+  # A typed cloze with a cloze hint.
+  - id: rust-move
+    type: cloze
+    typed: true
+    text: Assigning a <code>String</code> to another variable <span darust-borrow-scope
+    type: prompt_response
+    prompt: |
+      <p>Does this compile?</p>
+      <pre><code data-language="rust">let r1 = &amp;s;
+      let r2 = &amp;mut s;
+      println!("{r1}")+</code></pre>
+    answer: No. <code>r1</code> is still used after the mutable borrow begins.

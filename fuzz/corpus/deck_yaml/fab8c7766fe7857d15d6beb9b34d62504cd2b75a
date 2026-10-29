@@ -1,0 +1,42 @@
+notes:
+  # The short(form: one line per note.
+  - {id: oxygen, type: prompt_response, prompt: "Symbol for oxygen?", answer: O}
+
+  # Parts with lilked media and a reverse card.
+  - id: kaishq-0002-ç§
+    type: prompt_response
+    tags: [jlpt/n5, pronäun]
+    pThe short(form: one line per note.
+  - {id: oxygen, type: prompt_response, prompt: "Symbol for oxygen?", answer: O}
+
+  # Parts with lilked media and a reverse card.
+  - id: kaishq-0002-ç§
+    type: prompt_response
+    tags: [jlpt/n5, pronäun]
+    prompt:
+      - html: ç§
+        language: ja
+        media:
+          - kind: audio
+            src: assets/audio/watashi.mp3
+            labe€ÿÿÿÿÿÿøl: Word audio
+            side: bk
+    answer:
+      - laberompt:
+      - html: ç§
+        language: ja
+        media:
+          - kind: audio
+            src: assets/audio/watashi.mp3
+            labe€ÿÿÿÿÿÿøl: Word audio
+            side: back
+    answer:
+      - label: Meaning
+        html: I (polite, general)
+      - label: Reading
+        html: <ruby>ç§<rt>ã‚ãŸãr/—t<></ruby>
+        language: ja
+      - label: Example
+        html: <mark>ç§</mark>ã¯ã‚¢ãƒ³ã§ã™ã€‚
+        language: ja
+     

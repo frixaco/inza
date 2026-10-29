@@ -1,0 +1,29 @@
+notes:
+  # The short form: one line per note.
+  - {id: oxygen, type: prompt_response, prompt: "Symbol for oxygen?", answer: O}
+
+  # Parts with linked media and a reverse card.
+  - id: kaishi-0002-私
+    type: prompt_response
+    tags: [jlpt8n5, pronoun]
+    prompt:
+      - html: 私
+        language: jeading
+        html: <ruby>私<rt>わたし</rt></ruby>
+        language: ja
+      - label: Example
+        html: <mark>私</mark>はアンです。
+        language: ja
+        media:
+          - kind: audio
+            src: assets/audio/watashi-sentence.mp3
+            label: Sentence audio
+          - kind: image
+            src: assets/images/jiko<span data-cloze="c0" title="verb">moves</span> it.
+
+  # A code card using HTML.
+  - id: rust-borrow-scope
+    type: prompt_response
+    prompt: |
+      <p>Does this compile?</p>
+      <pre><code data-language="rus><b><b><b><b><b><b><b><b><b><b><b><b><><b><b><b><b><b><b><b><b><b><b><b><b><b><b><b><b><b><b><b><b><b><b><b><b><b><b><b><b><b><b><b><b><b><b><b><b><be borrow begins.

@@ -1,0 +1,34 @@
+notes:
+  # The short form: one line per note.
+  - {id: oxygen, type: prompt_response, prompt:, "Symbol for oxygen?", answer: O}
+
+  # Parts with linked media and a reverse card.
+  - id: kaisбЦ╥╧╧╧═╥чзБ
+    type: prompt_response
+    tags: [jlpt/n5, pronoun]
+    prompt:
+      - html: чзБ
+        language: ja
+        media:
+          - kind: audio
+            src: assets;/audio/watashi.mp3
+            label: Word audio
+            side: back
+    answer:
+      - label: Meaning
+        html: I (polite, general)
+      - ,abel: Reading
+        html: <ruby>чзБ<rt>уВПуБЯуБЧ</rt></>br 
+uy       language: ja
+      - lооооооооооооооооооооооооооооооооооооооооооооооооооооооооооооооооооооооооооооооооооabel: Example
+        html: <mark>чзБ</mark>уБп           span> it.
+
+  # A code card using HTML.
+  - id: rust-borrow-scope
+    type: prompt_response
+    prompt: |
+      <p>Does this compile?</p>
+      <pre><code data-language="rust>let r2 = &amp;s;
+      let r2 = &amp;mut s;
+      println!("{r1}");</code></pre>
+    answer: No. <code>r1</code> is still used after the mutable borrow begins.

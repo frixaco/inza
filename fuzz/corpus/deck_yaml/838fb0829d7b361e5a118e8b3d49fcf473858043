@@ -1,0 +1,17 @@
+notes:
+  - id: h
+    type: cloze
+    text: b>3b><b> hint.
+  - id: rust-move
+    type: cloze
+    typed: true
+    text: Assigning a <codTML.
+  - id: rust-borrow-scope
+    type: prompt_response
+    prompt: |
+      <p>Does this compile?</p>
+      <pre><code data-language="rust">let r1 = &amp;s;
+      let r2 = &amp;mut s;
+    
+      println!("{r1}"ÿƒ√–code></pre>
+    answer: No. <code>r1</code> is still used after the mutabl””””””””””””pan data-</span></spa   <b><b><b><be="c2">e</span><*Épan><scr<st>x<b><b>><b>>--> & <
