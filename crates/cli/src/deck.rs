@@ -385,7 +385,8 @@ fn check(cx: &Ctx, path: &Path) -> ExitCode {
         Ok(p) => Check {
             valid: true,
             notes: Some(p.notes().count()),
-            cards: Some(p.cards().len()),
+            // A count only: `cards()` would build every card ID.
+            cards: Some(p.notes().map(|n| n.variant_ids().len()).sum()),
             problems: Vec::new(),
         },
         Err(report) => Check {
@@ -423,23 +424,25 @@ fn check(cx: &Ctx, path: &Path) -> ExitCode {
 fn import(cx: &mut Ctx, path: &Path, ch: &ImportChoices, preview_only: bool, yes: bool) -> Result {
     let prepared = inza_core::import::prepare(&load_package(path)?)?;
     let mut s = cx.store()?;
-    let preview = s.preview_import(&prepared, ch)?;
     #[derive(Serialize)]
     struct NotApplied<'a> {
         applied: bool,
         preview: &'a ImportPreview,
     }
-    if preview_only {
-        cx.out.emit(
-            &NotApplied {
-                applied: false,
-                preview: &preview,
-            },
-            |a| preview_text(&preview, a),
-        );
-        return Ok(());
-    }
-    if !yes {
+    // `apply_import` plans the import again and returns its preview, so
+    // with --yes a preview first would only double the work.
+    if preview_only || !yes {
+        let preview = s.preview_import(&prepared, ch)?;
+        if preview_only {
+            cx.out.emit(
+                &NotApplied {
+                    applied: false,
+                    preview: &preview,
+                },
+                |a| preview_text(&preview, a),
+            );
+            return Ok(());
+        }
         if cx.out.json || !std::io::stdin().is_terminal() {
             cx.out.emit(
                 &NotApplied {

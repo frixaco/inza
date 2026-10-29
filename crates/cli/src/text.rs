@@ -139,37 +139,51 @@ pub fn truncate(s: &str, width: usize) -> String {
 /// not padded. Each cell is one line ([`one_line`]), since cells often hold
 /// deck content (titles, tags).
 pub fn table(header: &[&str], rows: &[Vec<String>], a: Ansi) -> String {
-    let rows: Vec<Vec<String>> = rows
+    // Each cell once: made one line and measured.
+    let rows: Vec<Vec<(String, usize)>> = rows
         .iter()
-        .map(|r| r.iter().map(|c| one_line(c)).collect())
+        .map(|r| {
+            r.iter()
+                .map(|c| {
+                    let c = one_line(c);
+                    let w = c.width();
+                    (c, w)
+                })
+                .collect()
+        })
         .collect();
     let mut widths: Vec<usize> = header.iter().map(|h| h.width()).collect();
     for r in &rows {
-        for (i, c) in r.iter().enumerate() {
-            widths[i] = widths[i].max(c.width());
+        for (i, (_, w)) in r.iter().enumerate() {
+            widths[i] = widths[i].max(*w);
         }
     }
-    let line = |cells: Vec<String>| {
-        let n = cells.len();
-        cells
-            .into_iter()
-            .enumerate()
-            .map(|(i, c)| {
-                if i + 1 == n {
-                    c
-                } else {
-                    let pad = widths[i] - c.width();
-                    format!("{c}{}", " ".repeat(pad))
-                }
-            })
-            .collect::<Vec<_>>()
-            .join("  ")
-            .trim_end()
-            .to_string()
+    // One line, cells padded but the last, without trailing whitespace.
+    let line = |out: &mut String, cells: &mut dyn Iterator<Item = (&str, usize)>| {
+        let start = out.len();
+        let mut cells = cells.enumerate().peekable();
+        while let Some((i, (c, w))) = cells.next() {
+            out.push_str(c);
+            if cells.peek().is_some() {
+                out.extend(std::iter::repeat_n(' ', widths[i] - w + 2));
+            }
+        }
+        let end = start + out[start..].trim_end().len();
+        out.truncate(end);
     };
-    let mut out = vec![a.dim(&line(header.iter().map(|h| h.to_string()).collect()))];
-    out.extend(rows.iter().map(|r| line(r.clone())));
-    out.join("\n")
+    let mut head = String::new();
+    line(&mut head, &mut header.iter().map(|h| (*h, h.width())));
+    let mut out = a.dim(&head);
+    out.reserve(
+        rows.iter()
+            .map(|r| r.iter().map(|(c, _)| c.len() + 2).sum::<usize>() + 1)
+            .sum(),
+    );
+    for r in &rows {
+        out.push('\n');
+        line(&mut out, &mut r.iter().map(|(c, w)| (c.as_str(), *w)));
+    }
+    out
 }
 
 #[cfg(test)]
