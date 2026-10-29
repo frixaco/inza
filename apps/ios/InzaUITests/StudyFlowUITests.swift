@@ -101,6 +101,47 @@ final class StudyFlowUITests: XCTestCase {
         }
     }
 
+    /// The note editor from the study screen, then stats and deck options
+    /// from the deck list.
+    @MainActor
+    func testEditorStatsAndOptions() throws {
+        for appearance in screenshotDir == nil ? ["light"] : ["light", "dark"] {
+            let app = XCUIApplication()
+            app.launchArguments = ["-resetAccount", "YES", "-uiStyle", appearance]
+            app.launch()
+            let sample = app.buttons["Add the sample deck"].firstMatch
+            XCTAssertTrue(sample.waitForExistence(timeout: 15))
+            sample.tap()
+            XCTAssertTrue(app.buttons["Import deck"].waitForExistence(timeout: 30))
+            app.buttons["Import deck"].tap()
+            XCTAssertTrue(app.buttons["Show answer"].waitForExistence(timeout: 30))
+
+            // Card actions → Edit note: the prompt is in an editable field.
+            app.navigationBars.buttons["Card actions"].tap()
+            app.buttons["Edit note"].tap()
+            XCTAssertTrue(app.navigationBars["Edit note"].waitForExistence(timeout: 10))
+            XCTAssertTrue(app.textViews["Prompt"].waitForExistence(timeout: 10))
+            shot(app, "11-edit-note", appearance)
+            app.navigationBars["Edit note"].buttons["Cancel"].tap()
+
+            if app.navigationBars.buttons["Decks"].exists { app.navigationBars.buttons["Decks"].tap() }
+            let deck = app.staticTexts["Kaishi 1.5k"].firstMatch
+            XCTAssertTrue(deck.waitForExistence(timeout: 10))
+            let decks = app.navigationBars["Decks"]
+            decks.buttons["More"].tap()
+            app.buttons["Stats"].tap()
+            XCTAssertTrue(app.staticTexts["Retention · reviews of the last 30 days"].waitForExistence(timeout: 10))
+            shot(app, "12-stats", appearance)
+            app.navigationBars.buttons.element(boundBy: 0).tap()
+
+            app.cells.firstMatch.press(forDuration: 1)
+            app.buttons["Options"].tap()
+            XCTAssertTrue(app.staticTexts["New cards per day"].waitForExistence(timeout: 10))
+            shot(app, "13-options", appearance)
+            app.terminate()
+        }
+    }
+
     /// Two installs of one account through a dev server
     /// (`TEST_RUNNER_INZA_SYNC_SERVER`): A imports the sample deck and
     /// uploads its media; B (a fresh database) syncs and shows the card with

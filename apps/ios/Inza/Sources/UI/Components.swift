@@ -636,7 +636,7 @@ final class NumberField: UIView, UITextFieldDelegate {
             stack.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -12),
             stack.centerYAnchor.constraint(equalTo: centerYAnchor),
             heightAnchor.constraint(greaterThanOrEqualToConstant: Metrics.heightMedium),
-            field.widthAnchor.constraint(greaterThanOrEqualToConstant: 56),
+            field.widthAnchor.constraint(greaterThanOrEqualToConstant: 40),
         ])
         isAccessibilityElement = false
         registerForTraitChanges([UITraitUserInterfaceStyle.self]) { (v: NumberField, _: UITraitCollection) in v.updateBorder() }

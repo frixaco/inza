@@ -19,6 +19,9 @@ final class DeckOptionsViewController: ScrollingFormViewController {
     private var relearnSteps = TextField(text: nil)
     private var includePersonal = false
 
+    /// One width for number and step fields, so their values line up.
+    private static let controlWidth: CGFloat = 140
+
     init(deck: DeckInfo) {
         self.deck = deck
         titleField = TextField(text: deck.title, placeholder: "Title")
@@ -57,7 +60,8 @@ final class DeckOptionsViewController: ScrollingFormViewController {
         guard let p = preset else { return }
         clear()
 
-        addSection("Deck", [titleField])
+        column.addArrangedSubview(sectionHeader("Title"))
+        column.addArrangedSubview(titleField)
         let idLine = label(deck.packageId.map { "Imported from \($0)" } ?? deck.id, .meta)
         column.addArrangedSubview(idLine)
 
@@ -130,6 +134,7 @@ final class DeckOptionsViewController: ScrollingFormViewController {
                         range: ClosedRange<Double>, decimals: Int = 0) -> UIView {
         let field = NumberField(value: preset?[key]?.double ?? range.lowerBound, unit: unit, range: range, decimals: decimals)
         field.accessibilityLabel = name
+        field.widthAnchor.constraint(equalToConstant: Self.controlWidth).isActive = true
         field.onChange = { [weak self] v in
             let rounded = decimals == 0 ? v.rounded() : (v * 100).rounded() / 100
             self?.preset?[key] = .number(rounded)
@@ -145,7 +150,7 @@ final class DeckOptionsViewController: ScrollingFormViewController {
         field.placeholder = "1 10"
         field.keyboardType = .numbersAndPunctuation
         field.accessibilityLabel = name
-        field.widthAnchor.constraint(equalToConstant: 140).isActive = true
+        field.widthAnchor.constraint(equalToConstant: Self.controlWidth).isActive = true
         field.addAction(UIAction { [weak self] _ in self?.edited() }, for: .editingChanged)
         return settingRow(name, hint: "Minutes, separated by spaces", control: field)
     }

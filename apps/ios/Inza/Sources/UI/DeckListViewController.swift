@@ -77,8 +77,16 @@ final class DeckListViewController: UITableViewController, UIDocumentPickerDeleg
         reload()
     }
 
+    /// Shows a screen: in the detail column when the split view is
+    /// expanded (iPad, wide windows), else pushed on this stack. The deck
+    /// column stays a list.
     private func push(_ controller: UIViewController) {
-        navigationController?.pushViewController(controller, animated: true)
+        if let split = splitViewController, !split.isCollapsed {
+            split.setViewController(RootViewController.nav(controller, large: false), for: .secondary)
+            split.show(.secondary)
+        } else {
+            navigationController?.pushViewController(controller, animated: true)
+        }
     }
 
     // MARK: Data
@@ -244,13 +252,7 @@ final class DeckListViewController: UITableViewController, UIDocumentPickerDeleg
     /// Opens study for `deck`, or for every deck. On iPad the study screen
     /// fills the secondary column.
     private func open(_ deck: DeckInfo?) {
-        let study = StudyViewController(deck: deck)
-        if let split = splitViewController, !split.isCollapsed {
-            split.setViewController(RootViewController.nav(study, large: false), for: .secondary)
-            split.show(.secondary)
-        } else {
-            push(study)
-        }
+        push(StudyViewController(deck: deck))
     }
 
     override func tableView(_ tableView: UITableView, contextMenuConfigurationForRowAt indexPath: IndexPath, point: CGPoint) -> UIContextMenuConfiguration? {
