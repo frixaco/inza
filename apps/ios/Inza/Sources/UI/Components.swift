@@ -505,6 +505,81 @@ extension UIViewController {
     }
 }
 
+// MARK: Versions
+
+/// `.version`: one side of a conflict, in sync conflicts and the import
+/// preview. Tap to choose it. The "new value" side holds a text view;
+/// editing it chooses it.
+final class VersionButton: UIControl, UITextViewDelegate {
+    private let onPick: (String) -> Void
+    private let editor: FieldTextView?
+
+    init(title: String, value: JSONValue, selected: Bool = false, onPick: @escaping (String) -> Void) {
+        self.onPick = onPick
+        editor = nil
+        super.init(frame: .zero)
+        let text = label(value.isNull ? "—" : value.display, .body)
+        text.textColor = Palette.ink
+        build(title: title, content: text)
+        isSelected = selected
+        accessibilityLabel = "\(title): \(text.text ?? "")"
+        isAccessibilityElement = true
+        addAction(UIAction { [unowned self] _ in self.onPick("") }, for: .touchUpInside)
+    }
+
+    init(title: String, editing html: String, onPick: @escaping (String) -> Void) {
+        self.onPick = onPick
+        let editor = FieldTextView()
+        editor.text = html
+        editor.accessibilityLabel = title
+        editor.textContainerInset = .zero
+        editor.textContainer.lineFragmentPadding = 0
+        self.editor = editor
+        super.init(frame: .zero)
+        editor.delegate = self
+        build(title: title, content: editor)
+        addAction(UIAction { [unowned self] _ in self.editor?.becomeFirstResponder() }, for: .touchUpInside)
+    }
+
+    required init?(coder: NSCoder) { fatalError() }
+
+    private func build(title: String, content: UIView) {
+        let stack = UIStackView(arrangedSubviews: [label(title, .legend), content])
+        stack.axis = .vertical
+        stack.spacing = 4
+        stack.isUserInteractionEnabled = editor != nil
+        stack.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(stack)
+        NSLayoutConstraint.activate([
+            stack.topAnchor.constraint(equalTo: topAnchor, constant: 10),
+            stack.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -10),
+            stack.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 12),
+            stack.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -12),
+        ])
+        layer.cornerRadius = Metrics.radiusRow
+        layer.cornerCurve = .continuous
+        registerForTraitChanges([UITraitUserInterfaceStyle.self]) { (v: VersionButton, _: UITraitCollection) in v.updateLook() }
+        updateLook()
+    }
+
+    override var isSelected: Bool { didSet { updateLook() } }
+    override var isHighlighted: Bool { didSet { updateLook() } }
+
+    override var accessibilityTraits: UIAccessibilityTraits {
+        get { isSelected ? [.button, .selected] : .button }
+        set {}
+    }
+
+    func textViewDidBeginEditing(_ textView: UITextView) { onPick(textView.text) }
+    func textViewDidChange(_ textView: UITextView) { onPick(textView.text) }
+
+    private func updateLook() {
+        backgroundColor = isSelected ? Palette.surface : (isHighlighted ? Palette.hover : Palette.sunk)
+        layer.borderWidth = isSelected ? 2 : 1
+        layer.borderColor = (isSelected ? Palette.ink : Palette.line).resolvedColor(with: traitCollection).cgColor
+    }
+}
+
 // MARK: Meter and notice
 
 /// `.meter`: a plain progress bar, 6pt, on the sunk track (`.meter--rule`:

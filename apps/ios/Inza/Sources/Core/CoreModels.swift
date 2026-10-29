@@ -173,13 +173,27 @@ struct ImportPreview: Decodable {
         var chosen: String
     }
 
+    struct TypeChange: Decodable {
+        var from: String
+        var to: String
+    }
+
     struct NoteUpdate: Decodable {
         var noteId: String
         var packageFields: [String]
         var tagsAdded: [String]
         var tagsRemoved: [String]
         var conflicts: [FieldConflict]
+        var typeChange: TypeChange?
         var restored: Bool
+        var personalFilled: Bool
+        var mergeInvalid: Bool
+
+        /// The import changes this note (an update with no change only
+        /// moves its position).
+        var changes: Bool {
+            !packageFields.isEmpty || !tagsAdded.isEmpty || !tagsRemoved.isEmpty || typeChange != nil || restored || personalFilled
+        }
     }
 
     struct MissingNote: Decodable {
@@ -249,10 +263,12 @@ struct ImportChoices: Encodable {
     var missing: [String: String] = [:]
     var allMissing: String?
     var restoreDeleted: Set<String> = []
+    /// Added note IDs whose possible rename the learner rejects.
+    var rejectedRenames: Set<String> = []
 
     enum CodingKeys: String, CodingKey {
         case target, conflicts, allConflicts = "all_conflicts", missing, allMissing = "all_missing"
-        case restoreDeleted = "restore_deleted"
+        case restoreDeleted = "restore_deleted", rejectedRenames = "rejected_renames"
     }
 
     func encode(to encoder: Encoder) throws {
@@ -267,6 +283,7 @@ struct ImportChoices: Encodable {
         try c.encode(missing, forKey: .missing)
         try c.encodeIfPresent(allMissing, forKey: .allMissing)
         try c.encode(restoreDeleted.sorted(), forKey: .restoreDeleted)
+        try c.encode(rejectedRenames.sorted(), forKey: .rejectedRenames)
     }
 
     var json: String {

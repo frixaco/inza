@@ -97,6 +97,77 @@ final class CoreFlowTests: XCTestCase {
         XCTAssertEqual(queue.counts.new, 6)
     }
 
+    /// A copy of the sample deck with one line of its notes file replaced.
+    private func samplePackage(replacing line: String, with new: String) throws -> PreparedPackage {
+        let sample = try XCTUnwrap(Bundle.main.resourceURL?.appendingPathComponent("SampleDeck/kaishi"))
+        let copy = dir.appendingPathComponent("kaishi-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.copyItem(at: sample, to: copy)
+        let notes = copy.appendingPathComponent("notes/0001-0250.yaml")
+        let yaml = try String(contentsOf: notes, encoding: .utf8)
+        let changed = yaml.replacingOccurrences(of: line, with: new)
+        XCTAssertNotEqual(changed, yaml)
+        try changed.write(to: notes, atomically: true, encoding: .utf8)
+        return try prepareImport(path: copy.path)
+    }
+
+    private static let oxygen = "  - {id: oxygen, type: prompt_response, prompt: \"Symbol for oxygen?\", answer: O}\n"
+
+    /// The learner and the package change one field: the preview shows a
+    /// conflict with the learner version chosen; the package pick wins.
+    func testReimportConflictTakesPackageWhenChosen() async throws {
+        let deck = try await importSample()
+        let key = "example/kaishi:oxygen"
+        let view = try await core.call("note", ["key": key], as: JSONValue.self)
+        var note = try XCTUnwrap(view["note"])
+        note["prompt"] = [["html": "Mine?"]]
+        try await core.perform("edit_note", ["key": key, "note": note])
+        let package = try samplePackage(replacing: Self.oxygen, with: Self.oxygen.replacingOccurrences(of: "Symbol for oxygen?", with: "Theirs?"))
+
+        func preview(_ choices: ImportChoices) async throws -> ImportPreview {
+            try AppCore.decode(ImportPreview.self, try await core.run { [json = choices.json] in
+                try $0.previewImport(package: package, choicesJson: json)
+            })
+        }
+        let defaults = try await preview(ImportChoices())
+        let update = try XCTUnwrap(defaults.conflictNotes.first)
+        XCTAssertEqual(update.noteId, "oxygen")
+        XCTAssertEqual(update.conflicts.map(\.field), ["prompt"])
+        XCTAssertEqual(update.conflicts.first?.chosen, "learner")
+        XCTAssertEqual(update.conflicts.first?.learner.editableHTML, "Mine?")
+        XCTAssertEqual(update.conflicts.first?.package.editableHTML, "Theirs?")
+
+        var choices = ImportChoices()
+        choices.target = .update(deck)
+        choices.conflicts["oxygen", default: [:]]["prompt"] = "package"
+        let picked = try await preview(choices)
+        XCTAssertEqual(picked.conflictNotes.first?.conflicts.first?.chosen, "package")
+        _ = try await core.run { [json = choices.json] in try $0.applyImport(package: package, choicesJson: json) }
+        let saved = try await core.call("note", ["key": key], as: JSONValue.self)
+        XCTAssertEqual(saved["note"]?["prompt"]?.editableHTML, "Theirs?")
+    }
+
+    /// A note with the same content under a new ID is a possible rename,
+    /// accepted by default; a rejected rename keeps the two notes apart.
+    func testReimportRejectedRenameKeepsNotesSeparate() async throws {
+        let deck = try await importSample()
+        let package = try samplePackage(replacing: Self.oxygen, with: Self.oxygen.replacingOccurrences(of: "id: oxygen,", with: "id: element-o,"))
+        let defaults = try AppCore.decode(ImportPreview.self, try await core.run {
+            try $0.previewImport(package: package, choicesJson: ImportChoices().json)
+        })
+        let rename = try XCTUnwrap(defaults.renames.first)
+        XCTAssertEqual([rename.oldNote, rename.newNote], ["oxygen", "element-o"])
+        XCTAssertTrue(rename.accepted)
+
+        var choices = ImportChoices()
+        choices.target = .update(deck)
+        choices.rejectedRenames.insert("element-o")
+        let rejected = try AppCore.decode(ImportPreview.self, try await core.run { [json = choices.json] in
+            try $0.previewImport(package: package, choicesJson: json)
+        })
+        XCTAssertEqual(rejected.renames.first?.accepted, false)
+        XCTAssertEqual(rejected.missing.map(\.noteId), ["oxygen"], "without the rename the old note is missing")
+    }
+
     /// Two devices of one account through a development server: needs
     /// `TEST_RUNNER_INZA_SYNC_SERVER=http://localhost:8080` (a server with the
     /// dev issuer); skipped otherwise.
