@@ -25,7 +25,12 @@ final class CoreMediaProvider: NSObject, CardMediaProvider {
     /// Images waiting for a blob the server did not have, by src.
     private var waiting: [String: [@MainActor (UIImage?) -> Void]] = [:]
 
-    override init() {
+    private let core: AppCore
+    private let sync: SyncController
+
+    init(core: AppCore = .shared, sync: SyncController = .shared) {
+        self.core = core
+        self.sync = sync
         super.init()
         NotificationCenter.default.addObserver(self, selector: #selector(retryWaiting), name: SyncController.didFinish, object: nil)
     }
@@ -44,10 +49,10 @@ final class CoreMediaProvider: NSObject, CardMediaProvider {
     /// no device has uploaded the blob, or when signed out or offline.
     func bytes(for src: String) async -> Data? {
         guard let info = media[src] else { return nil }
-        if let local = await AppCore.shared.media(sha256: info.sha256) { return local }
-        guard let transport = await SyncController.shared.transport() else { return nil }
+        if let local = await core.media(sha256: info.sha256) { return local }
+        guard let transport = await sync.transport() else { return nil }
         let sha = info.sha256
-        return (try? await AppCore.shared.run { try $0.fetchMedia(http: transport, sha256: sha) }) ?? nil
+        return (try? await core.run { try $0.fetchMedia(http: transport, sha256: sha) }) ?? nil
     }
 
     @objc private func retryWaiting() {

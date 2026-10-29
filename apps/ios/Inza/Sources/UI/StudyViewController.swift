@@ -354,9 +354,8 @@ final class StudyViewController: UIViewController {
     private func close() {
         if let nav = navigationController, nav.viewControllers.first !== self {
             nav.popViewController(animated: true)
-        } else if let split = splitViewController {
-            split.setViewController(RootViewController.nav(PlaceholderViewController(), large: false), for: .secondary)
-            split.show(.primary)
+        } else {
+            (splitViewController as? RootViewController)?.closeDetail()
         }
     }
 

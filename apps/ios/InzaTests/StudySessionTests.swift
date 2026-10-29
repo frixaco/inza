@@ -87,6 +87,102 @@ final class StudySessionTests: XCTestCase {
         XCTAssertNil(saved["note"]?["reverse"])
     }
 
+    /// Answers Easy until the card on screen belongs to `note`.
+    private func advance(_ session: StudySession, to note: String) async throws {
+        var steps = 0
+        while let c = session.current, !c.front.noteKey.hasSuffix(":\(note)"), steps < 20 {
+            try await session.reveal(typed: [:])
+            try await session.answer(4)
+            steps += 1
+        }
+        XCTAssertEqual(session.current.map { String($0.front.noteKey.split(separator: ":").last ?? "") }, note)
+    }
+
+    /// Bury and suspend take the card on screen out of today, show their
+    /// notice, and move on; suspend also shows in Browse.
+    func testBuryAndSuspendTakeTheCardOutOfToday() async throws {
+        let session = StudySession(core: core, decks: ["example/kaishi"])
+        var notices: [StudySession.Notice] = []
+        session.onNotice = { notices.append($0) }
+        try await session.start()
+        let buried = try XCTUnwrap(session.current?.entry.cardId)
+        try await session.buryCurrent()
+        let suspended = try XCTUnwrap(session.current?.entry.cardId)
+        XCTAssertNotEqual(suspended, buried)
+        try await session.suspendCurrent()
+        XCTAssertEqual(notices, [.buried, .suspended])
+        XCTAssertEqual(session.counts.new, 5)
+        let queue = try await core.queue(decks: ["example/kaishi"])
+        let due = Set((queue.learning + queue.main).map(\.cardId))
+        XCTAssertFalse(due.contains(buried))
+        XCTAssertFalse(due.contains(suspended))
+        XCTAssertNotEqual(session.current?.entry.cardId, suspended)
+        let rows = try await core.call("search", ["query": ["state": "suspended"]], as: [CardRow].self)
+        XCTAssertEqual(rows.map(\.cardId), [suspended])
+    }
+
+    /// After a sync: a card that another device answered leaves the
+    /// screen; a revealed card stays, with new counts.
+    func testRefreshAfterAnotherDeviceAnswered() async throws {
+        let session = StudySession(core: core, decks: ["example/kaishi"])
+        try await session.start()
+        let first = try XCTUnwrap(session.current?.entry.cardId)
+        _ = try await core.answer(card: first, grade: 4, durationMs: 1000, decks: ["example/kaishi"])
+        try await session.refresh()
+        XCTAssertNotEqual(session.current?.entry.cardId, first)
+
+        let second = try XCTUnwrap(session.current?.entry.cardId)
+        try await session.reveal(typed: [:])
+        _ = try await core.answer(card: second, grade: 4, durationMs: 1000, decks: ["example/kaishi"])
+        try await session.refresh()
+        XCTAssertEqual(session.current?.entry.cardId, second, "the learner is reading this answer")
+        XCTAssertEqual(session.counts.new, 5)
+    }
+
+    /// Again with a 2-hour step and nothing else due: done, and the card
+    /// comes back when it enters the learn-ahead window (due − learn ahead).
+    func testDoneSaysWhenTheLearningCardComesBack() async throws {
+        var preset = try await core.preset(deck: "example/kaishi")
+        preset["learning_steps_mins"] = [120]
+        try await core.setPreset(preset)
+        let session = StudySession(core: core, decks: ["example/kaishi"])
+        try await session.start()
+        try await session.reveal(typed: [:])
+        try await session.answer(1)
+        var steps = 0
+        while session.current != nil, steps < 20 {
+            try await session.reveal(typed: [:])
+            try await session.answer(4)
+            steps += 1
+        }
+        guard case let .done(next) = session.state else { return XCTFail("not done: \(session.state)") }
+        let queue = try await core.queue(decks: ["example/kaishi"])
+        // The step is 2 h; the scheduler adds up to 5 minutes of fuzz.
+        let earliest = Date().addingTimeInterval(120 * 60 - TimeInterval(queue.learnAheadSecs) - 60)
+        let at = try XCTUnwrap(next, "a learning card comes back today")
+        XCTAssertGreaterThanOrEqual(at, earliest)
+        XCTAssertLessThanOrEqual(at, earliest.addingTimeInterval(60 + 300 + 60))
+    }
+
+    /// The typed answer is compared on reveal, per slot; the core ignores
+    /// outer whitespace and marks a wrong article.
+    func testTypedAnswerIsComparedOnReveal() async throws {
+        let session = StudySession(core: core, decks: ["example/kaishi"])
+        try await session.start()
+        try await advance(session, to: "de-tisch")
+        let slot = try XCTUnwrap(session.current?.front.card.typed.first?.slot)
+        try await session.reveal(typed: [slot: " der Tisch "])
+        XCTAssertEqual(session.current?.comparisons[slot]?.correct, true)
+        XCTAssertEqual(session.current?.comparisons[slot]?.expected, "der Tisch")
+
+        // Not answered: a new session shows the card again.
+        let again = StudySession(core: core, decks: ["example/kaishi"])
+        try await again.start()
+        try await advance(again, to: "de-tisch")
+        try await again.reveal(typed: [slot: "die Tisch"])
+        XCTAssertEqual(again.current?.comparisons[slot]?.correct, false)
+    }
+
     func testIntervalFormat() {
         XCTAssertEqual(Interval.format(45), "45s")
         XCTAssertEqual(Interval.format(59.6), "1m")

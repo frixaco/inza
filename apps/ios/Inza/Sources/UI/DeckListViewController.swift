@@ -54,6 +54,9 @@ final class DeckListViewController: UITableViewController, UIDocumentPickerDeleg
             UIAction(title: "Sync issues", image: UIImage(systemName: "arrow.triangle.branch")) { [weak self] _ in
                 self?.push(ConflictsViewController())
             },
+            UIAction(title: "Archive", image: UIImage(systemName: "archivebox")) { [weak self] _ in
+                self?.push(ArchiveViewController())
+            },
         ]))
         more.accessibilityLabel = "More"
         let settings = UIBarButtonItem(image: UIImage(systemName: "gearshape"), primaryAction: UIAction { [weak self] _ in
@@ -81,9 +84,8 @@ final class DeckListViewController: UITableViewController, UIDocumentPickerDeleg
     /// expanded (iPad, wide windows), else pushed on this stack. The deck
     /// column stays a list.
     private func push(_ controller: UIViewController) {
-        if let split = splitViewController, !split.isCollapsed {
-            split.setViewController(RootViewController.nav(controller, large: false), for: .secondary)
-            split.show(.secondary)
+        if let root = splitViewController as? RootViewController {
+            root.showDetail(controller)
         } else {
             navigationController?.pushViewController(controller, animated: true)
         }
@@ -125,7 +127,7 @@ final class DeckListViewController: UITableViewController, UIDocumentPickerDeleg
 
     private func pullToRefresh() {
         Task {
-            if SyncSettings.isSignedIn { _ = try? await SyncController.shared.sync() }
+            if SyncSettings.standard.isSignedIn { _ = try? await SyncController.shared.sync() }
             reload()
             refreshControl?.endRefreshing()
         }
@@ -270,6 +272,9 @@ final class DeckListViewController: UITableViewController, UIDocumentPickerDeleg
                     self?.push(StatsViewController(deckId: deck.id))
                 },
                 UIMenu(options: .displayInline, children: [
+                    UIAction(title: "Archive deck", image: UIImage(systemName: "archivebox")) { _ in
+                        self?.archive(deck)
+                    },
                     UIAction(title: "Delete deck…", image: UIImage(systemName: "trash"), attributes: .destructive) { _ in
                         self?.confirmDelete(deck)
                     },
@@ -286,6 +291,16 @@ final class DeckListViewController: UITableViewController, UIDocumentPickerDeleg
         }
         options.backgroundColor = Palette.ink2
         return UISwipeActionsConfiguration(actions: [options])
+    }
+
+    /// Takes the deck out of study and counts; Archive restores it.
+    private func archive(_ deck: DeckInfo) {
+        Task {
+            do {
+                try await AppCore.shared.perform("archive_deck", ["id": deck.id])
+                AppCore.localChange()
+            } catch { showError(error) }
+        }
     }
 
     private func confirmDelete(_ deck: DeckInfo) {

@@ -1,0 +1,264 @@
+// The app's own logic on the real core: deck options, the archive, the
+// import choices it sends, the editor's errors, and the time zone setting.
+
+import InzaCardView
+import XCTest
+@testable import Inza
+
+@MainActor
+final class AppFlowTests: XCTestCase {
+    private var dir: URL!
+    private var core: AppCore!
+
+    override func setUp() async throws {
+        dir = try temporaryDirectory()
+        core = makeCore(in: dir)
+        _ = try await importSample(into: core)
+    }
+
+    override func tearDown() async throws {
+        core = nil
+        try? FileManager.default.removeItem(at: dir)
+    }
+
+    private func deck(_ id: String) async throws -> DeckInfo {
+        let decks = try await core.decks()
+        return try XCTUnwrap(decks.first { $0.id == id })
+    }
+
+    /// The sample deck again, as a second deck.
+    private func importSeparateCopy() async throws -> String {
+        var choices = ImportChoices()
+        choices.target = .separate
+        let id = try await importSample(into: core, choices: choices)
+        XCTAssertNotEqual(id, "example/kaishi")
+        return id
+    }
+
+    // MARK: Deck options
+
+    /// Two decks share a preset; Separate gives one its own copy, so a
+    /// change applies to that deck only.
+    func testSeparateOptionsChangeOneDeckOnly() async throws {
+        let copy = try await importSeparateCopy()
+        let first = try await deck("example/kaishi")
+        let second = try await deck(copy)
+        XCTAssertEqual(first.preset, second.preset, "imports share the default preset")
+
+        let shared = try await core.preset(deck: copy)
+        let id = try await core.separatePreset(shared, for: second)
+        XCTAssertEqual(id, "deck-\(copy)")
+        XCTAssertFalse(id.contains(":"), "an ID has no colon (DECK §5)")
+        var own = try await core.preset(deck: copy)
+        XCTAssertEqual(own.id, id)
+        XCTAssertEqual(own.name, second.title)
+        XCTAssertEqual(own["new_per_day"], shared["new_per_day"], "the copy starts from the shared values")
+        own["new_per_day"] = 2
+        try await core.setPreset(own)
+
+        let mine = try await core.queue(decks: [copy]).counts.new
+        let other = try await core.queue(decks: ["example/kaishi"]).counts.new
+        XCTAssertEqual(mine, 2)
+        XCTAssertEqual(other, 7)
+    }
+
+    /// A save sends back the fields the screen does not edit (FSRS
+    /// parameters, order) unchanged.
+    func testPresetSaveKeepsFieldsTheScreenDoesNotEdit() async throws {
+        var p = try await core.preset(deck: "example/kaishi")
+        let before = p.raw
+        p["leech_threshold"] = 3
+        try await core.setPreset(p)
+        let after = try await core.preset(deck: "example/kaishi").raw
+        XCTAssertEqual(after["preset"]?["leech_threshold"], 3)
+        var expected = before
+        expected["preset"]?["leech_threshold"] = 3
+        XCTAssertEqual(after, expected)
+    }
+
+    // MARK: Archive
+
+    /// A note that a re-import removed is in the archive under its deck;
+    /// Restore brings its card back to study.
+    func testRemovedNoteIsArchivedAndRestores() async throws {
+        let package = try samplePackage(in: dir, replacing: oxygenLine, with: "")
+        var choices = ImportChoices()
+        choices.allMissing = "remove"
+        _ = try await core.run { [json = choices.json] in try $0.applyImport(package: package, choicesJson: json) }
+        let newBefore = try await core.queue(decks: ["example/kaishi"]).counts.new
+        XCTAssertEqual(newBefore, 6)
+
+        let archive = try await ArchiveViewController.load(core)
+        XCTAssertEqual(archive.decks.map(\.id), [])
+        XCTAssertEqual(archive.notes.map(\.deck.id), ["example/kaishi"])
+        let note = try XCTUnwrap(archive.notes.first?.notes.first)
+        XCTAssertEqual(note["note_id"], "oxygen")
+        XCTAssertEqual(ArchiveViewController.preview(note["note"] ?? .null), "Symbol for oxygen?")
+
+        try await core.perform("restore_note", ["key": note["key"]?.string ?? ""])
+        let newAfter = try await core.queue(decks: ["example/kaishi"]).counts.new
+        XCTAssertEqual(newAfter, 7)
+        let left = try await ArchiveViewController.load(core)
+        XCTAssertTrue(left.isEmpty)
+    }
+
+    /// An archived deck leaves study and counts and is in the archive;
+    /// Restore brings it back with its cards.
+    func testArchivedDeckRestores() async throws {
+        try await core.perform("archive_deck", ["id": "example/kaishi"])
+        let archived = try await deck("example/kaishi")
+        XCTAssertEqual(archived.status, "archived")
+        let all = try await core.queue(decks: []).counts.total
+        XCTAssertEqual(all, 0, "an archived deck is not in study")
+        let archive = try await ArchiveViewController.load(core)
+        XCTAssertEqual(archive.decks.map(\.id), ["example/kaishi"])
+
+        try await core.perform("restore_deck", ["id": "example/kaishi"])
+        let back = try await core.queue(decks: []).counts.new
+        XCTAssertEqual(back, 7)
+    }
+
+    func testNotePreviewStripsMarkup() {
+        XCTAssertEqual(ArchiveViewController.preview(["text": [["html": "In Rust, <span data-cloze=\"c1\">one</span> &amp; two"]]]), "In Rust, one & two")
+        XCTAssertEqual(ArchiveViewController.preview(["prompt": "<p>Q?</p>"]), "Q?")
+        XCTAssertEqual(ArchiveViewController.preview(["image": ["src": "x"]]), "")
+    }
+
+    // MARK: Import choices
+
+    /// A note the learner deleted is not added back by default; the
+    /// preview's Restore choice brings it back.
+    func testDeletedNoteComesBackOnlyWhenRestored() async throws {
+        try await core.perform("delete_note", ["key": "example/kaishi:oxygen"])
+        let package = try prepareImport(path: try sampleDeckURL.path)
+        let preview = try AppCore.decode(ImportPreview.self, try await core.run {
+            try $0.previewImport(package: package, choicesJson: ImportChoices().json)
+        })
+        XCTAssertEqual(preview.deleted, ["oxygen"])
+        _ = try await core.run { try $0.applyImport(package: package, choicesJson: ImportChoices().json) }
+        let skipped = try await core.queue(decks: ["example/kaishi"]).counts.new
+        XCTAssertEqual(skipped, 6)
+
+        var choices = ImportChoices()
+        choices.restoreDeleted.insert("oxygen")
+        _ = try await core.run { [json = choices.json] in try $0.applyImport(package: package, choicesJson: json) }
+        let restored = try await core.queue(decks: ["example/kaishi"]).counts.new
+        XCTAssertEqual(restored, 7)
+    }
+
+    /// A deck with the same ID but another title: the preview warns and
+    /// defaults to a separate deck.
+    func testSameIDOtherTitleDefaultsToSeparate() async throws {
+        try await core.perform("edit_deck", ["id": "example/kaishi", "edit": ["title": "My Japanese"]])
+        let package = try prepareImport(path: try sampleDeckURL.path)
+        let preview = try AppCore.decode(ImportPreview.self, try await core.run {
+            try $0.previewImport(package: package, choicesJson: ImportChoices().json)
+        })
+        XCTAssertTrue(preview.target.titleDiffers)
+        XCTAssertEqual(preview.target.mode, "separate")
+        XCTAssertEqual(preview.target.candidates.map(\.id), ["example/kaishi"])
+        var choices = ImportChoices()
+        choices.target = .update("example/kaishi")
+        let update = try AppCore.decode(ImportPreview.self, try await core.run { [json = choices.json] in
+            try $0.previewImport(package: package, choicesJson: json)
+        })
+        XCTAssertEqual(update.target.mode, "update")
+    }
+
+    /// The learner's edit wins by default; "All package" takes every
+    /// package version.
+    func testAllPackageChoiceTakesThePackageVersions() async throws {
+        let key = "example/kaishi:oxygen"
+        let view = try await core.call("note", ["key": key], as: JSONValue.self)
+        var note = try XCTUnwrap(view["note"])
+        note["prompt"] = [["html": "Mine?"]]
+        try await core.perform("edit_note", ["key": key, "note": note])
+        let package = try samplePackage(in: dir, replacing: oxygenLine, with: oxygenLine.replacingOccurrences(of: "Symbol for oxygen?", with: "Theirs?"))
+        var choices = ImportChoices()
+        choices.allConflicts = "package"
+        let preview = try AppCore.decode(ImportPreview.self, try await core.run { [json = choices.json] in
+            try $0.previewImport(package: package, choicesJson: json)
+        })
+        XCTAssertEqual(preview.conflictNotes.first?.conflicts.first?.chosen, "package")
+        _ = try await core.run { [json = choices.json] in try $0.applyImport(package: package, choicesJson: json) }
+        let saved = try await core.call("note", ["key": key], as: JSONValue.self)
+        XCTAssertEqual(saved["note"]?["prompt"]?.editableHTML, "Theirs?")
+    }
+
+    // MARK: Editor
+
+    /// An edit the core refuses shows the problem and its fix; the note
+    /// stays as it was.
+    func testInvalidEditShowsTheFix() async throws {
+        let key = "example/kaishi:oxygen"
+        let view = try await core.call("note", ["key": key], as: JSONValue.self)
+        let note = try XCTUnwrap(view["note"])
+        var draft = NoteDraft(note: note)
+        draft.html[.init(field: "prompt", part: 0)] = #"<span class="big">Symbol?</span>"#
+        do {
+            try await core.perform("edit_note", ["key": key, "note": draft.result()])
+            XCTFail("the core took a class attribute")
+        } catch {
+            let text = describe(error)
+            XCTAssertTrue(text.contains("class"), text)
+            XCTAssertTrue(text.contains("Fix:"), text)
+        }
+        let saved = try await core.call("note", ["key": key], as: JSONValue.self)
+        XCTAssertEqual(saved["note"]?["prompt"]?.editableHTML, "Symbol for oxygen?")
+    }
+
+    /// Tags as typed: spaces or commas; an empty field removes them all.
+    func testEditorTags() async throws {
+        let key = "example/kaishi:kaishi-0002-私"
+        let view = try await core.call("note", ["key": key], as: JSONValue.self)
+        let note = try XCTUnwrap(view["note"])
+        var draft = NoteDraft(note: note)
+        draft.tags = "jlpt/n5, pronoun  core"
+        try await core.perform("edit_note", ["key": key, "note": draft.result()])
+        let tagged = try await core.call("note", ["key": key], as: JSONValue.self)
+        XCTAssertEqual(Set(tagged["note"]?["tags"]?.array?.compactMap(\.string) ?? []), ["jlpt/n5", "pronoun", "core"])
+        draft = NoteDraft(note: tagged["note"] ?? .null)
+        draft.tags = " "
+        try await core.perform("edit_note", ["key": key, "note": draft.result()])
+        let cleared = try await core.call("note", ["key": key], as: JSONValue.self)
+        XCTAssertEqual(cleared["note"]?["tags"]?.array ?? [], [])
+    }
+
+    // MARK: Time zone
+
+    func testTimeZoneSearch() {
+        let all = ["Asia/Tashkent", "America/New_York", "Europe/Berlin", "America/Argentina/Buenos_Aires"]
+        XCTAssertEqual(TimeZonePickerViewController.sections(query: "tash", device: "Europe/Berlin", all: all).flatMap(\.zones), ["Asia/Tashkent"])
+        XCTAssertEqual(TimeZonePickerViewController.sections(query: "new york", device: "Europe/Berlin", all: all).flatMap(\.zones), ["America/New_York"])
+        XCTAssertEqual(TimeZonePickerViewController.sections(query: "buenos aires", device: "Europe/Berlin", all: all).flatMap(\.zones),
+                       ["America/Argentina/Buenos_Aires"])
+        let full = TimeZonePickerViewController.sections(query: "", device: "Europe/Berlin", all: all)
+        XCTAssertEqual(full.first?.zones, ["Europe/Berlin"], "this device first")
+        XCTAssertEqual(full[1].zones, ["UTC"])
+        XCTAssertEqual(full.flatMap(\.zones).count, all.count + 2)
+    }
+
+    func testTimeZoneOffset() {
+        let winter = Date(timeIntervalSince1970: 1_767_225_600) // 2026-01-01
+        XCTAssertEqual(TimeZonePickerViewController.offset("Asia/Tashkent", at: winter), "UTC+5")
+        XCTAssertEqual(TimeZonePickerViewController.offset("Asia/Kolkata", at: winter), "UTC+5:30")
+        XCTAssertEqual(TimeZonePickerViewController.offset("America/St_Johns", at: winter), "UTC−3:30")
+        XCTAssertEqual(TimeZonePickerViewController.offset("UTC", at: winter), "UTC")
+    }
+
+    /// Settings saves the time zone with the other fields unchanged, and
+    /// the core reads the new zone back.
+    func testTimeZoneSaveKeepsOtherSettings() async throws {
+        var settings = try await core.userSettings()
+        settings.typedAnswers = false
+        settings.dayStartHour = 6
+        try await core.setUserSettings(settings)
+        settings = try await core.userSettings()
+        settings.timezone = "Asia/Tashkent"
+        try await core.setUserSettings(settings)
+        let saved = try await core.userSettings()
+        XCTAssertEqual(saved.timezone, "Asia/Tashkent")
+        XCTAssertEqual(saved.dayStartHour, 6)
+        XCTAssertFalse(saved.typedAnswers)
+    }
+}

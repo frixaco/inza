@@ -1,12 +1,12 @@
-// A generic-password item in the app's keychain, for the sync token.
+// Generic-password items in the app's keychain, for the sync sign-in.
 
 import Foundation
 import Security
 
-enum Keychain {
-    private static let service = "app.inza.ios.sync"
+struct Keychain: Sendable {
+    let service: String
 
-    private static func query(_ account: String) -> [String: Any] {
+    private func query(_ account: String) -> [String: Any] {
         [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: service,
@@ -14,7 +14,7 @@ enum Keychain {
         ]
     }
 
-    static func data(_ account: String) -> Data? {
+    func data(_ account: String) -> Data? {
         var q = query(account)
         q[kSecReturnData as String] = true
         q[kSecMatchLimit as String] = kSecMatchLimitOne
@@ -26,7 +26,7 @@ enum Keychain {
     /// Stores `data` (nil deletes the item). Returns false when the keychain
     /// refused the write.
     @discardableResult
-    static func set(_ data: Data?, for account: String) -> Bool {
+    func set(_ data: Data?, for account: String) -> Bool {
         let q = query(account)
         guard let data else {
             let status = SecItemDelete(q as CFDictionary)

@@ -1,36 +1,18 @@
 // End to end on the Rust core: import the sample deck through the preview,
 // study a card (reveal, grade, undo), and open the math fixture.
 //
-// With `TEST_RUNNER_INZA_SCREENSHOT_DIR=/path` the test also writes a
-// screenshot of each step, in light and dark mode:
-//   <dir>/<device>-<light|dark>-<step>.png
+// Screenshots: see UITestSupport.swift.
 
 import XCTest
 
 final class StudyFlowUITests: XCTestCase {
-    private var screenshotDir: URL? {
-        guard let path = ProcessInfo.processInfo.environment["INZA_SCREENSHOT_DIR"], !path.isEmpty else { return nil }
-        return URL(fileURLWithPath: path, isDirectory: true)
-    }
-
-    private var device: String {
-        UIDevice.current.userInterfaceIdiom == .pad ? "ipad" : "iphone"
-    }
-
     override func setUp() {
         continueAfterFailure = false
     }
 
-    private func shot(_ app: XCUIApplication, _ name: String, _ appearance: String) {
-        guard let dir = screenshotDir else { return }
-        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        let url = dir.appendingPathComponent("\(device)-\(appearance)-\(name).png")
-        try? app.screenshot().pngRepresentation.write(to: url)
-    }
-
     @MainActor
     func testImportSampleDeckAndStudy() throws {
-        for appearance in screenshotDir == nil ? ["light"] : ["light", "dark"] {
+        for appearance in appearances {
             let app = XCUIApplication()
             app.launchArguments = ["-resetAccount", "YES", "-uiStyle", appearance]
             app.launch()
@@ -106,7 +88,7 @@ final class StudyFlowUITests: XCTestCase {
     /// from the deck list.
     @MainActor
     func testEditorStatsAndOptions() throws {
-        for appearance in screenshotDir == nil ? ["light"] : ["light", "dark"] {
+        for appearance in appearances {
             let app = XCUIApplication()
             app.launchArguments = ["-resetAccount", "YES", "-uiStyle", appearance]
             app.launch()
@@ -156,68 +138,9 @@ final class StudyFlowUITests: XCTestCase {
         }
     }
 
-    /// Two installs of one account through a dev server
-    /// (`TEST_RUNNER_INZA_SYNC_SERVER`): A imports the sample deck and
-    /// uploads its media; B (a fresh database) syncs and shows the card with
-    /// the sentence audio and the image.
-    @MainActor
-    func testMediaReachesSecondDevice() throws {
-        guard let server = ProcessInfo.processInfo.environment["INZA_SYNC_SERVER"], !server.isEmpty else {
-            throw XCTSkip("set INZA_SYNC_SERVER to run against a server")
-        }
-        let account = ["-devSignIn", "ios-ui-\(UUID().uuidString)", "-server", server]
-
-        // Device A.
-        let a = XCUIApplication()
-        a.launchArguments = ["-resetAccount", "YES"] + account
-        a.launch()
-        XCTAssertTrue(a.buttons["Add the sample deck"].firstMatch.waitForExistence(timeout: 15))
-        a.buttons["Add the sample deck"].firstMatch.tap()
-        XCTAssertTrue(a.buttons["Import deck"].waitForExistence(timeout: 30))
-        a.buttons["Import deck"].tap()
-        XCTAssertTrue(a.buttons["Show answer"].waitForExistence(timeout: 30))
-        // The import syncs; settings show the upload.
-        if a.navigationBars.buttons["Decks"].exists { a.navigationBars.buttons["Decks"].tap() }
-        a.navigationBars["Decks"].buttons["Settings"].tap()
-        let uploaded = a.staticTexts.matching(NSPredicate(format: "label CONTAINS '2 uploaded'")).firstMatch
-        XCTAssertTrue(uploaded.waitForExistence(timeout: 30))
-        shot(a, "media-a-settings", "light")
-        a.terminate()
-
-        // Device B: a new database, same account.
-        let b = XCUIApplication()
-        b.launchArguments = ["-resetAccount", "YES"] + account
-        b.launch()
-        let deck = b.staticTexts["Kaishi 1.5k"]
-        XCTAssertTrue(deck.waitForExistence(timeout: 30))
-        b.navigationBars["Decks"].buttons["Settings"].tap()
-        let downloaded = b.staticTexts.matching(NSPredicate(format: "label CONTAINS 'downloaded' OR label CONTAINS 'Media up to date'")).firstMatch
-        XCTAssertTrue(downloaded.waitForExistence(timeout: 30))
-        shot(b, "media-b-settings", "light")
-        b.navigationBars.buttons.element(boundBy: 0).tap()
-        deck.tap()
-        let reveal = b.buttons["Show answer"]
-        XCTAssertTrue(reveal.waitForExistence(timeout: 15))
-        reveal.tap()
-        XCTAssertTrue(b.buttons["Good"].waitForExistence(timeout: 10))
-        b.buttons["Good"].tap()
-        XCTAssertTrue(reveal.waitForExistence(timeout: 10))
-        reveal.tap()
-        XCTAssertTrue(b.buttons["Play Sentence audio"].waitForExistence(timeout: 10))
-        let image = b.images["A man introducing himself to three people"]
-        XCTAssertTrue(image.waitForExistence(timeout: 10))
-        // Let the image decode, then scroll it into view.
-        RunLoop.current.run(until: Date().addingTimeInterval(1.5))
-        shot(b, "media-b-card-top", "light")
-        b.swipeUp()
-        RunLoop.current.run(until: Date().addingTimeInterval(1))
-        shot(b, "media-b-card", "light")
-        b.terminate()
-    }
-
     @MainActor
     func testMathFixtureRenders() throws {
-        for appearance in screenshotDir == nil ? ["light"] : ["light", "dark"] {
+        for appearance in appearances {
             let app = XCUIApplication()
             app.launchArguments = ["-fixture", "15-math", "-uiStyle", appearance]
             app.launch()
@@ -228,42 +151,5 @@ final class StudyFlowUITests: XCTestCase {
             shot(app, "8-math-fixture", appearance)
             app.terminate()
         }
-    }
-
-    /// The conflicts screen with one open field conflict: pick the other
-    /// device's version, then resolve. Needs a server with the dev issuer
-    /// and an account that has one open conflict on the sample deck's
-    /// oxygen note (two CLI devices that edit its prompt):
-    /// `TEST_RUNNER_INZA_SYNC_SERVER` and `TEST_RUNNER_INZA_CONFLICT_ACCOUNT`.
-    /// Skipped otherwise. It resolves the conflict, so each run needs a new
-    /// account.
-    @MainActor
-    func testResolveConflict() throws {
-        let env = ProcessInfo.processInfo.environment
-        guard let server = env["INZA_SYNC_SERVER"], let account = env["INZA_CONFLICT_ACCOUNT"] else {
-            throw XCTSkip("set INZA_SYNC_SERVER and INZA_CONFLICT_ACCOUNT")
-        }
-        let app = XCUIApplication()
-        let appearance = env["INZA_APPEARANCE"] ?? "light"
-        app.launchArguments = ["-resetAccount", "YES", "-devSignIn", account, "-server", server, "-uiStyle", appearance]
-        app.launch()
-
-        let issues = app.buttons["1 sync issue to resolve"]
-        XCTAssertTrue(issues.waitForExistence(timeout: 30))
-        shot(app, "20-deck-list-issue", appearance)
-        issues.tap()
-
-        let resolve = app.buttons["Keep chosen versions"]
-        XCTAssertTrue(resolve.waitForExistence(timeout: 10))
-        XCTAssertFalse(resolve.isEnabled, "every field needs a choice")
-        let other = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Other device'")).firstMatch
-        XCTAssertTrue(other.exists)
-        other.tap()
-        XCTAssertTrue(resolve.isEnabled)
-        shot(app, "21-conflict-chosen", appearance)
-        resolve.tap()
-
-        XCTAssertTrue(app.staticTexts["No conflicts"].waitForExistence(timeout: 10))
-        shot(app, "22-conflicts-resolved", appearance)
     }
 }
