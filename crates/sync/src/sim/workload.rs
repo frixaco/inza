@@ -5,7 +5,7 @@
 
 use ciborium::value::Value;
 
-use super::{CARD, DECK, NOTE, NOTE_TYPE_FIELD, bad_value};
+use super::{CARD, DECK, NOTE, NOTE_TYPE_FIELD, PRIVATE, bad_value};
 use crate::builder;
 use crate::cbor;
 use crate::device::Device;
@@ -240,6 +240,73 @@ pub fn gen_server(rng: &mut Rng, st: &mut MemState, hooks: &Hooks) -> Result<Vec
         }
         (Some(r), _) => vec![builder::edit(&hooks.schema, &key, &r, edit_changes(rng, rtype))],
     })
+}
+
+fn good(rng: &mut Rng) -> Vec<u8> {
+    text(rng.pick(&["a", "b", "c", "d"]).unwrap())
+}
+
+/// The create of a private record (see [`PRIVATE`]).
+pub fn private_create(rng: &mut Rng, key: &RecordKey) -> Vec<Body> {
+    vec![Body::RecordCreate { key: key.clone(), fields: vec![(0, good(rng)), (1, good(rng))], tags: vec!["t1".into()] }]
+}
+
+/// One change of a private record, with bases from the local view, as one
+/// commit (sometimes a group with a filler create). A delete only comes
+/// last, so nothing edits a deleted record.
+pub fn private_change(rng: &mut Rng, dev: &Device, key: &RecordKey, last: bool) -> Result<Option<(Vec<Body>, bool)>> {
+    let Some(rec) = dev.record(key)? else { return Ok(None) };
+    if rec.status == Status::Deleted {
+        return Ok(None);
+    }
+    let body = match rng.below(if last { 6 } else { 5 }) {
+        0 | 1 => {
+            let mut f: Vec<(u32, Vec<u8>)> = Vec::new();
+            for field in [0u32, 1, 2] {
+                if rng.chance(0.5) {
+                    f.push((field, good(rng)));
+                }
+            }
+            if f.is_empty() {
+                f.push((0, good(rng)));
+            }
+            builder::edit(&dev.hooks().schema, key, &rec, f)
+        }
+        2 => builder::archive(key, &rec),
+        3 => builder::restore(key, &rec),
+        4 => {
+            let t = rng.pick(&["t1", "t2", "t3"]).unwrap().to_string();
+            if rec.tags.contains(&t) {
+                Body::TagsChange { key: key.clone(), add: vec![], remove: vec![t] }
+            } else {
+                Body::TagsChange { key: key.clone(), add: vec![t], remove: vec![] }
+            }
+        }
+        _ => builder::delete(key, &rec),
+    };
+    if rng.chance(0.3) {
+        let filler = RecordKey::new(PRIVATE, format!("p{:016x}", rng.next_u64()));
+        let mut v = vec![body];
+        v.extend(private_create(rng, &filler));
+        if rng.chance(0.5) {
+            v.reverse();
+        }
+        return Ok(Some((v, true)));
+    }
+    Ok(Some((vec![body], false)))
+}
+
+/// The record that a body names, if any.
+pub fn body_key(b: &Body) -> Option<&RecordKey> {
+    match b {
+        Body::RecordCreate { key, .. }
+        | Body::RecordEdit { key, .. }
+        | Body::RecordDelete { key, .. }
+        | Body::RecordArchive { key, .. }
+        | Body::RecordRestore { key, .. }
+        | Body::TagsChange { key, .. } => Some(key),
+        _ => None,
+    }
 }
 
 /// A short description of bodies, for traces.

@@ -421,3 +421,70 @@ fn protocol_checks() {
     let big = Body::RecordCreate { key: note(), fields: vec![(1, vec![0; MAX_EVENT_BYTES])], tags: vec![] };
     assert!(a.commit(vec![big], false).is_err());
 }
+
+/// A record created and then changed before any sync: the later events name
+/// the create by its event ID (a local-view version). The server must match
+/// it, in one batch, across batches, and inside a group.
+#[test]
+fn unsent_create_then_change() {
+    fn run(case: &str, group: bool, split: bool, change: &dyn Fn(&mut Device) -> Body) {
+        let mut s = server();
+        let mut a = device(1);
+        let key = RecordKey::new(CARD, "c1");
+        let create = Body::RecordCreate { key: key.clone(), fields: vec![(0, b"x".to_vec())], tags: vec!["t".into()] };
+        if group {
+            // The create and the change come from two separate operations,
+            // each a group (two imports).
+            a.commit(vec![create, Body::RecordCreate { key: RecordKey::new(NOTE, "n9"), fields: vec![], tags: vec![] }], true).unwrap();
+            let b = change(&mut a);
+            a.commit(vec![b, Body::RecordCreate { key: RecordKey::new(NOTE, "n8"), fields: vec![], tags: vec![] }], true).unwrap();
+        } else {
+            a.commit(vec![create], false).unwrap();
+            let b = change(&mut a);
+            a.commit(vec![b], false).unwrap();
+        }
+        if split {
+            let mut req = a.build_request().unwrap();
+            let n = if group { 2 } else { 1 };
+            req.batch.truncate(n);
+            s.handle_sync(&acct(), &req, T0).unwrap();
+        }
+        sync(&mut a, &mut s);
+        assert!(a.conflicts(false).unwrap().is_empty(), "{case}: {:?}", a.conflicts(false).unwrap());
+        assert!(a.rejections().unwrap().is_empty(), "{case}");
+        assert!(a.check_local_view().unwrap().is_none(), "{case}");
+    }
+    let key = RecordKey::new(CARD, "c1");
+    let k = key.clone();
+    let delete = move |d: &mut Device| d.delete_body(&k).unwrap();
+    let k = key.clone();
+    let edit = move |d: &mut Device| d.edit_body(&k, vec![(0, b"y".to_vec())]).unwrap();
+    let k = key.clone();
+    let archive = move |d: &mut Device| d.archive_body(&k).unwrap();
+    for group in [false, true] {
+        for split in [false, true] {
+            run(&format!("delete group={group} split={split}"), group, split, &delete);
+            run(&format!("edit group={group} split={split}"), group, split, &edit);
+            run(&format!("archive group={group} split={split}"), group, split, &archive);
+        }
+    }
+    // A delete whose base was read before an earlier change in the same
+    // commit is stale, as §6.3 says: callers that put several changes of one
+    // record in one commit must take each base after the earlier ones.
+    let mut s = server();
+    let mut a = device(1);
+    a.commit(vec![Body::RecordCreate { key: key.clone(), fields: vec![(0, b"x".to_vec())], tags: vec![] }], false).unwrap();
+    let del = a.delete_body(&key).unwrap();
+    a.commit(vec![Body::TagsChange { key: key.clone(), add: vec!["u".into()], remove: vec![] }, del], true).unwrap();
+    sync(&mut a, &mut s);
+    assert_eq!(a.conflicts(true).unwrap()[0].kind, ConflictKind::StaleDelete);
+    // So is a delete with base 0 of a record that exists (what a caller gets
+    // from a record loaded without versions).
+    let mut s = server();
+    let mut a = device(1);
+    a.commit(vec![Body::RecordCreate { key: key.clone(), fields: vec![(0, b"x".to_vec())], tags: vec![] }], false).unwrap();
+    a.commit(vec![Body::RecordDelete { key: key.clone(), base: Version::ZERO }], false).unwrap();
+    sync(&mut a, &mut s);
+    assert_eq!(a.conflicts(true).unwrap()[0].kind, ConflictKind::StaleDelete);
+    assert_eq!(a.record(&key).unwrap().unwrap().status, Status::Live);
+}

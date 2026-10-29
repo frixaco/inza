@@ -49,6 +49,10 @@ use crate::wire;
 pub const NOTE: u16 = 1;
 pub const CARD: u16 = 2;
 pub const DECK: u16 = 3;
+/// Records that only the device that created them changes (fresh random
+/// IDs, never picked by other workload ops). A conflict or rejection on one
+/// is a bug, unless a server restore made a base stale (§9.2).
+pub const PRIVATE: u16 = 4;
 /// The note type field of notes.
 pub const NOTE_TYPE_FIELD: u32 = 0;
 
@@ -629,7 +633,43 @@ impl Sim {
         res
     }
 
+    /// Creates a private record and changes it right away in 1–3 more
+    /// commits, so the later events name unsent events in their bases.
+    fn private_op(&mut self, i: usize) -> SimResult<()> {
+        let key = RecordKey::new(PRIVATE, format!("p{:016x}", self.rng.next_u64()));
+        let mut commits = vec![(workload::private_create(&mut self.rng, &key), self.rng.chance(0.3))];
+        let steps = 1 + self.rng.below(3);
+        for step in 0..=steps {
+            if step > 0 {
+                let dev = self.devices[i].dev.as_ref().expect("alive");
+                let last = step == steps;
+                match workload::private_change(&mut self.rng, dev, &key, last).map_err(|e| format!("workload: {e}"))? {
+                    Some(c) => commits.push(c),
+                    None => return Ok(()),
+                }
+            }
+            let (bodies, group) = commits.pop().expect("one commit");
+            let desc = workload::describe(&bodies);
+            let dev = self.devices[i].dev.as_mut().expect("alive");
+            match dev.commit(bodies, group) {
+                Ok(_) => {
+                    self.stats.local_commits += 1;
+                    self.log(format!("{} commit (private) {desc}", self.devices[i].name));
+                    self.harvest(i)?;
+                }
+                Err(e) => {
+                    self.device_error(i, e, "commit")?;
+                    return self.harvest(i);
+                }
+            }
+        }
+        Ok(())
+    }
+
     fn local_op(&mut self, i: usize) -> SimResult<()> {
+        if self.rng.chance(0.06) {
+            return self.private_op(i);
+        }
         let now = self.now();
         let dev = self.devices[i].dev.as_ref().expect("alive");
         let (bodies, group) = workload::generate(&mut self.rng, dev, now).map_err(|e| format!("workload: {e}"))?;
@@ -968,6 +1008,24 @@ impl Sim {
             .collect();
         self.stats.events = events.len() as u64;
         self.stats.rejections = rejected.len();
+        if self.stats.server_restores == 0 {
+            for e in &events {
+                let mut outs = vec![(e.id, &e.outcome)];
+                outs.extend(e.outcome.group.iter().map(|(s, o)| (EventId::new(e.id.device, *s), o)));
+                for (id, o) in outs {
+                    if let Some(c) = o.conflicts.iter().find(|c| c.target.rtype == PRIVATE) {
+                        return Err(format!("event {id:?} made a conflict on private record {:?}: {c:?}", c.target.id));
+                    }
+                }
+                if rejected.contains(&e.id)
+                    && let Some(b) = &e.bytes
+                    && let Ok(ev) = crate::event::Event::decode(b)
+                    && workload::body_key(&ev.body).is_some_and(|k| k.rtype == PRIVATE)
+                {
+                    return Err(format!("event {:?} on a private record was rejected", e.id));
+                }
+            }
+        }
         self.stats.conflicts = events.iter().map(|e| e.outcome.conflicts.len() + e.outcome.group.iter().map(|g| g.1.conflicts.len()).sum::<usize>()).sum();
         for d in &self.devices {
             let dev = d.dev.as_ref().unwrap();

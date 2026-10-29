@@ -32,12 +32,35 @@ fn sim_many_seeds() {
     assert!(total.lost_responses > 0, "{total:?}");
 }
 
+/// Seeds that found bugs in long runs, with the step count the binary used
+/// (`100 + seed % 7 * 100`).
+#[test]
+fn sim_regressions() {
+    const SEEDS: &[u64] = &[
+        // A live socket stood below the log horizon after a prune.
+        1_880_341_713_256_541,
+        // A partial local view rebuild missed the card that a review sat on
+        // in the confirmed state after a remap.
+        1_880_344_775_098_460,
+    ];
+    for &seed in SEEDS {
+        let steps = 100 + (seed % 7) as usize * 100;
+        if let Err(f) = run(&SimConfig::from_seed(seed, steps)) {
+            panic!("{f}");
+        }
+    }
+}
+
 #[test]
 #[ignore]
 fn sim_one_seed() {
     let seed = env_u64("INZA_SIM_SEED", 0);
     let steps = env_u64("INZA_SIM_STEPS", 250) as usize;
-    match run(&SimConfig::from_seed(seed, steps)) {
+    let mut cfg = SimConfig::from_seed(seed, steps);
+    if let Ok(v) = std::env::var("INZA_SIM_CHECK_EVERY") {
+        cfg.check_every = v.parse().unwrap();
+    }
+    match run(&cfg) {
         Ok(s) => println!("seed {seed} ok: {s:?}"),
         Err(f) => panic!("{f}"),
     }

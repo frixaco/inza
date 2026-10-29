@@ -423,7 +423,16 @@ pub fn touched_keys(
             }
             s.insert(ckey);
         }
-        Body::Review { card, .. } | Body::ScheduleSet { card, .. } => card_keys(&mut s, states, card)?,
+        Body::Review { card, .. } | Body::ScheduleSet { card, .. } => {
+            card_keys(&mut s, states, card)?;
+            // The event may already sit on another card in a state (after
+            // a remap that one state applied in another order).
+            for st in states.iter_mut() {
+                if let Some(e) = st.card_event(&ev.id)? {
+                    s.insert(RecordKey { rtype: ct, id: e.card });
+                }
+            }
+        }
         Body::ReviewUndo { review } => {
             for st in states.iter_mut() {
                 if let Some(e) = st.card_event(review)? {

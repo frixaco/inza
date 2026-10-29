@@ -411,12 +411,23 @@ impl<S: ServerStore> Server<S> {
         self.faults.check("server.before_commit")?;
         tx.commit()?;
         self.faults.check("server.after_commit")?;
-        let ok = self.read_events(account, epoch, req.device_id, req.cursor, req.full_bodies, results)?;
-        Ok(SyncResponse::Ok(ok))
+        match self.read_events(account, epoch, req.device_id, req.cursor, req.full_bodies, results)? {
+            Some(ok) => Ok(SyncResponse::Ok(ok)),
+            // A prune moved the horizon past the cursor after the check above
+            // (another connection). The batch is stored; a retry gets the
+            // same results after the snapshot.
+            None => Ok(SyncResponse::SnapshotRequired { epoch, head: self.head(account)? }),
+        }
+    }
+
+    fn head(&mut self, account: &AccountId) -> SResult<Seq> {
+        Ok(self.store.begin(account, false)?.account()?.head_seq)
     }
 
     /// §8.3 step 6: one read-only transaction for the events after the
-    /// cursor and the digest.
+    /// cursor and the digest. `None` when the cursor is older than the log
+    /// horizon (§11): events after it may have lost their bodies, so the
+    /// device needs a snapshot.
     fn read_events(
         &mut self,
         account: &AccountId,
@@ -425,9 +436,12 @@ impl<S: ServerStore> Server<S> {
         cursor: Seq,
         full_bodies: bool,
         results: Vec<(EventId, EventResult)>,
-    ) -> SResult<SyncOk> {
+    ) -> SResult<Option<SyncOk>> {
         let mut tx = self.store.begin(account, false)?;
         let row = tx.account()?;
+        if cursor < row.log_horizon {
+            return Ok(None);
+        }
         let (evs, more) = tx.events_after(cursor, MAX_BATCH_BYTES)?;
         let mut events = Vec::with_capacity(evs.len());
         for e in evs {
@@ -441,7 +455,7 @@ impl<S: ServerStore> Server<S> {
         }
         let digest = if more { None } else { Some(state_digest(&mut tx)?) };
         let device_high_seq = tx.device(&device)?.map_or(0, |d| d.high_seq);
-        Ok(SyncOk {
+        Ok(Some(SyncOk {
             epoch: row.epoch.unwrap_or(epoch),
             from_cursor: cursor,
             device_high_seq,
@@ -449,15 +463,37 @@ impl<S: ServerStore> Server<S> {
             events,
             head: row.head_seq,
             digest,
-        })
+        }))
     }
 
     /// A live message for one socket: the events after `from` (§8.7).
     /// `None` when there is nothing new.
+    ///
+    /// If `from` is older than the log horizon (the log was pruned while the
+    /// socket stood there), the message has no events and no digest. A
+    /// device answers it with one `POST /v1/sync` ([`Next::Again`]), which
+    /// gets `snapshot_required`.
+    ///
+    /// [`Next::Again`]: crate::device::Next::Again
     pub fn live_message(&mut self, account: &AccountId, device: DeviceId, from: Seq) -> SResult<Option<SyncOk>> {
         let epoch = self.store.current_epoch()?;
-        let ok = self.read_events(account, epoch, device, from, false, Vec::new())?;
-        Ok(if ok.events.is_empty() { None } else { Some(ok) })
+        match self.read_events(account, epoch, device, from, false, Vec::new())? {
+            Some(ok) => Ok(if ok.events.is_empty() { None } else { Some(ok) }),
+            None => {
+                let mut tx = self.store.begin(account, false)?;
+                let row = tx.account()?;
+                let device_high_seq = tx.device(&device)?.map_or(0, |d| d.high_seq);
+                Ok(Some(SyncOk {
+                    epoch: row.epoch.unwrap_or(epoch),
+                    from_cursor: from,
+                    device_high_seq,
+                    results: Vec::new(),
+                    events: Vec::new(),
+                    head: row.head_seq,
+                    digest: None,
+                }))
+            }
+        }
     }
 
     /// Writes events as the server device (MCP, CLI, API) and returns their
