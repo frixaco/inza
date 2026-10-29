@@ -236,3 +236,103 @@ fn huge_and_odd_sizes() {
         check(&layout(src, size).unwrap());
     }
 }
+
+// ---- Properties -------------------------------------------------------------
+
+use proptest::prelude::*;
+
+const LEAVES: &[&str] = &[
+    "<mi>x</mi>",
+    "<mn>2</mn>",
+    "<mo>(</mo>",
+    "<mo>)</mo>",
+    "<mo>|</mo>",
+    "<mo>-</mo>",
+    "<mo>∑</mo>",
+    "<mo>∫</mo>",
+    "<mo>→</mo>",
+    "<mo>^</mo>",
+    "<mo>¯</mo>",
+    "<mtext>私 😀 é</mtext>",
+    "<mi mathvariant=\"double-struck\">R</mi>",
+    "<mspace width=\"1000em\" height=\"1000em\" depth=\"-1e30em\"/>",
+    "<mspace width=\"-5em\" height=\"NaNem\" depth=\"1e38px\"/>",
+    "<mi></mi>",
+];
+
+const PROP_CONTAINERS: &[&str] = &[
+    "mrow",
+    "mfrac",
+    "msqrt",
+    "mroot",
+    "msub",
+    "msup",
+    "msubsup",
+    "munder",
+    "mover",
+    "munderover",
+    "mtable",
+    "mtr",
+    "mtd",
+    "mpadded",
+    "mphantom",
+    "semantics",
+];
+
+const PROP_ATTRS: &[&str] = &[
+    "",
+    "",
+    " mathvariant=\"bold\"",
+    " width=\"+1000em\" height=\"200%\" depth=\"-1e9\" voffset=\"1e38px\" lspace=\"-5em\"",
+    " height=\"+1000em\" depth=\"+1000em\"",
+];
+
+fn mathml() -> impl Strategy<Value = String> {
+    let leaf = prop_oneof![
+        prop::sample::select(LEAVES).prop_map(str::to_string),
+        "[a-z0-9]{0,3}".prop_map(|t| format!("<mi>{t}</mi>")),
+    ];
+    leaf.prop_recursive(8, 96, 4, |inner| {
+        (
+            prop::sample::select(PROP_CONTAINERS),
+            prop::collection::vec(inner, 0..5),
+            prop::sample::select(PROP_ATTRS),
+        )
+            .prop_map(|(tag, kids, attrs)| format!("<{tag}{attrs}>{}</{tag}>", kids.concat()))
+    })
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(200))]
+
+    /// Any tree at any font size lays out with finite numbers, and the
+    /// output grows at most linearly with the input.
+    #[test]
+    fn layout_is_finite_for_any_tree_and_size(body in mathml(), block: bool, size: f32) {
+        let display = if block { " display=\"block\"" } else { "" };
+        let src = format!("<math{display}>{body}</math>");
+        let l = layout(&src, size).unwrap();
+        check(&l);
+        prop_assert!(l.items.len() <= 64 + 1000 * src.len());
+        let svg = inza_math::svg::to_svg(&l);
+        prop_assert!(svg.ends_with("</svg>\n"));
+    }
+}
+
+#[test]
+fn many_stretched_fences_are_fast() {
+    // Each fence stretched to a 2000em row used to try every extender count
+    // up to the limit, building the whole assembly each time.
+    let src = format!(
+        "<math><mrow><mspace height=\"1000em\" depth=\"1000em\"/>{}</mrow></math>",
+        "<mo>(</mo>".repeat(1500)
+    );
+    let start = std::time::Instant::now();
+    let l = layout(&src, 16.0).unwrap();
+    check(&l);
+    assert!(
+        start.elapsed() < std::time::Duration::from_secs(2),
+        "{:?}",
+        start.elapsed()
+    );
+}

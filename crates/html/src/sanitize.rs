@@ -1,8 +1,13 @@
 //! The sanitizer: parses a fragment with html5ever, the HTML parser of a
 //! browser, and keeps only the allowlist.
 
-use html5ever::tendril::TendrilSink;
-use html5ever::{ParseOpts, QualName, local_name, ns, parse_fragment};
+use std::borrow::Cow;
+use std::cell::Cell;
+use std::rc::Rc;
+
+use html5ever::interface::{ElementFlags, NodeOrText, QuirksMode, TreeSink};
+use html5ever::tendril::{StrTendril, TendrilSink};
+use html5ever::{Attribute, ExpandedName, ParseOpts, QualName, local_name, ns, parse_fragment};
 use markup5ever_rcdom::{Handle, NodeData, RcDom};
 
 use crate::policy::{self, Dir, ListType, MATHVARIANTS, MAX_DEPTH, Scope};
@@ -86,29 +91,191 @@ pub fn parse(html: &str, cloze: bool) -> Vec<Node> {
 
 /// [`parse`], and whether the tree differs from the markup as written.
 pub fn parse_checked(html: &str, cloze: bool) -> Parsed {
-    let dom = parse_fragment(
-        RcDom::default(),
+    let (mut parsed, removed) = parse_once(html, cloze);
+    // Web parses the serialized tree, which must give the same tree. It
+    // may not when the parser recovered from an error (`<a>` in `<a>`
+    // after misnested tags) or when an element went: in `<h5>a<x><h6>b`
+    // the `h6` is inside `h5`, but in `<h5>a<h6>b` it closes the `h5`. So
+    // sanitize the serialized tree again until it stays the same.
+    let mut again = parsed.parse_error || removed;
+    for _ in 0..MAX_PASSES {
+        if !again {
+            break;
+        }
+        let (next, removed) = parse_once(&crate::to_html(&parsed.nodes), cloze);
+        again = next.nodes != parsed.nodes && (removed || next.parse_error);
+        parsed.nodes = next.nodes;
+        parsed.too_deep |= next.too_deep;
+    }
+    parsed
+}
+
+/// Passes of [`parse_checked`] after the first; the tree is stable after
+/// one or two.
+const MAX_PASSES: usize = 8;
+
+/// One pass of the parser and the sanitizer, and whether it removed an
+/// element.
+fn parse_once(html: &str, cloze: bool) -> (Parsed, bool) {
+    let deepest = Rc::new(Cell::new(0));
+    let sink = DepthSink {
+        dom: RcDom::default(),
+        deepest: deepest.clone(),
+    };
+    let mut parser = parse_fragment(
+        sink,
         ParseOpts::default(),
         QualName::new(None, ns!(html), local_name!("body")),
         Vec::new(),
         false,
-    )
-    .one(html);
+    );
+    // The parser takes time quadratic in the nesting depth. Content nested
+    // deeper than MAX_DEPTH goes anyway, so stop reading once the tree is
+    // far deeper than that.
+    let mut rest = html;
+    let mut cut = false;
+    while !rest.is_empty() {
+        if deepest.get() > PARSE_DEPTH {
+            cut = true;
+            break;
+        }
+        let mut end = rest.len().min(PARSE_CHUNK);
+        while !rest.is_char_boundary(end) {
+            end += 1;
+        }
+        parser.process(StrTendril::from_slice(&rest[..end]));
+        rest = &rest[end..];
+    }
+    let dom = parser.finish();
     let mut s = Sanitizer {
         cloze,
         in_cloze: false,
         in_math: false,
         too_deep: false,
+        removed: false,
     };
     let mut nodes = Vec::new();
     // A fragment parses into a synthetic `html` element.
     if let Some(root) = dom.document.children.borrow().first() {
         s.children(root, 0, &mut nodes);
     }
-    Parsed {
+    let parsed = Parsed {
         nodes,
         parse_error: !dom.errors.borrow().is_empty(),
-        too_deep: s.too_deep,
+        too_deep: s.too_deep || cut,
+    };
+    (parsed, s.removed || cut)
+}
+
+/// The parser stops reading input once an element is nested this deep.
+const PARSE_DEPTH: usize = 4 * MAX_DEPTH;
+/// Bytes the parser reads between depth checks.
+const PARSE_CHUNK: usize = 1024;
+
+/// An [`RcDom`] that records how deep the deepest inserted element is.
+struct DepthSink {
+    dom: RcDom,
+    deepest: Rc<Cell<usize>>,
+}
+
+impl DepthSink {
+    /// Records a node inserted as a child of `parent`.
+    fn inserted(&self, parent: &Handle) {
+        // Counting stops past the limit, which bounds the work per node.
+        let mut depth = 1;
+        let mut node = parent.clone();
+        while depth <= PARSE_DEPTH
+            && let Some(up) = Self::parent_of(&node)
+        {
+            node = up;
+            depth += 1;
+        }
+        self.deepest.set(self.deepest.get().max(depth));
+    }
+
+    fn parent_of(node: &Handle) -> Option<Handle> {
+        let weak = node.parent.take();
+        node.parent.set(weak.clone());
+        weak.and_then(|w| w.upgrade())
+    }
+}
+
+impl TreeSink for DepthSink {
+    type Handle = Handle;
+    type Output = RcDom;
+    type ElemName<'a> = ExpandedName<'a>;
+
+    fn finish(self) -> RcDom {
+        self.dom
+    }
+    fn parse_error(&self, msg: Cow<'static, str>) {
+        self.dom.parse_error(msg);
+    }
+    fn get_document(&self) -> Handle {
+        self.dom.get_document()
+    }
+    fn elem_name<'a>(&'a self, target: &'a Handle) -> ExpandedName<'a> {
+        self.dom.elem_name(target)
+    }
+    fn create_element(&self, name: QualName, attrs: Vec<Attribute>, flags: ElementFlags) -> Handle {
+        self.dom.create_element(name, attrs, flags)
+    }
+    fn create_comment(&self, text: StrTendril) -> Handle {
+        self.dom.create_comment(text)
+    }
+    fn create_pi(&self, target: StrTendril, data: StrTendril) -> Handle {
+        self.dom.create_pi(target, data)
+    }
+    fn append(&self, parent: &Handle, child: NodeOrText<Handle>) {
+        self.inserted(parent);
+        self.dom.append(parent, child);
+    }
+    fn append_based_on_parent_node(
+        &self,
+        element: &Handle,
+        prev_element: &Handle,
+        child: NodeOrText<Handle>,
+    ) {
+        match Self::parent_of(element) {
+            Some(parent) => self.inserted(&parent),
+            None => self.inserted(prev_element),
+        }
+        self.dom
+            .append_based_on_parent_node(element, prev_element, child);
+    }
+    fn append_doctype_to_document(&self, name: StrTendril, public: StrTendril, system: StrTendril) {
+        self.dom.append_doctype_to_document(name, public, system);
+    }
+    fn get_template_contents(&self, target: &Handle) -> Handle {
+        self.dom.get_template_contents(target)
+    }
+    fn same_node(&self, x: &Handle, y: &Handle) -> bool {
+        self.dom.same_node(x, y)
+    }
+    fn set_quirks_mode(&self, mode: QuirksMode) {
+        self.dom.set_quirks_mode(mode);
+    }
+    fn append_before_sibling(&self, sibling: &Handle, new_node: NodeOrText<Handle>) {
+        if let Some(parent) = Self::parent_of(sibling) {
+            self.inserted(&parent);
+        }
+        self.dom.append_before_sibling(sibling, new_node);
+    }
+    fn add_attrs_if_missing(&self, target: &Handle, attrs: Vec<Attribute>) {
+        self.dom.add_attrs_if_missing(target, attrs);
+    }
+    fn remove_from_parent(&self, target: &Handle) {
+        self.dom.remove_from_parent(target);
+    }
+    fn reparent_children(&self, node: &Handle, new_parent: &Handle) {
+        self.inserted(new_parent);
+        self.dom.reparent_children(node, new_parent);
+    }
+    fn is_mathml_annotation_xml_integration_point(&self, handle: &Handle) -> bool {
+        self.dom.is_mathml_annotation_xml_integration_point(handle)
+    }
+    fn maybe_clone_an_option_into_selectedcontent(&self, option: &Handle) {
+        self.dom.maybe_clone_an_option_into_selectedcontent(option);
     }
 }
 
@@ -117,6 +284,7 @@ struct Sanitizer {
     in_cloze: bool,
     in_math: bool,
     too_deep: bool,
+    removed: bool,
 }
 
 impl Sanitizer {
@@ -139,17 +307,25 @@ impl Sanitizer {
             HTML_NS if !self.in_math => policy::html_element(local),
             MATHML_NS if self.in_math || local == "math" => policy::mathml_element(local),
             // HTML inside math, SVG, and anything else.
-            _ => return,
+            _ => {
+                self.removed = true;
+                return;
+            }
         };
         if DROP_CONTENT.contains(&local) {
+            self.removed = true;
             return;
         }
         if depth >= MAX_DEPTH {
             self.too_deep = true;
+            self.removed = true;
             return;
         }
+        // An element outside the allowlist counts towards the depth too,
+        // which bounds the recursion here.
         let Some(tag) = allowed else {
-            self.children(node, depth, out);
+            self.removed = true;
+            self.children(node, depth + 1, out);
             return;
         };
         let math = tag == "math" || self.in_math;

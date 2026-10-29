@@ -10,3 +10,6 @@ description = "Safe HTML of the Open Deck format: the allowlist, its value rules
 html5ever = "0.39"
 markup5ever_rcdom = "0.39.0"
 serde = { version = "1.0.229", features = ["derive"] }
+
+[dev-dependencies]
+proptest = "1"

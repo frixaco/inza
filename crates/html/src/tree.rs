@@ -177,6 +177,14 @@ fn write_element(el: &Element, out: &mut String) {
         return;
     }
     out.push('>');
+    // The parser drops one newline right after `<pre>`, so a newline that
+    // starts the content needs another one before it.
+    if el.is("pre")
+        && let Some(Node::Text(text)) = el.children.first()
+        && text.starts_with('\n')
+    {
+        out.push('\n');
+    }
     write_nodes(&el.children, out);
     out.push_str("</");
     out.push_str(el.name);
@@ -191,6 +199,8 @@ fn escape(text: &str, out: &mut String) {
             '>' => out.push_str("&gt;"),
             '"' => out.push_str("&quot;"),
             '\u{a0}' => out.push_str("&#160;"),
+            // The parser reads a raw carriage return as a newline.
+            '\r' => out.push_str("&#13;"),
             c => out.push(c),
         }
     }

@@ -641,3 +641,218 @@ fn occlusion_answers_only_for_the_active_mask_after_the_reveal() {
     assert!(!contains(&other, "ACL-ANSWER") && !contains(&other, "acl.mp3"));
     assert!(other.autoplay.is_empty());
 }
+
+// ---- Properties -------------------------------------------------------------
+
+use inza_render::{Cloze, Content, NoteBody, Part, PromptResponse};
+use proptest::prelude::*;
+
+/// A cloze answer around a unique marker `QZ<n>QZ`, in a few shapes.
+const ANSWER_SHAPES: &[&str] = &[
+    "{m}",
+    "<b>{m}</b> and more",
+    "<ruby>{m}<rt>reading</rt></ruby>",
+    "<ruby>私<rt>{m}</rt></ruby>",
+    "<math><mi>{m}</mi></math>",
+    "<code>{m}</code>",
+    "<a href=\"https://e.example/{m}\" title=\"t{m}\">link</a>",
+    "<span style=\"color: red\"><i>{m}</i></span>",
+    "x<br>{m}",
+];
+
+/// Markup around a run of segments.
+const WRAPPERS: &[(&str, &str)] = &[
+    ("", ""),
+    ("<p>", "</p>"),
+    ("<b>", "</b>"),
+    ("<ul><li>", "</li></ul>"),
+    ("<table><tr><td>", "</td></tr></table>"),
+    ("<blockquote>", "</blockquote>"),
+    ("<pre>", "</pre>"),
+    ("<h2>", "</h2>"),
+];
+
+#[derive(Debug, Clone)]
+enum Seg {
+    Text(String),
+    Cloze {
+        id: u8,
+        hint: Option<String>,
+        shape: usize,
+    },
+}
+
+fn cloze_text() -> impl Strategy<Value = Vec<(usize, Vec<Seg>)>> {
+    let seg = prop_oneof![
+        "[a-z ]{0,6}".prop_map(Seg::Text),
+        (
+            0u8..3,
+            proptest::option::of("[a-z]{1,4}"),
+            0..ANSWER_SHAPES.len()
+        )
+            .prop_map(|(id, hint, shape)| Seg::Cloze { id, hint, shape }),
+    ];
+    prop::collection::vec((0..WRAPPERS.len(), prop::collection::vec(seg, 1..6)), 1..4)
+}
+
+/// The note, and the marker of each cloze occurrence with its ID.
+fn cloze_note(parts: &[(usize, Vec<Seg>)], typed: bool) -> (Note, Vec<(String, String)>) {
+    let mut markers = Vec::new();
+    let mut out = Vec::new();
+    for (wrapper, segs) in parts {
+        let (open, close) = WRAPPERS[*wrapper];
+        let mut html = open.to_string();
+        for seg in segs {
+            match seg {
+                Seg::Text(t) => html.push_str(t),
+                Seg::Cloze { id, hint, shape } => {
+                    let marker = format!("QZ{}QZ", markers.len());
+                    let id = format!("c{id}");
+                    html.push_str(&format!("<span data-cloze=\"{id}\""));
+                    if let Some(h) = hint {
+                        html.push_str(&format!(" title=\"{h}\""));
+                    }
+                    html.push('>');
+                    html.push_str(&ANSWER_SHAPES[*shape].replace("{m}", &marker));
+                    html.push_str("</span>");
+                    markers.push((id, marker));
+                }
+            }
+        }
+        html.push_str(close);
+        out.push(Part {
+            html: Some(html),
+            ..Part::default()
+        });
+    }
+    let note = Note {
+        language: None,
+        media: Vec::new(),
+        personal: None,
+        body: NoteBody::Cloze(Cloze {
+            text: Content { parts: out },
+            extra: None,
+            typed,
+        }),
+    };
+    (note, markers)
+}
+
+const HTML_PIECES: &[&str] = &[
+    "<p>",
+    "</p>",
+    "<b>",
+    "</b>",
+    "<span>",
+    "</span>",
+    "<ruby>",
+    "<rt>",
+    "<rp>",
+    "</ruby>",
+    "<table>",
+    "<tr>",
+    "<td colspan=\"1000\" rowspan=\"0\">",
+    "</table>",
+    "<ul>",
+    "<li>",
+    "<ol reversed start=\"-3\" type=\"i\">",
+    "<li value=\"9223372036854775807\">",
+    "</ol>",
+    "<dl>",
+    "<dt>",
+    "<dd>",
+    "<pre>",
+    "</pre>",
+    "<code data-language=\"rust\">",
+    "</code>",
+    "<math>",
+    "<mi>",
+    "<mfrac>",
+    "</math>",
+    "<br>",
+    "<hr>",
+    "<h1>",
+    "<blockquote>",
+    "<div>",
+    "<span data-cloze=\"c1\">",
+    "<a href=\"https://x.y\">",
+    "&amp;",
+    "&#13;",
+    "\n",
+    " ",
+    "x",
+    "私",
+    "<script>",
+    "<x>",
+    "<!--",
+    "<svg>",
+];
+
+fn html_ish() -> impl Strategy<Value = String> {
+    prop::collection::vec(
+        prop_oneof![
+            4 => prop::sample::select(HTML_PIECES).prop_map(str::to_string),
+            1 => "[a-z<>/=\"' &;#\n]{0,6}",
+        ],
+        0..24,
+    )
+    .prop_map(|pieces| pieces.concat())
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(128))]
+
+    /// DECK_DESIGN §11: a hidden cloze answer is absent from the front of
+    /// its card; other clozes show their answers; the back shows them all.
+    #[test]
+    fn cloze_answers_are_absent_only_on_their_front(parts in cloze_text(), typed: bool, typing: bool) {
+        let (n, markers) = cloze_note(&parts, typed);
+        let options = RenderOptions { typed_answers: typing };
+        for variant in card_variants(&n) {
+            let front = render_card(&n, &variant, Side::Front, &options).unwrap();
+            let back = render_card(&n, &variant, Side::Back, &options).unwrap();
+            for (id, marker) in &markers {
+                prop_assert_eq!(contains(&front, marker), *id != variant, "{} of {} on the front of {}", marker, id, variant);
+                prop_assert!(contains(&back, marker), "{} missing on the back", marker);
+            }
+        }
+    }
+
+    /// Any HTML in any field of a note renders, and the card serializes.
+    #[test]
+    fn any_note_renders(prompt in html_ish(), answer in html_ish(), hint in html_ish(), typed in proptest::option::of(html_ish()), reverse in proptest::option::of(html_ish()), text in html_ish()) {
+        let pr = Note {
+            language: Some("ja".into()),
+            media: Vec::new(),
+            personal: Some(Content::html(hint.clone())),
+            body: NoteBody::PromptResponse(PromptResponse {
+                prompt: Content::html(prompt),
+                answer: Content::html(answer.clone()),
+                hint: Some(Content::html(hint)),
+                typed,
+                reverse: reverse.map(Content::html),
+            }),
+        };
+        let cloze = Note {
+            language: None,
+            media: Vec::new(),
+            personal: None,
+            body: NoteBody::Cloze(Cloze {
+                text: Content::html(text),
+                extra: Some(Content::html(answer)),
+                typed: true,
+            }),
+        };
+        for n in [pr, cloze] {
+            for variant in card_variants(&n) {
+                for typed_answers in [true, false] {
+                    for side in [Side::Front, Side::Back] {
+                        let card = render_card(&n, &variant, side, &RenderOptions { typed_answers }).unwrap();
+                        let json = serde_json::to_string(&card).unwrap();
+                        let _: Card = serde_json::from_str(&json).unwrap();
+                    }
+                }
+            }
+        }
+    }
+}

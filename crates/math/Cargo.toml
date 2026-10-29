@@ -8,3 +8,6 @@ license = "MIT"
 [dependencies]
 rustybuzz = "0.20"
 serde = { version = "1", features = ["derive"] }
+
+[dev-dependencies]
+proptest = "1"

@@ -14,6 +14,20 @@ use crate::color::ColorName;
 /// Code longer than this is shown without highlighting.
 const MAX_HIGHLIGHT_BYTES: usize = 32 * 1024;
 
+/// Code whose highlighting work could exceed this is shown without
+/// highlighting. The grammars' backtracking regexes are tried at each
+/// position of a line, so a line costs about its length squared: a few
+/// kilobytes of ordinary code fit, while lines of adversarial text that
+/// took seconds each do not.
+const MAX_HIGHLIGHT_COST: usize = 128 * 1024;
+
+/// The estimated highlighting work of `code`.
+fn highlight_cost(code: &str) -> usize {
+    code.split_inclusive('\n')
+        .map(|line| (line.len() + 1).saturating_mul(line.len() + 1))
+        .fold(0, usize::saturating_add)
+}
+
 /// The kind of a highlighted code token.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -87,7 +101,7 @@ pub(crate) struct HighlightRange {
 /// Highlights `code`. Returns sorted, non-overlapping byte ranges; text
 /// outside them is plain. Unknown languages give no ranges.
 pub(crate) fn highlight(code: &str, language: &str) -> Vec<HighlightRange> {
-    if code.len() > MAX_HIGHLIGHT_BYTES {
+    if code.len() > MAX_HIGHLIGHT_BYTES || highlight_cost(code) > MAX_HIGHLIGHT_COST {
         return Vec::new();
     }
     let set = syntaxes();
@@ -224,6 +238,26 @@ mod tests {
             k.contains(&("main".into(), HighlightKind::Function)),
             "{k:?}"
         );
+    }
+
+    #[test]
+    fn code_over_the_work_budget_is_plain() {
+        // Ordinary code of a few kilobytes is highlighted.
+        let ordinary = "fn main() {\n    let v: Vec<u32> = (0..10).map(|x| x * 2).collect();\n}\n";
+        let code = ordinary.repeat(24);
+        assert!(code.len() > 1500 && highlight_cost(&code) <= MAX_HIGHLIGHT_COST);
+        assert!(!highlight(&code, "rust").is_empty());
+        // Long lines are not: one line of 400 bytes is within the byte
+        // limit but over the work budget.
+        let long = "let x = 1; ".repeat(40);
+        assert!(highlight_cost(&long) > MAX_HIGHLIGHT_COST);
+        assert!(highlight(&long, "rust").is_empty());
+        // Lines on which the Makefile grammar backtracks for 50 ms each
+        // used to take seconds for one card.
+        let slow = format!("{}\n", "&".repeat(128)).repeat(200);
+        let start = std::time::Instant::now();
+        assert!(highlight(&slow, "makefile").is_empty());
+        assert!(start.elapsed() < std::time::Duration::from_millis(100));
     }
 
     #[test]
