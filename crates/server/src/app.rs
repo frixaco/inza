@@ -91,6 +91,8 @@ struct Inner {
     limiter: RateLimiter,
     snapshot_builds: snapshot::Builds,
     timeouts: crate::config::Timeouts,
+    /// Live messages being read at once ([`AppState::live_message`]).
+    live_reads: tokio::sync::Semaphore,
 }
 
 impl FromRef<AppState> for AuthContext {
@@ -115,6 +117,7 @@ pub struct StateParts {
 
 impl AppState {
     pub fn new(p: StateParts) -> AppState {
+        let live_reads = p.store.pool.options().get_max_connections() as usize;
         AppState {
             inner: Arc::new(Inner {
                 store: p.store,
@@ -127,6 +130,7 @@ impl AppState {
                 limiter: RateLimiter::new(p.rate.0, p.rate.1),
                 snapshot_builds: snapshot::Builds::default(),
                 timeouts: p.timeouts,
+                live_reads: tokio::sync::Semaphore::new(live_reads),
             }),
         }
     }
@@ -200,6 +204,24 @@ impl AppState {
             Ok(f(&mut tx)?)
         })
         .await
+    }
+
+    /// The live message of one socket (§8.7): the events after `from`.
+    ///
+    /// A commit wakes every socket of the account at once, and 1000 sockets
+    /// would start 1000 blocking threads that all wait for one of the
+    /// pool's connections (each thread costs memory that stays after). At
+    /// most as many reads as the pool has connections run at once; the
+    /// others wait here, as tasks.
+    pub async fn live_message(
+        &self,
+        account: AccountId,
+        device: DeviceId,
+        from: Seq,
+    ) -> Result<Option<inza_sync::protocol::SyncOk>, ServerError> {
+        let _permit = self.inner.live_reads.acquire().await;
+        self.blocking(move |mut s| s.live_message(&account, device, from))
+            .await
     }
 
     /// Writes events as the server device (MCP, CLI, API; §3) and wakes the
