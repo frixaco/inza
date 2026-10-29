@@ -170,6 +170,21 @@ pub enum Body {
 }
 
 impl Body {
+    /// The value that this event proposes for a field of its target.
+    pub fn proposed(&self, field: FieldId) -> Option<&[u8]> {
+        match self {
+            Body::RecordCreate { fields, .. } => fields
+                .iter()
+                .find(|(f, _)| *f == field)
+                .map(|(_, v)| v.as_slice()),
+            Body::RecordEdit { fields, .. } | Body::ConflictResolve { fields, .. } => fields
+                .iter()
+                .find(|c| c.field == field)
+                .map(|c| c.value.as_slice()),
+            _ => None,
+        }
+    }
+
     pub fn kind(&self) -> Kind {
         match self {
             Body::Review { .. } => Kind::Review,

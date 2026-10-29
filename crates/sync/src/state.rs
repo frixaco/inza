@@ -575,8 +575,12 @@ pub fn apply_event(
             id: crate::event::conflict_id(&ev.id, c.index),
         };
         let old = t.st().record(&key)?;
+        // The fields of a conflict are not applied, so the target holds the
+        // values the server kept.
+        let target = t.st().record(&c.target)?;
+        let values = conflict_record_values(c, &ev.id, target.as_ref(), |f| ev.body.proposed(f))?;
         let mut rec = Record::new();
-        for (f, v) in conflict_record_values(c, &ev.id) {
+        for (f, v) in values {
             set_field(&mut rec, f, &v, ver, last);
         }
         rec.version = ver;

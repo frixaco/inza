@@ -861,3 +861,54 @@ fn huge_maps_are_refused_before_their_keys_are_compared() {
     assert!(crate::cbor::MapR::new(map(200_000)).is_err());
     assert!(start.elapsed() < std::time::Duration::from_millis(100));
 }
+
+#[test]
+fn large_conflicting_group_can_be_pulled() {
+    // 45 edits in one group, each in conflict on a 200 KB value that does
+    // not compress. When outcomes held the values, the group's last event
+    // alone was about 18 MB, over the 16 MiB limit of every response.
+    let mut s = server();
+    let (mut a, mut b) = (device(1), device(2));
+    let key = |i: usize| RecordKey::new(NOTE, format!("g{i}"));
+    for i in 0..45 {
+        a.commit(
+            vec![Body::RecordCreate {
+                key: key(i),
+                fields: vec![(0, b"basic".to_vec()), (1, b"front".to_vec())],
+                tags: vec![],
+            }],
+            false,
+        )
+        .unwrap();
+    }
+    sync(&mut a, &mut s);
+    sync(&mut b, &mut s);
+    let mut x: u64 = 0x9e37_79b9_7f4a_7c15;
+    let mut noise = |n: usize| {
+        (0..n)
+            .map(|_| {
+                x ^= x << 13;
+                x ^= x >> 7;
+                x ^= x << 17;
+                x as u8
+            })
+            .collect::<Vec<u8>>()
+    };
+    let edits: Vec<Body> = (0..45)
+        .map(|i| b.edit_body(&key(i), vec![(1, noise(200_000))]).unwrap())
+        .collect();
+    for i in 0..45 {
+        let e = a.edit_body(&key(i), vec![(1, b"from a".to_vec())]).unwrap();
+        a.commit(vec![e], false).unwrap();
+    }
+    sync(&mut a, &mut s);
+    b.commit(edits, true).unwrap();
+    sync(&mut b, &mut s);
+    assert_eq!(b.conflicts(true).unwrap().len(), 45);
+    let mut c = device(3);
+    sync(&mut c, &mut s);
+    let open = c.conflicts(true).unwrap();
+    assert_eq!(open.len(), 45);
+    assert!(open.iter().all(|k| k.fields[0].proposed.len() == 200_000
+        && k.fields[0].current.as_deref() == Some(&b"from a"[..])));
+}

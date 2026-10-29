@@ -10,7 +10,7 @@ use std::collections::{BTreeSet, HashSet};
 use crate::error::Result;
 use crate::event::{Body, Event, FieldChange, MAX_EVENT_BYTES};
 use crate::hooks::Hooks;
-use crate::outcome::{ConflictField, ConflictInfo, ConflictKind, Outcome, parse_conflict};
+use crate::outcome::{ConflictInfo, ConflictKind, Outcome, parse_conflict};
 use crate::record::{CardEventKind, Field, Record};
 use crate::state::{StateRead, StateStore, resolve_card};
 use crate::types::{
@@ -37,14 +37,9 @@ fn record_matches(rec: &Record, base: &Version) -> bool {
     }
 }
 
-fn conflict_field(rec: &Record, f: FieldId, proposed: &[u8]) -> ConflictField {
-    let cur = rec.fields.get(&f);
-    ConflictField {
-        field: f,
-        current: cur.map(|x| x.value.clone()),
-        current_version: cur.map_or(Version::ZERO, |x| x.version),
-        proposed: proposed.to_vec(),
-    }
+/// A conflicting field with the version of the value that stays.
+fn conflict_field(rec: &Record, f: FieldId) -> (FieldId, Version) {
+    (f, rec.fields.get(&f).map_or(Version::ZERO, |x| x.version))
 }
 
 /// The per-field check of §6.1. Returns the fields to apply and the fields
@@ -52,7 +47,7 @@ fn conflict_field(rec: &Record, f: FieldId, proposed: &[u8]) -> ConflictField {
 fn field_check<'a>(
     rec: &Record,
     changes: impl Iterator<Item = (FieldId, Version, &'a [u8])>,
-) -> (Vec<FieldId>, Vec<ConflictField>) {
+) -> (Vec<FieldId>, Vec<(FieldId, Version)>) {
     let mut applied = Vec::new();
     let mut conflicts = Vec::new();
     for (f, base, value) in changes {
@@ -62,7 +57,7 @@ fn field_check<'a>(
         } else if cur.map(|c| c.value.as_slice()) == Some(value) {
             // Newer, but the same value: no change and no conflict.
         } else {
-            conflicts.push(conflict_field(rec, f, value));
+            conflicts.push(conflict_field(rec, f));
         }
     }
     (applied, conflicts)
@@ -72,10 +67,10 @@ fn field_check<'a>(
 fn differing<'a>(
     rec: &Record,
     changes: impl Iterator<Item = (FieldId, &'a [u8])>,
-) -> Vec<ConflictField> {
+) -> Vec<(FieldId, Version)> {
     changes
         .filter(|(f, v)| rec.value(*f) != Some(*v))
-        .map(|(f, v)| conflict_field(rec, f, v))
+        .map(|(f, _)| conflict_field(rec, f))
         .collect()
 }
 
@@ -83,7 +78,7 @@ fn push_conflict(
     out: &mut Outcome,
     target: &RecordKey,
     kind: ConflictKind,
-    fields: Vec<ConflictField>,
+    fields: Vec<(FieldId, Version)>,
 ) {
     let index = out.conflicts.len() as u16;
     out.conflicts.push(ConflictInfo {

@@ -4,6 +4,12 @@
 //! every replica applies it and no replica runs the §6.1 check again. An
 //! outcome holds every decision of the check, so a replica only needs the
 //! event body and the outcome.
+//!
+//! An outcome holds decisions, not values. A conflict lists its fields and
+//! the version that won; the values come from the replica's own state and
+//! the event body when it applies the event. Every replica applies events
+//! in `seq` order, so each builds the same conflict record, and an outcome
+//! stays small however large the values are.
 
 use ciborium::value::Value;
 
@@ -69,7 +75,9 @@ pub struct ConflictInfo {
     pub index: u16,
     pub target: RecordKey,
     pub kind: ConflictKind,
-    pub fields: Vec<ConflictField>,
+    /// The conflicting fields, each with the version of the value that the
+    /// server kept.
+    pub fields: Vec<(FieldId, Version)>,
 }
 
 /// The outcome of one event (§6.4).
@@ -140,15 +148,8 @@ impl Outcome {
                     Value::Array(
                         c.fields
                             .iter()
-                            .map(|f| {
-                                Value::Array(vec![
-                                    uint(f.field as u64),
-                                    f.current
-                                        .as_ref()
-                                        .map_or(Value::Null, |v| Value::Bytes(v.clone())),
-                                    cbor::version_value(&f.current_version),
-                                    Value::Bytes(f.proposed.clone()),
-                                ])
+                            .map(|(f, v)| {
+                                Value::Array(vec![uint(*f as u64), cbor::version_value(v)])
                             })
                             .collect(),
                     ),
@@ -203,19 +204,10 @@ impl Outcome {
                 .map_err(|_| decode_err("conflict: expected 4 items"))?;
             let mut fs = Vec::new();
             for f in as_array(fields)? {
-                let a = as_array(f)?;
-                let [fid, cur, ver, prop]: [Value; 4] = a
+                let [fid, ver]: [Value; 2] = as_array(f)?
                     .try_into()
-                    .map_err(|_| decode_err("conflict field: expected 4 items"))?;
-                fs.push(ConflictField {
-                    field: cbor::u32v(&fid)?,
-                    current: match cur {
-                        Value::Null => None,
-                        v => Some(as_bytes(v)?),
-                    },
-                    current_version: cbor::version(ver)?,
-                    proposed: as_bytes(prop)?,
-                });
+                    .map_err(|_| decode_err("conflict field: expected 2 items"))?;
+                fs.push((cbor::u32v(&fid)?, cbor::version(ver)?));
             }
             conflicts.push(ConflictInfo {
                 index: cbor::u16v(&i)?,
@@ -295,10 +287,28 @@ impl ConflictView {
     }
 }
 
-/// The field values of a new conflict record.
-pub fn conflict_record_values(info: &ConflictInfo, source: &EventId) -> Vec<(FieldId, Vec<u8>)> {
+/// The field values of a new conflict record. `target` is the target
+/// record as the event finds it, and `proposed` gives the event's value of
+/// a field.
+pub fn conflict_record_values<'a>(
+    info: &ConflictInfo,
+    source: &EventId,
+    target: Option<&Record>,
+    proposed: impl Fn(FieldId) -> Option<&'a [u8]>,
+) -> Result<Vec<(FieldId, Vec<u8>)>> {
+    let mut fields = Vec::with_capacity(info.fields.len());
+    for &(field, current_version) in &info.fields {
+        fields.push(ConflictField {
+            field,
+            current: target.and_then(|r| r.value(field)).map(<[u8]>::to_vec),
+            current_version,
+            proposed: proposed(field)
+                .ok_or_else(|| decode_err(format!("conflict field {field} not in the event")))?
+                .to_vec(),
+        });
+    }
     let fields = Value::Array(
-        info.fields
+        fields
             .iter()
             .map(|f| {
                 Value::Array(vec![
@@ -312,7 +322,7 @@ pub fn conflict_record_values(info: &ConflictInfo, source: &EventId) -> Vec<(Fie
             })
             .collect(),
     );
-    vec![
+    Ok(vec![
         (
             conflict_field::TARGET,
             cbor::enc(cbor::key_value(&info.target)),
@@ -323,7 +333,7 @@ pub fn conflict_record_values(info: &ConflictInfo, source: &EventId) -> Vec<(Fie
             conflict_field::SOURCE,
             cbor::enc(cbor::event_id_value(source)),
         ),
-    ]
+    ])
 }
 
 /// Decodes a conflict record.

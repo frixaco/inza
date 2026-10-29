@@ -122,10 +122,6 @@ pub struct PulledEvent {
 }
 
 impl PulledEvent {
-    pub fn size(&self) -> usize {
-        64 + self.bytes.as_ref().map_or(0, |b| b.len())
-    }
-
     fn to_value(&self) -> Value {
         MapW::new()
             .u(0, self.seq)
