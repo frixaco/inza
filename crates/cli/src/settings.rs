@@ -97,7 +97,7 @@ fn show(v: &Value) -> String {
             s.trim_end_matches('0').trim_end_matches('.').to_string()
         }
         Value::Array(a) => format!("[{}]", a.iter().map(show).collect::<Vec<_>>().join(", ")),
-        Value::String(s) => s.clone(),
+        Value::String(s) => crate::paint::clean(s),
         Value::Null => "(none)".into(),
         other => other.to_string(),
     }

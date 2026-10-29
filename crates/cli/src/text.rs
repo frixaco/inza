@@ -121,10 +121,15 @@ pub fn truncate(s: &str, width: usize) -> String {
 }
 
 /// Columns aligned by display width, with a dim header. The last column is
-/// not padded.
+/// not padded. Control characters are removed from the cells, since they
+/// often hold deck content (titles, tags).
 pub fn table(header: &[&str], rows: &[Vec<String>], a: Ansi) -> String {
+    let rows: Vec<Vec<String>> = rows
+        .iter()
+        .map(|r| r.iter().map(|c| crate::paint::clean(c)).collect())
+        .collect();
     let mut widths: Vec<usize> = header.iter().map(|h| h.width()).collect();
-    for r in rows {
+    for r in &rows {
         for (i, c) in r.iter().enumerate() {
             widths[i] = widths[i].max(c.width());
         }

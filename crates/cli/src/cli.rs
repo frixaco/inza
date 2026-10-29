@@ -137,9 +137,10 @@ Studies due cards. In a terminal it is interactive: the front shows, Enter
 reveals the answer (for a typed answer, type it first), then grade:
 
   1 Again   2 Hard   3 Good (or Enter)   4 Easy
-  After the reveal: u undo the last answer, bury, or suspend of this
-  session   b bury   s suspend   q quit
-  Before the reveal: h shows the hint (Enter alone at a typed answer)   q quit
+  b bury   s suspend   u undo the last answer, bury, or suspend of this
+  session   q quit
+  Before the reveal: h shows the hint (Enter alone at a typed answer); at a
+  typed answer, only q works, since the other keys are text
 
 Each grade shows the interval it gives. Without a terminal, or with --json or
 --card, it prints one card and exits. With --grade it answers one card (--card,
@@ -406,6 +407,8 @@ Examples:
         #[arg(long, value_enum, value_name = "VERSION")]
         conflicts: Option<PickArg>,
         /// Remove the notes that the package no longer has (to the archive).
+        /// Notes kept in an earlier import stay kept; remove one with
+        /// --choices '{"missing": {"NOTE": "remove"}}'.
         #[arg(long)]
         remove_missing: bool,
         /// All choices as JSON (see above).
@@ -798,8 +801,9 @@ Resolves a conflict. For each field of the conflict, keeps the current value
         /// Only this field (its name or number).
         #[arg(long)]
         field: Option<String>,
-        /// A new value instead (JSON, or text). Needs --field when the
-        /// conflict has several fields.
+        /// A new value instead. A note field takes the deck format, as
+        /// `inza note edit --set` (text is content); other fields take JSON
+        /// or text. Needs --field when the conflict has several fields.
         #[arg(long, conflicts_with = "keep")]
         value: Option<String>,
         /// For "deleted here, edited there": restore the record with the edit.

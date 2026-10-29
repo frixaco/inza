@@ -347,7 +347,7 @@ fn preview_text(p: &ImportPreview, a: Ansi) -> String {
             "{} {} \"{}\" {target}",
             a.bold("Import"),
             p.package_id,
-            p.title
+            crate::paint::clean(&p.title)
         ),
         format!(
             "  Notes: {} added · {} updated · {} unchanged · {} missing from the package · {} you deleted",
@@ -429,7 +429,7 @@ fn preview_text(p: &ImportPreview, a: Ansi) -> String {
     if !p.missing.is_empty() {
         out.push(String::new());
         out.push(format!(
-            "{} (--remove-missing moves them to the archive):",
+            "{} (--remove-missing moves them to the archive, except remembered ones):",
             a.bold("Missing from the package")
         ));
         for m in &p.missing {

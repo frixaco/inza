@@ -194,7 +194,7 @@ fn each_note(
 /// Replaces top-level fields (`--set FIELD=VALUE`; an empty value removes
 /// the field). The result goes through the deck parser like a note given as
 /// text, so short forms work and problems read the same.
-fn set_fields(note: &format::Note, set: &[String]) -> Result<format::Note> {
+pub fn set_fields(note: &format::Note, set: &[String]) -> Result<format::Note> {
     let mut v = serde_json::to_value(note).expect("a note serializes");
     let obj = v.as_object_mut().expect("a note is an object");
     for kv in set {
