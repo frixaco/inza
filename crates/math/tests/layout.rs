@@ -185,6 +185,44 @@ fn phantom_draws_nothing_but_takes_space() {
 }
 
 #[test]
+fn subsuperscript_gap_moves_the_superscript_up_first() {
+    // The subscript's drop below the base: glyph 0 is the surd.
+    let drop = |html: &str| {
+        let l = layout(html, SIZE).unwrap();
+        let g = glyphs(&l);
+        g[2].y - g[1].y
+    };
+    // Cramped, a superscript `2` sits low and comes too close to the
+    // subscript. It has room to move up, so the subscript stays put.
+    let alone = drop("<math><msqrt><msub><mi>z</mi><mi>x</mi></msub></msqrt></math>");
+    let both =
+        drop("<math><msqrt><msubsup><mi>z</mi><mi>x</mi><mn>2</mn></msubsup></msqrt></math>");
+    assert!(both >= alone - 0.01, "subscript moved up: {both} < {alone}");
+}
+
+#[test]
+fn radical_centers_a_short_base_in_its_surd() {
+    let f = face();
+    let c = f.tables().math.unwrap().constants.unwrap();
+    let gap = f32::from(c.radical_vertical_gap().value) * SIZE / f32::from(f.units_per_em());
+    // A base 0.2em high: the smallest surd is taller than it needs.
+    let l = layout(
+        r#"<math><msqrt><mspace width="1em" height="0.2em" depth="0"/></msqrt></math>"#,
+        SIZE,
+    )
+    .unwrap();
+    let bar = rules(&l)[0];
+    let surd = ink(glyphs(&l)[0]);
+    let above = l.baseline - (bar.y + bar.height) - 0.2 * SIZE - gap;
+    let below = surd.3 - l.baseline;
+    assert!(below > 0.5, "the surd is not taller than needed: {below}");
+    assert!(
+        (above - below).abs() < 0.05,
+        "extra height {above} above the base, {below} below"
+    );
+}
+
+#[test]
 fn radical_overbar_covers_the_content() {
     let l = layout(
         "<math><msqrt><mi>x</mi><mo>+</mo><mn>1</mn></msqrt></math>",

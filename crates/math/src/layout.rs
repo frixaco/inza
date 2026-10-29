@@ -830,7 +830,7 @@ impl Engine {
         } else {
             c.radical_vertical_gap
         });
-        let top = b.ascent + gap + t;
+        let mut top = b.ascent + gap + t;
         let target = b.ascent + b.descent + gap + t;
         let mut rad = MBox::default();
         if let Some(s) = self
@@ -847,6 +847,9 @@ impl Engine {
             } else {
                 k(s.size)
             };
+            // A surd taller than needed leaves half the extra height above
+            // the base, so the base sits in its middle.
+            top += (h - target).max(0.0) / 2.0;
             rad = self.vertical(&s, top - h / 2.0, st);
         }
         let mut out = MBox::default();
@@ -931,12 +934,13 @@ impl Engine {
             let gap = (v - sp.descent) - (sb.ascent - u);
             let min = k(c.sub_superscript_gap_min);
             if gap < min {
-                u += min - gap;
-                let psi = k(c.superscript_bottom_max_with_subscript) - (v - sp.descent);
-                if psi > 0.0 {
-                    v += psi;
-                    u -= psi;
-                }
+                // The superscript moves up as far as its bottom may go; the
+                // subscript moves down by the rest.
+                let delta = min - gap;
+                let up = (k(c.superscript_bottom_max_with_subscript) - (v - sp.descent))
+                    .clamp(0.0, delta);
+                v += up;
+                u += delta - up;
             }
         }
         let italic = b.italic;
@@ -1144,8 +1148,8 @@ impl Engine {
                 col_w[j] = col_w[j].max(cell.width);
             }
         }
-        let size = self.size(st.level);
-        let pad_x = 0.4 * size;
+        // MathML Core: `mtd { padding: 0.5ex 0.4em }`.
+        let pad_x = 0.4 * self.size(st.level);
         let pad_y = 0.5 * self.k(st, self.f.c.x_height);
         let row_metrics: Vec<(f32, f32)> = rows
             .iter()
@@ -1155,35 +1159,22 @@ impl Engine {
                 })
             })
             .collect();
-        // MathML Core: `mtd { padding: 0.5ex 0.4em }`.
-        let pad_top = |_: usize| pad_y;
-        let pad_bottom = |_: usize| pad_y;
-        let pad_left = |_: usize| pad_x;
-        let pad_right = |_: usize| pad_x;
-        let height: f32 = row_metrics
-            .iter()
-            .enumerate()
-            .map(|(i, (a, d))| a + d + pad_top(i) + pad_bottom(i))
-            .sum();
-        let width: f32 = col_w
-            .iter()
-            .enumerate()
-            .map(|(j, w)| w + pad_left(j) + pad_right(j))
-            .sum();
+        let height: f32 = row_metrics.iter().map(|(a, d)| a + d + 2.0 * pad_y).sum();
+        let width: f32 = col_w.iter().map(|w| w + 2.0 * pad_x).sum();
         let axis = self.k(st, self.f.c.axis_height);
         let mut out = MBox::default();
         let mut y = height / 2.0 + axis;
         for (i, r) in rows.into_iter().enumerate() {
             let (a, d) = row_metrics[i];
-            let baseline = y - pad_top(i) - a;
+            let baseline = y - pad_y - a;
             let mut x = 0.0;
             for (j, cell) in r.into_iter().enumerate() {
-                x += pad_left(j);
+                x += pad_x;
                 let cw = cell.width;
                 out.place(cell, x + (col_w[j] - cw) / 2.0, baseline);
-                x += col_w[j] + pad_right(j);
+                x += col_w[j] + pad_x;
             }
-            y = baseline - d - pad_bottom(i);
+            y = baseline - d - pad_y;
         }
         out.ascent = out.ascent.max(height / 2.0 + axis);
         out.descent = out.descent.max(height / 2.0 - axis);
