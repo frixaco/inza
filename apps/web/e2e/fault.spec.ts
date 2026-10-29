@@ -340,3 +340,21 @@ test('uploads cut in transit are sent again; a download that is cut or has wrong
   expect(await imageSize(b.page, 'A red square')).toEqual([40, 30])
   expect(gets).toBeGreaterThanOrEqual(3)
 })
+
+test('offline: a change survives closing every tab, and goes out when a tab opens online', async ({ browser }) => {
+  const { a, b } = await pair(browser)
+  await expect.poll(() => a.page.evaluate(() => navigator.serviceWorker.controller !== null)).toBe(true)
+  await a.ctx.setOffline(true)
+  await setAnswer(a.page, 'Kept across a closed tab')
+  await expect(badge(a.page)).toHaveText(/Offline|Not synced/, { timeout: 15_000 })
+  // Every tab closes while offline; a new one opens, still offline, from
+  // the service worker, with the change.
+  await a.page.close()
+  const again = await a.ctx.newPage()
+  await again.goto(NOTE)
+  await expect(again.getByLabel('Answer', { exact: true })).toHaveValue('Kept across a closed tab')
+  await a.ctx.setOffline(false)
+  await again.evaluate(() => window.dispatchEvent(new Event('online')))
+  await expectSynced(again, 30_000)
+  await expectAnswer(b.page, 'Kept across a closed tab')
+})

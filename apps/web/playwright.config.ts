@@ -13,7 +13,10 @@
 // | `INZA_PG_PORT`, `INZA_S3_PORT` | `5433`, `9000` | Ports of the compose Postgres and MinIO. |
 //
 // Each test signs in with its own account name, so tests need no clean
-// database and can run in parallel.
+// database and can run in parallel. Stress and fuzz tests (project
+// `stress`) run after the others and record their numbers as `[numbers]`
+// lines: `bun run e2e --project stress --no-deps`. STRESS_NOTES (default 20000),
+// FUZZ_SEED and FUZZ_CASES widen them.
 
 import { defineConfig, devices } from '@playwright/test'
 
@@ -31,6 +34,13 @@ export default defineConfig({
     ...devices['Desktop Chrome'],
     trace: 'retain-on-failure',
   },
+  // Stress and fuzz load the machine; they run after the other tests, so
+  // timing checks there (a change reaches another device in seconds) are
+  // not measured under that load.
+  projects: [
+    { name: 'e2e', testIgnore: /(stress|fuzz)\.spec\.ts/ },
+    { name: 'stress', testMatch: /(stress|fuzz)\.spec\.ts/, dependencies: ['e2e'] },
+  ],
   webServer: {
     command: 'bun run build && sh e2e/server.sh',
     url: `http://localhost:${port}/.well-known/oauth-protected-resource`,
