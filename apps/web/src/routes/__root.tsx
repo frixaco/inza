@@ -3,8 +3,9 @@ import { type ReactNode, useEffect, useState } from 'react'
 import appCss from '../styles.css?url'
 import { themeBootScript } from '../lib/theme'
 import { core } from '../core/client'
-import { useSyncStatus } from '../core/hooks'
+import { screenUndo, useSyncStatus } from '../core/hooks'
 import { ago, fmtInt, modK } from '../lib/format'
+import { errorMessage } from '../core/client'
 import { Palette } from '../components/Palette'
 
 export const Route = createRootRoute({
@@ -58,7 +59,24 @@ const NAV = [
 function App() {
   const [ready, setReady] = useState(false)
   const [palette, setPalette] = useState(false)
+  const [toast, setToast] = useState<string | null>(null)
   const path = useRouterState({ select: (s) => s.location.pathname })
+
+  useEffect(() => {
+    if (!toast) return
+    const t = setTimeout(() => setToast(null), 4000)
+    return () => clearTimeout(t)
+  }, [toast])
+
+  /** Undoes the last change; a screen with its own undo (study) takes
+   *  ⌘Z while it is shown. */
+  const undo = async () => {
+    try {
+      setToast(`Undone: ${await core.run<string>('undo')}.`)
+    } catch (e) {
+      setToast((e as { core?: { kind: string } }).core?.kind === 'nothing_to_undo' ? 'Nothing to undo.' : errorMessage(e))
+    }
+  }
 
   useEffect(() => {
     core.start()
@@ -73,10 +91,17 @@ function App() {
         e.preventDefault()
         setPalette((p) => !p)
       }
+      // ⌘Z / Ctrl+Z outside text fields; text fields keep their own undo.
+      const t = e.target as HTMLElement
+      if ((e.metaKey || e.ctrlKey) && !e.shiftKey && e.key.toLowerCase() === 'z'
+        && !t.closest('input, textarea, select, [contenteditable]') && !document.querySelector('.scrim')) {
+        e.preventDefault()
+        ;((path.startsWith('/study') && screenUndo.current) || undo)()
+      }
     }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
-  }, [])
+  })
 
   if (!ready) return null
   return (
@@ -103,7 +128,8 @@ function App() {
       </header>
       <Fatal />
       <Outlet />
-      {palette ? <Palette onClose={() => setPalette(false)} /> : null}
+      {palette ? <Palette onClose={() => setPalette(false)} onUndo={undo} /> : null}
+      {toast ? <div className="toast" role="status">{toast}</div> : null}
     </div>
   )
 }

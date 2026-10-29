@@ -5,7 +5,8 @@ import type {
   AllAnswers, AnswerResult, DeckView, DueCounts, Grade, QueueEntry, MediaSlot, QueueEntryKind, ShownCard, StudyFilter, StudyQueue, TypedComparison,
 } from '../core/types'
 import { CardBack, CardFace } from '../components/CardView'
-import { fmtInt, fmtNext } from '../lib/format'
+import { fmtInt, fmtNext, undoText } from '../lib/format'
+import { screenUndo, useUndoLabel } from '../core/hooks'
 import { useMediaUrls, playList } from '../lib/media'
 
 export const Route = createFileRoute('/study')({
@@ -157,31 +158,34 @@ function Study() {
     [cur, revealed, filter, show],
   )
 
+  // Undo takes back the last change, which is usually the last answer; the
+  // button names it.
+  const undoLabel = useUndoLabel()
   const undo = useCallback(async () => {
-    if (busy.current || answered === 0) return
+    if (busy.current || !undoLabel) return
     busy.current = true
     try {
-      await core.run('undo')
-      setAnswered((n) => n - 1)
-      setNotice(null)
+      const label = await core.run<string>('undo')
+      if (label === 'Answer') setAnswered((n) => Math.max(0, n - 1))
+      setNotice(label === 'Answer' ? null : `Undone: ${label}.`)
       await loadNext()
     } catch (e) {
-      if (e instanceof CoreCallError && e.core.kind === 'nothing_to_undo') setAnswered(0)
-      else setError(errorMessage(e))
+      if (!(e instanceof CoreCallError && e.core.kind === 'nothing_to_undo')) setError(errorMessage(e))
     } finally {
       busy.current = false
     }
-  }, [loadNext, answered])
+  }, [loadNext, undoLabel])
+  useEffect(() => {
+    screenUndo.current = undo
+    return () => {
+      if (screenUndo.current === undo) screenUndo.current = null
+    }
+  }, [undo])
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (e.metaKey || e.ctrlKey || e.altKey) {
-        if ((e.metaKey || e.ctrlKey) && e.key === 'z' && !(e.target as HTMLElement).closest('input, textarea')) {
-          e.preventDefault()
-          undo()
-        }
-        return
-      }
+      // ⌘Z goes through the app root (screenUndo).
+      if (e.metaKey || e.ctrlKey || e.altKey) return
       if (document.querySelector('.scrim')) return
       const t = e.target as HTMLElement
       const inTyped = t.closest('[data-typed]')
@@ -259,7 +263,7 @@ function Study() {
           </p>
           <div className="row">
             <Link to="/" className="btn btn--solid">Back to decks</Link>
-            {answered > 0 ? <button className="btn btn--ghost" onClick={undo}>Undo last answer</button> : null}
+            {undoLabel ? <button className="btn btn--ghost" onClick={undo}>{undoText(undoLabel)}</button> : null}
           </div>
         </div>
       </main>
@@ -357,7 +361,7 @@ function Study() {
             </span>
           ) : null}
           <span className="hint-side">
-            <button className="btn btn--ghost btn--sm" onClick={undo} disabled={answered === 0}>Undo</button>
+            <button className="btn btn--ghost btn--sm" onClick={undo} disabled={!undoLabel}>{undoLabel ? undoText(undoLabel) : 'Undo'}</button>
             <kbd className="kbd" aria-hidden="true">Z</kbd>
           </span>
         </div>

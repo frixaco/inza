@@ -66,7 +66,10 @@ function cleaned(note: Note, tags: string): Note {
 function Edit() {
   const { key } = Route.useParams()
   const router = useRouter()
-  const loaded = useCore(() => core.call<NoteView>('note', { key }), [key], () => false)
+  // Read again after an undo (⌘Z, the palette), unless the learner is
+  // typing an edit.
+  const dirtyRef = useRef(false)
+  const loaded = useCore(() => core.call<NoteView>('note', { key }), [key], (ops) => ops.includes('undo') && !dirtyRef.current)
   const [note, setNote] = useState<Note | null>(null)
   const [tags, setTags] = useState('')
   const [base, setBase] = useState('')
@@ -87,6 +90,7 @@ function Edit() {
   }, [loaded.data])
 
   const dirty = note != null && JSON.stringify(cleaned(note, tags)) !== base
+  dirtyRef.current = dirty
 
   useBlocker({
     shouldBlockFn: () => !deleted.current && dirty && !window.confirm('Leave without saving your changes?'),

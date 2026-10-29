@@ -131,3 +131,35 @@ test('an undone review leaves the other device too (review_undo)', async ({ brow
   await expectSynced(a.page)
   await expect(b.page.getByRole('row', { name: /Symbol for oxygen\?.*new/ })).toBeVisible()
 })
+
+test('undo names what it takes back, in study and anywhere with ⌘Z', async ({ browser }) => {
+  const { page } = await device(browser)
+  await importFolder(page, DECK)
+  await page.goto('/study')
+  await expect(front(page)).toHaveText('Symbol for oxygen?')
+  await page.keyboard.press('Space')
+  await expect(page.locator('.card .cf-back')).toHaveText('O')
+  await page.keyboard.press('4')
+  await expect(page.getByRole('button', { name: 'Undo answer' })).toBeEnabled()
+
+  // An edit is the last change now: undo would take back the edit.
+  await page.getByRole('link', { name: 'Edit note' }).click()
+  await page.getByRole('textbox', { name: 'Answer', exact: true }).fill('H₂')
+  await page.getByRole('button', { name: 'Save' }).click()
+  await expect(page.getByRole('status')).toHaveText('Saved.')
+  await page.goBack()
+  await expect(page.getByRole('button', { name: 'Undo edit note' })).toBeVisible()
+
+  // ⌘Z outside study, then the palette names the answer.
+  await page.getByRole('link', { name: 'Decks' }).click()
+  await page.keyboard.press('ControlOrMeta+z')
+  await expect(page.getByRole('status')).toHaveText('Undone: Edit note.')
+  await page.keyboard.press('ControlOrMeta+k')
+  await page.getByRole('combobox', { name: 'Search' }).fill('undo')
+  await expect(page.getByRole('option').first()).toContainText('Undo answer')
+  await page.keyboard.press('Enter')
+  await expect(page.getByRole('status')).toHaveText('Undone: Answer.')
+  expect(await deckCounts(page, 'Chemistry')).toEqual([4, 0, 0])
+  await page.goto(`/edit/${encodeURIComponent('e2e/chem:hydrogen')}`)
+  await expect(page.getByRole('textbox', { name: 'Answer', exact: true })).toHaveValue('H')
+})

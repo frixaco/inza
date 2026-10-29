@@ -65,3 +65,6 @@ export function htmlText(html: string): string {
   if (typeof DOMParser === 'undefined') return html
   return new DOMParser().parseFromString(html, 'text/html').body.textContent ?? ''
 }
+
+/** The undo button for a core undo label: "Answer" → "Undo answer". */
+export const undoText = (label: string) => `Undo ${label.charAt(0).toLowerCase()}${label.slice(1)}`

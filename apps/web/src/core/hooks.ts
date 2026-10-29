@@ -53,3 +53,14 @@ export function useSyncStatus(): SyncStatus {
     () => core.status,
   )
 }
+
+/** What undo would take back (`undo_label`: "Answer", "Edit note", …),
+ *  null when there is nothing to undo. */
+export function useUndoLabel(): string | null {
+  return useCore(() => core.call<string | null>('undo_label'), []).data ?? null
+}
+
+/** The undo of the screen on show, if it has its own (study reloads its
+ *  card). ⌘Z has one owner, the app root, which calls this or the plain
+ *  undo, so one key press never undoes twice. */
+export const screenUndo: { current: (() => void) | null } = { current: null }

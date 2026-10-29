@@ -54,6 +54,11 @@ button { font: inherit; }
 .notice--error { border-color: color-mix(in oklab, var(--again) 50%, var(--line)); }
 .error-text { color: var(--again-ink); font: 400 14px/20px var(--font-ui); }
 /* An action inside a line of text. */
+.toast {
+  position: fixed; left: 50%; bottom: 24px; z-index: 40; transform: translateX(-50%); max-width: calc(100% - 32px);
+  padding: 10px 16px; border: 1px solid var(--line-strong); border-radius: var(--r-3); background: var(--surface); box-shadow: var(--shadow);
+  font: 500 14px/20px var(--font-ui); color: var(--ink); animation: rise .16s var(--ease);
+}
 .link-button { padding: 0; border: 0; background: none; color: var(--ink); font: inherit; text-decoration: underline; text-underline-offset: 2px; cursor: pointer; }
 .link-button:hover { text-decoration-thickness: 2px; }
 .mono { font-family: var(--font-mono); font-size: 13px; }
