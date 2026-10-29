@@ -1,12 +1,18 @@
-//! The sync worker: one thread that syncs on start, 2 s after the last
-//! local change (debounce), on request, and every 5 minutes while the app
-//! is open (SYNC_DESIGN §8.7, §8.8). It also runs sign-in, which blocks on
-//! the network and the browser, and on-demand media downloads.
+//! The sync worker: one thread with its own connection to the account
+//! database, so a sync that waits on the network never blocks the UI. It
+//! also runs sign-in, which blocks on the network and the browser, and
+//! on-demand media downloads. Events go back to the UI on a channel the
+//! app awaits.
 //!
-//! The worker has its own connection to the account database, so a sync
-//! that waits on the network never blocks the UI's connection; events go
-//! back to the UI on a channel the window awaits.
+//! When it syncs (SYNC_DESIGN §8.7, §8.8, §9.7):
+//! - on start, on request, and when the app goes to the background or
+//!   comes back;
+//! - 2 s after the last local change (debounce);
+//! - every 5 minutes;
+//! - after a failure, again with exponential backoff and full jitter
+//!   (1 s base, 5 minute cap).
 
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, RecvTimeoutError};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -15,10 +21,13 @@ use futures::channel::mpsc::{UnboundedReceiver, UnboundedSender, unbounded};
 use inza_core::Store;
 
 use crate::account::Account;
-use crate::net::{self, Prompt, SyncSummary};
+use crate::net::{self, Prompt};
+use crate::state::{SyncError, SyncErrorKind, lock};
 
 const DEBOUNCE: Duration = Duration::from_secs(2);
 const PERIOD: Duration = Duration::from_secs(5 * 60);
+const BACKOFF_BASE: Duration = Duration::from_secs(1);
+const BACKOFF_CAP: Duration = Duration::from_secs(5 * 60);
 
 enum Trigger {
     Now,
@@ -31,9 +40,9 @@ enum Trigger {
 #[derive(Debug)]
 pub enum Event {
     Started,
-    Finished(Result<SyncSummary, String>),
+    Finished(Result<(), SyncError>),
     Prompt(Prompt),
-    SignedIn(Result<String, String>),
+    SignedIn(Result<(), String>),
     /// Blobs a shown card needed arrived.
     MediaFetched,
 }
@@ -41,6 +50,7 @@ pub enum Event {
 #[derive(Clone)]
 pub struct SyncHandle {
     tx: mpsc::Sender<Trigger>,
+    cancel: Arc<AtomicBool>,
 }
 
 impl SyncHandle {
@@ -55,7 +65,13 @@ impl SyncHandle {
     }
 
     pub fn sign_in(&self, user: String) {
+        self.cancel.store(false, Ordering::SeqCst);
         let _ = self.tx.send(Trigger::SignIn(user));
+    }
+
+    /// Stops a sign-in that waits for the browser or a device code.
+    pub fn cancel_sign_in(&self) {
+        self.cancel.store(true, Ordering::SeqCst);
     }
 
     /// Download these blobs (SHA-256 hex) now: a shown card needs them.
@@ -67,83 +83,274 @@ impl SyncHandle {
 pub fn start(acct: Arc<Mutex<Account>>) -> (SyncHandle, UnboundedReceiver<Event>) {
     let (tx, rx) = mpsc::channel();
     let (etx, erx) = unbounded();
+    let cancel = Arc::new(AtomicBool::new(false));
+    let worker_cancel = cancel.clone();
     std::thread::Builder::new()
         .name("inza-sync".into())
-        .spawn(move || worker(rx, etx, acct))
-        .expect("sync thread");
-    (SyncHandle { tx }, erx)
+        .spawn(move || Worker::new(acct, etx, worker_cancel).run(rx))
+        .expect("spawn the sync thread");
+    (SyncHandle { tx, cancel }, erx)
 }
 
-fn worker(
-    rx: mpsc::Receiver<Trigger>,
-    events: UnboundedSender<Event>,
+/// When the next sync is due.
+#[derive(Debug)]
+struct Timer {
+    /// A sync asked for: a trigger or a retry.
+    due: Option<Instant>,
+    /// 2 s after the last local change.
+    debounce: Option<Instant>,
+    /// The periodic sync.
+    periodic: Instant,
+    /// Failures in a row, for the backoff.
+    failures: u32,
+}
+
+impl Timer {
+    fn new(now: Instant) -> Timer {
+        Timer {
+            due: Some(now),
+            debounce: None,
+            periodic: now + PERIOD,
+            failures: 0,
+        }
+    }
+
+    fn wake(&self) -> Instant {
+        [self.due, self.debounce]
+            .into_iter()
+            .flatten()
+            .fold(self.periodic, Instant::min)
+    }
+
+    fn now(&mut self, now: Instant) {
+        self.due = Some(now);
+    }
+
+    /// A local change: each one restarts the debounce.
+    fn changed(&mut self, now: Instant) {
+        self.debounce = Some(now + DEBOUNCE);
+    }
+
+    /// Whether a sync runs now; if so, the timer resets.
+    fn take(&mut self, now: Instant) -> bool {
+        if self.wake() > now {
+            return false;
+        }
+        self.due = None;
+        self.debounce = None;
+        self.periodic = now + PERIOD;
+        true
+    }
+
+    /// After a sync. `retry`: the failure can pass on its own (network,
+    /// server error), so try again with backoff. `jitter` is in [0, 1).
+    fn finished(&mut self, ok: bool, retry: bool, now: Instant, jitter: f64) {
+        if ok {
+            self.failures = 0;
+            return;
+        }
+        self.failures = self.failures.saturating_add(1);
+        if retry {
+            let cap = backoff_cap(self.failures);
+            self.due = Some(now + cap.mul_f64(jitter));
+        }
+    }
+}
+
+/// The backoff window after `failures` failures in a row: 1 s, 2 s, 4 s,
+/// … up to 5 minutes.
+fn backoff_cap(failures: u32) -> Duration {
+    let exp = failures.saturating_sub(1).min(16);
+    (BACKOFF_BASE * 2u32.pow(exp)).min(BACKOFF_CAP)
+}
+
+fn jitter() -> f64 {
+    let mut b = [0u8; 8];
+    if getrandom::fill(&mut b).is_err() {
+        return 0.5;
+    }
+    (u64::from_le_bytes(b) >> 11) as f64 / (1u64 << 53) as f64
+}
+
+struct Worker {
     acct: Arc<Mutex<Account>>,
-) {
-    // Opened on this thread: the worker's own connection (WAL).
-    let mut store: Option<Store> = None;
-    let mut due = Some(Instant::now());
-    let mut periodic = Instant::now() + PERIOD;
-    loop {
-        let wake = due.map_or(periodic, |d| d.min(periodic));
-        let wait = wake.saturating_duration_since(Instant::now());
-        match rx.recv_timeout(wait) {
-            Ok(Trigger::Now) => due = Some(Instant::now()),
-            Ok(Trigger::Changed) => due = Some(Instant::now() + DEBOUNCE),
-            Ok(Trigger::SignIn(user)) => {
-                let tx = events.clone();
-                let prompt = move |p: Prompt| {
-                    let _ = tx.unbounded_send(Event::Prompt(p));
-                };
-                let r = net::login(&acct, &user, &prompt).map(|me| {
-                    me["account"].as_str().unwrap_or(user.as_str()).to_string()
-                });
-                let ok = r.is_ok();
-                if events.unbounded_send(Event::SignedIn(r)).is_err() {
-                    return;
+    events: UnboundedSender<Event>,
+    cancel: Arc<AtomicBool>,
+    /// Opened on first use, on this thread.
+    store: Option<Store>,
+}
+
+impl Worker {
+    fn new(
+        acct: Arc<Mutex<Account>>,
+        events: UnboundedSender<Event>,
+        cancel: Arc<AtomicBool>,
+    ) -> Worker {
+        Worker {
+            acct,
+            events,
+            cancel,
+            store: None,
+        }
+    }
+
+    fn signed_in(&self) -> bool {
+        lock(&self.acct).signed_in()
+    }
+
+    /// Sends an event; false when the app is gone.
+    fn send(&self, ev: Event) -> bool {
+        self.events.unbounded_send(ev).is_ok()
+    }
+
+    fn store(&mut self) -> Result<&mut Store, String> {
+        if self.store.is_none() {
+            let s = lock(&self.acct).open_store()?;
+            self.store = Some(s);
+        }
+        Ok(self.store.as_mut().expect("opened above"))
+    }
+
+    fn run(mut self, rx: mpsc::Receiver<Trigger>) {
+        let mut timer = Timer::new(Instant::now());
+        loop {
+            let wait = timer.wake().saturating_duration_since(Instant::now());
+            match rx.recv_timeout(wait) {
+                Ok(Trigger::Now) => timer.now(Instant::now()),
+                Ok(Trigger::Changed) => timer.changed(Instant::now()),
+                Ok(Trigger::SignIn(user)) => {
+                    let ok = self.sign_in(&user);
+                    if !self.send(Event::SignedIn(ok)) {
+                        return;
+                    }
+                    timer.now(Instant::now());
                 }
-                if ok {
-                    due = Some(Instant::now());
-                }
-            }
-            Ok(Trigger::Fetch(hashes)) => {
-                if acct.lock().unwrap().signed_in() {
-                    let r = own(&mut store, &acct).and_then(|s| net::fetch_media(&acct, s, &hashes));
-                    match r {
-                        Ok(n) if n > 0 => {
-                            if events.unbounded_send(Event::MediaFetched).is_err() {
-                                return;
-                            }
-                        }
-                        Ok(_) => {}
-                        Err(e) => eprintln!("inza-desktop: {e}"),
+                Ok(Trigger::Fetch(hashes)) => {
+                    if !self.fetch(&hashes) {
+                        return;
                     }
                 }
+                Err(RecvTimeoutError::Timeout) => {}
+                Err(RecvTimeoutError::Disconnected) => return,
             }
-            Err(RecvTimeoutError::Timeout) => {}
-            Err(RecvTimeoutError::Disconnected) => return,
-        }
-        let now = Instant::now();
-        if due.is_some_and(|d| d <= now) || periodic <= now {
-            due = None;
-            periodic = now + PERIOD;
-            if !acct.lock().unwrap().signed_in() {
+            if !timer.take(Instant::now()) || !self.signed_in() {
                 continue;
             }
-            if events.unbounded_send(Event::Started).is_err() {
+            if !self.send(Event::Started) {
                 return;
             }
-            let r = own(&mut store, &acct).and_then(|s| net::sync(&acct, s));
-            if events.unbounded_send(Event::Finished(r)).is_err() {
+            let acct = self.acct.clone();
+            let r = self
+                .store()
+                .map_err(|e| SyncError::new(SyncErrorKind::Failed, e))
+                .and_then(|s| net::sync(&acct, s));
+            let retry = r.as_ref().is_err_and(SyncError::retry);
+            timer.finished(r.is_ok(), retry, Instant::now(), jitter());
+            if !self.send(Event::Finished(r)) {
                 return;
+            }
+        }
+    }
+
+    fn sign_in(&mut self, user: &str) -> Result<(), String> {
+        let tx = self.events.clone();
+        let prompt = move |p: Prompt| {
+            let _ = tx.unbounded_send(Event::Prompt(p));
+        };
+        net::login(&self.acct, user, &prompt, &self.cancel)
+    }
+
+    /// Downloads blobs a shown card needs. False when the app is gone.
+    fn fetch(&mut self, hashes: &[String]) -> bool {
+        if !self.signed_in() {
+            return true;
+        }
+        let acct = self.acct.clone();
+        match self
+            .store()
+            .and_then(|s| net::fetch_media(&acct, s, hashes))
+        {
+            Ok(0) => true,
+            Ok(_) => self.send(Event::MediaFetched),
+            Err(e) => {
+                eprintln!("inza-desktop: {e}");
+                true
             }
         }
     }
 }
 
-/// The worker's connection, opened on first use.
-fn own<'a>(store: &'a mut Option<Store>, acct: &Mutex<Account>) -> Result<&'a mut Store, String> {
-    if store.is_none() {
-        *store = Some(acct.lock().unwrap().open_store()?);
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn secs(n: u64) -> Duration {
+        Duration::from_secs(n)
     }
-    Ok(store.as_mut().expect("opened"))
+
+    #[test]
+    fn syncs_at_start_then_every_five_minutes() {
+        let t0 = Instant::now();
+        let mut t = Timer::new(t0);
+        assert!(t.take(t0));
+        t.finished(true, false, t0, 0.0);
+        assert!(!t.take(t0 + secs(299)));
+        assert_eq!(t.wake(), t0 + PERIOD);
+        assert!(t.take(t0 + secs(300)));
+    }
+
+    #[test]
+    fn a_change_waits_for_the_debounce_and_each_change_restarts_it() {
+        let t0 = Instant::now();
+        let mut t = Timer::new(t0);
+        assert!(t.take(t0));
+        t.finished(true, false, t0, 0.0);
+        t.changed(t0 + secs(10));
+        t.changed(t0 + secs(11));
+        assert!(!t.take(t0 + secs(12)));
+        assert!(t.take(t0 + secs(13)));
+    }
+
+    #[test]
+    fn failures_back_off_exponentially_up_to_five_minutes() {
+        assert_eq!(backoff_cap(1), secs(1));
+        assert_eq!(backoff_cap(2), secs(2));
+        assert_eq!(backoff_cap(5), secs(16));
+        assert_eq!(backoff_cap(9), secs(256));
+        assert_eq!(backoff_cap(10), secs(300));
+        assert_eq!(backoff_cap(1000), secs(300));
+
+        let t0 = Instant::now();
+        let mut t = Timer::new(t0);
+        assert!(t.take(t0));
+        for n in 1..=4 {
+            t.finished(false, true, t0, 0.999);
+            let wait = t.wake() - t0;
+            assert!(
+                wait < backoff_cap(n) && wait > backoff_cap(n).mul_f64(0.99),
+                "{n}: {wait:?}"
+            );
+        }
+        t.finished(true, false, t0, 0.5);
+        assert_eq!(t.failures, 0);
+    }
+
+    #[test]
+    fn a_failure_that_needs_the_learner_waits_for_the_next_trigger() {
+        let t0 = Instant::now();
+        let mut t = Timer::new(t0);
+        assert!(t.take(t0));
+        t.finished(false, false, t0, 0.0);
+        assert_eq!(t.wake(), t0 + PERIOD);
+    }
+
+    #[test]
+    fn a_change_does_not_push_back_a_sooner_retry() {
+        let t0 = Instant::now();
+        let mut t = Timer::new(t0);
+        assert!(t.take(t0));
+        t.finished(false, true, t0, 0.1); // retry in 0.1 s
+        t.changed(t0);
+        assert!(t.wake() < t0 + secs(1));
+    }
 }

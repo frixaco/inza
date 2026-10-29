@@ -122,8 +122,11 @@ impl Account {
         std::fs::create_dir_all(&self.dir).map_err(|e| format!("{}: {e}", self.dir.display()))?;
         let p = self.dir.join("desktop.json");
         let tmp = self.dir.join("desktop.json.tmp");
-        std::fs::write(&tmp, serde_json::to_vec_pretty(&self.cfg).unwrap_or_default())
-            .map_err(|e| format!("{}: {e}", tmp.display()))?;
+        std::fs::write(
+            &tmp,
+            serde_json::to_vec_pretty(&self.cfg).unwrap_or_default(),
+        )
+        .map_err(|e| format!("{}: {e}", tmp.display()))?;
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;

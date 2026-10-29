@@ -501,7 +501,15 @@ impl Element for RichText {
             }
             paint_backgrounds(slice, &xs, baseline, window);
             for (k, piece) in slice.iter().enumerate() {
-                paint_piece(piece, xs[k], baseline, k + 1 == slice.len(), &mut links, window, cx);
+                paint_piece(
+                    piece,
+                    xs[k],
+                    baseline,
+                    k + 1 == slice.len(),
+                    &mut links,
+                    window,
+                    cx,
+                );
             }
             y += line.ascent + line.descent;
         }
@@ -570,7 +578,12 @@ fn paint_piece(
                 if let Some(fill) = shaped.run.background {
                     let top = baseline - shaped.ascent;
                     window.paint_quad(fill_quad(
-                        rect(bx, top - 1.0, shaped.width, shaped.ascent + shaped.descent + 2.0),
+                        rect(
+                            bx,
+                            top - 1.0,
+                            shaped.width,
+                            shaped.ascent + shaped.descent + 2.0,
+                        ),
                         fill,
                     ));
                 }
@@ -588,7 +601,15 @@ fn paint_piece(
             layout,
             color,
             fallback,
-        } => paint_math(layout, *color, fallback, x, baseline - layout.ascent, window, cx),
+        } => paint_math(
+            layout,
+            *color,
+            fallback,
+            x,
+            baseline - layout.ascent,
+            window,
+            cx,
+        ),
         Kind::Field {
             label,
             fill,
@@ -597,7 +618,12 @@ fn paint_piece(
         } => {
             let top = baseline - label.ascent - pad;
             window.paint_quad(quad(
-                rect(x + 2.0, top, piece.width - 4.0, label.ascent + label.descent + pad * 2.0),
+                rect(
+                    x + 2.0,
+                    top,
+                    piece.width - 4.0,
+                    label.ascent + label.descent + pad * 2.0,
+                ),
                 px(6.0),
                 *fill,
                 px(1.0),

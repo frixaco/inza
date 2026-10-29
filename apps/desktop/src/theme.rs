@@ -28,8 +28,12 @@ pub fn load_fonts(cx: &mut App) {
         Cow::Borrowed(include_bytes!("../assets/fonts/SpaceMono-Bold.ttf")),
         Cow::Borrowed(include_bytes!("../assets/fonts/SpaceMono-Italic.ttf")),
         Cow::Borrowed(include_bytes!("../assets/fonts/SpaceMono-BoldItalic.ttf")),
-        Cow::Borrowed(include_bytes!("../assets/fonts/ZenKakuGothicNew-Regular.ttf")),
-        Cow::Borrowed(include_bytes!("../assets/fonts/ZenKakuGothicNew-Medium.ttf")),
+        Cow::Borrowed(include_bytes!(
+            "../assets/fonts/ZenKakuGothicNew-Regular.ttf"
+        )),
+        Cow::Borrowed(include_bytes!(
+            "../assets/fonts/ZenKakuGothicNew-Medium.ttf"
+        )),
         Cow::Borrowed(include_bytes!("../assets/fonts/ZenKakuGothicNew-Bold.ttf")),
         Cow::Borrowed(inza_math::font_data()),
     ];
@@ -63,13 +67,16 @@ pub struct Palette {
     pub hard_press: Hsla,
     pub good_press: Hsla,
     pub easy_press: Hsla,
-    pub on_good: Hsla,
+    pub on_again: Hsla,
     pub on_hard: Hsla,
+    pub on_good: Hsla,
+    pub on_easy: Hsla,
     pub again_ink: Hsla,
     pub hard_ink: Hsla,
     pub good_ink: Hsla,
     pub easy_ink: Hsla,
     pub heat2: Hsla,
+    pub heat3: Hsla,
     pub scrim: Hsla,
 }
 
@@ -96,7 +103,11 @@ impl Palette {
             ink: ld(0x1c1b19, 0xeeebe4),
             ink2: ld(0x45433e, 0xc2beb6),
             ink3: ld(0x5f5c56, 0x9a968e),
-            shadow: if dark { hexa(0x00000066) } else { hexa(0x1c1b1914) },
+            shadow: if dark {
+                hexa(0x00000066)
+            } else {
+                hexa(0x1c1b1914)
+            },
             orange: hex(0xff5a00),
             orange_ink: ld(0x953200, 0xff7a33),
             focus: ld(0xd14800, 0xff7a33),
@@ -108,14 +119,21 @@ impl Palette {
             hard_press: ld(0xdba224, 0xcf9719),
             good_press: ld(0x21613a, 0x23663a),
             easy_press: ld(0x174fa6, 0x1d52ab),
-            on_good: hex(0xffffff),
+            on_again: hex(0xffffff),
             on_hard: hex(0x1c1b19),
+            on_good: hex(0xffffff),
+            on_easy: hex(0xffffff),
             again_ink: ld(0xa81f24, 0xff8077),
             hard_ink: ld(0x7a4f00, 0xf2c14e),
             good_ink: ld(0x1d6535, 0x73d394),
             easy_ink: ld(0x1a55b0, 0x82b8ff),
             heat2: ld(0xa19d94, 0x615f59),
-            scrim: if dark { hexa(0x000000a6) } else { hexa(0x1c1b1966) },
+            heat3: ld(0x6c6861, 0x9a968e),
+            scrim: if dark {
+                hexa(0x000000a6)
+            } else {
+                hexa(0x1c1b1966)
+            },
         }
     }
 
@@ -177,7 +195,11 @@ impl AppTheme {
         use gpui_kit::component::{Theme, ThemeMode};
         cx.set_global(AppTheme { dark });
         Theme::change(
-            if dark { ThemeMode::Dark } else { ThemeMode::Light },
+            if dark {
+                ThemeMode::Dark
+            } else {
+                ThemeMode::Light
+            },
             None,
             cx,
         );

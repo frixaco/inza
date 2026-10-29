@@ -67,7 +67,12 @@ impl ImageCache {
 
 fn image_srcs(card: &Card) -> Vec<String> {
     fn slots(media: &[inza_render::MediaSlot], out: &mut Vec<String>) {
-        out.extend(media.iter().filter(|m| m.kind == MediaKind::Image).map(|m| m.src.clone()));
+        out.extend(
+            media
+                .iter()
+                .filter(|m| m.kind == MediaKind::Image)
+                .map(|m| m.src.clone()),
+        );
     }
     let mut out = Vec::new();
     for s in card.front.iter().chain(&card.answer) {

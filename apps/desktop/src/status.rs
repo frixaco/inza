@@ -92,12 +92,18 @@ mod imp {
     }
 
     pub fn set_due(n: u32) {
-        let Some(mtm) = MainThreadMarker::new() else { return };
+        let Some(mtm) = MainThreadMarker::new() else {
+            return;
+        };
         ITEM.with(|cell| {
             let mut cell = cell.borrow_mut();
             let it = cell.get_or_insert_with(|| create(mtm));
             if let Some(button) = it.item.button(mtm) {
-                let title = if n > 0 { format!(" {n}") } else { String::new() };
+                let title = if n > 0 {
+                    format!(" {n}")
+                } else {
+                    String::new()
+                };
                 button.setTitle(&NSString::from_str(&title));
             }
             let line = match n {

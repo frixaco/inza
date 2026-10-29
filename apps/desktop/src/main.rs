@@ -15,24 +15,28 @@ mod fixtures;
 mod gallery;
 mod media;
 mod net;
+mod palette;
 mod screens;
 #[cfg(feature = "screenshot")]
 mod screenshot;
+mod state;
 mod status;
 mod sync;
+#[cfg(test)]
+mod tests;
 mod text;
 mod theme;
 mod ui;
 
 use std::path::PathBuf;
 use std::rc::Rc;
-use std::sync::{Arc, Mutex};
 
 use gpui_kit::*;
 
 use crate::account::{Account, ThemeChoice};
-use crate::app::InzaApp;
+use crate::app::{InzaApp, Route};
 use crate::gallery::Gallery;
+use crate::state::AppState;
 use crate::theme::AppTheme;
 
 struct Args {
@@ -106,7 +110,11 @@ fn open_gallery_at(fixture: Option<&str>, revealed: bool, cx: &mut App) {
         .and_then(|name| fixtures.iter().position(|f| f.name.starts_with(name)))
         .unwrap_or(0);
     let options = WindowOptions {
-        window_bounds: Some(WindowBounds::Windowed(Bounds::centered(None, size(px(1440.0), px(900.0)), cx))),
+        window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
+            None,
+            size(px(1440.0), px(900.0)),
+            cx,
+        ))),
         titlebar: Some(TitlebarOptions {
             title: Some("Inza · Card fixtures".into()),
             ..Default::default()
@@ -120,17 +128,99 @@ fn open_gallery_at(fixture: Option<&str>, revealed: bool, cx: &mut App) {
     }
 }
 
+actions!(
+    inza,
+    [
+        /// The card fixture gallery, a debug window.
+        OpenGallery
+    ]
+);
+
+/// Key bindings by screen context. Single keys skip text fields
+/// (`!Input`); `secondary` is ⌘ on macOS and Ctrl elsewhere.
+fn bind_keys(cx: &mut App) {
+    use crate::app::*;
+    use crate::screens::{browse, decks, edit, import, study};
+    let table: Vec<(&str, Box<dyn Action>, Option<&str>)> = vec![
+        ("cmd-q", Box::new(Quit), None),
+        ("secondary-,", Box::new(OpenSettings), None),
+        ("secondary-o", Box::new(ImportDeck), None),
+        ("secondary-1", Box::new(ShowDecks), None),
+        ("secondary-2", Box::new(ShowBrowse), None),
+        ("secondary-3", Box::new(ShowStats), None),
+        ("secondary-4", Box::new(ShowConflicts), None),
+        ("secondary-shift-d", Box::new(ToggleTheme), None),
+        ("secondary-k", Box::new(TogglePalette), None),
+        ("escape", Box::new(Back), Some("Inza")),
+        ("enter", Box::new(decks::StudyAll), Some("Decks")),
+        ("i", Box::new(decks::OpenImport), Some("Decks")),
+        (
+            "space",
+            Box::new(study::ShowAnswer),
+            Some("Study && !Input"),
+        ),
+        (
+            "enter",
+            Box::new(study::ShowAnswer),
+            Some("Study && !Input"),
+        ),
+        ("1", Box::new(study::Again), Some("Study && !Input")),
+        ("2", Box::new(study::Hard), Some("Study && !Input")),
+        ("3", Box::new(study::Good), Some("Study && !Input")),
+        ("4", Box::new(study::Easy), Some("Study && !Input")),
+        ("z", Box::new(study::Undo), Some("Study && !Input")),
+        (
+            "secondary-z",
+            Box::new(study::Undo),
+            Some("Study && !Input"),
+        ),
+        ("e", Box::new(study::EditNote), Some("Study && !Input")),
+        ("r", Box::new(study::Replay), Some("Study && !Input")),
+        (
+            "up",
+            Box::new(browse::SelectPrevious),
+            Some("Browse && !Input"),
+        ),
+        (
+            "down",
+            Box::new(browse::SelectNext),
+            Some("Browse && !Input"),
+        ),
+        (
+            "enter",
+            Box::new(browse::OpenNote),
+            Some("Browse && !Input"),
+        ),
+        (
+            "s",
+            Box::new(browse::ToggleSuspend),
+            Some("Browse && !Input"),
+        ),
+        ("secondary-enter", Box::new(import::Apply), Some("Import")),
+        // Also inside a field, where the field's own ⌘↵ would add a line.
+        ("secondary-enter", Box::new(edit::Save), Some("Edit")),
+        (
+            "secondary-enter",
+            Box::new(edit::Save),
+            Some("Edit > Input"),
+        ),
+    ];
+    let bindings: Vec<KeyBinding> = table
+        .into_iter()
+        .map(|(keys, action, context)| {
+            let context = context.map(|c| {
+                KeyBindingContextPredicate::parse(c)
+                    .expect("a key context")
+                    .into()
+            });
+            KeyBinding::load(keys, action, context, false, None, cx).expect("a keystroke")
+        })
+        .collect();
+    cx.bind_keys(bindings);
+}
+
 fn menus(cx: &mut App) {
     use crate::app::*;
-    cx.bind_keys([
-        KeyBinding::new("cmd-q", Quit, None),
-        KeyBinding::new("cmd-,", OpenSettings, None),
-        KeyBinding::new("cmd-o", ImportDeck, None),
-        KeyBinding::new("cmd-1", ShowDecks, None),
-        KeyBinding::new("cmd-2", ShowBrowse, None),
-        KeyBinding::new("cmd-3", ShowConflicts, None),
-        KeyBinding::new("cmd-shift-d", ToggleTheme, None),
-    ]);
     cx.on_action(|_: &Quit, cx| cx.quit());
     cx.on_action(|_: &OpenGallery, cx| open_gallery(cx));
     cx.set_menus([
@@ -146,6 +236,7 @@ fn menus(cx: &mut App) {
         Menu::new("View").items([
             MenuItem::action("Decks", ShowDecks),
             MenuItem::action("Browse", ShowBrowse),
+            MenuItem::action("Stats", ShowStats),
             MenuItem::action("Conflicts", ShowConflicts),
             MenuItem::separator(),
             MenuItem::action("Command Palette", TogglePalette),
@@ -167,7 +258,11 @@ fn main() {
         #[cfg(feature = "screenshot")]
         {
             let dir = std::path::Path::new(&dir);
-            let r = if app { screenshot::run_app(dir) } else { screenshot::run(dir) };
+            let r = if app {
+                screenshot::run_app(dir)
+            } else {
+                screenshot::run(dir)
+            };
             if let Err(err) = r {
                 eprintln!("inza-desktop: screenshots failed: {err:#}");
                 std::process::exit(1);
@@ -200,8 +295,7 @@ fn main() {
             cx.activate(true);
             return;
         }
-        type Opened = (Arc<Mutex<Account>>, Arc<Mutex<inza_core::Store>>);
-        let opened = (|| -> Result<Opened, String> {
+        let opened = (|| -> Result<(Account, inza_core::Store), String> {
             let dir = match args.data_dir.clone() {
                 Some(d) => d,
                 None => Account::default_dir()?,
@@ -211,7 +305,7 @@ fn main() {
                 acct.cfg.theme = ThemeChoice::Dark;
             }
             let store = acct.open_store()?;
-            Ok((Arc::new(Mutex::new(acct)), Arc::new(Mutex::new(store))))
+            Ok((acct, store))
         })();
         let (acct, store) = match opened {
             Ok(x) => x,
@@ -220,9 +314,14 @@ fn main() {
                 std::process::exit(1);
             }
         };
+        bind_keys(cx);
         menus(cx);
         let options = WindowOptions {
-            window_bounds: Some(WindowBounds::Windowed(Bounds::centered(None, size(px(1180.0), px(880.0)), cx))),
+            window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
+                None,
+                size(px(1180.0), px(880.0)),
+                cx,
+            ))),
             // The app's top bar draws the title bar area in the page colour.
             titlebar: Some(TitlebarOptions {
                 title: Some("Inza".into()),
@@ -234,11 +333,11 @@ fn main() {
         };
         let import = args.import.clone();
         let opened = gpui_kit::open_window(options, cx, move |window, cx| {
+            let state = cx.new(|cx| AppState::new(store, acct, true, cx));
             cx.new(|cx| {
-                let mut app = InzaApp::new(store, acct, true, window, cx);
+                let mut app = InzaApp::new(state, window, cx);
                 if let Some(path) = import {
-                    app.go(app::Screen::Import, window, cx);
-                    app.prepare_package(path, window, cx);
+                    app.navigate(Route::Import(Some(path)), window, cx);
                 }
                 app
             })

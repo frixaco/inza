@@ -113,7 +113,11 @@ pub fn legend(text: impl Into<SharedString>, p: &Palette) -> Div {
 fn stack(items: Vec<(f32, AnyElement)>) -> Div {
     let mut col = div().flex().flex_col().w_full();
     for (i, (gap, el)) in items.into_iter().enumerate() {
-        col = col.child(if i == 0 { div().child(el) } else { div().pt(px(gap)).child(el) });
+        col = col.child(if i == 0 {
+            div().child(el)
+        } else {
+            div().pt(px(gap)).child(el)
+        });
     }
     col
 }
@@ -143,7 +147,10 @@ pub fn face(card: &Card, ctx: &Ctx) -> AnyElement {
     if !card.answer.is_empty() {
         items.push((24.0, rule(p)));
         for (i, section) in card.answer.iter().enumerate() {
-            items.push((if i == 0 { 20.0 } else { 16.0 }, section_view(section, true, card, ctx)));
+            items.push((
+                if i == 0 { 20.0 } else { 16.0 },
+                section_view(section, true, card, ctx),
+            ));
         }
     }
     if !card.personal.is_empty() {
@@ -264,7 +271,11 @@ fn section_view(section: &Section, answer_area: bool, card: &Card, ctx: &Ctx) ->
                     .child(ui_text("Type the answer", 18.0, FontWeight::NORMAL, p.ink3))
                     .into_any_element(),
             };
-            div().flex().justify_center().child(field).into_any_element()
+            div()
+                .flex()
+                .justify_center()
+                .child(field)
+                .into_any_element()
         }
         Section::TypedResults { slots } => {
             let mut col = div().flex().flex_col().items_center().gap(px(12.0));
@@ -305,7 +316,12 @@ fn hint(content: AnyElement, ctx: &Ctx) -> AnyElement {
     if let Some(toggle) = ctx.on_toggle_hint.clone() {
         button = button.on_click(move |_, window, cx| toggle(window, cx));
     }
-    let mut col = div().flex().flex_col().items_center().gap(px(8.0)).child(button);
+    let mut col = div()
+        .flex()
+        .flex_col()
+        .items_center()
+        .gap(px(8.0))
+        .child(button);
     if open {
         col = col.child(content);
     }
@@ -338,7 +354,12 @@ fn chevron(open: bool, color: Hsla) -> impl IntoElement {
 }
 
 fn parts(list: &[PartNode], env: &Env, ctx: &Ctx) -> AnyElement {
-    stack(list.iter().map(|part| (14.0, part_view(part, env, ctx))).collect()).into_any_element()
+    stack(
+        list.iter()
+            .map(|part| (14.0, part_view(part, env, ctx)))
+            .collect(),
+    )
+    .into_any_element()
 }
 
 /// Short runs of text center like `.card__face`; anything structured reads
@@ -348,7 +369,11 @@ fn is_simple(blocks: &[Block]) -> bool {
     for block in blocks {
         match block {
             Block::Paragraph { inlines, .. } | Block::Heading { inlines, .. } => {
-                length += inlines.iter().map(plain_text).map(|t| t.chars().count()).sum::<usize>();
+                length += inlines
+                    .iter()
+                    .map(plain_text)
+                    .map(|t| t.chars().count())
+                    .sum::<usize>();
             }
             Block::Math { .. } => {}
             _ => return false,
@@ -366,11 +391,19 @@ fn is_rtl_text(text: &str) -> bool {
 fn part_view(part: &PartNode, base: &Env, ctx: &Ctx) -> AnyElement {
     let mut env = base.with_dir(part.dir);
     let centered = is_simple(&part.blocks);
-    env.align = if centered { Align::Center } else { Align::Start };
+    env.align = if centered {
+        Align::Center
+    } else {
+        Align::Start
+    };
     let mut items: Vec<(f32, AnyElement)> = Vec::new();
     if let Some(label) = &part.label {
         let l = legend(label.clone(), &ctx.p);
-        let row = if centered { div().flex().justify_center().child(l) } else { div().child(l) };
+        let row = if centered {
+            div().flex().justify_center().child(l)
+        } else {
+            div().child(l)
+        };
         items.push((0.0, row.into_any_element()));
     }
     let blocks = (!part.blocks.is_empty()).then(|| blocks_col(&part.blocks, &env, ctx, centered));
@@ -389,7 +422,8 @@ fn part_view(part: &PartNode, base: &Env, ctx: &Ctx) -> AnyElement {
         (Some(blocks), false) => {
             let mut row = div().flex().flex_row().items_center().gap(px(10.0));
             row = if centered {
-                row.justify_center().child(div().flex_shrink(1.0).min_w(px(0.0)).child(blocks))
+                row.justify_center()
+                    .child(div().flex_shrink(1.0).min_w(px(0.0)).child(blocks))
             } else {
                 row.child(div().flex_1().min_w(px(0.0)).child(blocks))
             };
@@ -414,7 +448,10 @@ fn part_view(part: &PartNode, base: &Env, ctx: &Ctx) -> AnyElement {
             row = row.justify_center();
         }
         row = row.children(below.iter().map(|m| media(m, ctx)));
-        items.push((if items.is_empty() { 0.0 } else { 12.0 }, row.into_any_element()));
+        items.push((
+            if items.is_empty() { 0.0 } else { 12.0 },
+            row.into_any_element(),
+        ));
     }
     stack(items).into_any_element()
 }
@@ -447,8 +484,15 @@ fn block(block: &Block, env: &Env, ctx: &Ctx, centered: bool) -> AnyElement {
             let mut e = env.with(attrs);
             e.color = p.ink2;
             e.align = Align::Start;
-            let bar = div().w(px(3.0)).flex_none().rounded(px(1.5)).bg(p.line_strong);
-            let content = div().flex_1().min_w(px(0.0)).child(blocks_col(blocks, &e, ctx, false));
+            let bar = div()
+                .w(px(3.0))
+                .flex_none()
+                .rounded(px(1.5))
+                .bg(p.line_strong);
+            let content = div()
+                .flex_1()
+                .min_w(px(0.0))
+                .child(blocks_col(blocks, &e, ctx, false));
             let row = div().flex().flex_row().w_full().gap(px(13.0));
             if e.rtl {
                 row.child(content).child(bar).into_any_element()
@@ -456,7 +500,9 @@ fn block(block: &Block, env: &Env, ctx: &Ctx, centered: bool) -> AnyElement {
                 row.child(bar).child(content).into_any_element()
             }
         }
-        Block::Div { blocks, attrs } => blocks_col(blocks, &env.with(attrs), ctx, centered).into_any_element(),
+        Block::Div { blocks, attrs } => {
+            blocks_col(blocks, &env.with(attrs), ctx, centered).into_any_element()
+        }
         Block::CodeBlock { inlines, attrs, .. } => {
             let mut e = env.with(attrs);
             e.mono = true;
@@ -491,7 +537,11 @@ fn block(block: &Block, env: &Env, ctx: &Ctx, centered: bool) -> AnyElement {
                 e.size = 22.0;
                 e.line_height = 1.4;
             }
-            let widest = items.iter().map(|i| i.marker.chars().count()).max().unwrap_or(0) as f32;
+            let widest = items
+                .iter()
+                .map(|i| i.marker.chars().count())
+                .max()
+                .unwrap_or(0) as f32;
             let gutter = (e.size * 0.9).max(widest * e.size * 0.62);
             let mut col = div().flex().flex_col().w_full().gap(px(e.size * 0.25));
             for item in items {
@@ -500,10 +550,17 @@ fn block(block: &Block, env: &Env, ctx: &Ctx, centered: bool) -> AnyElement {
                 marker_env.color = p.ink2;
                 marker_env.align = if ie.rtl { Align::Start } else { Align::End };
                 let marker = div().w(px(gutter)).flex_none().child(RichText::new(
-                    vec![Item::Text(item.marker.clone(), run_for(&Style::default(), &marker_env, p))],
+                    vec![Item::Text(
+                        item.marker.clone(),
+                        run_for(&Style::default(), &marker_env, p),
+                    )],
                     para(&marker_env, false),
                 ));
-                let content = div().flex_1().min_w(px(0.0)).child(blocks_col(&item.blocks, &ie, ctx, false));
+                let content =
+                    div()
+                        .flex_1()
+                        .min_w(px(0.0))
+                        .child(blocks_col(&item.blocks, &ie, ctx, false));
                 let row = div().flex().flex_row().w_full().gap(px(8.0));
                 col = col.child(if ie.rtl {
                     row.child(content).child(marker)
@@ -526,11 +583,17 @@ fn block(block: &Block, env: &Env, ctx: &Ctx, centered: bool) -> AnyElement {
                 match entry.kind {
                     DefinitionKind::Term => {
                         ee.weight = FontWeight::BOLD;
-                        items.push((e.size * 0.5, blocks_col(&entry.blocks, &ee, ctx, false).into_any_element()));
+                        items.push((
+                            e.size * 0.5,
+                            blocks_col(&entry.blocks, &ee, ctx, false).into_any_element(),
+                        ));
                     }
                     DefinitionKind::Description => items.push((
                         e.size * 0.2,
-                        div().pl(px(24.0)).child(blocks_col(&entry.blocks, &ee, ctx, false)).into_any_element(),
+                        div()
+                            .pl(px(24.0))
+                            .child(blocks_col(&entry.blocks, &ee, ctx, false))
+                            .into_any_element(),
                     )),
                 }
             }
@@ -581,7 +644,10 @@ fn block(block: &Block, env: &Env, ctx: &Ctx, centered: bool) -> AnyElement {
             me.align = Align::Center;
             div()
                 .w_full()
-                .child(RichText::new(vec![math_item(mathml, &run, p, true)], para(&me, true)))
+                .child(RichText::new(
+                    vec![math_item(mathml, &run, p, true)],
+                    para(&me, true),
+                ))
                 .into_any_element()
         }
         Block::Rule => rule(p),
@@ -714,7 +780,9 @@ fn inline_items(inlines: &[Inline], env: &Env, p: &Palette) -> Vec<Item> {
     let mut out = Vec::new();
     for inline in inlines {
         match inline {
-            Inline::Text { text, style } => out.push(Item::Text(text.clone(), run_for(style, env, p))),
+            Inline::Text { text, style } => {
+                out.push(Item::Text(text.clone(), run_for(style, env, p)))
+            }
             Inline::LineBreak => out.push(Item::Break),
             Inline::Ruby { base, annotation } => {
                 let base_runs: Vec<(String, Run)> = base
@@ -743,7 +811,9 @@ fn inline_items(inlines: &[Inline], env: &Env, p: &Palette) -> Vec<Item> {
                     annotation: annotation_runs,
                 });
             }
-            Inline::Math { mathml, style } => out.push(math_item(mathml, &run_for(style, env, p), p, false)),
+            Inline::Math { mathml, style } => {
+                out.push(math_item(mathml, &run_for(style, env, p), p, false))
+            }
             Inline::ClozeHole { text, .. } => {
                 let mut run = run_for(&Style::default(), env, p);
                 run.font.weight = FontWeight::BOLD;
@@ -763,7 +833,11 @@ fn inline_items(inlines: &[Inline], env: &Env, p: &Palette) -> Vec<Item> {
     out
 }
 
-fn typed_result(expected: Option<String>, comparison: Option<&TypedComparison>, p: &Palette) -> AnyElement {
+fn typed_result(
+    expected: Option<String>,
+    comparison: Option<&TypedComparison>,
+    p: &Palette,
+) -> AnyElement {
     let env = Env {
         size: 22.0,
         weight: FontWeight::MEDIUM,
@@ -780,7 +854,10 @@ fn typed_result(expected: Option<String>, comparison: Option<&TypedComparison>, 
     let Some(c) = comparison else {
         return col
             .child(legend("Answer", p))
-            .child(line(vec![Item::Text(expected.unwrap_or_else(|| "—".into()), base)]))
+            .child(line(vec![Item::Text(
+                expected.unwrap_or_else(|| "—".into()),
+                base,
+            )]))
             .into_any_element();
     };
     if c.correct {
@@ -860,7 +937,10 @@ fn picture_icon(color: Hsla) -> impl IntoElement {
             let o = b.origin;
             let pt = |x: f32, y: f32| point(o.x + px(x), o.y + px(y));
             let mut frame = PathBuilder::stroke(px(1.5));
-            frame.add_polygon(&[pt(1.0, 3.0), pt(27.0, 3.0), pt(27.0, 23.0), pt(1.0, 23.0)], true);
+            frame.add_polygon(
+                &[pt(1.0, 3.0), pt(27.0, 3.0), pt(27.0, 23.0), pt(1.0, 23.0)],
+                true,
+            );
             let mut hill = PathBuilder::stroke(px(1.5));
             hill.move_to(pt(2.0, 20.0));
             hill.line_to(pt(10.0, 12.0));
@@ -936,7 +1016,9 @@ fn media(slot: &MediaSlot, ctx: &Ctx) -> AnyElement {
                 .hover(|s| s.bg(p.hover))
                 .child(play_triangle(10.0, p.ink));
             if let Some(label) = &slot.label {
-                b = b.child(ui_text(label.clone(), 14.0, FontWeight::MEDIUM, p.ink).whitespace_nowrap());
+                b = b.child(
+                    ui_text(label.clone(), 14.0, FontWeight::MEDIUM, p.ink).whitespace_nowrap(),
+                );
             }
             click(b).into_any_element()
         }
@@ -970,8 +1052,13 @@ fn media(slot: &MediaSlot, ctx: &Ctx) -> AnyElement {
                     .px(px(16.0))
                     .child(picture_icon(p.ink3))
                     .child(
-                        ui_text(slot.alt.clone().unwrap_or_default(), 13.0, FontWeight::NORMAL, p.ink3)
-                            .text_center(),
+                        ui_text(
+                            slot.alt.clone().unwrap_or_default(),
+                            13.0,
+                            FontWeight::NORMAL,
+                            p.ink3,
+                        )
+                        .text_center(),
                     )
                     .into_any_element(),
             }
@@ -1041,7 +1128,11 @@ fn occlusion_view(node: &OcclusionNode, ctx: &Ctx) -> AnyElement {
         0.75
     };
     let h = (w * aspect).round();
-    let scale = if node.width > 0 { w / node.width as f32 } else { 1.0 };
+    let scale = if node.width > 0 {
+        w / node.width as f32
+    } else {
+        1.0
+    };
     let masks: Vec<MaskNode> = node.masks.clone();
     let overlay = canvas(
         |_, _, _| (),
@@ -1095,9 +1186,16 @@ fn occlusion_view(node: &OcclusionNode, ctx: &Ctx) -> AnyElement {
 }
 
 fn shape_points(shape: &Shape, origin: Point<Pixels>, scale: f32) -> Vec<Point<Pixels>> {
-    let pt = |x: f64, y: f64| point(origin.x + px(x as f32 * scale), origin.y + px(y as f32 * scale));
+    let pt = |x: f64, y: f64| {
+        point(
+            origin.x + px(x as f32 * scale),
+            origin.y + px(y as f32 * scale),
+        )
+    };
     match shape {
-        Shape::Rect { x, y, w, h } => vec![pt(*x, *y), pt(x + w, *y), pt(x + w, y + h), pt(*x, y + h)],
+        Shape::Rect { x, y, w, h } => {
+            vec![pt(*x, *y), pt(x + w, *y), pt(x + w, y + h), pt(*x, y + h)]
+        }
         Shape::Ellipse { x, y, w, h } => (0..64)
             .map(|i| {
                 let a = i as f64 / 64.0 * std::f64::consts::TAU;
@@ -1193,7 +1291,11 @@ pub fn chrome_with(
         .px(px(24.0))
         .pb(px(40.0))
         .child(face);
-    body = if top { body.pt(px(40.0)) } else { body.justify_center().pt(px(24.0)) };
+    body = if top {
+        body.pt(px(40.0))
+    } else {
+        body.justify_center().pt(px(24.0))
+    };
     div()
         .flex()
         .flex_col()
