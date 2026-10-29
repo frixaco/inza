@@ -33,7 +33,11 @@ actions!(
         EditNote,
         Replay,
         BuryCard,
-        SuspendCard
+        SuspendCard,
+        /// Tab in a typed-answer field: the card's next field.
+        NextField,
+        /// Shift-Tab: the card's previous field.
+        PreviousField
     ]
 );
 
@@ -369,6 +373,20 @@ impl StudyView {
             }
             _ => self.focus.focus(window, cx),
         }
+    }
+
+    /// Tab and Shift-Tab between the typed-answer fields of the card, in
+    /// slot order, round from the last to the first.
+    fn move_field(&mut self, by: isize, window: &mut Window, cx: &mut Context<Self>) {
+        let n = self.typed_slots.len();
+        if n == 0 || self.is_revealed() {
+            return;
+        }
+        let at = self.typed[..n]
+            .iter()
+            .position(|i| i.read(cx).focus_handle(cx).is_focused(window));
+        let next = at.map_or(0, |i| (i as isize + by).rem_euclid(n as isize) as usize);
+        self.typed[next].update(cx, |i, cx| i.focus(window, cx));
     }
 
     /// What each typed-answer field of the card holds, by slot.
@@ -732,6 +750,12 @@ impl Render for StudyView {
             )
             .on_action(cx.listener(|this, _: &Undo, window, cx| this.undo(window, cx)))
             .on_action(cx.listener(Self::edit_note))
+            .on_action(cx.listener(|this, _: &NextField, window, cx| this.move_field(1, window, cx)))
+            .on_action(
+                cx.listener(|this, _: &PreviousField, window, cx| {
+                    this.move_field(-1, window, cx)
+                }),
+            )
             .on_action(cx.listener(Self::replay))
             .on_action(
                 cx.listener(|this, _: &BuryCard, window, cx| this.set_aside(false, window, cx)),

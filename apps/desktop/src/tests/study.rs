@@ -174,6 +174,42 @@ fn a_typed_cloze_takes_the_answer_in_its_field(cx: &mut TestAppContext) {
     assert_eq!(results, vec![("moves".to_string(), true)]);
 }
 
+/// A typed cloze whose card hides three pieces has a field for each. Tab
+/// and Shift-Tab move between them in text order, round from the last to
+/// the first; ↵ compares each with its own text.
+#[gpui_kit::test]
+fn tab_moves_between_the_fields_of_a_typed_cloze(cx: &mut TestAppContext) {
+    let deck = Pkg {
+        id: "test/slots",
+        title: "Slots",
+        notes: "notes:\n  - id: three\n    type: cloze\n    typed: true\n    \
+                text: <span data-cloze=\"c1\">a1</span>, <span data-cloze=\"c1\">b</span> and <span data-cloze=\"c1\">c3</span>\n"
+            .into(),
+    };
+    let mut h = open_with(cx, &[deck]);
+    h.go(Route::Study(None));
+    h.type_text("a");
+    h.keys("tab");
+    h.type_text("b");
+    h.keys("tab");
+    h.type_text("c");
+    h.keys("tab");
+    h.type_text("1");
+    h.keys("shift-tab");
+    h.type_text("3");
+    h.keys("enter");
+    let study = h.study();
+    let results = study.read_with(h.cx, |s, _| s.typed_results());
+    assert_eq!(
+        results,
+        vec![
+            ("a1".to_string(), true),
+            ("b".to_string(), true),
+            ("c3".to_string(), true)
+        ]
+    );
+}
+
 /// E opens the editor of the card on screen. After a save and Esc, the
 /// same session shows the card with the new text; undo takes the edit
 /// back.

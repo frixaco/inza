@@ -176,6 +176,13 @@ fn bind_keys(cx: &mut App) {
             Some("Study && !Input"),
         ),
         ("e", Box::new(study::EditNote), Some("Study && !Input")),
+        // Inside a typed-answer field, over the field's own Tab.
+        ("tab", Box::new(study::NextField), Some("Study > Input")),
+        (
+            "shift-tab",
+            Box::new(study::PreviousField),
+            Some("Study > Input"),
+        ),
         ("r", Box::new(study::Replay), Some("Study && !Input")),
         (
             "up",
