@@ -4,6 +4,12 @@
 //! every replica applies it and no replica runs the §6.1 check again. An
 //! outcome holds every decision of the check, so a replica only needs the
 //! event body and the outcome.
+//!
+//! An outcome holds decisions, not values. A conflict lists its fields and
+//! the version that won; the values come from the replica's own state and
+//! the event body when it applies the event. Every replica applies events
+//! in `seq` order, so each builds the same conflict record, and an outcome
+//! stays small however large the values are.
 
 use ciborium::value::Value;
 
@@ -69,7 +75,9 @@ pub struct ConflictInfo {
     pub index: u16,
     pub target: RecordKey,
     pub kind: ConflictKind,
-    pub fields: Vec<ConflictField>,
+    /// The conflicting fields, each with the version of the value that the
+    /// server kept.
+    pub fields: Vec<(FieldId, Version)>,
 }
 
 /// The outcome of one event (§6.4).
@@ -99,11 +107,17 @@ impl Outcome {
     }
 
     pub fn rejected(reason: impl Into<String>) -> Outcome {
-        Outcome { status: OutcomeStatus::Rejected(reason.into()), ..Outcome::default() }
+        Outcome {
+            status: OutcomeStatus::Rejected(reason.into()),
+            ..Outcome::default()
+        }
     }
 
     pub fn pending() -> Outcome {
-        Outcome { status: OutcomeStatus::Pending, ..Outcome::default() }
+        Outcome {
+            status: OutcomeStatus::Pending,
+            ..Outcome::default()
+        }
     }
 
     pub fn is_pending(&self) -> bool {
@@ -134,13 +148,8 @@ impl Outcome {
                     Value::Array(
                         c.fields
                             .iter()
-                            .map(|f| {
-                                Value::Array(vec![
-                                    uint(f.field as u64),
-                                    f.current.as_ref().map_or(Value::Null, |v| Value::Bytes(v.clone())),
-                                    cbor::version_value(&f.current_version),
-                                    Value::Bytes(f.proposed.clone()),
-                                ])
+                            .map(|(f, v)| {
+                                Value::Array(vec![uint(*f as u64), cbor::version_value(v)])
                             })
                             .collect(),
                     ),
@@ -173,8 +182,11 @@ impl Outcome {
             2 => OutcomeStatus::Pending,
             x => return Err(decode_err(format!("outcome status {x}"))),
         };
-        let applied =
-            m.arr(3)?.iter().map(cbor::u32v).collect::<Result<Vec<_>>>()?;
+        let applied = m
+            .arr(3)?
+            .iter()
+            .map(cbor::u32v)
+            .collect::<Result<Vec<_>>>()?;
         let status_change = match m.opt_u64(4)? {
             Some(s) => Some(
                 u8::try_from(s)
@@ -187,22 +199,15 @@ impl Outcome {
         let mut conflicts = Vec::new();
         for c in m.arr(5)? {
             let a = as_array(c)?;
-            let [i, k, kind, fields]: [Value; 4] =
-                a.try_into().map_err(|_| decode_err("conflict: expected 4 items"))?;
+            let [i, k, kind, fields]: [Value; 4] = a
+                .try_into()
+                .map_err(|_| decode_err("conflict: expected 4 items"))?;
             let mut fs = Vec::new();
             for f in as_array(fields)? {
-                let a = as_array(f)?;
-                let [fid, cur, ver, prop]: [Value; 4] =
-                    a.try_into().map_err(|_| decode_err("conflict field: expected 4 items"))?;
-                fs.push(ConflictField {
-                    field: cbor::u32v(&fid)?,
-                    current: match cur {
-                        Value::Null => None,
-                        v => Some(as_bytes(v)?),
-                    },
-                    current_version: cbor::version(ver)?,
-                    proposed: as_bytes(prop)?,
-                });
+                let [fid, ver]: [Value; 2] = as_array(f)?
+                    .try_into()
+                    .map_err(|_| decode_err("conflict field: expected 2 items"))?;
+                fs.push((cbor::u32v(&fid)?, cbor::version(ver)?));
             }
             conflicts.push(ConflictInfo {
                 index: cbor::u16v(&i)?,
@@ -217,8 +222,9 @@ impl Outcome {
         let mut group = Vec::new();
         for g in m.arr(7)? {
             let a = as_array(g)?;
-            let [s, o]: [Value; 2] =
-                a.try_into().map_err(|_| decode_err("group outcome: expected 2 items"))?;
+            let [s, o]: [Value; 2] = a
+                .try_into()
+                .map_err(|_| decode_err("group outcome: expected 2 items"))?;
             group.push((cbor::as_u64(&s)?, Outcome::from_value(o)?));
         }
         Ok(Outcome {
@@ -274,37 +280,69 @@ impl ConflictView {
     }
 
     pub fn key(&self) -> RecordKey {
-        RecordKey { rtype: CONFLICT_TYPE, id: self.id.clone() }
+        RecordKey {
+            rtype: CONFLICT_TYPE,
+            id: self.id.clone(),
+        }
     }
 }
 
-/// The field values of a new conflict record.
-pub fn conflict_record_values(info: &ConflictInfo, source: &EventId) -> Vec<(FieldId, Vec<u8>)> {
+/// The field values of a new conflict record. `target` is the target
+/// record as the event finds it, and `proposed` gives the event's value of
+/// a field.
+pub fn conflict_record_values<'a>(
+    info: &ConflictInfo,
+    source: &EventId,
+    target: Option<&Record>,
+    proposed: impl Fn(FieldId) -> Option<&'a [u8]>,
+) -> Result<Vec<(FieldId, Vec<u8>)>> {
+    let mut fields = Vec::with_capacity(info.fields.len());
+    for &(field, current_version) in &info.fields {
+        fields.push(ConflictField {
+            field,
+            current: target.and_then(|r| r.value(field)).map(<[u8]>::to_vec),
+            current_version,
+            proposed: proposed(field)
+                .ok_or_else(|| decode_err(format!("conflict field {field} not in the event")))?
+                .to_vec(),
+        });
+    }
     let fields = Value::Array(
-        info.fields
+        fields
             .iter()
             .map(|f| {
                 Value::Array(vec![
                     uint(f.field as u64),
-                    f.current.as_ref().map_or(Value::Null, |v| Value::Bytes(v.clone())),
+                    f.current
+                        .as_ref()
+                        .map_or(Value::Null, |v| Value::Bytes(v.clone())),
                     cbor::version_value(&f.current_version),
                     Value::Bytes(f.proposed.clone()),
                 ])
             })
             .collect(),
     );
-    vec![
-        (conflict_field::TARGET, cbor::enc(cbor::key_value(&info.target))),
+    Ok(vec![
+        (
+            conflict_field::TARGET,
+            cbor::enc(cbor::key_value(&info.target)),
+        ),
         (conflict_field::KIND, cbor::enc(uint(info.kind as u64))),
         (conflict_field::FIELDS, cbor::enc(fields)),
-        (conflict_field::SOURCE, cbor::enc(cbor::event_id_value(source))),
-    ]
+        (
+            conflict_field::SOURCE,
+            cbor::enc(cbor::event_id_value(source)),
+        ),
+    ])
 }
 
 /// Decodes a conflict record.
 pub fn parse_conflict(id: &RecordId, rec: &Record) -> Result<ConflictView> {
     let get = |f: FieldId| -> Result<Value> {
-        cbor::from_bytes(rec.value(f).ok_or_else(|| decode_err(format!("conflict field {f}")))?)
+        cbor::from_bytes(
+            rec.value(f)
+                .ok_or_else(|| decode_err(format!("conflict field {f}")))?,
+        )
     };
     let target = cbor::key(get(conflict_field::TARGET)?)?;
     let kind = u8::try_from(cbor::as_u64(&get(conflict_field::KIND)?)?)
@@ -331,5 +369,12 @@ pub fn parse_conflict(id: &RecordId, rec: &Record) -> Result<ConflictView> {
         Some(b) => Some(cbor::event_id(cbor::from_bytes(b)?)?),
         None => None,
     };
-    Ok(ConflictView { id: id.clone(), target, kind, fields, source, resolved_by })
+    Ok(ConflictView {
+        id: id.clone(),
+        target,
+        kind,
+        fields,
+        source,
+        resolved_by,
+    })
 }

@@ -4503,6 +4503,7 @@ name = "inza-deck"
 version = "0.1.0"
 dependencies = [
  "entities",
+ "inza-html",
  "jsonschema",
  "saphyr-parser",
  "serde",
@@ -4549,6 +4550,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "inza-html"
+version = "0.1.0"
+dependencies = [
+ "html5ever 0.39.0",
+ "markup5ever_rcdom 0.39.0+unofficial",
+ "serde",
+]
+
+[[package]]
 name = "inza-math"
 version = "0.1.0"
 dependencies = [
@@ -4560,8 +4570,7 @@ dependencies = [
 name = "inza-render"
 version = "0.1.0"
 dependencies = [
- "html5ever 0.39.0",
- "markup5ever_rcdom 0.39.0+unofficial",
+ "inza-html",
  "serde",
  "serde_json",
  "similar 3.2.1",

@@ -7,6 +7,8 @@ pub enum Error {
     Decode(String),
     /// A value that breaks a protocol rule (size limit, unknown kind, ...).
     Invalid(String),
+    /// The validator refused a local commit (the server would reject it).
+    Rejected(String),
     /// SQLite error on a device.
     Sqlite(rusqlite::Error),
     /// Error of a server or object storage backend.
@@ -17,7 +19,10 @@ pub enum Error {
     /// The request did not reach the server, or the response was lost.
     Network(String),
     /// The server answered with an HTTP error status (426, 429, 413, 500, ...).
-    Http { status: u16, retry_after_ms: Option<u64> },
+    Http {
+        status: u16,
+        retry_after_ms: Option<u64>,
+    },
 }
 
 pub type Result<T, E = Error> = std::result::Result<T, E>;
@@ -27,6 +32,7 @@ impl fmt::Display for Error {
         match self {
             Error::Decode(s) => write!(f, "decode error: {s}"),
             Error::Invalid(s) => write!(f, "invalid: {s}"),
+            Error::Rejected(s) => write!(f, "{s}"),
             Error::Sqlite(e) => write!(f, "sqlite: {e}"),
             Error::Storage(s) => write!(f, "storage: {s}"),
             Error::Crash(p) => write!(f, "injected crash at {p}"),

@@ -126,8 +126,11 @@ pub struct StoredEvent {
 }
 
 impl StoredEvent {
+    /// About the bytes the event takes in a response: its body, its
+    /// outcome (a group's last event lists every member), and the fixed
+    /// fields. Responses stop at 1 MiB by this size (§8.6).
     pub fn size(&self) -> usize {
-        64 + self.bytes.as_ref().map_or(0, |b| b.len())
+        64 + self.bytes.as_ref().map_or(0, |b| b.len()) + self.outcome.to_bytes().len()
     }
 }
 

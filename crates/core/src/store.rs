@@ -13,7 +13,9 @@ use serde::{Deserialize, Serialize};
 use crate::codec;
 use crate::error::{Error, Result, not_found};
 use crate::hooks::core_hooks;
-use crate::model::{self, CardRecordView, DeckView, NoteView, PresetView, UserSettingsView};
+use crate::model::{
+    self, CardRecordView, DeckView, NoteView, PresetView, Reader, UserSettingsView,
+};
 use crate::schema::{self, CARD, DECK, NOTE, PRESET, USER};
 
 /// Media status codes in the sync crate's `media_local` table: the blob is
@@ -46,7 +48,11 @@ CREATE TABLE IF NOT EXISTS core_undo(
   id INTEGER PRIMARY KEY AUTOINCREMENT, label TEXT NOT NULL, ops BLOB NOT NULL, time INTEGER NOT NULL);
 ",
         )?;
-        let device = Device::open(conn, core_hooks(), DeviceConfig::default(), env)?;
+        let cfg = DeviceConfig {
+            check_commits: true,
+            ..DeviceConfig::default()
+        };
+        let device = Device::open(conn, core_hooks(), cfg, env)?;
         Ok(Store { device })
     }
 
@@ -82,6 +88,16 @@ CREATE TABLE IF NOT EXISTS core_undo(
         }
         s.truncate(bytes * 2);
         s
+    }
+
+    /// Runs `f` in one SQLite transaction: its commits and its writes to
+    /// the core tables (media, undo log) all land, or none does.
+    pub(crate) fn atomically<T>(&mut self, f: impl FnOnce(&mut Store) -> Result<T>) -> Result<T> {
+        self.device.connection().execute_batch("BEGIN IMMEDIATE")?;
+        let result = f(self);
+        let end = if result.is_ok() { "COMMIT" } else { "ROLLBACK" };
+        self.device.connection().execute_batch(end)?;
+        result
     }
 
     /// Commits local changes in one SQLite transaction (§5.4). With `group`,
@@ -217,15 +233,17 @@ CREATE TABLE IF NOT EXISTS core_undo(
     }
 
     pub fn user_settings(&self) -> Result<UserSettingsView> {
-        Ok(model::user_from(
-            self.record(&RecordKey::new(USER, schema::USER_ID))?
-                .as_ref(),
-        ))
+        let rec = self.record(&RecordKey::new(USER, schema::USER_ID))?;
+        Ok(UserSettingsView::read(&Reader::new(&rec.as_ref())))
     }
 
     pub fn preset(&self, id: &str) -> Result<PresetView> {
         let rec = self.record(&RecordKey::new(PRESET, id))?;
-        Ok(model::preset_from(id, rec.as_ref(), self.fsrs_params(id)?))
+        Ok(PresetView::read(
+            id,
+            &Reader::new(&rec.as_ref()),
+            self.fsrs_params(id)?,
+        ))
     }
 
     /// The preset of a deck.
@@ -263,12 +281,25 @@ CREATE TABLE IF NOT EXISTS core_undo(
 
     /// Stores a blob and returns its ID (SHA-256, lowercase hex).
     pub fn put_media(&mut self, bytes: &[u8]) -> Result<String> {
+        self.atomically(|s| s.store_blob(bytes, MEDIA_PRESENT))
+    }
+
+    /// Writes a blob and its `media_local` status; the caller holds the
+    /// transaction.
+    pub(crate) fn store_blob(&mut self, bytes: &[u8], status: u8) -> Result<String> {
         let sha = inza_sync::types::sha256(bytes);
         self.device.connection().execute(
             "INSERT OR IGNORE INTO core_media(sha256, bytes) VALUES (?1, ?2)",
             params![sha.to_vec(), bytes],
         )?;
-        self.device.set_media(&sha, MEDIA_PRESENT)?;
+        // Never downgrade: a blob known to be on the server stays so.
+        if self
+            .device
+            .media(&sha)?
+            .is_none_or(|(have, _)| have < status)
+        {
+            self.device.set_media(&sha, status)?;
+        }
         Ok(codec::hex(&sha))
     }
 
@@ -375,7 +406,7 @@ CREATE TABLE IF NOT EXISTS core_undo(
                 .filter(|e| e.kind == CardEventKind::Review)
                 .map(|e| (e.grade, e.state.as_slice(), e.time)),
         );
-        let replayed = inza_sched::replay_memory(&reviews, &crate::hooks::utc_boundary(), params)?;
+        let replayed = inza_sched::replay_memory(&reviews, params)?;
         Ok(replayed.or_else(|| {
             state
                 .and_then(|s| s.schedule)
@@ -429,8 +460,17 @@ CREATE TABLE IF NOT EXISTS core_undo(
             .optional()?)
     }
 
-    /// Commits `bodies` and records how to undo them.
+    /// Commits `bodies` and records how to undo them, in one transaction.
     pub(crate) fn commit_undoable(
+        &mut self,
+        label: &str,
+        bodies: Vec<Body>,
+        group: bool,
+    ) -> Result<Vec<EventId>> {
+        self.atomically(|s| s.commit_and_log_undo(label, bodies, group))
+    }
+
+    fn commit_and_log_undo(
         &mut self,
         label: &str,
         bodies: Vec<Body>,
@@ -497,6 +537,10 @@ CREATE TABLE IF NOT EXISTS core_undo(
 
     /// Undoes the last undoable operation and returns its label.
     pub fn undo(&mut self) -> Result<String> {
+        self.atomically(Store::undo_last)
+    }
+
+    fn undo_last(&mut self) -> Result<String> {
         let row: Option<(i64, String, Vec<u8>)> = self
             .device
             .connection()

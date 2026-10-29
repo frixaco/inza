@@ -6,7 +6,9 @@ use rusqlite::{Connection, OptionalExtension, params};
 
 use crate::digest::{Digest, card_bucket, rejection_bucket};
 use crate::error::{Result, decode_err};
-use crate::record::{BucketContents, CardEvent, CardEventKind, CardState, Field, Record, Rejection, Remap};
+use crate::record::{
+    BucketContents, CardEvent, CardEventKind, CardState, Field, Record, Rejection, Remap,
+};
 use crate::state::{StateRead, StateStore};
 use crate::types::{EventId, RecordId, RecordKey, RecordType, Status, Version};
 
@@ -51,8 +53,16 @@ CREATE TABLE IF NOT EXISTS {p}digest(bucket INTEGER PRIMARY KEY NOT NULL, digest
 }
 
 /// Names of the state tables, for bulk copies between prefixes.
-pub const STATE_TABLES: [&str; 8] =
-    ["records", "fields", "tags", "card_events", "remaps", "card_state", "rejections", "digest"];
+pub const STATE_TABLES: [&str; 8] = [
+    "records",
+    "fields",
+    "tags",
+    "card_events",
+    "remaps",
+    "card_state",
+    "rejections",
+    "digest",
+];
 
 /// A [`StateStore`] over SQLite tables with a prefix.
 pub struct SqliteState<'a> {
@@ -62,8 +72,16 @@ pub struct SqliteState<'a> {
 }
 
 impl<'a> SqliteState<'a> {
-    pub fn new(conn: &'a Connection, prefix: &'static str, card_type: RecordType) -> SqliteState<'a> {
-        SqliteState { conn, p: prefix, card_type }
+    pub fn new(
+        conn: &'a Connection,
+        prefix: &'static str,
+        card_type: RecordType,
+    ) -> SqliteState<'a> {
+        SqliteState {
+            conn,
+            p: prefix,
+            card_type,
+        }
     }
 
     fn cb(&self, card: &RecordId) -> u8 {
@@ -85,26 +103,52 @@ fn ver_cols(v: &Version) -> (Option<i64>, Option<Vec<u8>>) {
 fn ver_from(seq: Option<i64>, ev: Option<Vec<u8>>) -> Result<Version> {
     match (seq, ev) {
         (Some(s), None) => Ok(Version::Seq(s as u64)),
-        (None, Some(e)) => Ok(Version::Event(EventId::from_bytes(&e).ok_or_else(|| decode_err("version event"))?)),
+        (None, Some(e)) => Ok(Version::Event(
+            EventId::from_bytes(&e).ok_or_else(|| decode_err("version event"))?,
+        )),
         _ => Err(decode_err("version columns")),
     }
 }
 
 fn ev_from(b: Option<Vec<u8>>) -> Result<Option<EventId>> {
-    b.map(|b| EventId::from_bytes(&b).ok_or_else(|| decode_err("event id"))).transpose()
+    b.map(|b| EventId::from_bytes(&b).ok_or_else(|| decode_err("event id")))
+        .transpose()
 }
 
 fn ev_col(e: &Option<EventId>) -> Option<Vec<u8>> {
     e.map(|e| e.to_bytes().to_vec())
 }
 
-const CARD_EVENT_COLS: &str = "event_id, card, seq, kind, time, grade, duration, state_before, state, live";
+const CARD_EVENT_COLS: &str =
+    "event_id, card, seq, kind, time, grade, duration, state_before, state, live";
 
 fn card_event_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<CardEventCols> {
-    Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?, r.get(6)?, r.get(7)?, r.get(8)?, r.get(9)?))
+    Ok((
+        r.get(0)?,
+        r.get(1)?,
+        r.get(2)?,
+        r.get(3)?,
+        r.get(4)?,
+        r.get(5)?,
+        r.get(6)?,
+        r.get(7)?,
+        r.get(8)?,
+        r.get(9)?,
+    ))
 }
 
-type CardEventCols = (Vec<u8>, Vec<u8>, i64, u8, i64, u8, u32, Vec<u8>, Vec<u8>, bool);
+type CardEventCols = (
+    Vec<u8>,
+    Vec<u8>,
+    i64,
+    u8,
+    i64,
+    u8,
+    u32,
+    Vec<u8>,
+    Vec<u8>,
+    bool,
+);
 
 fn card_event_from(c: CardEventCols) -> Result<CardEvent> {
     Ok(CardEvent {
@@ -123,11 +167,22 @@ fn card_event_from(c: CardEventCols) -> Result<CardEvent> {
 
 impl SqliteState<'_> {
     /// All records of one type, with versions and last events, in three queries.
-    pub fn records(&self, rtype: RecordType) -> Result<std::collections::BTreeMap<RecordId, Record>> {
+    pub fn records(
+        &self,
+        rtype: RecordType,
+    ) -> Result<std::collections::BTreeMap<RecordId, Record>> {
         let mut out = std::collections::BTreeMap::new();
-        let mut st = self.conn.prepare_cached(&self.sql("SELECT id, status, ver, ver_ev, last_ev FROM {p}records WHERE rtype=?1"))?;
+        let mut st = self.conn.prepare_cached(
+            &self.sql("SELECT id, status, ver, ver_ev, last_ev FROM {p}records WHERE rtype=?1"),
+        )?;
         let rows = st.query_map(params![rtype], |r| {
-            Ok((r.get::<_, Vec<u8>>(0)?, r.get::<_, u8>(1)?, r.get(2)?, r.get(3)?, r.get(4)?))
+            Ok((
+                r.get::<_, Vec<u8>>(0)?,
+                r.get::<_, u8>(1)?,
+                r.get(2)?,
+                r.get(3)?,
+                r.get(4)?,
+            ))
         })?;
         for row in rows {
             let (id, status, ver, ver_ev, last) = row?;
@@ -139,18 +194,39 @@ impl SqliteState<'_> {
             };
             out.insert(RecordId(id), rec);
         }
-        let mut st = self.conn.prepare_cached(&self.sql("SELECT id, field, value, ver, ver_ev, last_ev FROM {p}fields WHERE rtype=?1"))?;
+        let mut st =
+            self.conn.prepare_cached(&self.sql(
+                "SELECT id, field, value, ver, ver_ev, last_ev FROM {p}fields WHERE rtype=?1",
+            ))?;
         let rows = st.query_map(params![rtype], |r| {
-            Ok((r.get::<_, Vec<u8>>(0)?, r.get::<_, u32>(1)?, r.get::<_, Vec<u8>>(2)?, r.get(3)?, r.get(4)?, r.get(5)?))
+            Ok((
+                r.get::<_, Vec<u8>>(0)?,
+                r.get::<_, u32>(1)?,
+                r.get::<_, Vec<u8>>(2)?,
+                r.get(3)?,
+                r.get(4)?,
+                r.get(5)?,
+            ))
         })?;
         for row in rows {
             let (id, f, value, ver, ver_ev, last) = row?;
             if let Some(rec) = out.get_mut(&RecordId(id)) {
-                rec.fields.insert(f, Field { value, version: ver_from(ver, ver_ev)?, last_event: ev_from(last)? });
+                rec.fields.insert(
+                    f,
+                    Field {
+                        value,
+                        version: ver_from(ver, ver_ev)?,
+                        last_event: ev_from(last)?,
+                    },
+                );
             }
         }
-        let mut st = self.conn.prepare_cached(&self.sql("SELECT id, tag FROM {p}tags WHERE rtype=?1"))?;
-        let rows = st.query_map(params![rtype], |r| Ok((r.get::<_, Vec<u8>>(0)?, r.get::<_, String>(1)?)))?;
+        let mut st = self
+            .conn
+            .prepare_cached(&self.sql("SELECT id, tag FROM {p}tags WHERE rtype=?1"))?;
+        let rows = st.query_map(params![rtype], |r| {
+            Ok((r.get::<_, Vec<u8>>(0)?, r.get::<_, String>(1)?))
+        })?;
         for row in rows {
             let (id, t) = row?;
             if let Some(rec) = out.get_mut(&RecordId(id)) {
@@ -166,27 +242,48 @@ impl StateRead for SqliteState<'_> {
         type RecordCols = (u8, Option<i64>, Option<Vec<u8>>, Option<Vec<u8>>);
         let row: Option<RecordCols> = self
             .conn
-            .prepare_cached(&self.sql("SELECT status, ver, ver_ev, last_ev FROM {p}records WHERE rtype=?1 AND id=?2"))?
-            .query_row(params![key.rtype, key.id.0], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))
+            .prepare_cached(&self.sql(
+                "SELECT status, ver, ver_ev, last_ev FROM {p}records WHERE rtype=?1 AND id=?2",
+            ))?
+            .query_row(params![key.rtype, key.id.0], |r| {
+                Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))
+            })
             .optional()?;
-        let Some((status, ver, ver_ev, last)) = row else { return Ok(None) };
+        let Some((status, ver, ver_ev, last)) = row else {
+            return Ok(None);
+        };
         let mut rec = Record {
             status: Status::from_u8(status).ok_or_else(|| decode_err("status"))?,
             version: ver_from(ver, ver_ev)?,
             last_event: ev_from(last)?,
             ..Record::new()
         };
-        let mut st = self
-            .conn
-            .prepare_cached(&self.sql("SELECT field, value, ver, ver_ev, last_ev FROM {p}fields WHERE rtype=?1 AND id=?2"))?;
+        let mut st = self.conn.prepare_cached(&self.sql(
+            "SELECT field, value, ver, ver_ev, last_ev FROM {p}fields WHERE rtype=?1 AND id=?2",
+        ))?;
         let rows = st.query_map(params![key.rtype, key.id.0], |r| {
-            Ok((r.get::<_, u32>(0)?, r.get::<_, Vec<u8>>(1)?, r.get(2)?, r.get(3)?, r.get(4)?))
+            Ok((
+                r.get::<_, u32>(0)?,
+                r.get::<_, Vec<u8>>(1)?,
+                r.get(2)?,
+                r.get(3)?,
+                r.get(4)?,
+            ))
         })?;
         for row in rows {
             let (f, value, ver, ver_ev, last) = row?;
-            rec.fields.insert(f, Field { value, version: ver_from(ver, ver_ev)?, last_event: ev_from(last)? });
+            rec.fields.insert(
+                f,
+                Field {
+                    value,
+                    version: ver_from(ver, ver_ev)?,
+                    last_event: ev_from(last)?,
+                },
+            );
         }
-        let mut st = self.conn.prepare_cached(&self.sql("SELECT tag FROM {p}tags WHERE rtype=?1 AND id=?2"))?;
+        let mut st = self
+            .conn
+            .prepare_cached(&self.sql("SELECT tag FROM {p}tags WHERE rtype=?1 AND id=?2"))?;
         for t in st.query_map(params![key.rtype, key.id.0], |r| r.get::<_, String>(0))? {
             rec.tags.insert(t?);
         }
@@ -196,16 +293,18 @@ impl StateRead for SqliteState<'_> {
     fn card_event(&mut self, id: &EventId) -> Result<Option<CardEvent>> {
         let c = self
             .conn
-            .prepare_cached(&self.sql(&format!("SELECT {CARD_EVENT_COLS} FROM {{p}}card_events WHERE event_id=?1")))?
+            .prepare_cached(&self.sql(&format!(
+                "SELECT {CARD_EVENT_COLS} FROM {{p}}card_events WHERE event_id=?1"
+            )))?
             .query_row(params![id.to_bytes().to_vec()], card_event_row)
             .optional()?;
         c.map(card_event_from).transpose()
     }
 
     fn card_events(&mut self, card: &RecordId) -> Result<Vec<CardEvent>> {
-        let mut st = self
-            .conn
-            .prepare_cached(&self.sql(&format!("SELECT {CARD_EVENT_COLS} FROM {{p}}card_events WHERE card=?1 ORDER BY event_id")))?;
+        let mut st = self.conn.prepare_cached(&self.sql(&format!(
+            "SELECT {CARD_EVENT_COLS} FROM {{p}}card_events WHERE card=?1 ORDER BY event_id"
+        )))?;
         let rows = st.query_map(params![card.0], card_event_row)?;
         rows.map(|r| card_event_from(r?)).collect()
     }
@@ -215,7 +314,11 @@ impl StateRead for SqliteState<'_> {
             .conn
             .prepare_cached(&self.sql("SELECT new, seq FROM {p}remaps WHERE old=?1"))?
             .query_row(params![old.0], |r| {
-                Ok(Remap { old: old.clone(), new: RecordId(r.get(0)?), seq: r.get::<_, i64>(1)? as u64 })
+                Ok(Remap {
+                    old: old.clone(),
+                    new: RecordId(r.get(0)?),
+                    seq: r.get::<_, i64>(1)? as u64,
+                })
             })
             .optional()?)
     }
@@ -223,9 +326,15 @@ impl StateRead for SqliteState<'_> {
     fn card_state(&mut self, card: &RecordId) -> Result<Option<CardState>> {
         Ok(self
             .conn
-            .prepare_cached(&self.sql("SELECT schedule, memory, answered FROM {p}card_state WHERE card=?1"))?
+            .prepare_cached(
+                &self.sql("SELECT schedule, memory, answered FROM {p}card_state WHERE card=?1"),
+            )?
             .query_row(params![card.0], |r| {
-                Ok(CardState { schedule: r.get(0)?, memory: r.get(1)?, answered: r.get(2)? })
+                Ok(CardState {
+                    schedule: r.get(0)?,
+                    memory: r.get(1)?,
+                    answered: r.get(2)?,
+                })
             })
             .optional()?)
     }
@@ -254,9 +363,20 @@ impl StateStore for SqliteState<'_> {
         ))?;
         for (f, x) in &r.fields {
             let (v, ve) = ver_cols(&x.version);
-            ins.execute(params![key.rtype, key.id.0, f, b, x.value, v, ve, ev_col(&x.last_event)])?;
+            ins.execute(params![
+                key.rtype,
+                key.id.0,
+                f,
+                b,
+                x.value,
+                v,
+                ve,
+                ev_col(&x.last_event)
+            ])?;
         }
-        let mut ins = c.prepare_cached(&self.sql("INSERT INTO {p}tags(rtype, id, tag, bucket) VALUES (?1,?2,?3,?4)"))?;
+        let mut ins = c.prepare_cached(
+            &self.sql("INSERT INTO {p}tags(rtype, id, tag, bucket) VALUES (?1,?2,?3,?4)"),
+        )?;
         for t in &r.tags {
             ins.execute(params![key.rtype, key.id.0, t, b])?;
         }
@@ -296,7 +416,9 @@ impl StateStore for SqliteState<'_> {
         match r {
             Some(r) => self
                 .conn
-                .prepare_cached(&self.sql("INSERT OR REPLACE INTO {p}remaps(old, new, bucket, seq) VALUES (?1,?2,?3,?4)"))?
+                .prepare_cached(&self.sql(
+                    "INSERT OR REPLACE INTO {p}remaps(old, new, bucket, seq) VALUES (?1,?2,?3,?4)",
+                ))?
                 .execute(params![old.0, r.new.0, self.cb(old), r.seq as i64])?,
             None => self
                 .conn
@@ -345,10 +467,14 @@ impl StateStore for SqliteState<'_> {
 
     fn put_bucket_digest(&mut self, b: u8, d: &Digest) -> Result<()> {
         if *d == Digest::ZERO {
-            self.conn.prepare_cached(&self.sql("DELETE FROM {p}digest WHERE bucket=?1"))?.execute(params![b])?;
+            self.conn
+                .prepare_cached(&self.sql("DELETE FROM {p}digest WHERE bucket=?1"))?
+                .execute(params![b])?;
         } else {
             self.conn
-                .prepare_cached(&self.sql("INSERT OR REPLACE INTO {p}digest(bucket, digest) VALUES (?1,?2)"))?
+                .prepare_cached(
+                    &self.sql("INSERT OR REPLACE INTO {p}digest(bucket, digest) VALUES (?1,?2)"),
+                )?
                 .execute(params![b, d.0.to_vec()])?;
         }
         Ok(())
@@ -356,27 +482,44 @@ impl StateStore for SqliteState<'_> {
 
     fn bucket_contents(&mut self, b: u8) -> Result<BucketContents> {
         let keys: Vec<RecordKey> = {
-            let mut st = self.conn.prepare_cached(&self.sql("SELECT rtype, id FROM {p}records WHERE bucket=?1 ORDER BY rtype, id"))?;
-            st.query_map(params![b], |r| Ok(RecordKey { rtype: r.get(0)?, id: RecordId(r.get(1)?) }))?
-                .collect::<rusqlite::Result<_>>()?
+            let mut st =
+                self.conn
+                    .prepare_cached(&self.sql(
+                        "SELECT rtype, id FROM {p}records WHERE bucket=?1 ORDER BY rtype, id",
+                    ))?;
+            st.query_map(params![b], |r| {
+                Ok(RecordKey {
+                    rtype: r.get(0)?,
+                    id: RecordId(r.get(1)?),
+                })
+            })?
+            .collect::<rusqlite::Result<_>>()?
         };
         let mut records = Vec::with_capacity(keys.len());
         for k in keys {
-            let r = self.record(&k)?.ok_or_else(|| decode_err("record vanished"))?;
+            let r = self
+                .record(&k)?
+                .ok_or_else(|| decode_err("record vanished"))?;
             records.push((k, r));
         }
         let card_events = {
-            let mut st = self
-                .conn
-                .prepare_cached(&self.sql(&format!("SELECT {CARD_EVENT_COLS} FROM {{p}}card_events WHERE bucket=?1 ORDER BY event_id")))?;
+            let mut st = self.conn.prepare_cached(&self.sql(&format!(
+                "SELECT {CARD_EVENT_COLS} FROM {{p}}card_events WHERE bucket=?1 ORDER BY event_id"
+            )))?;
             st.query_map(params![b], card_event_row)?
                 .map(|r| card_event_from(r?))
                 .collect::<Result<Vec<_>>>()?
         };
         let remaps = {
-            let mut st = self.conn.prepare_cached(&self.sql("SELECT old, new, seq FROM {p}remaps WHERE bucket=?1 ORDER BY old"))?;
+            let mut st = self.conn.prepare_cached(
+                &self.sql("SELECT old, new, seq FROM {p}remaps WHERE bucket=?1 ORDER BY old"),
+            )?;
             st.query_map(params![b], |r| {
-                Ok(Remap { old: RecordId(r.get(0)?), new: RecordId(r.get(1)?), seq: r.get::<_, i64>(2)? as u64 })
+                Ok(Remap {
+                    old: RecordId(r.get(0)?),
+                    new: RecordId(r.get(1)?),
+                    seq: r.get::<_, i64>(2)? as u64,
+                })
             })?
             .collect::<rusqlite::Result<Vec<_>>>()?
         };
@@ -385,7 +528,12 @@ impl StateStore for SqliteState<'_> {
                 .conn
                 .prepare_cached(&self.sql("SELECT event_id, seq, kind, reason FROM {p}rejections WHERE bucket=?1 ORDER BY event_id"))?;
             let rows = st.query_map(params![b], |r| {
-                Ok((r.get::<_, Vec<u8>>(0)?, r.get::<_, i64>(1)?, r.get::<_, u16>(2)?, r.get::<_, String>(3)?))
+                Ok((
+                    r.get::<_, Vec<u8>>(0)?,
+                    r.get::<_, i64>(1)?,
+                    r.get::<_, u16>(2)?,
+                    r.get::<_, String>(3)?,
+                ))
             })?;
             let mut v = Vec::new();
             for row in rows {
@@ -399,7 +547,13 @@ impl StateStore for SqliteState<'_> {
             }
             v
         };
-        Ok(BucketContents { bucket: b, records, card_events, remaps, rejections })
+        Ok(BucketContents {
+            bucket: b,
+            records,
+            card_events,
+            remaps,
+            rejections,
+        })
     }
 
     fn card_states(&mut self, b: u8) -> Result<Vec<(RecordId, CardState)>> {
@@ -407,14 +561,23 @@ impl StateStore for SqliteState<'_> {
             .conn
             .prepare_cached(&self.sql("SELECT card, schedule, memory, answered FROM {p}card_state WHERE bucket=?1 ORDER BY card"))?;
         let rows = st.query_map(params![b], |r| {
-            Ok((RecordId(r.get(0)?), CardState { schedule: r.get(1)?, memory: r.get(2)?, answered: r.get(3)? }))
+            Ok((
+                RecordId(r.get(0)?),
+                CardState {
+                    schedule: r.get(1)?,
+                    memory: r.get(2)?,
+                    answered: r.get(3)?,
+                },
+            ))
         })?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
     fn clear_bucket(&mut self, b: u8) -> Result<()> {
         for t in STATE_TABLES {
-            self.conn.prepare_cached(&format!("DELETE FROM {}{t} WHERE bucket=?1", self.p))?.execute(params![b])?;
+            self.conn
+                .prepare_cached(&format!("DELETE FROM {}{t} WHERE bucket=?1", self.p))?
+                .execute(params![b])?;
         }
         Ok(())
     }

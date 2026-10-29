@@ -48,16 +48,19 @@ use crate::fault::Faults;
 use crate::hooks::Hooks;
 use crate::outcome::{ConflictView, Outcome, parse_conflict};
 use crate::protocol::{
-    BucketDigests, BucketItems, EventResult, PROTOCOL_VERSION, PulledEvent, RepairReport, SnapshotInfo, SyncOk,
-    SyncRequest, SyncResponse,
+    BucketDigests, BucketItems, EventResult, PROTOCOL_VERSION, PulledEvent, RepairReport,
+    SnapshotInfo, SyncOk, SyncRequest, SyncResponse,
 };
 use crate::record::{CardEvent, CardState, Record, Rejection};
 use crate::replica::{apply_bytes, apply_group};
 use crate::snapshot;
-use crate::state::{StateRead, StateStore, StateDump, MemState, Tracked, apply_event, dump, recompute_cards, state_digest, write_bucket};
+use crate::state::{
+    MemState, StateDump, StateRead, StateStore, Tracked, apply_event, dump, recompute_cards,
+    state_digest, write_bucket,
+};
 use crate::types::{
-    CONFLICT_TYPE, DeviceId, Epoch, EventId, FieldId, GroupId, Hash, RecordId, RecordKey, RecordType, Seq, Version,
-    blake3_hash,
+    CONFLICT_TYPE, DeviceId, Epoch, EventId, FieldId, GroupId, Hash, RecordId, RecordKey,
+    RecordType, Seq, Version, blake3_hash,
 };
 use crate::wire::{MAX_BATCH_BYTES, MAX_BATCH_EVENTS};
 use sqlite::{STATE_TABLES, SqliteState, create_state_tables};
@@ -71,7 +74,14 @@ pub const MAX_ROUNDS: usize = 64;
 
 const SCHEMA_VERSION: i64 = 1;
 /// Tables that the local view copies from the confirmed state.
-const LOCAL_TABLES: [&str; 6] = ["records", "fields", "tags", "card_events", "remaps", "card_state"];
+const LOCAL_TABLES: [&str; 6] = [
+    "records",
+    "fields",
+    "tags",
+    "card_events",
+    "remaps",
+    "card_state",
+];
 
 /// Time and randomness of the platform. The simulation supplies a seeded
 /// one; web supplies `Date.now()` and `crypto.getRandomValues()`.
@@ -114,14 +124,22 @@ pub struct DeviceConfig {
     /// Kinds and kind versions that this build can apply (§9.6).
     pub supported: BTreeSet<(u16, u8)>,
     pub retention_ms: i64,
+    /// Run the validator on every committed event, so the device never
+    /// sends an event that the server rejects. The simulation and protocol
+    /// tests turn it off to send such events on purpose.
+    pub check_commits: bool,
 }
 
 impl Default for DeviceConfig {
     fn default() -> Self {
         DeviceConfig {
             client_version: env!("CARGO_PKG_VERSION").to_string(),
-            supported: Kind::ALL.iter().map(|k| (*k as u16, k.current_version())).collect(),
+            supported: Kind::ALL
+                .iter()
+                .map(|k| (*k as u16, k.current_version()))
+                .collect(),
             retention_ms: OUTBOX_RETENTION_MS,
+            check_commits: false,
         }
     }
 }
@@ -210,7 +228,10 @@ pub struct SyncReport {
 /// An entry of the sync issues list (§8.5, §9.5).
 #[derive(Clone, Debug, PartialEq)]
 pub enum Issue {
-    Rejected { rejection: Rejection, own_event: Option<Vec<u8>> },
+    Rejected {
+        rejection: Rejection,
+        own_event: Option<Vec<u8>>,
+    },
     Conflict(ConflictView),
 }
 
@@ -274,15 +295,24 @@ struct OutboxRaw {
 impl OutboxRaw {
     fn into_row(self) -> Result<OutboxRow> {
         Ok(OutboxRow {
-            id: EventId::new(DeviceId::from_slice(&self.device).ok_or_else(|| decode_err("device id"))?, self.dseq as u64),
+            id: EventId::new(
+                DeviceId::from_slice(&self.device).ok_or_else(|| decode_err("device id"))?,
+                self.dseq as u64,
+            ),
             ord: self.ord,
             bytes: self.bytes,
             body_hash: self.hash.try_into().map_err(|_| decode_err("hash"))?,
             kind: self.kind,
-            group_id: self.group.map(|g| g.try_into().map_err(|_| decode_err("group"))).transpose()?,
+            group_id: self
+                .group
+                .map(|g| g.try_into().map_err(|_| decode_err("group")))
+                .transpose()?,
             group_end: self.group_end,
             acked_at: self.acked_at,
-            acked_epoch: self.acked_epoch.map(|e| e.try_into().map(Epoch).map_err(|_| decode_err("epoch"))).transpose()?,
+            acked_epoch: self
+                .acked_epoch
+                .map(|e| e.try_into().map(Epoch).map_err(|_| decode_err("epoch")))
+                .transpose()?,
             seq: self.seq.map(|s| s as u64),
             outcome: self.outcome.map(|o| Outcome::from_bytes(&o)).transpose()?,
             in_confirmed: self.in_confirmed,
@@ -291,15 +321,23 @@ impl OutboxRaw {
     }
 }
 
-fn outbox_rows(c: &Connection, filter: &str, args: &[&dyn rusqlite::ToSql]) -> Result<Vec<OutboxRow>> {
-    let mut st = c.prepare_cached(&format!("SELECT {OUTBOX_COLS} FROM outbox WHERE {filter} ORDER BY ord"))?;
+fn outbox_rows(
+    c: &Connection,
+    filter: &str,
+    args: &[&dyn rusqlite::ToSql],
+) -> Result<Vec<OutboxRow>> {
+    let mut st = c.prepare_cached(&format!(
+        "SELECT {OUTBOX_COLS} FROM outbox WHERE {filter} ORDER BY ord"
+    ))?;
     let rows = st.query_map(args, outbox_from)?;
     rows.map(|r| r?.into_row()).collect()
 }
 
 fn outbox_row(c: &Connection, id: &EventId) -> Result<Option<OutboxRow>> {
     let r = c
-        .prepare_cached(&format!("SELECT {OUTBOX_COLS} FROM outbox WHERE device_id=?1 AND device_seq=?2"))?
+        .prepare_cached(&format!(
+            "SELECT {OUTBOX_COLS} FROM outbox WHERE device_id=?1 AND device_seq=?2"
+        ))?
         .query_row(params![id.device.0.to_vec(), id.seq as i64], outbox_from)
         .optional()?;
     r.map(|r| r.into_row()).transpose()
@@ -324,7 +362,10 @@ fn load_state(c: &Connection) -> Result<SyncState> {
     )?;
     Ok(SyncState {
         device_id: DeviceId::from_slice(&r.0).ok_or_else(|| decode_err("device id"))?,
-        epoch: r.1.map(|e| e.try_into().map(Epoch).map_err(|_| decode_err("epoch"))).transpose()?,
+        epoch: r
+            .1
+            .map(|e| e.try_into().map(Epoch).map_err(|_| decode_err("epoch")))
+            .transpose()?,
         cursor: r.2 as u64,
         cursor_hash: r.3.try_into().map_err(|_| decode_err("cursor hash"))?,
         next_device_seq: r.4 as u64,
@@ -352,12 +393,26 @@ fn save_state(c: &Connection, s: &SyncState) -> Result<()> {
     Ok(())
 }
 
-fn mark_acked(c: &Connection, id: &EventId, seq: Seq, out: &Outcome, now: i64, epoch: Option<Epoch>) -> Result<()> {
+fn mark_acked(
+    c: &Connection,
+    id: &EventId,
+    seq: Seq,
+    out: &Outcome,
+    now: i64,
+    epoch: Option<Epoch>,
+) -> Result<()> {
     c.prepare_cached(
         "UPDATE outbox SET acked_at=?3, acked_epoch=?4, seq=?5, outcome=?6, unsupported_at=NULL
          WHERE device_id=?1 AND device_seq=?2 AND acked_at IS NULL",
     )?
-    .execute(params![id.device.0.to_vec(), id.seq as i64, now, epoch.map(|e| e.0.to_vec()), seq as i64, out.to_bytes()])?;
+    .execute(params![
+        id.device.0.to_vec(),
+        id.seq as i64,
+        now,
+        epoch.map(|e| e.0.to_vec()),
+        seq as i64,
+        out.to_bytes()
+    ])?;
     Ok(())
 }
 
@@ -369,7 +424,10 @@ fn set_confirmed(c: &Connection, id: &EventId) -> Result<()> {
 
 /// Every unconfirmed outbox event, decoded, in outbox order.
 fn unconfirmed_events(c: &Connection) -> Result<Vec<Event>> {
-    outbox_rows(c, "in_confirmed=0", &[])?.into_iter().map(|r| Event::decode(&r.bytes)).collect()
+    outbox_rows(c, "in_confirmed=0", &[])?
+        .into_iter()
+        .map(|r| Event::decode(&r.bytes))
+        .collect()
 }
 
 fn apply_local(st: &mut dyn StateStore, hooks: &Hooks, ev: &Event) -> Result<()> {
@@ -389,7 +447,9 @@ fn rebuild_local(c: &Connection, hooks: &Hooks, keys: Option<BTreeSet<RecordKey>
     let full = keys.is_none() || events.iter().any(|e| e.kind() == Kind::CardRemap);
     if full {
         for t in LOCAL_TABLES {
-            c.execute_batch(&format!("DELETE FROM l_{t}; INSERT INTO l_{t} SELECT * FROM c_{t};"))?;
+            c.execute_batch(&format!(
+                "DELETE FROM l_{t}; INSERT INTO l_{t} SELECT * FROM c_{t};"
+            ))?;
         }
         let mut l = SqliteState::new(c, "l_", ct);
         for e in &events {
@@ -428,14 +488,26 @@ fn rebuild_local(c: &Connection, hooks: &Hooks, keys: Option<BTreeSet<RecordKey>
     for k in &keys {
         let a = params![k.rtype, k.id.0];
         for t in ["records", "fields", "tags"] {
-            c.prepare_cached(&format!("DELETE FROM l_{t} WHERE rtype=?1 AND id=?2"))?.execute(a)?;
-            c.prepare_cached(&format!("INSERT INTO l_{t} SELECT * FROM c_{t} WHERE rtype=?1 AND id=?2"))?.execute(a)?;
+            c.prepare_cached(&format!("DELETE FROM l_{t} WHERE rtype=?1 AND id=?2"))?
+                .execute(a)?;
+            c.prepare_cached(&format!(
+                "INSERT INTO l_{t} SELECT * FROM c_{t} WHERE rtype=?1 AND id=?2"
+            ))?
+            .execute(a)?;
         }
         if k.rtype == ct {
             let a = params![k.id.0];
-            for (t, col) in [("card_events", "card"), ("remaps", "old"), ("card_state", "card")] {
-                c.prepare_cached(&format!("DELETE FROM l_{t} WHERE {col}=?1"))?.execute(a)?;
-                c.prepare_cached(&format!("INSERT OR REPLACE INTO l_{t} SELECT * FROM c_{t} WHERE {col}=?1"))?.execute(a)?;
+            for (t, col) in [
+                ("card_events", "card"),
+                ("remaps", "old"),
+                ("card_state", "card"),
+            ] {
+                c.prepare_cached(&format!("DELETE FROM l_{t} WHERE {col}=?1"))?
+                    .execute(a)?;
+                c.prepare_cached(&format!(
+                    "INSERT OR REPLACE INTO l_{t} SELECT * FROM c_{t} WHERE {col}=?1"
+                ))?
+                .execute(a)?;
             }
         }
     }
@@ -445,7 +517,11 @@ fn rebuild_local(c: &Connection, hooks: &Hooks, keys: Option<BTreeSet<RecordKey>
             apply_local(&mut l, hooks, e)?;
         }
     }
-    let cards: Vec<RecordId> = keys.iter().filter(|k| k.rtype == ct).map(|k| k.id.clone()).collect();
+    let cards: Vec<RecordId> = keys
+        .iter()
+        .filter(|k| k.rtype == ct)
+        .map(|k| k.id.clone())
+        .collect();
     recompute_cards(&mut l, hooks, &cards)?;
     Ok(())
 }
@@ -465,7 +541,12 @@ struct PullResult {
 impl Device {
     /// Opens (or creates) the device database. A new database gets a fresh
     /// device ID.
-    pub fn open(conn: Connection, hooks: Hooks, cfg: DeviceConfig, mut env: Box<dyn Env>) -> Result<Device> {
+    pub fn open(
+        conn: Connection,
+        hooks: Hooks,
+        cfg: DeviceConfig,
+        mut env: Box<dyn Env>,
+    ) -> Result<Device> {
         conn.execute_batch(
             "
 CREATE TABLE IF NOT EXISTS sync_state(
@@ -495,7 +576,13 @@ CREATE TABLE IF NOT EXISTS media_local(
         )?;
         create_state_tables(&conn, "c_")?;
         create_state_tables(&conn, "l_")?;
-        let has: Option<i64> = conn.query_row("SELECT schema_version FROM sync_state WHERE id=1", [], |r| r.get(0)).optional()?;
+        let has: Option<i64> = conn
+            .query_row(
+                "SELECT schema_version FROM sync_state WHERE id=1",
+                [],
+                |r| r.get(0),
+            )
+            .optional()?;
         match has {
             Some(SCHEMA_VERSION) => {}
             Some(v) => return Err(Error::Invalid(format!("device schema version {v}"))),
@@ -573,14 +660,24 @@ CREATE TABLE IF NOT EXISTS media_local(
 
     /// Commits local changes: encodes each body one time, writes the outbox
     /// rows, and applies them to the local view, in one SQLite transaction.
-    /// With `group`, the events form one group (§5.3).
+    /// With `group`, the events form one group (§5.3). With
+    /// [`DeviceConfig::check_commits`], each event first passes the
+    /// validator against the local view; a refused event fails the whole
+    /// commit with [`Error::Rejected`].
+    ///
+    /// The commit is a savepoint, so a caller can run it inside its own
+    /// transaction together with writes to its own tables.
     pub fn commit(&mut self, bodies: Vec<Body>, group: bool) -> Result<Vec<EventId>> {
         if bodies.is_empty() {
             return Ok(Vec::new());
         }
         for b in &bodies {
             let k = b.kind();
-            if !self.cfg.supported.contains(&(k as u16, k.current_version())) {
+            if !self
+                .cfg
+                .supported
+                .contains(&(k as u16, k.current_version()))
+            {
                 return Err(Error::Invalid(format!("this build cannot write {k:?}")));
             }
         }
@@ -591,7 +688,8 @@ CREATE TABLE IF NOT EXISTS media_local(
             g[8..].copy_from_slice(&self.env.random_u64().to_le_bytes());
             g
         });
-        let tx = self.conn.unchecked_transaction()?;
+        let ct = self.hooks.schema.card_type;
+        let tx = self.conn.savepoint()?;
         let mut st = load_state(&tx)?;
         let n = bodies.len();
         let mut events = Vec::with_capacity(n);
@@ -606,11 +704,15 @@ CREATE TABLE IF NOT EXISTS media_local(
             };
             let bytes = ev.encode();
             if bytes.len() > MAX_EVENT_BYTES {
-                return Err(Error::Invalid(format!("event of {} bytes is larger than 512 KiB", bytes.len())));
+                return Err(Error::Invalid(format!(
+                    "event of {} bytes is larger than 512 KiB",
+                    bytes.len()
+                )));
             }
             events.push((ev, bytes));
         }
-        let ord: i64 = tx.query_row("SELECT COALESCE(MAX(ord), 0) FROM outbox", [], |r| r.get(0))?;
+        let ord: i64 =
+            tx.query_row("SELECT COALESCE(MAX(ord), 0) FROM outbox", [], |r| r.get(0))?;
         {
             let mut ins = tx.prepare_cached(
                 "INSERT INTO outbox(device_id, device_seq, ord, bytes, body_hash, kind, group_id, group_end, in_confirmed)
@@ -631,8 +733,14 @@ CREATE TABLE IF NOT EXISTS media_local(
         }
         self.faults.check("device.commit.mid")?;
         {
-            let mut l = SqliteState::new(&tx, "l_", self.ct());
+            let mut l = SqliteState::new(&tx, "l_", ct);
             for (ev, _) in &events {
+                if self.cfg.check_commits {
+                    self.hooks
+                        .validator
+                        .validate(ev, &mut l)
+                        .map_err(Error::Rejected)?;
+                }
                 apply_local(&mut l, &self.hooks, ev)?;
             }
         }
@@ -653,7 +761,10 @@ CREATE TABLE IF NOT EXISTS media_local(
 
     /// All records of one type in the local view, with real versions, so
     /// bodies built from them carry correct base versions.
-    pub fn records(&self, rtype: RecordType) -> Result<std::collections::BTreeMap<RecordId, Record>> {
+    pub fn records(
+        &self,
+        rtype: RecordType,
+    ) -> Result<std::collections::BTreeMap<RecordId, Record>> {
         SqliteState::new(&self.conn, "l_", self.ct()).records(rtype)
     }
 
@@ -664,9 +775,13 @@ CREATE TABLE IF NOT EXISTS media_local(
 
     /// IDs of the local view's records of one type.
     pub fn record_ids(&self, rtype: RecordType) -> Result<Vec<RecordId>> {
-        let mut st = self.conn.prepare_cached("SELECT id FROM l_records WHERE rtype=?1 ORDER BY id")?;
+        let mut st = self
+            .conn
+            .prepare_cached("SELECT id FROM l_records WHERE rtype=?1 ORDER BY id")?;
         let rows = st.query_map(params![rtype], |r| r.get::<_, Vec<u8>>(0))?;
-        Ok(rows.map(|r| r.map(RecordId)).collect::<rusqlite::Result<_>>()?)
+        Ok(rows
+            .map(|r| r.map(RecordId))
+            .collect::<rusqlite::Result<_>>()?)
     }
 
     pub fn card_state(&self, card: &RecordId) -> Result<Option<CardState>> {
@@ -681,7 +796,10 @@ CREATE TABLE IF NOT EXISTS media_local(
     pub fn conflicts(&self, open_only: bool) -> Result<Vec<ConflictView>> {
         let mut out = Vec::new();
         for id in self.record_ids(CONFLICT_TYPE)? {
-            if let Some(r) = self.record(&RecordKey { rtype: CONFLICT_TYPE, id: id.clone() })? {
+            if let Some(r) = self.record(&RecordKey {
+                rtype: CONFLICT_TYPE,
+                id: id.clone(),
+            })? {
                 let c = parse_conflict(&id, &r)?;
                 if !open_only || c.is_open() {
                     out.push(c);
@@ -708,7 +826,10 @@ CREATE TABLE IF NOT EXISTS media_local(
         let mut out = Vec::new();
         for r in self.rejections()? {
             let own_event = outbox_row(&self.conn, &r.event)?.map(|o| o.bytes);
-            out.push(Issue::Rejected { rejection: r, own_event });
+            out.push(Issue::Rejected {
+                rejection: r,
+                own_event,
+            });
         }
         for c in self.conflicts(true)? {
             out.push(Issue::Conflict(c));
@@ -722,19 +843,38 @@ CREATE TABLE IF NOT EXISTS media_local(
 
     /// Number of outbox events not yet stored by the server.
     pub fn unacked(&self) -> Result<usize> {
-        Ok(self.conn.query_row("SELECT COUNT(*) FROM outbox WHERE acked_at IS NULL", [], |r| r.get::<_, i64>(0))? as usize)
+        Ok(self.conn.query_row(
+            "SELECT COUNT(*) FROM outbox WHERE acked_at IS NULL",
+            [],
+            |r| r.get::<_, i64>(0),
+        )? as usize)
     }
 
     /// Re-ID log rows `(old, new)` (§9.4).
     pub fn reid_log(&self) -> Result<Vec<(EventId, EventId)>> {
-        let mut st = self.conn.prepare("SELECT old_device, old_seq, new_device, new_seq FROM reid_log ORDER BY rowid")?;
-        let rows = st.query_map([], |r| Ok((r.get::<_, Vec<u8>>(0)?, r.get::<_, i64>(1)?, r.get::<_, Vec<u8>>(2)?, r.get::<_, i64>(3)?)))?;
+        let mut st = self.conn.prepare(
+            "SELECT old_device, old_seq, new_device, new_seq FROM reid_log ORDER BY rowid",
+        )?;
+        let rows = st.query_map([], |r| {
+            Ok((
+                r.get::<_, Vec<u8>>(0)?,
+                r.get::<_, i64>(1)?,
+                r.get::<_, Vec<u8>>(2)?,
+                r.get::<_, i64>(3)?,
+            ))
+        })?;
         let mut out = Vec::new();
         for r in rows {
             let (a, b, c, d) = r?;
             out.push((
-                EventId::new(DeviceId::from_slice(&a).ok_or_else(|| decode_err("id"))?, b as u64),
-                EventId::new(DeviceId::from_slice(&c).ok_or_else(|| decode_err("id"))?, d as u64),
+                EventId::new(
+                    DeviceId::from_slice(&a).ok_or_else(|| decode_err("id"))?,
+                    b as u64,
+                ),
+                EventId::new(
+                    DeviceId::from_slice(&c).ok_or_else(|| decode_err("id"))?,
+                    d as u64,
+                ),
             ));
         }
         Ok(out)
@@ -744,31 +884,51 @@ CREATE TABLE IF NOT EXISTS media_local(
 
     /// A `record_edit` with base versions from the local view.
     pub fn edit_body(&self, key: &RecordKey, changes: Vec<(FieldId, Vec<u8>)>) -> Result<Body> {
-        let rec = self.record(key)?.ok_or_else(|| Error::Invalid("no such record".into()))?;
+        let rec = self
+            .record(key)?
+            .ok_or_else(|| Error::Invalid("no such record".into()))?;
         Ok(builder::edit(&self.hooks.schema, key, &rec, changes))
     }
 
     pub fn delete_body(&self, key: &RecordKey) -> Result<Body> {
-        let rec = self.record(key)?.ok_or_else(|| Error::Invalid("no such record".into()))?;
+        let rec = self
+            .record(key)?
+            .ok_or_else(|| Error::Invalid("no such record".into()))?;
         Ok(builder::delete(key, &rec))
     }
 
     pub fn archive_body(&self, key: &RecordKey) -> Result<Body> {
-        let rec = self.record(key)?.ok_or_else(|| Error::Invalid("no such record".into()))?;
+        let rec = self
+            .record(key)?
+            .ok_or_else(|| Error::Invalid("no such record".into()))?;
         Ok(builder::archive(key, &rec))
     }
 
     pub fn restore_body(&self, key: &RecordKey) -> Result<Body> {
-        let rec = self.record(key)?.ok_or_else(|| Error::Invalid("no such record".into()))?;
+        let rec = self
+            .record(key)?
+            .ok_or_else(|| Error::Invalid("no such record".into()))?;
         Ok(builder::restore(key, &rec))
     }
 
     /// A `conflict_resolve` with base versions from the local view.
-    pub fn resolve_body(&self, conflict: &RecordId, choices: Vec<(FieldId, Vec<u8>)>, restore: bool) -> Result<Body> {
-        let ckey = RecordKey { rtype: CONFLICT_TYPE, id: conflict.clone() };
-        let rec = self.record(&ckey)?.ok_or_else(|| Error::Invalid("no such conflict".into()))?;
+    pub fn resolve_body(
+        &self,
+        conflict: &RecordId,
+        choices: Vec<(FieldId, Vec<u8>)>,
+        restore: bool,
+    ) -> Result<Body> {
+        let ckey = RecordKey {
+            rtype: CONFLICT_TYPE,
+            id: conflict.clone(),
+        };
+        let rec = self
+            .record(&ckey)?
+            .ok_or_else(|| Error::Invalid("no such conflict".into()))?;
         let view = parse_conflict(conflict, &rec)?;
-        let target = self.record(&view.target)?.ok_or_else(|| Error::Invalid("no conflict target".into()))?;
+        let target = self
+            .record(&view.target)?
+            .ok_or_else(|| Error::Invalid("no conflict target".into()))?;
         Ok(builder::resolve(&view, &target, choices, restore))
     }
 
@@ -787,14 +947,19 @@ CREATE TABLE IF NOT EXISTS media_local(
         let mut ids = Vec::new();
         let mut size = 0;
         for r in &rows {
-            if !batch.is_empty() && (size + r.bytes.len() > MAX_BATCH_BYTES || batch.len() >= MAX_BATCH_EVENTS) {
+            if !batch.is_empty()
+                && (size + r.bytes.len() > MAX_BATCH_BYTES || batch.len() >= MAX_BATCH_EVENTS)
+            {
                 break;
             }
             size += r.bytes.len();
             batch.push(r.bytes.clone());
             ids.push(r.id);
         }
-        self.in_flight = Some(InFlight { complete: ids.len() == rows.len(), ids });
+        self.in_flight = Some(InFlight {
+            complete: ids.len() == rows.len(),
+            ids,
+        });
         Ok(SyncRequest {
             protocol: PROTOCOL_VERSION,
             client_version: self.cfg.client_version.clone(),
@@ -850,7 +1015,11 @@ CREATE TABLE IF NOT EXISTS media_local(
     /// is the device cursor; else the caller runs one `POST /v1/sync`.
     pub fn handle_live(&mut self, msg: SyncOk) -> Result<Next> {
         let st = self.state()?;
-        if st.needs_snapshot || st.epoch != Some(msg.epoch) || msg.from_cursor != st.cursor || !msg.results.is_empty() {
+        if st.needs_snapshot
+            || st.epoch != Some(msg.epoch)
+            || msg.from_cursor != st.cursor
+            || !msg.results.is_empty()
+        {
             return Ok(Next::Again);
         }
         self.handle_ok(msg, None)
@@ -861,7 +1030,10 @@ CREATE TABLE IF NOT EXISTS media_local(
         let hooks = self.hooks.clone();
         let tx = self.conn.unchecked_transaction()?;
         let mut st = load_state(&tx)?;
-        if st.needs_snapshot || st.epoch.is_some_and(|e| e != ok.epoch) || ok.from_cursor != st.cursor {
+        if st.needs_snapshot
+            || st.epoch.is_some_and(|e| e != ok.epoch)
+            || ok.from_cursor != st.cursor
+        {
             // A stale response: drop it.
             return Ok(Next::Again);
         }
@@ -883,7 +1055,9 @@ CREATE TABLE IF NOT EXISTS media_local(
         let mut all_stored = true;
         for (id, r) in &ok.results {
             match r {
-                EventResult::Stored { seq, outcome } => mark_acked(&tx, id, *seq, outcome, now, st.epoch)?,
+                EventResult::Stored { seq, outcome } => {
+                    mark_acked(&tx, id, *seq, outcome, now, st.epoch)?
+                }
                 EventResult::DeviceIdClash => {
                     all_stored = false;
                     if outbox_row(&tx, id)?.is_some_and(|r| r.acked_at.is_none()) {
@@ -942,7 +1116,11 @@ CREATE TABLE IF NOT EXISTS media_local(
         }
         let unacked = self.unacked()?;
         if st.blocked_kind.is_some() {
-            return Ok(if unacked > 0 { Next::Again } else { Next::Blocked });
+            return Ok(if unacked > 0 {
+                Next::Again
+            } else {
+                Next::Blocked
+            });
         }
         if pr.stopped {
             return Ok(Next::Again);
@@ -960,7 +1138,13 @@ CREATE TABLE IF NOT EXISTS media_local(
     }
 
     /// Applies pulled events to the confirmed state, in `seq` order (§8.5).
-    fn apply_pulled(&self, tx: &Connection, st: &mut SyncState, events: &[PulledEvent], now: i64) -> Result<PullResult> {
+    fn apply_pulled(
+        &self,
+        tx: &Connection,
+        st: &mut SyncState,
+        events: &[PulledEvent],
+        now: i64,
+    ) -> Result<PullResult> {
         let hooks = &self.hooks;
         let ct = self.ct();
         let mut pr = PullResult::default();
@@ -972,7 +1156,9 @@ CREATE TABLE IF NOT EXISTS media_local(
             let bytes = match &pe.bytes {
                 Some(b) => {
                     if blake3_hash(b) != pe.body_hash {
-                        return Err(Error::Invalid("pulled event does not match its hash".into()));
+                        return Err(Error::Invalid(
+                            "pulled event does not match its hash".into(),
+                        ));
                     }
                     if let Some(r) = &own
                         && r.body_hash != pe.body_hash
@@ -1009,7 +1195,9 @@ CREATE TABLE IF NOT EXISTS media_local(
             let pending = pe.outcome.is_pending();
             let mut applied: Vec<(EventId, Vec<u8>, Option<Outcome>)> = Vec::new();
             if pending {
-                let g = env.group_id.ok_or_else(|| Error::Invalid("pending event without group".into()))?;
+                let g = env
+                    .group_id
+                    .ok_or_else(|| Error::Invalid("pending event without group".into()))?;
                 tx.prepare_cached(
                     "INSERT OR REPLACE INTO c_pending(device_id, device_seq, group_id, seq, bytes, body_hash, outcome)
                      VALUES (?1,?2,?3,?4,?5,?6,?7)",
@@ -1028,16 +1216,26 @@ CREATE TABLE IF NOT EXISTS media_local(
                     let mut q = tx.prepare_cached(
                         "SELECT device_seq, seq, bytes FROM c_pending WHERE device_id=?1 AND group_id=?2 ORDER BY device_seq",
                     )?;
-                    q.query_map(params![env.id.device.0.to_vec(), g.to_vec()], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
-                        .collect::<rusqlite::Result<_>>()?
+                    q.query_map(params![env.id.device.0.to_vec(), g.to_vec()], |r| {
+                        Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+                    })?
+                    .collect::<rusqlite::Result<_>>()?
                 };
                 for (dseq, _, b) in &members {
-                    let o = pe.outcome.group.iter().find(|(s, _)| *s == *dseq as u64).map(|(_, o)| o.clone());
+                    let o = pe
+                        .outcome
+                        .group
+                        .iter()
+                        .find(|(s, _)| *s == *dseq as u64)
+                        .map(|(_, o)| o.clone());
                     applied.push((EventId::new(env.id.device, *dseq as u64), b.clone(), o));
                 }
                 applied.push((env.id, bytes.clone(), Some(pe.outcome.clone())));
                 self.collect_touched(tx, &applied, &mut pr)?;
-                let ms: Vec<(Seq, &[u8])> = members.iter().map(|(_, s, b)| (*s as u64, b.as_slice())).collect();
+                let ms: Vec<(Seq, &[u8])> = members
+                    .iter()
+                    .map(|(_, s, b)| (*s as u64, b.as_slice()))
+                    .collect();
                 let mut c = SqliteState::new(tx, "c_", ct);
                 let mut t = Tracked::new(&mut c, hooks, true, false);
                 apply_group(&mut t, &ms, &bytes, &pe.outcome, pe.seq)?;
@@ -1067,7 +1265,12 @@ CREATE TABLE IF NOT EXISTS media_local(
         Ok(pr)
     }
 
-    fn collect_touched(&self, tx: &Connection, evs: &[(EventId, Vec<u8>, Option<Outcome>)], pr: &mut PullResult) -> Result<()> {
+    fn collect_touched(
+        &self,
+        tx: &Connection,
+        evs: &[(EventId, Vec<u8>, Option<Outcome>)],
+        pr: &mut PullResult,
+    ) -> Result<()> {
         let ct = self.ct();
         let mut cs = SqliteState::new(tx, "c_", ct);
         let mut ls = SqliteState::new(tx, "l_", ct);
@@ -1076,7 +1279,12 @@ CREATE TABLE IF NOT EXISTS media_local(
             if ev.kind() == Kind::CardRemap {
                 pr.remap = true;
             }
-            pr.touched.extend(touched_keys(&ev, o.as_ref(), &self.hooks, &mut [&mut cs, &mut ls])?);
+            pr.touched.extend(touched_keys(
+                &ev,
+                o.as_ref(),
+                &self.hooks,
+                &mut [&mut cs, &mut ls],
+            )?);
         }
         Ok(())
     }
@@ -1085,14 +1293,22 @@ CREATE TABLE IF NOT EXISTS media_local(
     /// a snapshot install, the server's answer to a re-sent event can name
     /// a `seq` that the snapshot already holds.
     fn confirm_by_cursor(&self, tx: &Connection, cursor: Seq, pr: &mut PullResult) -> Result<()> {
-        let rows = outbox_rows(tx, "in_confirmed=0 AND seq IS NOT NULL AND seq <= ?1", &[&(cursor as i64)])?;
+        let rows = outbox_rows(
+            tx,
+            "in_confirmed=0 AND seq IS NOT NULL AND seq <= ?1",
+            &[&(cursor as i64)],
+        )?;
         let mut evs = Vec::new();
         for r in rows {
             if r.outcome.as_ref().is_some_and(|o| o.is_pending()) {
                 continue;
             }
             if let (Some(g), true) = (r.group_id, r.group_end) {
-                for m in outbox_rows(tx, "device_id=?1 AND group_id=?2 AND in_confirmed=0", &[&r.id.device.0.to_vec(), &g.to_vec()])? {
+                for m in outbox_rows(
+                    tx,
+                    "device_id=?1 AND group_id=?2 AND in_confirmed=0",
+                    &[&r.id.device.0.to_vec(), &g.to_vec()],
+                )? {
                     set_confirmed(tx, &m.id)?;
                     evs.push((m.id, m.bytes, None));
                 }
@@ -1122,7 +1338,9 @@ CREATE TABLE IF NOT EXISTS media_local(
         let ct = self.ct();
         let data = snapshot::parse(bytes, ct)?;
         if data.digest != info.digest || data.seq != info.seq || data.epoch != info.epoch {
-            return Err(Error::Invalid("snapshot does not match its description".into()));
+            return Err(Error::Invalid(
+                "snapshot does not match its description".into(),
+            ));
         }
         let tx = self.conn.unchecked_transaction()?;
         for t in STATE_TABLES {
@@ -1181,7 +1399,8 @@ CREATE TABLE IF NOT EXISTS media_local(
             _ => Vec::new(),
         };
         while (part.len() as u64) < info.size {
-            let chunk = match t.snapshot_range(&info.hash, part.len() as u64, SNAPSHOT_CHUNK_BYTES) {
+            let chunk = match t.snapshot_range(&info.hash, part.len() as u64, SNAPSHOT_CHUNK_BYTES)
+            {
                 Ok(c) => c,
                 Err(e) => {
                     self.snapshot_part = Some((info.hash, part));
@@ -1209,7 +1428,11 @@ CREATE TABLE IF NOT EXISTS media_local(
         let new_dev = DeviceId::new_v7(now, rand);
         let tx = self.conn.unchecked_transaction()?;
         let mut st = load_state(&tx)?;
-        let mut rows = outbox_rows(&tx, "acked_at IS NULL AND device_id=?1", &[&clashing.0.to_vec()])?;
+        let mut rows = outbox_rows(
+            &tx,
+            "acked_at IS NULL AND device_id=?1",
+            &[&clashing.0.to_vec()],
+        )?;
         let mut extra = Vec::new();
         for r in &rows {
             if let (Some(g), true) = (r.group_id, r.group_end) {
@@ -1223,11 +1446,18 @@ CREATE TABLE IF NOT EXISTS media_local(
         rows.extend(extra);
         rows.sort_by_key(|r| r.ord);
         rows.dedup_by_key(|r| r.ord);
-        let map: BTreeMap<EventId, EventId> =
-            rows.iter().enumerate().map(|(i, r)| (r.id, EventId::new(new_dev, i as u64 + 1))).collect();
+        let map: BTreeMap<EventId, EventId> = rows
+            .iter()
+            .enumerate()
+            .map(|(i, r)| (r.id, EventId::new(new_dev, i as u64 + 1)))
+            .collect();
         let mut pairs = Vec::new();
         // References from every outbox event that is not stored yet.
-        let mut others = outbox_rows(&tx, "acked_at IS NULL AND device_id!=?1", &[&clashing.0.to_vec()])?;
+        let mut others = outbox_rows(
+            &tx,
+            "acked_at IS NULL AND device_id!=?1",
+            &[&clashing.0.to_vec()],
+        )?;
         for r in &mut others {
             let mut ev = Event::decode(&r.bytes)?;
             let mut changed = false;
@@ -1243,7 +1473,12 @@ CREATE TABLE IF NOT EXISTS media_local(
                 let bytes = ev.encode();
                 tx.execute(
                     "UPDATE outbox SET bytes=?3, body_hash=?4 WHERE device_id=?1 AND device_seq=?2",
-                    params![r.id.device.0.to_vec(), r.id.seq as i64, bytes, body_hash(&bytes).to_vec()],
+                    params![
+                        r.id.device.0.to_vec(),
+                        r.id.seq as i64,
+                        bytes,
+                        body_hash(&bytes).to_vec()
+                    ],
                 )?;
             }
         }
@@ -1257,7 +1492,10 @@ CREATE TABLE IF NOT EXISTS media_local(
                 }
             }
             let bytes = ev.encode();
-            tx.execute("DELETE FROM outbox WHERE device_id=?1 AND device_seq=?2", params![r.id.device.0.to_vec(), r.id.seq as i64])?;
+            tx.execute(
+                "DELETE FROM outbox WHERE device_id=?1 AND device_seq=?2",
+                params![r.id.device.0.to_vec(), r.id.seq as i64],
+            )?;
             tx.execute(
                 "INSERT INTO outbox(device_id, device_seq, ord, bytes, body_hash, kind, group_id, group_end, in_confirmed)
                  VALUES (?1,?2,?3,?4,?5,?6,?7,?8,0)",
@@ -1296,14 +1534,18 @@ CREATE TABLE IF NOT EXISTS media_local(
     /// state. Returns the report that was sent, or `None` if the server
     /// moved on (sync again first).
     pub fn repair(&mut self, t: &mut dyn Transport) -> Result<Option<RepairReport>> {
-        let Some(head) = self.complete_head else { return Ok(None) };
+        let Some(head) = self.complete_head else {
+            return Ok(None);
+        };
         let st = self.state()?;
         let bd = t.bucket_digests()?;
         if Some(bd.epoch) != st.epoch || bd.head != head {
             return Ok(None);
         }
         let mine = self.bucket_digests()?;
-        let diff: Vec<u8> = (0..=255u8).filter(|b| mine[*b as usize] != bd.digests[*b as usize]).collect();
+        let diff: Vec<u8> = (0..=255u8)
+            .filter(|b| mine[*b as usize] != bd.digests[*b as usize])
+            .collect();
         if diff.is_empty() {
             return Ok(None);
         }
@@ -1329,7 +1571,11 @@ CREATE TABLE IF NOT EXISTS media_local(
         }
         rebuild_local(&tx, &self.hooks, Some(keys))?;
         tx.commit()?;
-        let report = RepairReport { device_id: st.device_id, head, buckets: diff };
+        let report = RepairReport {
+            device_id: st.device_id,
+            head,
+            buckets: diff,
+        };
         t.report_repair(&report)?;
         Ok(Some(report))
     }
@@ -1392,9 +1638,11 @@ CREATE TABLE IF NOT EXISTS media_local(
     pub fn media(&self, sha: &Hash) -> Result<Option<(u8, i64)>> {
         Ok(self
             .conn
-            .query_row("SELECT status, last_used FROM media_local WHERE sha256=?1", params![sha.to_vec()], |r| {
-                Ok((r.get(0)?, r.get(1)?))
-            })
+            .query_row(
+                "SELECT status, last_used FROM media_local WHERE sha256=?1",
+                params![sha.to_vec()],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
             .optional()?)
     }
 
@@ -1419,7 +1667,9 @@ CREATE TABLE IF NOT EXISTS media_local(
         }
         let want = dump(&mut m)?.without_rejections();
         let have = self.local_dump()?;
-        Ok(want.diff(&have).map(|d| format!("local view differs from confirmed + outbox (left: expected): {d}")))
+        Ok(want
+            .diff(&have)
+            .map(|d| format!("local view differs from confirmed + outbox (left: expected): {d}")))
     }
 
     /// The stored bucket digests equal the digests recomputed from the
@@ -1430,7 +1680,10 @@ CREATE TABLE IF NOT EXISTS media_local(
         let have = self.bucket_digests()?;
         for b in 0..256 {
             if want[b] != have[b] {
-                return Ok(Some(format!("bucket {b}: stored digest {:?}, items give {:?}", have[b], want[b])));
+                return Ok(Some(format!(
+                    "bucket {b}: stored digest {:?}, items give {:?}",
+                    have[b], want[b]
+                )));
             }
         }
         Ok(None)
@@ -1438,12 +1691,17 @@ CREATE TABLE IF NOT EXISTS media_local(
 
     /// Pending group members held in the confirmed layer.
     pub fn pending_ids(&self) -> Result<Vec<EventId>> {
-        let mut st = self.conn.prepare("SELECT device_id, device_seq FROM c_pending ORDER BY device_id, device_seq")?;
+        let mut st = self.conn.prepare(
+            "SELECT device_id, device_seq FROM c_pending ORDER BY device_id, device_seq",
+        )?;
         let rows = st.query_map([], |r| Ok((r.get::<_, Vec<u8>>(0)?, r.get::<_, i64>(1)?)))?;
         let mut out = Vec::new();
         for r in rows {
             let (d, s) = r?;
-            out.push(EventId::new(DeviceId::from_slice(&d).ok_or_else(|| decode_err("device id"))?, s as u64));
+            out.push(EventId::new(
+                DeviceId::from_slice(&d).ok_or_else(|| decode_err("device id"))?,
+                s as u64,
+            ));
         }
         Ok(out)
     }

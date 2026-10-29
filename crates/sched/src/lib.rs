@@ -16,7 +16,6 @@
 //! - Answering: [`answer_card`], [`preview_answers`].
 //! - Memory state: [`replay_memory`], [`next_memory_states`],
 //!   [`current_retrievability`].
-//! - Sync §7: [`derive_card_state`].
 //! - Actions: [`forget`], [`set_due_date`], [`reposition`], [`bury_manually`].
 //!   Suspend is the `suspended` field of [`CardFlags`].
 //! - Study queue: [`build_queue`], [`next_card`], [`due_counts`].
@@ -30,7 +29,6 @@ mod actions;
 mod answer;
 mod day;
 mod error;
-mod events;
 mod fuzz;
 mod memory;
 mod optimizer;
@@ -50,14 +48,10 @@ pub use answer::{
 };
 pub use day::{DayBoundary, DayContext, day_context, day_for_timestamp, day_start_ms};
 pub use error::SchedError;
-pub use events::{
-    DerivedCardState, EventId, ScheduleEvent, ScheduleEventKind, derive_card_state,
-    replay_reviews_from_events,
-};
 pub use fuzz::{fuzz_factor, fuzz_seed};
 pub use memory::{
-    FSRS_VERSION, GradeMemory, MemoryNextStates, ReplayReview, current_retrievability,
-    next_memory_states, replay_memory,
+    FSRS_VERSION, GradeMemory, MemoryNextStates, ReplayReview, check_parameters,
+    current_retrievability, next_memory_states, replay_memory,
 };
 pub use optimizer::{
     CardHistory, MIN_TRAINING_REVIEWS, OptimizeInput, OptimizeResult, default_parameters,
@@ -68,7 +62,8 @@ pub use queue::{
     build_queue, due_counts, matches_tag_filter, next_card,
 };
 pub use settings::{
-    DeckPreset, LeechAction, NewGatherOrder, QueueOrder, ReviewMix, ReviewOrder, UserSettings,
+    DeckPreset, LeechAction, MAX_INTERVAL_DAYS, NewGatherOrder, QueueOrder, ReviewMix, ReviewOrder,
+    UserSettings,
 };
 pub use stats::{ForecastDay, RetentionReview, TrueRetention, forecast, true_retention};
 pub use types::{

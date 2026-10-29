@@ -15,7 +15,9 @@ use crate::media::{MediaIndex, MemMediaIndex};
 use crate::outcome::OutcomeStatus;
 use crate::record::{BucketContents, CardEvent, CardState, Record, Rejection, Remap};
 use crate::state::{MemState, StateRead, StateStore};
-use crate::types::{AccountId, DeviceId, Epoch, EventId, GroupId, Hash, RecordId, RecordKey, RecordType, Seq};
+use crate::types::{
+    AccountId, DeviceId, Epoch, EventId, GroupId, Hash, RecordId, RecordKey, RecordType, Seq,
+};
 
 #[derive(Clone)]
 struct GroupRow {
@@ -58,7 +60,12 @@ pub struct MemServerStore {
 
 impl MemServerStore {
     pub fn new(card_type: RecordType, epoch: Epoch) -> MemServerStore {
-        MemServerStore { epoch, card_type, accounts: BTreeMap::new(), media: MemMediaIndex::default() }
+        MemServerStore {
+            epoch,
+            card_type,
+            accounts: BTreeMap::new(),
+            media: MemMediaIndex::default(),
+        }
     }
 
     /// Changes the database epoch, as a point-in-time restore or failover
@@ -81,7 +88,10 @@ impl MemServerStore {
 
     pub fn event_by_id(&self, account: &AccountId, id: &EventId) -> Option<StoredEvent> {
         let a = self.accounts.get(account)?;
-        a.by_id.get(id).and_then(|s| a.events.get(s)).map(|e| (**e).clone())
+        a.by_id
+            .get(id)
+            .and_then(|s| a.events.get(s))
+            .map(|e| (**e).clone())
     }
 
     /// A copy of an account's replica state.
@@ -93,7 +103,10 @@ impl MemServerStore {
     }
 
     pub fn account_row(&self, account: &AccountId) -> AccountRow {
-        self.accounts.get(account).map(|a| a.row.clone()).unwrap_or_default()
+        self.accounts
+            .get(account)
+            .map(|a| a.row.clone())
+            .unwrap_or_default()
     }
 }
 
@@ -115,14 +128,29 @@ impl ServerStore for MemServerStore {
     }
 
     fn begin(&mut self, account: &AccountId, write: bool) -> Result<MemTx<'_>> {
-        let work = self.accounts.get(account).cloned().unwrap_or_else(|| MemAccount::new(self.card_type));
-        Ok(MemTx { store: self, account: account.clone(), work, saved: Vec::new(), write, media: Vec::new() })
+        let work = self
+            .accounts
+            .get(account)
+            .cloned()
+            .unwrap_or_else(|| MemAccount::new(self.card_type));
+        Ok(MemTx {
+            store: self,
+            account: account.clone(),
+            work,
+            saved: Vec::new(),
+            write,
+            media: Vec::new(),
+        })
     }
 }
 
 impl MemTx<'_> {
     fn check_write(&self) -> Result<()> {
-        if self.write { Ok(()) } else { Err(Error::Storage("write in a read-only transaction".into())) }
+        if self.write {
+            Ok(())
+        } else {
+            Err(Error::Storage("write in a read-only transaction".into()))
+        }
     }
 }
 
@@ -210,7 +238,12 @@ impl ServerTx for MemTx<'_> {
     }
 
     fn event_by_id(&mut self, id: &EventId) -> Result<Option<StoredEvent>> {
-        Ok(self.work.by_id.get(id).and_then(|s| self.work.events.get(s)).map(|e| (**e).clone()))
+        Ok(self
+            .work
+            .by_id
+            .get(id)
+            .and_then(|s| self.work.events.get(s))
+            .map(|e| (**e).clone()))
     }
 
     fn event_at(&mut self, seq: Seq) -> Result<Option<StoredEvent>> {
@@ -231,11 +264,17 @@ impl ServerTx for MemTx<'_> {
     }
 
     fn group_members(&mut self, device: &DeviceId, group: &GroupId) -> Result<Vec<StoredEvent>> {
-        let Some(g) = self.work.groups.get(&(*device, *group)) else { return Ok(Vec::new()) };
+        let Some(g) = self.work.groups.get(&(*device, *group)) else {
+            return Ok(Vec::new());
+        };
         if g.ended {
             return Ok(Vec::new());
         }
-        let mut v: Vec<StoredEvent> = g.members.iter().map(|s| (*self.work.events[s]).clone()).collect();
+        let mut v: Vec<StoredEvent> = g
+            .members
+            .iter()
+            .map(|s| (*self.work.events[s]).clone())
+            .collect();
         v.sort_by_key(|e| e.id.seq);
         Ok(v)
     }
@@ -259,7 +298,14 @@ impl ServerTx for MemTx<'_> {
             return Err(Error::Storage("duplicate event".into()));
         }
         if let Some(g) = ev.group_id {
-            let row = self.work.groups.entry((ev.id.device, g)).or_insert(GroupRow { members: Vec::new(), ended: false });
+            let row = self
+                .work
+                .groups
+                .entry((ev.id.device, g))
+                .or_insert(GroupRow {
+                    members: Vec::new(),
+                    ended: false,
+                });
             if ev.group_end {
                 row.ended = true;
             } else if ev.outcome.status == OutcomeStatus::Pending {
@@ -293,14 +339,19 @@ impl ServerTx for MemTx<'_> {
     }
 
     fn rollback_to_savepoint(&mut self) -> Result<()> {
-        let (work, media) = self.saved.pop().ok_or_else(|| Error::Storage("no savepoint".into()))?;
+        let (work, media) = self
+            .saved
+            .pop()
+            .ok_or_else(|| Error::Storage("no savepoint".into()))?;
         self.work = work;
         self.media.truncate(media);
         Ok(())
     }
 
     fn release_savepoint(&mut self) -> Result<()> {
-        self.saved.pop().ok_or_else(|| Error::Storage("no savepoint".into()))?;
+        self.saved
+            .pop()
+            .ok_or_else(|| Error::Storage("no savepoint".into()))?;
         Ok(())
     }
 

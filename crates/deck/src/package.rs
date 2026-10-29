@@ -43,7 +43,17 @@ fn root(files: &Files) -> Result<String, Box<Problem>> {
     ))
 }
 
+/// The largest file a package may hold: the largest media file that sync
+/// accepts (SYNC_DESIGN §10).
+pub const MAX_FILE_BYTES: u64 = 100 * 1024 * 1024;
+
+/// The largest total size of an unpacked package.
+pub const MAX_PACKAGE_BYTES: u64 = 1024 * 1024 * 1024;
+
 /// Unpacks a ZIP archive into package files. Directory entries are skipped.
+///
+/// Sizes are checked as the entries decompress, not only from the sizes
+/// the archive claims, so a small archive cannot unpack into a large one.
 pub fn files_from_zip(bytes: &[u8]) -> Result<Files, Report> {
     let fail = |e: String| Report {
         problems: vec![Problem::new(
@@ -54,6 +64,7 @@ pub fn files_from_zip(bytes: &[u8]) -> Result<Files, Report> {
     let mut archive = zip::ZipArchive::new(Cursor::new(bytes)).map_err(|e| fail(e.to_string()))?;
     let mut files = Files::new();
     let mut problems = Vec::new();
+    let mut total: u64 = 0;
     for i in 0..archive.len() {
         let mut entry = archive.by_index(i).map_err(|e| fail(e.to_string()))?;
         if entry.is_dir() {
@@ -73,8 +84,29 @@ pub fn files_from_zip(bytes: &[u8]) -> Result<Files, Report> {
             );
             continue;
         }
+        let limit = MAX_FILE_BYTES.min(MAX_PACKAGE_BYTES - total);
+        let too_large = || {
+            let message = if limit < MAX_FILE_BYTES {
+                format!(
+                    "The package is larger than {} MiB unpacked.",
+                    MAX_PACKAGE_BYTES >> 20
+                )
+            } else {
+                format!(
+                    "`{name}` is larger than {} MiB unpacked.",
+                    MAX_FILE_BYTES >> 20
+                )
+            };
+            Report {
+                problems: vec![Problem::new(ErrorCode::PackageZipInvalid, message).file(&name)],
+            }
+        };
+        if entry.size() > limit {
+            return Err(too_large());
+        }
+        // The size in the archive can lie; the read stops past the limit.
         let mut buf = Vec::new();
-        if let Err(e) = entry.read_to_end(&mut buf) {
+        if let Err(e) = (&mut entry).take(limit + 1).read_to_end(&mut buf) {
             problems.push(
                 Problem::new(
                     ErrorCode::PackageUnreadable,
@@ -84,6 +116,10 @@ pub fn files_from_zip(bytes: &[u8]) -> Result<Files, Report> {
             );
             continue;
         }
+        if buf.len() as u64 > limit {
+            return Err(too_large());
+        }
+        total += buf.len() as u64;
         files.insert(name, buf);
     }
     if problems.is_empty() {
@@ -185,6 +221,29 @@ pub fn parse_manifest(text: &str) -> Result<Manifest, Vec<Problem>> {
     }
 }
 
+/// `notes[2].answer` → note 2, field `answer`.
+fn note_path(field: &str) -> Option<(usize, Option<String>)> {
+    let rest = field.strip_prefix("notes[")?;
+    let (index, rest) = rest.split_once(']')?;
+    let field = rest.strip_prefix('.').unwrap_or(rest);
+    Some((
+        index.parse().ok()?,
+        Some(field.to_string()).filter(|f| !f.is_empty()),
+    ))
+}
+
+/// The `id` of a note as written, before decoding.
+fn raw_note_id(item: &yaml::Node) -> Option<String> {
+    let NodeKind::Map(entries) = &item.kind else {
+        return None;
+    };
+    let (_, v) = entries.iter().find(|(k, _)| k.name == "id")?;
+    match &v.kind {
+        NodeKind::Scalar(yaml::Scalar::Str(s)) => Some(s.clone()),
+        _ => v.raw.clone(),
+    }
+}
+
 struct ParsedNote {
     note: Option<Note>,
     id_pos: Option<yaml::Pos>,
@@ -196,9 +255,9 @@ fn note_file(
     assets: Option<&BTreeMap<String, Vec<u8>>>,
     problems: &mut Vec<Problem>,
 ) -> Vec<ParsedNote> {
-    let (root, yaml_problems) = yaml::parse(path, text);
-    problems.extend(yaml_problems);
+    let (root, mut yaml_problems) = yaml::parse(path, text);
     let Some(root) = root else {
+        problems.extend(yaml_problems);
         if !problems.iter().any(|p| p.file.as_deref() == Some(path)) {
             problems.push(
                 Problem::new(
@@ -222,6 +281,19 @@ fn note_file(
         n
     });
     let items = notes_node.and_then(|n| d.list(n, "notes", "a list of notes"));
+    // A YAML problem inside a note belongs to that note.
+    for p in &mut yaml_problems {
+        let Some((i, field)) = p.field.as_deref().and_then(note_path) else {
+            continue;
+        };
+        p.note_id = items
+            .and_then(|items| items.get(i))
+            .and_then(raw_note_id)
+            .filter(|id| !id.is_empty());
+        p.note_index = Some(i);
+        p.field = field;
+    }
+    problems.extend(yaml_problems);
     let file_problems = std::mem::take(&mut d.problems);
     problems.extend(finish(path, None, &file_loc, file_problems, Vec::new()));
     let Some(items) = items else { return out };
@@ -230,16 +302,7 @@ fn note_file(
         let mut d = Decoder::new(&mut loc);
         let note = d.note(item);
         let decode = std::mem::take(&mut d.problems);
-        let raw_id = match &item.kind {
-            NodeKind::Map(e) => e
-                .iter()
-                .find(|(k, _)| k.name == "id")
-                .and_then(|(_, v)| match &v.kind {
-                    NodeKind::Scalar(yaml::Scalar::Str(s)) => Some(s.clone()),
-                    _ => v.raw.clone(),
-                }),
-            _ => None,
-        };
+        let raw_id = raw_note_id(item);
         let semantic = note
             .as_ref()
             .map(|n| validate::validate_note(n, assets))

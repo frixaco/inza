@@ -86,7 +86,18 @@ fn yaml_duplicate_key() {
         ErrorCode::YamlDuplicateKey,
     );
     assert_eq!((p.line, p.column), (Some(6), Some(5)));
+    assert_eq!(p.note_id.as_deref(), Some("n1"));
+    assert_eq!(p.note_index, Some(0));
+    assert_eq!(p.field.as_deref(), Some("answer"));
     assert_ok(&pr("prompt: a\nanswer: b\nhint: c"));
+    // In the second note, inside a part.
+    let p = assert_one(
+        "notes:\n  - id: n1\n    type: prompt_response\n    prompt: a\n    answer: b\n  - id: n2\n    type: prompt_response\n    prompt: a\n    answer:\n      - html: b\n        html: c\n",
+        ErrorCode::YamlDuplicateKey,
+    );
+    assert_eq!(p.note_id.as_deref(), Some("n2"));
+    assert_eq!(p.note_index, Some(1));
+    assert_eq!(p.field.as_deref(), Some("answer[0].html"));
 }
 
 #[test]
@@ -94,6 +105,14 @@ fn yaml_anchor_alias_merge_tag() {
     let ps = problems(&pr("prompt: &x a\nanswer: *x"));
     let codes: Vec<ErrorCode> = ps.iter().map(|p| p.code).collect();
     assert_eq!(codes, [ErrorCode::YamlAnchor, ErrorCode::YamlAlias]);
+    let fields: Vec<_> = ps
+        .iter()
+        .map(|p| (p.note_index, p.field.as_deref()))
+        .collect();
+    assert_eq!(
+        fields,
+        [(Some(0), Some("prompt")), (Some(0), Some("answer"))]
+    );
     assert_one(&pr("prompt: a\nanswer: !!str 19"), ErrorCode::YamlTag);
     assert_has(
         "notes:\n  - <<: {id: n1}\n    type: prompt_response\n    prompt: a\n    answer: b\n",
@@ -588,7 +607,7 @@ fn html_style_color() {
     html_ok(
         "<span style=\"color: blue\">der</span> <mark style=\"background-color: yellow; color: purple;\">x</mark>",
     );
-    for c in COLORS {
+    for c in inza_html::ColorName::ALL.map(inza_html::ColorName::as_str) {
         html_ok(&format!("<span style=\"color:{c}\">x</span>"));
     }
 }
@@ -638,6 +657,28 @@ fn html_syntax() {
     html_code("<p title=\"x>y</p>", ErrorCode::HtmlSyntax);
     html_code("<p title=a\"b>y</p>", ErrorCode::HtmlSyntax);
     html_ok("1 &lt; 2 &amp;&amp; 3 &gt; 2 &nbsp; &#x41; &#65; &eacute; <br/> <br />");
+}
+
+#[test]
+fn html_must_parse_as_written() {
+    // Optional end tags and implied row groups build the tree as written.
+    html_ok("<p>a<p>b <ul><li>c<li>d</ul> <table><tr><td>e<td>f</table>");
+    // A browser closes `span` and `p` at `div`.
+    html_code(
+        "<p><span>a<div>b</div></span></p>",
+        ErrorCode::HtmlParsesDifferently,
+    );
+    // A browser drops table parts outside `table`, and moves text out of it.
+    html_code("<td>x</td>", ErrorCode::HtmlParsesDifferently);
+    html_code("<table>x</table>", ErrorCode::HtmlParsesDifferently);
+    let deep = format!("{}x{}", "<b>".repeat(70), "</b>".repeat(70));
+    html_code(&deep, ErrorCode::HtmlTooDeep);
+    html_ok(&format!("{}x{}", "<b>".repeat(60), "</b>".repeat(60)));
+    // The answer a browser would hide is not the one written.
+    assert_one(
+        &cloze("<p><span data-cloze=\"c1\">x<div>y</div></span></p>"),
+        ErrorCode::HtmlParsesDifferently,
+    );
 }
 
 #[test]

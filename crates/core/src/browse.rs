@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 
 use inza_sched::{
     self as sched, CardHistory, Due, ForecastDay, Grade, OptimizeInput, OptimizeResult, Phase,
-    ReplayReview, TrueRetention,
+    TrueRetention,
 };
 use inza_sync::outcome::{ConflictKind, ConflictView};
 use inza_sync::record::CardEventKind;
@@ -433,7 +433,6 @@ impl Store {
     /// preset, on this device. When they improve the log loss, they are
     /// stored (`fsrs_params_set`) and sync to every device.
     pub fn optimize(&mut self, preset: &str) -> Result<OptimizeResult> {
-        let user = self.user_settings()?;
         let p = self.preset(preset)?;
         let decks: Vec<String> = self
             .records(DECK)?
@@ -461,16 +460,13 @@ impl Store {
                 .iter()
                 .rposition(|e| matches!(e.kind, CardEventKind::Schedule(op) if op.resets_memory()))
                 .map_or(0, |i| i + 1);
-            let reviews: Vec<ReplayReview> = ev[start..]
-                .iter()
-                .filter(|e| e.kind == CardEventKind::Review)
-                .filter_map(|e| {
-                    Some(ReplayReview {
-                        time_ms: e.time,
-                        grade: Grade::from_number(e.grade as u32)?,
-                    })
-                })
-                .collect();
+            // The same days as memory replay, not the current timezone.
+            let reviews = crate::hooks::sched_reviews(
+                ev[start..]
+                    .iter()
+                    .filter(|e| e.kind == CardEventKind::Review)
+                    .map(|e| (e.grade, e.state.as_slice(), e.time)),
+            );
             if !reviews.is_empty() {
                 histories.push(CardHistory {
                     card_id: c.id,
@@ -480,7 +476,6 @@ impl Store {
         }
         let input = OptimizeInput {
             histories,
-            boundary: user.settings.day_boundary(),
             current_parameters: p.preset.fsrs_parameters.clone(),
             num_relearning_steps: p.preset.relearning_steps_mins.len() as u32,
         };

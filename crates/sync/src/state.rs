@@ -14,7 +14,9 @@ use crate::digest::{self, Digest, card_bucket, rejection_bucket};
 use crate::error::{Result, decode_err};
 use crate::event::{Body, Event};
 use crate::hooks::{Hooks, ReplayReview};
-use crate::outcome::{Outcome, OutcomeStatus, conflict_field, conflict_record_values, parse_conflict};
+use crate::outcome::{
+    Outcome, OutcomeStatus, conflict_field, conflict_record_values, parse_conflict,
+};
 use crate::record::{
     BucketContents, CardEvent, CardEventKind, CardState, Field, Record, Rejection, Remap,
 };
@@ -67,7 +69,11 @@ pub fn resolve_card(st: &mut dyn StateRead, card: &RecordId) -> Result<RecordId>
 }
 
 /// Computes a card's derived state from its events (§7).
-pub fn compute_card_state(hooks: &Hooks, card: &RecordId, events: &[CardEvent]) -> Option<CardState> {
+pub fn compute_card_state(
+    hooks: &Hooks,
+    card: &RecordId,
+    events: &[CardEvent],
+) -> Option<CardState> {
     let mut live: Vec<&CardEvent> = events.iter().filter(|e| e.live).collect();
     if live.is_empty() {
         return None;
@@ -92,9 +98,17 @@ pub fn compute_card_state(hooks: &Hooks, card: &RecordId, events: &[CardEvent]) 
             state_after: &e.state,
         })
         .collect();
-    let memory = if reviews.is_empty() { None } else { hooks.replay.replay(card, &reviews) };
+    let memory = if reviews.is_empty() {
+        None
+    } else {
+        hooks.replay.replay(card, &reviews)
+    };
     let answered = live.iter().any(|e| e.kind == CardEventKind::Review);
-    Some(CardState { schedule, memory, answered })
+    Some(CardState {
+        schedule,
+        memory,
+        answered,
+    })
 }
 
 /// Media references of a record (the blob IDs that its values name).
@@ -169,15 +183,28 @@ impl<'a> Tracked<'a> {
         Ok(())
     }
 
-    pub fn set_record(&mut self, key: &RecordKey, old: Option<&Record>, new: Option<&Record>) -> Result<()> {
+    pub fn set_record(
+        &mut self,
+        key: &RecordKey,
+        old: Option<&Record>,
+        new: Option<&Record>,
+    ) -> Result<()> {
         if self.digests.is_some() {
-            let sub = old.map(|r| digest::record_terms(key, r)).unwrap_or_default();
-            let add = new.map(|r| digest::record_terms(key, r)).unwrap_or_default();
+            let sub = old
+                .map(|r| digest::record_terms(key, r))
+                .unwrap_or_default();
+            let add = new
+                .map(|r| digest::record_terms(key, r))
+                .unwrap_or_default();
             self.change(key.bucket(), &add, &sub)?;
         }
         if let Some(m) = &mut self.media {
-            let o = old.map(|r| record_media_refs(self.hooks, key, r)).unwrap_or_default();
-            let n = new.map(|r| record_media_refs(self.hooks, key, r)).unwrap_or_default();
+            let o = old
+                .map(|r| record_media_refs(self.hooks, key, r))
+                .unwrap_or_default();
+            let n = new
+                .map(|r| record_media_refs(self.hooks, key, r))
+                .unwrap_or_default();
             for h in o.difference(&n) {
                 *m.entry(*h).or_default() -= 1;
             }
@@ -188,14 +215,26 @@ impl<'a> Tracked<'a> {
         self.st.put_record(key, new)
     }
 
-    pub fn set_card_event(&mut self, old: Option<&CardEvent>, new: Option<&CardEvent>) -> Result<()> {
+    pub fn set_card_event(
+        &mut self,
+        old: Option<&CardEvent>,
+        new: Option<&CardEvent>,
+    ) -> Result<()> {
         let ct = self.card_type();
         if let Some(o) = old {
-            self.change(card_bucket(ct, &o.card.0), &[], &[digest::card_event_term(ct, o)])?;
+            self.change(
+                card_bucket(ct, &o.card.0),
+                &[],
+                &[digest::card_event_term(ct, o)],
+            )?;
             self.dirty_cards.insert(o.card.clone());
         }
         if let Some(n) = new {
-            self.change(card_bucket(ct, &n.card.0), &[digest::card_event_term(ct, n)], &[])?;
+            self.change(
+                card_bucket(ct, &n.card.0),
+                &[digest::card_event_term(ct, n)],
+                &[],
+            )?;
             self.dirty_cards.insert(n.card.clone());
             self.st.put_card_event(n)
         } else if let Some(o) = old {
@@ -205,7 +244,12 @@ impl<'a> Tracked<'a> {
         }
     }
 
-    pub fn set_remap(&mut self, old_card: &RecordId, old: Option<&Remap>, new: Option<&Remap>) -> Result<()> {
+    pub fn set_remap(
+        &mut self,
+        old_card: &RecordId,
+        old: Option<&Remap>,
+        new: Option<&Remap>,
+    ) -> Result<()> {
         let ct = self.card_type();
         let b = card_bucket(ct, &old_card.0);
         let sub: Vec<Hash> = old.iter().map(|r| digest::remap_term(ct, r)).collect();
@@ -215,7 +259,11 @@ impl<'a> Tracked<'a> {
     }
 
     pub fn add_rejection(&mut self, r: &Rejection) -> Result<()> {
-        self.change(rejection_bucket(&r.event), &[digest::rejection_term(r)], &[])?;
+        self.change(
+            rejection_bucket(&r.event),
+            &[digest::rejection_term(r)],
+            &[],
+        )?;
         self.st.put_rejection(r)
     }
 
@@ -236,12 +284,24 @@ impl<'a> Tracked<'a> {
             let s = compute_card_state(self.hooks, card, &evs);
             self.st.put_card_state(card, s.as_ref())?;
         }
-        Ok(self.media.unwrap_or_default().into_iter().filter(|(_, d)| *d != 0).collect())
+        Ok(self
+            .media
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|(_, d)| *d != 0)
+            .collect())
     }
 }
 
 fn set_field(rec: &mut Record, f: u32, value: &[u8], ver: Version, last: EventId) {
-    rec.fields.insert(f, Field { value: value.to_vec(), version: ver, last_event: Some(last) });
+    rec.fields.insert(
+        f,
+        Field {
+            value: value.to_vec(),
+            version: ver,
+            last_event: Some(last),
+        },
+    );
 }
 
 /// Applies an event and its outcome to a state.
@@ -250,7 +310,13 @@ fn set_field(rec: &mut Record, f: u32, value: &[u8], ver: Version, last: EventId
 ///   state (for a group member: the `seq` of the group's last event);
 ///   `Version::Event(id)` in a local view.
 /// - `seq`: the event's own `seq` (0 in a local view).
-pub fn apply_event(t: &mut Tracked<'_>, ev: &Event, out: &Outcome, ver: Version, seq: Seq) -> Result<()> {
+pub fn apply_event(
+    t: &mut Tracked<'_>,
+    ev: &Event,
+    out: &Outcome,
+    ver: Version,
+    seq: Seq,
+) -> Result<()> {
     match &out.status {
         OutcomeStatus::Rejected(reason) => {
             if seq > 0 {
@@ -344,8 +410,13 @@ pub fn apply_event(t: &mut Tracked<'_>, ev: &Event, out: &Outcome, ver: Version,
                 }
             }
         }
-        Body::ConflictResolve { conflict, fields, .. } => {
-            let ckey = RecordKey { rtype: CONFLICT_TYPE, id: conflict.clone() };
+        Body::ConflictResolve {
+            conflict, fields, ..
+        } => {
+            let ckey = RecordKey {
+                rtype: CONFLICT_TYPE,
+                id: conflict.clone(),
+            };
             if let Some(crec) = t.st().record(&ckey)? {
                 let view = parse_conflict(conflict, &crec)?;
                 if let Some(old) = t.st().record(&view.target)? {
@@ -369,14 +440,26 @@ pub fn apply_event(t: &mut Tracked<'_>, ev: &Event, out: &Outcome, ver: Version,
                 }
                 if out.conflict_closed {
                     let mut c2 = crec.clone();
-                    set_field(&mut c2, conflict_field::RESOLVED, &cbor::enc(cbor::event_id_value(&last)), ver, last);
+                    set_field(
+                        &mut c2,
+                        conflict_field::RESOLVED,
+                        &cbor::enc(cbor::event_id_value(&last)),
+                        ver,
+                        last,
+                    );
                     c2.version = ver;
                     c2.last_event = Some(last);
                     t.set_record(&ckey, Some(&crec), Some(&c2))?;
                 }
             }
         }
-        Body::Review { card, grade, duration_ms, state_before, state_after } => {
+        Body::Review {
+            card,
+            grade,
+            duration_ms,
+            state_before,
+            state_after,
+        } => {
             let card = resolve_card(t.st(), card)?;
             let old = t.st().card_event(&ev.id)?;
             let ce = CardEvent {
@@ -393,7 +476,10 @@ pub fn apply_event(t: &mut Tracked<'_>, ev: &Event, out: &Outcome, ver: Version,
             };
             t.set_card_event(old.as_ref(), Some(&ce))?;
             if let Some(s) = out.status_change {
-                let key = RecordKey { rtype: card_type, id: card };
+                let key = RecordKey {
+                    rtype: card_type,
+                    id: card,
+                };
                 if let Some(old) = t.st().record(&key)? {
                     let mut rec = old.clone();
                     rec.status = s;
@@ -437,7 +523,11 @@ pub fn apply_event(t: &mut Tracked<'_>, ev: &Event, out: &Outcome, ver: Version,
                 t.set_card_event(Some(&e), Some(&n))?;
             }
             let prev = t.st().remap(old)?;
-            let r = Remap { old: old.clone(), new: new.clone(), seq };
+            let r = Remap {
+                old: old.clone(),
+                new: new.clone(),
+                seq,
+            };
             t.set_remap(old, prev.as_ref(), Some(&r))?;
             if let Some(p) = t.st().remap(new)? {
                 t.set_remap(new, Some(&p), None)?;
@@ -454,12 +544,25 @@ pub fn apply_event(t: &mut Tracked<'_>, ev: &Event, out: &Outcome, ver: Version,
                 t.mark_card(&rc);
             }
         }
-        Body::FsrsParamsSet { preset, params, fsrs_version } => {
-            let key = RecordKey { rtype: FSRS_PARAMS_TYPE, id: preset.clone() };
+        Body::FsrsParamsSet {
+            preset,
+            params,
+            fsrs_version,
+        } => {
+            let key = RecordKey {
+                rtype: FSRS_PARAMS_TYPE,
+                id: preset.clone(),
+            };
             let old = t.st().record(&key)?;
             let mut rec = old.clone().unwrap_or_default();
             set_field(&mut rec, 0, params, ver, last);
-            set_field(&mut rec, 1, &cbor::enc(ciborium::value::Value::Text(fsrs_version.clone())), ver, last);
+            set_field(
+                &mut rec,
+                1,
+                &cbor::enc(ciborium::value::Value::Text(fsrs_version.clone())),
+                ver,
+                last,
+            );
             rec.status = Status::Live;
             rec.version = ver;
             rec.last_event = Some(last);
@@ -467,10 +570,17 @@ pub fn apply_event(t: &mut Tracked<'_>, ev: &Event, out: &Outcome, ver: Version,
         }
     }
     for c in &out.conflicts {
-        let key = RecordKey { rtype: CONFLICT_TYPE, id: crate::event::conflict_id(&ev.id, c.index) };
+        let key = RecordKey {
+            rtype: CONFLICT_TYPE,
+            id: crate::event::conflict_id(&ev.id, c.index),
+        };
         let old = t.st().record(&key)?;
+        // The fields of a conflict are not applied, so the target holds the
+        // values the server kept.
+        let target = t.st().record(&c.target)?;
+        let values = conflict_record_values(c, &ev.id, target.as_ref(), |f| ev.body.proposed(f))?;
         let mut rec = Record::new();
-        for (f, v) in conflict_record_values(c, &ev.id) {
+        for (f, v) in values {
             set_field(&mut rec, f, &v, ver, last);
         }
         rec.version = ver;
@@ -482,7 +592,11 @@ pub fn apply_event(t: &mut Tracked<'_>, ev: &Event, out: &Outcome, ver: Version,
 
 /// Writes bucket contents into an empty bucket, with its digest. Card
 /// states are not written; call [`recompute_cards`].
-pub fn write_bucket(st: &mut dyn StateStore, card_type: RecordType, c: &BucketContents) -> Result<()> {
+pub fn write_bucket(
+    st: &mut dyn StateStore,
+    card_type: RecordType,
+    c: &BucketContents,
+) -> Result<()> {
     for (k, r) in &c.records {
         st.put_record(k, Some(r))?;
     }
@@ -564,7 +678,10 @@ impl StateDump {
                     }
                 }
                 if a.remaps != b.remaps {
-                    return Some(format!("bucket {} remaps: {:?} vs {:?}", a.bucket, a.remaps, b.remaps));
+                    return Some(format!(
+                        "bucket {} remaps: {:?} vs {:?}",
+                        a.bucket, a.remaps, b.remaps
+                    ));
                 }
                 return Some(format!(
                     "bucket {} rejections: {:?} vs {:?}",
@@ -657,18 +774,32 @@ impl MemState {
     }
 }
 
-const EV_MIN: EventId = EventId { device: crate::types::DeviceId([0; 16]), seq: 0 };
-const EV_MAX: EventId = EventId { device: crate::types::DeviceId([0xff; 16]), seq: u64::MAX };
+const EV_MIN: EventId = EventId {
+    device: crate::types::DeviceId([0; 16]),
+    seq: 0,
+};
+const EV_MAX: EventId = EventId {
+    device: crate::types::DeviceId([0xff; 16]),
+    seq: u64::MAX,
+};
 
 impl StateRead for MemState {
     fn record(&mut self, key: &RecordKey) -> Result<Option<Record>> {
-        Ok(self.records.get(&(key.bucket(), key.clone())).map(|r| (**r).clone()))
+        Ok(self
+            .records
+            .get(&(key.bucket(), key.clone()))
+            .map(|r| (**r).clone()))
     }
 
     fn card_event(&mut self, id: &EventId) -> Result<Option<CardEvent>> {
-        let Some(card) = self.event_cards.get(id) else { return Ok(None) };
+        let Some(card) = self.event_cards.get(id) else {
+            return Ok(None);
+        };
         let b = self.cb(card);
-        Ok(self.card_events.get(&(b, card.clone(), *id)).map(|e| (**e).clone()))
+        Ok(self
+            .card_events
+            .get(&(b, card.clone(), *id))
+            .map(|e| (**e).clone()))
     }
 
     fn card_events(&mut self, card: &RecordId) -> Result<Vec<CardEvent>> {
@@ -708,7 +839,8 @@ impl StateStore for MemState {
     fn put_card_event(&mut self, ev: &CardEvent) -> Result<()> {
         self.delete_card_event(&ev.id)?;
         let b = self.cb(&ev.card);
-        self.card_events.insert((b, ev.card.clone(), ev.id), Arc::new(ev.clone()));
+        self.card_events
+            .insert((b, ev.card.clone(), ev.id), Arc::new(ev.clone()));
         self.event_cards.insert(ev.id, ev.card.clone());
         Ok(())
     }
@@ -735,7 +867,8 @@ impl StateStore for MemState {
     }
 
     fn put_rejection(&mut self, r: &Rejection) -> Result<()> {
-        self.rejections.insert((rejection_bucket(&r.event), r.event), r.clone());
+        self.rejections
+            .insert((rejection_bucket(&r.event), r.event), r.clone());
         Ok(())
     }
 
@@ -766,7 +899,10 @@ impl StateStore for MemState {
     }
 
     fn bucket_contents(&mut self, b: u8) -> Result<BucketContents> {
-        let lo_key = RecordKey { rtype: 0, id: RecordId(Vec::new()) };
+        let lo_key = RecordKey {
+            rtype: 0,
+            id: RecordId(Vec::new()),
+        };
         let records = self
             .records
             .range((b, lo_key)..)
@@ -791,7 +927,13 @@ impl StateStore for MemState {
             .range((b, EV_MIN)..=(b, EV_MAX))
             .map(|(_, r)| r.clone())
             .collect();
-        Ok(BucketContents { bucket: b, records, card_events, remaps, rejections })
+        Ok(BucketContents {
+            bucket: b,
+            records,
+            card_events,
+            remaps,
+            rejections,
+        })
     }
 
     fn card_states(&mut self, b: u8) -> Result<Vec<(RecordId, CardState)>> {

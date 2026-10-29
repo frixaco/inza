@@ -3,7 +3,6 @@
 use fsrs::{FSRS, FSRSItem, FSRSReview};
 use serde::{Deserialize, Serialize};
 
-use crate::day::{DayBoundary, day_for_timestamp};
 use crate::error::SchedError;
 use crate::types::{Grade, MemoryState};
 
@@ -13,8 +12,11 @@ pub const FSRS_VERSION: &str = "6.6.2";
 /// One review used for replay and training.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct ReplayReview {
-    /// Device time of the review, in Unix milliseconds.
-    pub time_ms: i64,
+    /// The day of the review, as the device counted it when it answered
+    /// (`last_review_day` of the schedule after the review). Replay uses
+    /// these days, never times, so a later change of timezone or day start
+    /// does not change past memory states.
+    pub day: i32,
     pub grade: Grade,
 }
 
@@ -44,6 +46,12 @@ impl MemoryNextStates {
             Grade::Easy => self.easy,
         }
     }
+}
+
+/// Checks FSRS parameters: empty (the defaults) or a set that fsrs-rs
+/// accepts.
+pub fn check_parameters(params: &[f32]) -> Result<(), SchedError> {
+    model(params).map(|_| ())
 }
 
 pub(crate) fn model(params: &[f32]) -> Result<FSRS, SchedError> {
@@ -96,41 +104,35 @@ pub fn next_memory_states(
     })
 }
 
-/// Reviews sorted by time, with day deltas for fsrs-rs. The first review
-/// has delta 0.
-pub(crate) fn fsrs_reviews(
-    reviews: &[ReplayReview],
-    boundary: &DayBoundary,
-) -> Result<Vec<FSRSReview>, SchedError> {
-    let mut sorted = reviews.to_vec();
-    sorted.sort_by_key(|r| r.time_ms);
-    let mut out = Vec::with_capacity(sorted.len());
+/// Reviews in order, with day deltas for fsrs-rs. The first review has
+/// delta 0. A day before the previous one counts as the same day.
+pub(crate) fn fsrs_reviews(reviews: &[ReplayReview]) -> Vec<FSRSReview> {
     let mut last_day = None;
-    for r in &sorted {
-        let day = day_for_timestamp(boundary, r.time_ms)?;
-        let delta = last_day.map_or(0, |last: i32| (day - last).max(0) as u32);
-        out.push(FSRSReview {
-            rating: r.grade.as_number(),
-            delta_t: delta,
-        });
-        last_day = Some(day);
-    }
-    Ok(out)
+    reviews
+        .iter()
+        .map(|r| {
+            let delta = last_day.map_or(0, |last: i32| (r.day - last).max(0) as u32);
+            last_day = Some(last_day.map_or(r.day, |last: i32| last.max(r.day)));
+            FSRSReview {
+                rating: r.grade.as_number(),
+                delta_t: delta,
+            }
+        })
+        .collect()
 }
 
-/// The memory state after replaying `reviews` (the live reviews since the
-/// last reset; SYNC_DESIGN §7). They are sorted by time first. `None` when
+/// The memory state after replaying `reviews`, in the order of the log
+/// (the live reviews since the last reset; SYNC_DESIGN §7). `None` when
 /// there are no reviews.
 pub fn replay_memory(
     reviews: &[ReplayReview],
-    boundary: &DayBoundary,
     params: &[f32],
 ) -> Result<Option<MemoryState>, SchedError> {
     if reviews.is_empty() {
         return Ok(None);
     }
     let item = FSRSItem {
-        reviews: fsrs_reviews(reviews, boundary)?,
+        reviews: fsrs_reviews(reviews),
     };
     Ok(Some(model(params)?.memory_state(item, None)?.into()))
 }

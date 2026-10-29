@@ -458,7 +458,7 @@ impl Store {
         for ((h, _), r) in items.into_iter().zip(done) {
             match r {
                 Some(r) if sha256(&r.body) == h => {
-                    self.store_downloaded(&h, &r.body)?;
+                    self.store_downloaded(&r.body)?;
                     rep.downloaded += 1;
                 }
                 _ => rep.download_failed.push(hex(&h)),
@@ -467,10 +467,10 @@ impl Store {
         Ok(())
     }
 
-    fn store_downloaded(&mut self, h: &Hash, bytes: &[u8]) -> Result<()> {
-        self.put_media(bytes)?;
-        self.device.set_media(h, MEDIA_UPLOADED)?;
-        Ok(())
+    /// Stores a downloaded blob, checked against its hash: it is on the
+    /// server too.
+    fn store_downloaded(&mut self, bytes: &[u8]) -> Result<()> {
+        self.atomically(|s| s.store_blob(bytes, MEDIA_UPLOADED).map(|_| ()))
     }
 
     /// One blob on demand (a card shows a placeholder, §10): the local
@@ -503,7 +503,7 @@ impl Store {
                 "a downloaded media file does not match its SHA-256".into(),
             )));
         }
-        self.store_downloaded(&h, &body)?;
+        self.store_downloaded(&body)?;
         Ok(Some(body))
     }
 }

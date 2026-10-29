@@ -1,0 +1,12 @@
+[package]
+name = "inza-html"
+edition.workspace = true
+version.workspace = true
+rust-version.workspace = true
+license = "MIT"
+description = "Safe HTML of the Open Deck format: the allowlist, its value rules, and the sanitizer"
+
+[dependencies]
+html5ever = "0.39"
+markup5ever_rcdom = "0.39.0"
+serde = { version = "1.0.229", features = ["derive"] }

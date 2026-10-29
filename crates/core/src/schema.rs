@@ -121,111 +121,136 @@ pub const USER_ID: &str = "user";
 /// The default preset ID.
 pub const DEFAULT_PRESET: &str = "default";
 
+/// Declares field ID constants and `NAMES`, the table of their names.
+macro_rules! fields {
+    ($($(#[$doc:meta])* $name:ident = $id:expr, $text:literal;)*) => {
+        $($(#[$doc])* pub const $name: FieldId = $id;)*
+        /// Every named field and its name.
+        pub const NAMES: &[(FieldId, &str)] = &[$(($name, $text)),*];
+    };
+}
+
 /// Deck fields.
 pub mod deck {
     use super::FieldId;
-    pub const TITLE: FieldId = 1;
-    pub const DESCRIPTION: FieldId = 2;
-    pub const LANGUAGE: FieldId = 3;
-    pub const LICENSE: FieldId = 4;
-    pub const PACKAGE_ID: FieldId = 5;
-    pub const PRESET: FieldId = 6;
-    pub const BASE_MANIFEST: FieldId = 7;
+    fields! {
+        TITLE = 1, "title";
+        DESCRIPTION = 2, "description";
+        LANGUAGE = 3, "language";
+        LICENSE = 4, "license";
+        PACKAGE_ID = 5, "package_id";
+        PRESET = 6, "preset";
+        BASE_MANIFEST = 7, "base_manifest";
+    }
 }
 
 /// Note fields.
 pub mod note {
     use super::FieldId;
-    pub const TYPE: FieldId = 1;
-    pub const LANGUAGE: FieldId = 10;
-    pub const MEDIA: FieldId = 11;
-    pub const PROMPT: FieldId = 12;
-    pub const ANSWER: FieldId = 13;
-    pub const HINT: FieldId = 14;
-    pub const TYPED: FieldId = 15;
-    pub const REVERSE: FieldId = 16;
-    pub const TEXT: FieldId = 17;
-    pub const EXTRA: FieldId = 18;
-    pub const IMAGE: FieldId = 19;
-    pub const HIDE: FieldId = 20;
-    pub const PERSONAL: FieldId = 21;
-    pub const MASK_ORDER: FieldId = 22;
-    pub const BASE: FieldId = 30;
-    pub const BASE_TAGS: FieldId = 31;
-    pub const BASE_TYPE: FieldId = 32;
-    pub const KEEP: FieldId = 33;
-    pub const ASSETS: FieldId = 34;
+    fields! {
+        TYPE = 1, "type";
+        LANGUAGE = 10, "language";
+        MEDIA = 11, "media";
+        PROMPT = 12, "prompt";
+        ANSWER = 13, "answer";
+        HINT = 14, "hint";
+        TYPED = 15, "typed";
+        REVERSE = 16, "reverse";
+        TEXT = 17, "text";
+        EXTRA = 18, "extra";
+        IMAGE = 19, "image";
+        HIDE = 20, "hide";
+        PERSONAL = 21, "personal";
+        MASK_ORDER = 22, "mask_order";
+        BASE = 30, "base";
+        BASE_TAGS = 31, "base_tags";
+        BASE_TYPE = 32, "base_type";
+        KEEP = 33, "keep";
+        ASSETS = 34, "assets";
+    }
     /// Mask fields have IDs at or above this value.
     pub const MASK_START: FieldId = 1 << 31;
 
-    /// The content fields with fixed IDs, by the field names of
-    /// `inza_deck::note_field_hashes`.
-    pub const NAMED: [(&str, FieldId); 11] = [
-        ("language", LANGUAGE),
-        ("media", MEDIA),
-        ("prompt", PROMPT),
-        ("answer", ANSWER),
-        ("hint", HINT),
-        ("typed", TYPED),
-        ("reverse", REVERSE),
-        ("text", TEXT),
-        ("extra", EXTRA),
-        ("image", IMAGE),
-        ("hide", HIDE),
+    /// The fields that an import merges one by one, besides masks: the
+    /// field names of `inza_deck::note_field_hashes`.
+    pub const MERGED: [FieldId; 11] = [
+        LANGUAGE, MEDIA, PROMPT, ANSWER, HINT, TYPED, REVERSE, TEXT, EXTRA, IMAGE, HIDE,
     ];
 }
 
 /// Card fields.
 pub mod card {
     use super::FieldId;
-    pub const DECK: FieldId = 1;
-    pub const NOTE: FieldId = 2;
-    pub const VARIANT: FieldId = 3;
-    pub const SUSPENDED: FieldId = 4;
-    pub const BURIED_UNTIL: FieldId = 5;
-    pub const POSITION: FieldId = 6;
+    fields! {
+        DECK = 1, "deck";
+        NOTE = 2, "note";
+        VARIANT = 3, "variant";
+        SUSPENDED = 4, "suspended";
+        BURIED_UNTIL = 5, "buried_until";
+        POSITION = 6, "position";
+    }
 }
 
 /// Preset fields.
 pub mod preset {
     use super::FieldId;
-    pub const NAME: FieldId = 1;
-    pub const NEW_PER_DAY: FieldId = 2;
-    pub const REVIEWS_PER_DAY: FieldId = 3;
-    pub const LEARNING_STEPS: FieldId = 4;
-    pub const RELEARNING_STEPS: FieldId = 5;
-    pub const MAXIMUM_INTERVAL: FieldId = 6;
-    pub const DESIRED_RETENTION: FieldId = 7;
-    pub const LEECH_THRESHOLD: FieldId = 8;
-    pub const LEECH_ACTION: FieldId = 9;
-    pub const BURY_NEW: FieldId = 10;
-    pub const BURY_REVIEWS: FieldId = 11;
-    pub const BURY_INTERDAY: FieldId = 12;
-    pub const NEW_GATHER: FieldId = 13;
-    pub const REVIEW_ORDER: FieldId = 14;
-    pub const NEW_REVIEW_MIX: FieldId = 15;
-    pub const INTERDAY_MIX: FieldId = 16;
-    pub const AUTOPLAY: FieldId = 17;
+    fields! {
+        NAME = 1, "name";
+        NEW_PER_DAY = 2, "new_per_day";
+        REVIEWS_PER_DAY = 3, "reviews_per_day";
+        LEARNING_STEPS = 4, "learning_steps_mins";
+        RELEARNING_STEPS = 5, "relearning_steps_mins";
+        MAXIMUM_INTERVAL = 6, "maximum_interval_days";
+        DESIRED_RETENTION = 7, "desired_retention";
+        LEECH_THRESHOLD = 8, "leech_threshold";
+        LEECH_ACTION = 9, "leech_action";
+        BURY_NEW = 10, "bury_new";
+        BURY_REVIEWS = 11, "bury_reviews";
+        BURY_INTERDAY = 12, "bury_interday_learning";
+        NEW_GATHER = 13, "new_gather";
+        REVIEW_ORDER = 14, "review_order";
+        NEW_REVIEW_MIX = 15, "new_review_mix";
+        INTERDAY_MIX = 16, "interday_learning_mix";
+        AUTOPLAY = 17, "autoplay";
+    }
 }
 
 /// User settings fields.
 pub mod user {
     use super::FieldId;
-    pub const TIMEZONE: FieldId = 1;
-    pub const DAY_START_HOUR: FieldId = 2;
-    pub const LEARN_AHEAD_MINS: FieldId = 3;
-    pub const NEW_PER_DAY: FieldId = 4;
-    pub const REVIEWS_PER_DAY: FieldId = 5;
-    pub const NEW_IGNORE_REVIEW_LIMIT: FieldId = 6;
-    pub const LOAD_BALANCING: FieldId = 7;
-    pub const TYPED_ANSWERS: FieldId = 8;
+    fields! {
+        TIMEZONE = 1, "timezone";
+        DAY_START_HOUR = 2, "day_start_hour";
+        LEARN_AHEAD_MINS = 3, "learn_ahead_mins";
+        NEW_PER_DAY = 4, "new_per_day";
+        REVIEWS_PER_DAY = 5, "reviews_per_day";
+        NEW_IGNORE_REVIEW_LIMIT = 6, "new_cards_ignore_review_limit";
+        LOAD_BALANCING = 7, "load_balancing";
+        TYPED_ANSWERS = 8, "typed_answers";
+    }
 }
 
 /// Note type fields.
 pub mod note_type {
     use super::FieldId;
-    pub const NAME: FieldId = 1;
-    pub const FIELD_NAMES: FieldId = 2;
+    fields! {
+        NAME = 1, "name";
+        FIELD_NAMES = 2, "field_names";
+    }
+}
+
+/// The name of a field with a fixed ID (mask fields have none).
+pub fn field_name(rtype: RecordType, f: FieldId) -> Option<&'static str> {
+    let names = match rtype {
+        DECK => deck::NAMES,
+        NOTE => note::NAMES,
+        CARD => card::NAMES,
+        PRESET => preset::NAMES,
+        USER => user::NAMES,
+        NOTE_TYPE => note_type::NAMES,
+        _ => return None,
+    };
+    names.iter().find(|(x, _)| *x == f).map(|(_, n)| *n)
 }
 
 /// The field ID of `masks/<mask_id>`.
@@ -239,10 +264,10 @@ pub fn field_id(name: &str) -> Option<FieldId> {
     if let Some(m) = name.strip_prefix("masks/") {
         return Some(mask_field(m));
     }
-    note::NAMED
+    note::NAMES
         .iter()
-        .find(|(n, _)| *n == name)
-        .map(|(_, f)| *f)
+        .find(|(f, n)| *n == name && note::MERGED.contains(f))
+        .map(|(f, _)| *f)
 }
 
 /// The sync schema: cards are record type [`CARD`]; a note's type is field

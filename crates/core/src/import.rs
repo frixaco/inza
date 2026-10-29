@@ -24,7 +24,7 @@ use crate::error::{Error, Result, invalid};
 use crate::model::{self, AssetRef, Assets, DeckView};
 use crate::ops::{CardChanges, CardPlan, note_media_srcs};
 use crate::schema::{self, CARD, DECK, NOTE, deck as df, note as nf};
-use crate::store::{Records, Store};
+use crate::store::{MEDIA_PRESENT, Records, Store};
 
 /// One asset of a prepared package.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -426,12 +426,14 @@ impl Store {
                 );
             }
         }
-        for a in prepared.assets.values() {
-            if used.contains(&a.sha256) {
-                self.put_media(&a.bytes)?;
+        self.atomically(|s| {
+            for a in prepared.assets.values() {
+                if used.contains(&a.sha256) {
+                    s.store_blob(&a.bytes, MEDIA_PRESENT)?;
+                }
             }
-        }
-        self.commit(bodies, true)?;
+            s.commit(bodies, true)
+        })?;
         Ok(ImportReport {
             deck_id: preview.target.deck_id.clone(),
             preview,
@@ -464,7 +466,7 @@ impl Store {
         let free = |s: &Self, id: &str| -> Result<bool> { Ok(s.deck_records_exist(id)?.is_none()) };
         let separate_id = |s: &Self, want: Option<&String>| -> Result<String> {
             if let Some(w) = want {
-                if !crate::ops::valid_id(w) || !free(s, w)? {
+                if deck::check_id(w).is_err() || !free(s, w)? {
                     return Err(invalid(format!("deck ID `{w}` is taken or invalid")));
                 }
                 return Ok(w.clone());
@@ -546,8 +548,7 @@ impl Store {
             out.push(inza_sync::builder::restore(&key, rec));
         }
         // Three-way merge of the metadata against the last import.
-        type Meta = (String, Option<String>, Option<String>, Option<String>);
-        let b: Option<Meta> = dec_opt(rec.value(df::BASE_MANIFEST))?;
+        let b: Option<model::BaseManifest> = dec_opt(rec.value(df::BASE_MANIFEST))?;
         let cur = DeckView::from_record(&key.id, rec);
         let pkg = [
             Some(m.title.clone()),

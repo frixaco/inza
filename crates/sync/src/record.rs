@@ -200,7 +200,10 @@ impl BucketContents {
     pub fn keys(&self, card_type: u16) -> BTreeSet<RecordKey> {
         let mut s: BTreeSet<RecordKey> = self.records.iter().map(|(k, _)| k.clone()).collect();
         for c in self.cards(card_type) {
-            s.insert(RecordKey { rtype: card_type, id: c });
+            s.insert(RecordKey {
+                rtype: card_type,
+                id: c,
+            });
         }
         s
     }

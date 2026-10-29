@@ -74,7 +74,7 @@ impl Transport for Faulty<'_> {
     }
 
     fn snapshot_info(&mut self) -> Result<SnapshotInfo> {
-        roundtrip(&self.server.snapshot_info(&self.account).map_err(srv)?)
+        roundtrip(&self.server.snapshot_info(&self.account, self.now).map_err(srv)?)
     }
 
     fn snapshot_range(&mut self, hash: &Hash, offset: u64, len: u64) -> Result<Vec<u8>> {

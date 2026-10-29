@@ -173,8 +173,9 @@ fn two_devices_edit_review_and_converge() {
         b.device().confirmed_digest().unwrap()
     );
 
-    // An invalid note edit is rejected by the server's core validator, and
-    // every device sees it in its issues list.
+    // An invalid note edit: the device refuses to commit it. A device that
+    // sends it anyway (an old or broken build) gets it rejected by the
+    // server's core validator, and every device sees it in its issues list.
     let k = inza_core::sync::types::RecordKey::new(schema::NOTE, "example/kaishi:oxygen");
     let bad = vec![deck::Part::html(r#"<img src="x">"#)];
     let body = a
@@ -184,7 +185,11 @@ fn two_devices_edit_review_and_converge() {
             vec![(schema::note::ANSWER, inza_core::codec::enc(&bad))],
         )
         .unwrap();
+    let refused = a.device_mut().commit(vec![body.clone()], false);
+    assert!(matches!(refused, Err(inza_core::sync::Error::Rejected(_))));
+    a.device_mut().config_mut().check_commits = false;
     a.device_mut().commit(vec![body], false).unwrap();
+    a.device_mut().config_mut().check_commits = true;
     sync(&mut a, &mut server, now + 2);
     sync(&mut b, &mut server, now + 2);
     assert_eq!(a.device().rejections().unwrap().len(), 1);

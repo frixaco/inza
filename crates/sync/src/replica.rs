@@ -10,12 +10,23 @@ use crate::types::{Seq, Version};
 
 /// Applies one stored, non-pending event from its bytes. `ver` is the
 /// version that its changes get; `seq` is its own `seq`.
-pub fn apply_bytes(t: &mut Tracked<'_>, bytes: &[u8], out: &Outcome, ver: Version, seq: Seq) -> Result<()> {
+pub fn apply_bytes(
+    t: &mut Tracked<'_>,
+    bytes: &[u8],
+    out: &Outcome,
+    ver: Version,
+    seq: Seq,
+) -> Result<()> {
     if let Some(reason) = out.rejection() {
         // A rejected event may not even decode; only its envelope matters.
         let env = Event::decode_envelope(bytes)?;
         if seq > 0 {
-            t.add_rejection(&Rejection { event: env.id, seq, kind: env.kind, reason: reason.to_string() })?;
+            t.add_rejection(&Rejection {
+                event: env.id,
+                seq,
+                kind: env.kind,
+                reason: reason.to_string(),
+            })?;
         }
         return Ok(());
     }

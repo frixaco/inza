@@ -7,7 +7,6 @@ use serde::{Deserialize, Serialize};
 
 use crate::build::{Builder, ClozeMode};
 use crate::input::{Content, Hide, Media, MediaKind, MediaSide, Note, NoteBody};
-use crate::sanitize::{SafeNode, sanitize, serialize};
 use crate::tree::{
     Block, Card, Dir, Field, FrontSize, Inline, MaskNode, MaskState, MediaPlacement, MediaSlot,
     NoteType, OcclusionNode, PartNode, PlayItem, Section, Side, TypedSlot,
@@ -60,9 +59,11 @@ pub fn card_variants(note: &Note) -> Vec<String> {
         }
         NoteBody::Cloze(cloze) => {
             let mut out: Vec<String> = Vec::new();
-            for part in &cloze.text.parts {
-                if let Some(html) = &part.html {
-                    collect_cloze_ids(&sanitize(html, true), &mut out);
+            for html in cloze.text.parts.iter().filter_map(|p| p.html.as_deref()) {
+                for id in inza_html::cloze_ids(&inza_html::parse(html, true)) {
+                    if !out.contains(&id) {
+                        out.push(id);
+                    }
                 }
             }
             out
@@ -75,19 +76,6 @@ pub fn card_variants(note: &Note) -> Vec<String> {
                 }
             }
             out
-        }
-    }
-}
-
-fn collect_cloze_ids(nodes: &[SafeNode], out: &mut Vec<String>) {
-    for node in nodes {
-        if let SafeNode::Element(el) = node {
-            if let Some(id) = el.attr("data-cloze")
-                && !out.iter().any(|known| known == id)
-            {
-                out.push(id.to_string());
-            }
-            collect_cloze_ids(&el.children, out);
         }
     }
 }
@@ -190,17 +178,7 @@ fn assemble(note: &Note, variant: &str, side: Side, options: &RenderOptions) -> 
                         .iter()
                         .filter_map(|p| p.html.as_deref().map(normalized_html))
                         .collect();
-                    let parts = a
-                        .parts("answer", &pr.answer, ClozeMode::Off)
-                        .into_iter()
-                        .zip(&pr.answer.parts)
-                        .filter(|(_, part)| {
-                            part.html
-                                .as_deref()
-                                .is_none_or(|html| !shown.contains(&normalized_html(html)))
-                        })
-                        .map(|(node, _)| node)
-                        .collect();
+                    let parts = a.parts("answer", &pr.answer, ClozeMode::Off, &shown);
                     answer.extend(content_section(Field::Answer, parts, false));
                 }
             } else {
@@ -243,7 +221,7 @@ fn assemble(note: &Note, variant: &str, side: Side, options: &RenderOptions) -> 
                     typed,
                 }
             };
-            let parts = a.parts("text", &cloze.text, mode);
+            let parts = a.parts("text", &cloze.text, mode, &HashSet::new());
             front.extend(content_section(Field::Text, parts, false));
             if back && !a.typed.is_empty() {
                 front.push(Section::TypedResults {
@@ -310,7 +288,7 @@ fn assemble(note: &Note, variant: &str, side: Side, options: &RenderOptions) -> 
         .map(|(i, m)| media_slot(format!("media[{i}]"), m, MediaPlacement::NoteRow))
         .collect();
     let personal = match &note.personal {
-        Some(personal) if back => a.parts("personal", personal, ClozeMode::Off),
+        Some(personal) if back => a.parts("personal", personal, ClozeMode::Off, &HashSet::new()),
         _ => Vec::new(),
     };
     Card {
@@ -343,18 +321,32 @@ impl Assembler<'_> {
         content: &Content,
         collapsed: bool,
     ) -> Option<Section> {
-        let parts = self.parts(key, content, ClozeMode::Off);
+        let parts = self.parts(key, content, ClozeMode::Off, &HashSet::new());
         content_section(field, parts, collapsed)
     }
 
-    fn parts(&mut self, key: &str, content: &Content, mode: ClozeMode<'_>) -> Vec<PartNode> {
+    /// The parts of `content` that show something. A part whose HTML
+    /// renders the same as one in `shown` is left out.
+    fn parts(
+        &mut self,
+        key: &str,
+        content: &Content,
+        mode: ClozeMode<'_>,
+        shown: &HashSet<String>,
+    ) -> Vec<PartNode> {
         let allow_cloze = !matches!(mode, ClozeMode::Off);
         let mut out = Vec::new();
         for (i, part) in content.parts.iter().enumerate() {
+            if let Some(html) = &part.html
+                && !shown.is_empty()
+                && shown.contains(&normalized_html(html))
+            {
+                continue;
+            }
             let part_key = format!("{key}[{i}]");
             let blocks = match &part.html {
                 Some(html) => {
-                    Builder::new(mode, &mut self.typed).blocks(&sanitize(html, allow_cloze))
+                    Builder::new(mode, &mut self.typed).blocks(&inza_html::parse(html, allow_cloze))
                 }
                 None => Vec::new(),
             };
@@ -518,15 +510,15 @@ fn flat_text(inlines: &[Inline], out: &mut String, has_input: &mut bool) -> bool
 
 /// HTML compared by what it renders: sanitized and serialized, trimmed.
 fn normalized_html(html: &str) -> String {
-    let mut out = String::new();
-    serialize(&sanitize(html, false), &mut out);
-    out.trim().to_string()
+    inza_html::to_html(&inza_html::parse(html, false))
+        .trim()
+        .to_string()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::input::{Cloze, PromptResponse};
+    use crate::input::{Cloze, Part, PromptResponse};
 
     fn pr(prompt: &str) -> Note {
         Note {
@@ -579,6 +571,40 @@ mod tests {
         };
         assert_eq!(size(&cloze, "c1", Side::Front), FrontSize::Sentence);
         assert_eq!(size(&cloze, "c1", Side::Back), FrontSize::Sentence);
+    }
+
+    #[test]
+    fn reverse_back_hides_only_parts_shown_on_the_front() {
+        let part = |html: &str| Part {
+            label: None,
+            html: Some(html.into()),
+            language: None,
+            media: Vec::new(),
+        };
+        let mut note = pr("p");
+        let NoteBody::PromptResponse(body) = &mut note.body else {
+            unreachable!()
+        };
+        // The first answer part shows nothing, so it has no part node.
+        body.answer = Content {
+            parts: vec![part("<p> </p>"), part("B"), part("<b>R</b>")],
+        };
+        body.reverse = Some(Content::html("<b>R</b>"));
+        let card = render_card(&note, "reverse", Side::Back, &RenderOptions::default()).unwrap();
+        let keys: Vec<&str> = card
+            .answer
+            .iter()
+            .filter_map(|s| match s {
+                Section::Content {
+                    field: Field::Answer,
+                    parts,
+                    ..
+                } => Some(parts.iter().map(|p| p.key.as_str())),
+                _ => None,
+            })
+            .flatten()
+            .collect();
+        assert_eq!(keys, ["answer[1]"]);
     }
 
     #[test]

@@ -1,89 +1,26 @@
 //! BCP 47 language tag checks (well-formedness per RFC 5646).
 
-/// Returns `None` when `tag` is a well-formed BCP 47 tag, or a suggested
-/// replacement (possibly empty) when it is not.
+use inza_html::policy::is_language_tag;
+
+/// Checks a language tag (§4 Language). Returns a short reason when it is
+/// not a well-formed BCP 47 tag.
+pub fn check_language(tag: &str) -> Result<(), String> {
+    match check(tag) {
+        Ok(()) => Ok(()),
+        Err(Some(s)) if !s.is_empty() => Err(format!(
+            "`{tag}` is not a BCP 47 language tag; did you mean `{s}`?"
+        )),
+        Err(_) => Err(format!("`{tag}` is not a BCP 47 language tag.")),
+    }
+}
+
+/// `Ok` when `tag` is a well-formed BCP 47 tag, else a suggested
+/// replacement (possibly empty).
 pub(crate) fn check(tag: &str) -> Result<(), Option<String>> {
-    if well_formed(tag) {
+    if is_language_tag(tag) {
         return Ok(());
     }
     Err(suggest(tag))
-}
-
-fn alpha(s: &str) -> bool {
-    s.bytes().all(|b| b.is_ascii_alphabetic())
-}
-fn digit(s: &str) -> bool {
-    s.bytes().all(|b| b.is_ascii_digit())
-}
-fn alnum(s: &str) -> bool {
-    s.bytes().all(|b| b.is_ascii_alphanumeric())
-}
-
-fn well_formed(tag: &str) -> bool {
-    if tag.is_empty() || !tag.is_ascii() {
-        return false;
-    }
-    let subtags: Vec<&str> = tag.split('-').collect();
-    if subtags
-        .iter()
-        .any(|s| s.is_empty() || s.len() > 8 || !alnum(s))
-    {
-        return false;
-    }
-    let mut i = 0;
-    let first = subtags[0];
-    if first.eq_ignore_ascii_case("x") {
-        return subtags.len() > 1;
-    }
-    // Primary language: 2–3 letters. 4–8 letter subtags are reserved or
-    // unregistered, so a tag such as `english` is not a usable language.
-    if !(alpha(first) && (2..=3).contains(&first.len())) {
-        return false;
-    }
-    i += 1;
-    // extlang
-    let mut ext = 0;
-    while i < subtags.len() && ext < 3 && subtags[i].len() == 3 && alpha(subtags[i]) {
-        i += 1;
-        ext += 1;
-    }
-    // script
-    if i < subtags.len() && subtags[i].len() == 4 && alpha(subtags[i]) {
-        i += 1;
-    }
-    // region
-    if i < subtags.len()
-        && ((subtags[i].len() == 2 && alpha(subtags[i]))
-            || (subtags[i].len() == 3 && digit(subtags[i])))
-    {
-        i += 1;
-    }
-    // variants
-    while i < subtags.len() {
-        let s = subtags[i];
-        let variant =
-            (5..=8).contains(&s.len()) || (s.len() == 4 && s.as_bytes()[0].is_ascii_digit());
-        if !variant {
-            break;
-        }
-        i += 1;
-    }
-    // extensions
-    while i < subtags.len() && subtags[i].len() == 1 && !subtags[i].eq_ignore_ascii_case("x") {
-        i += 1;
-        let start = i;
-        while i < subtags.len() && (2..=8).contains(&subtags[i].len()) {
-            i += 1;
-        }
-        if i == start {
-            return false;
-        }
-    }
-    // private use
-    if i < subtags.len() && subtags[i].eq_ignore_ascii_case("x") {
-        return i + 1 < subtags.len();
-    }
-    i == subtags.len()
 }
 
 const NAMES: &[(&str, &str)] = &[
@@ -121,7 +58,7 @@ fn suggest(tag: &str) -> Option<String> {
         return Some((*code).to_string());
     }
     let replaced = tag.trim().replace('_', "-");
-    if replaced != tag && well_formed(&replaced) {
+    if replaced != tag && is_language_tag(&replaced) {
         return Some(replaced);
     }
     None

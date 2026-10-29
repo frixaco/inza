@@ -7,15 +7,15 @@
 
 use std::collections::{BTreeSet, HashSet};
 
+use crate::error::Result;
 use crate::event::{Body, Event, FieldChange, MAX_EVENT_BYTES};
 use crate::hooks::Hooks;
-use crate::outcome::{ConflictField, ConflictInfo, ConflictKind, Outcome, parse_conflict};
+use crate::outcome::{ConflictInfo, ConflictKind, Outcome, parse_conflict};
 use crate::record::{CardEventKind, Field, Record};
 use crate::state::{StateRead, StateStore, resolve_card};
 use crate::types::{
     CONFLICT_TYPE, FSRS_PARAMS_TYPE, FieldId, RESERVED_TYPES_START, RecordKey, Status, Version,
 };
-use crate::error::Result;
 
 /// The clock guard limit: 5 minutes (§7).
 pub const CLOCK_GUARD_MS: i64 = 5 * 60 * 1000;
@@ -37,14 +37,9 @@ fn record_matches(rec: &Record, base: &Version) -> bool {
     }
 }
 
-fn conflict_field(rec: &Record, f: FieldId, proposed: &[u8]) -> ConflictField {
-    let cur = rec.fields.get(&f);
-    ConflictField {
-        field: f,
-        current: cur.map(|x| x.value.clone()),
-        current_version: cur.map_or(Version::ZERO, |x| x.version),
-        proposed: proposed.to_vec(),
-    }
+/// A conflicting field with the version of the value that stays.
+fn conflict_field(rec: &Record, f: FieldId) -> (FieldId, Version) {
+    (f, rec.fields.get(&f).map_or(Version::ZERO, |x| x.version))
 }
 
 /// The per-field check of §6.1. Returns the fields to apply and the fields
@@ -52,7 +47,7 @@ fn conflict_field(rec: &Record, f: FieldId, proposed: &[u8]) -> ConflictField {
 fn field_check<'a>(
     rec: &Record,
     changes: impl Iterator<Item = (FieldId, Version, &'a [u8])>,
-) -> (Vec<FieldId>, Vec<ConflictField>) {
+) -> (Vec<FieldId>, Vec<(FieldId, Version)>) {
     let mut applied = Vec::new();
     let mut conflicts = Vec::new();
     for (f, base, value) in changes {
@@ -62,23 +57,36 @@ fn field_check<'a>(
         } else if cur.map(|c| c.value.as_slice()) == Some(value) {
             // Newer, but the same value: no change and no conflict.
         } else {
-            conflicts.push(conflict_field(rec, f, value));
+            conflicts.push(conflict_field(rec, f));
         }
     }
     (applied, conflicts)
 }
 
 /// Fields of `changes` whose value differs from the record.
-fn differing<'a>(rec: &Record, changes: impl Iterator<Item = (FieldId, &'a [u8])>) -> Vec<ConflictField> {
+fn differing<'a>(
+    rec: &Record,
+    changes: impl Iterator<Item = (FieldId, &'a [u8])>,
+) -> Vec<(FieldId, Version)> {
     changes
         .filter(|(f, v)| rec.value(*f) != Some(*v))
-        .map(|(f, v)| conflict_field(rec, f, v))
+        .map(|(f, _)| conflict_field(rec, f))
         .collect()
 }
 
-fn push_conflict(out: &mut Outcome, target: &RecordKey, kind: ConflictKind, fields: Vec<ConflictField>) {
+fn push_conflict(
+    out: &mut Outcome,
+    target: &RecordKey,
+    kind: ConflictKind,
+    fields: Vec<(FieldId, Version)>,
+) {
     let index = out.conflicts.len() as u16;
-    out.conflicts.push(ConflictInfo { index, target: target.clone(), kind, fields });
+    out.conflicts.push(ConflictInfo {
+        index,
+        target: target.clone(),
+        kind,
+        fields,
+    });
 }
 
 fn dup_fields(ids: impl Iterator<Item = FieldId>) -> bool {
@@ -157,8 +165,13 @@ pub fn structural(st: &mut dyn StateRead, ev: &Event) -> Result<Result<(), Strin
             }
             tryr!(must_exist(st, key)?);
         }
-        Body::ConflictResolve { conflict, fields, .. } => {
-            let ckey = RecordKey { rtype: CONFLICT_TYPE, id: conflict.clone() };
+        Body::ConflictResolve {
+            conflict, fields, ..
+        } => {
+            let ckey = RecordKey {
+                rtype: CONFLICT_TYPE,
+                id: conflict.clone(),
+            };
             let crec = tryr!(must_exist(st, &ckey)?);
             let Ok(view) = parse_conflict(conflict, &crec) else {
                 return Ok(Err("not a conflict".into()));
@@ -193,7 +206,13 @@ pub fn structural(st: &mut dyn StateRead, ev: &Event) -> Result<Result<(), Strin
 
 /// Computes the server outcome of an event against the current server
 /// state (§6.1, §6.3, §7). `size` is the encoded size of the event.
-pub fn decide(st: &mut dyn StateStore, hooks: &Hooks, ev: &Event, size: usize, server_time: i64) -> Result<Outcome> {
+pub fn decide(
+    st: &mut dyn StateStore,
+    hooks: &Hooks,
+    ev: &Event,
+    size: usize,
+    server_time: i64,
+) -> Result<Outcome> {
     let mut out = Outcome::applied();
     if ev.device_time > server_time.saturating_add(CLOCK_GUARD_MS) {
         out.device_time = Some(server_time);
@@ -203,19 +222,35 @@ pub fn decide(st: &mut dyn StateStore, hooks: &Hooks, ev: &Event, size: usize, s
         // A review is never rejected. A review of a deleted card restores the
         // card as archived and answered.
         let card = resolve_card(st, card)?;
-        if let Some(rec) = st.record(&RecordKey { rtype: schema.card_type, id: card })?
-            && rec.status == Status::Deleted
+        if let Some(rec) = st.record(&RecordKey {
+            rtype: schema.card_type,
+            id: card,
+        })? && rec.status == Status::Deleted
         {
             out.status_change = Some(Status::Archived);
         }
         return Ok(out);
     }
-    let reject = |out: Outcome, r: String| Outcome { status: crate::outcome::OutcomeStatus::Rejected(r), ..out };
+    let reject = |out: Outcome, r: String| Outcome {
+        status: crate::outcome::OutcomeStatus::Rejected(r),
+        ..out
+    };
     if size > MAX_EVENT_BYTES {
         return Ok(reject(out, "event too large".into()));
     }
     if let Err(r) = structural(st, ev)? {
         return Ok(reject(out, r));
+    }
+    // Without a type base the whole-record rule of §6.1 cannot apply, and
+    // an edit could merge into a record whose type changed under it.
+    if let Body::RecordEdit {
+        key,
+        type_base: None,
+        ..
+    } = &ev.body
+        && schema.type_field(key.rtype).is_some()
+    {
+        return Ok(reject(out, "edit without a type base".into()));
     }
     if let Err(r) = hooks.validator.validate(ev, st) {
         return Ok(reject(out, r));
@@ -235,20 +270,34 @@ pub fn decide(st: &mut dyn StateStore, hooks: &Hooks, ev: &Event, size: usize, s
                 return Ok(out);
             }
             if let Some(tf) = schema.type_field(key.rtype)
-                && let (Some(cur), Some((_, new))) = (rec.value(tf), fields.iter().find(|f| f.0 == tf))
+                && let (Some(cur), Some((_, new))) =
+                    (rec.value(tf), fields.iter().find(|f| f.0 == tf))
                 && cur != new.as_slice()
             {
-                push_conflict(&mut out, key, ConflictKind::WholeRecord, differing(&rec, vals()));
+                push_conflict(
+                    &mut out,
+                    key,
+                    ConflictKind::WholeRecord,
+                    differing(&rec, vals()),
+                );
                 return Ok(out);
             }
-            let (applied, conflicts) =
-                field_check(&rec, fields.iter().map(|(f, v)| (*f, Version::ZERO, v.as_slice())));
+            let (applied, conflicts) = field_check(
+                &rec,
+                fields
+                    .iter()
+                    .map(|(f, v)| (*f, Version::ZERO, v.as_slice())),
+            );
             out.applied = applied;
             if !conflicts.is_empty() {
                 push_conflict(&mut out, key, ConflictKind::Field, conflicts);
             }
         }
-        Body::RecordEdit { key, type_base, fields } => {
+        Body::RecordEdit {
+            key,
+            type_base,
+            fields,
+        } => {
             let rec = st.record(key)?.expect("checked by structural");
             let vals = || fields.iter().map(|c| (c.field, c.value.as_slice()));
             if rec.status == Status::Deleted {
@@ -295,8 +344,15 @@ pub fn decide(st: &mut dyn StateStore, hooks: &Hooks, ev: &Event, size: usize, s
                 out.status_change = Some(Status::Live);
             }
         }
-        Body::ConflictResolve { conflict, fields, restore } => {
-            let ckey = RecordKey { rtype: CONFLICT_TYPE, id: conflict.clone() };
+        Body::ConflictResolve {
+            conflict,
+            fields,
+            restore,
+        } => {
+            let ckey = RecordKey {
+                rtype: CONFLICT_TYPE,
+                id: conflict.clone(),
+            };
             let crec = st.record(&ckey)?.expect("checked by structural");
             let view = parse_conflict(conflict, &crec)?;
             let target = st.record(&view.target)?.expect("checked by structural");
@@ -307,7 +363,10 @@ pub fn decide(st: &mut dyn StateStore, hooks: &Hooks, ev: &Event, size: usize, s
                 deleted = false;
             }
             if deleted {
-                let d = differing(&target, fields.iter().map(|c| (c.field, c.value.as_slice())));
+                let d = differing(
+                    &target,
+                    fields.iter().map(|c| (c.field, c.value.as_slice())),
+                );
                 if !d.is_empty() {
                     push_conflict(&mut out, &view.target, ConflictKind::EditOnDeleted, d);
                 }
@@ -356,14 +415,25 @@ pub fn optimistic(st: &mut dyn StateRead, hooks: &Hooks, ev: &Event) -> Result<O
                 out.status_change = Some(Status::Live);
             }
         }
-        Body::ConflictResolve { conflict, fields, restore } => {
+        Body::ConflictResolve {
+            conflict,
+            fields,
+            restore,
+        } => {
             out.applied = fields.iter().map(|c| c.field).collect();
-            let ckey = RecordKey { rtype: CONFLICT_TYPE, id: conflict.clone() };
+            let ckey = RecordKey {
+                rtype: CONFLICT_TYPE,
+                id: conflict.clone(),
+            };
             if let Some(crec) = st.record(&ckey)?
                 && let Ok(view) = parse_conflict(conflict, &crec)
             {
                 out.conflict_closed = view.is_open();
-                if *restore && st.record(&view.target)?.is_some_and(|r| r.status == Status::Deleted) {
+                if *restore
+                    && st
+                        .record(&view.target)?
+                        .is_some_and(|r| r.status == Status::Deleted)
+                {
                     out.status_change = Some(Status::Live);
                 }
             }
@@ -371,7 +441,10 @@ pub fn optimistic(st: &mut dyn StateRead, hooks: &Hooks, ev: &Event) -> Result<O
         Body::Review { card, .. } => {
             let card = resolve_card(st, card)?;
             if st
-                .record(&RecordKey { rtype: hooks.schema.card_type, id: card })?
+                .record(&RecordKey {
+                    rtype: hooks.schema.card_type,
+                    id: card,
+                })?
                 .is_some_and(|r| r.status == Status::Deleted)
             {
                 out.status_change = Some(Status::Archived);
@@ -395,8 +468,14 @@ pub fn touched_keys(
 ) -> Result<BTreeSet<RecordKey>> {
     let ct = hooks.schema.card_type;
     let mut s = BTreeSet::new();
-    let card_keys = |s: &mut BTreeSet<RecordKey>, states: &mut [&mut dyn StateRead], card: &crate::types::RecordId| -> Result<()> {
-        s.insert(RecordKey { rtype: ct, id: card.clone() });
+    let card_keys = |s: &mut BTreeSet<RecordKey>,
+                     states: &mut [&mut dyn StateRead],
+                     card: &crate::types::RecordId|
+     -> Result<()> {
+        s.insert(RecordKey {
+            rtype: ct,
+            id: card.clone(),
+        });
         for st in states.iter_mut() {
             let r = resolve_card(*st, card)?;
             s.insert(RecordKey { rtype: ct, id: r });
@@ -413,7 +492,10 @@ pub fn touched_keys(
             s.insert(key.clone());
         }
         Body::ConflictResolve { conflict, .. } => {
-            let ckey = RecordKey { rtype: CONFLICT_TYPE, id: conflict.clone() };
+            let ckey = RecordKey {
+                rtype: CONFLICT_TYPE,
+                id: conflict.clone(),
+            };
             for st in states.iter_mut() {
                 if let Some(c) = st.record(&ckey)?
                     && let Ok(v) = parse_conflict(conflict, &c)
@@ -429,14 +511,20 @@ pub fn touched_keys(
             // a remap that one state applied in another order).
             for st in states.iter_mut() {
                 if let Some(e) = st.card_event(&ev.id)? {
-                    s.insert(RecordKey { rtype: ct, id: e.card });
+                    s.insert(RecordKey {
+                        rtype: ct,
+                        id: e.card,
+                    });
                 }
             }
         }
         Body::ReviewUndo { review } => {
             for st in states.iter_mut() {
                 if let Some(e) = st.card_event(review)? {
-                    s.insert(RecordKey { rtype: ct, id: e.card });
+                    s.insert(RecordKey {
+                        rtype: ct,
+                        id: e.card,
+                    });
                 }
             }
         }
@@ -450,12 +538,18 @@ pub fn touched_keys(
             }
         }
         Body::FsrsParamsSet { preset, .. } => {
-            s.insert(RecordKey { rtype: FSRS_PARAMS_TYPE, id: preset.clone() });
+            s.insert(RecordKey {
+                rtype: FSRS_PARAMS_TYPE,
+                id: preset.clone(),
+            });
         }
     }
     if let Some(o) = out {
         for c in &o.conflicts {
-            s.insert(RecordKey { rtype: CONFLICT_TYPE, id: crate::event::conflict_id(&ev.id, c.index) });
+            s.insert(RecordKey {
+                rtype: CONFLICT_TYPE,
+                id: crate::event::conflict_id(&ev.id, c.index),
+            });
             s.insert(c.target.clone());
         }
     }

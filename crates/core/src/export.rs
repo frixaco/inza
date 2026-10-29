@@ -48,7 +48,7 @@ impl Store {
             )));
         }
         let file = deck_id.rsplit('/').next().unwrap_or("notes").to_string();
-        let file = if crate::ops::valid_id(&file) {
+        let file = if deck::check_id(&file).is_ok() {
             file
         } else {
             "notes".into()

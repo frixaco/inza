@@ -8,50 +8,7 @@
 use serde::{Deserialize, Serialize};
 
 use crate::highlight::HighlightKind;
-
-/// A CSS color name allowed in content `style`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum ColorName {
-    Red,
-    Orange,
-    Yellow,
-    Green,
-    Blue,
-    Purple,
-    Gray,
-}
-
-impl ColorName {
-    pub const ALL: [ColorName; 7] = [
-        ColorName::Red,
-        ColorName::Orange,
-        ColorName::Yellow,
-        ColorName::Green,
-        ColorName::Blue,
-        ColorName::Purple,
-        ColorName::Gray,
-    ];
-
-    /// Parses a CSS color name, ignoring ASCII case.
-    pub fn parse(value: &str) -> Option<ColorName> {
-        ColorName::ALL
-            .into_iter()
-            .find(|name| name.as_str().eq_ignore_ascii_case(value))
-    }
-
-    pub fn as_str(self) -> &'static str {
-        match self {
-            ColorName::Red => "red",
-            ColorName::Orange => "orange",
-            ColorName::Yellow => "yellow",
-            ColorName::Green => "green",
-            ColorName::Blue => "blue",
-            ColorName::Purple => "purple",
-            ColorName::Gray => "gray",
-        }
-    }
-}
+pub use inza_html::ColorName;
 
 /// Light or dark mode.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -184,7 +141,8 @@ mod tests {
 
     #[test]
     fn parse_names() {
-        assert_eq!(ColorName::parse("Blue"), Some(ColorName::Blue));
+        assert_eq!(ColorName::parse("blue"), Some(ColorName::Blue));
+        assert_eq!(ColorName::parse("Blue"), None);
         assert_eq!(ColorName::parse("grey"), None);
         assert_eq!(Rgb::hex(0x1a55b0).to_hex(), "#1a55b0");
     }

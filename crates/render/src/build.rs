@@ -3,7 +3,8 @@
 use std::mem;
 
 use crate::highlight::highlight;
-use crate::sanitize::{SafeElement, SafeNode, serialize_element, style_colors};
+use inza_html::{Element, ListType, Node, Scope, element_html};
+
 use crate::tree::{
     Baseline, Block, BlockAttrs, CellScope, ClozeMark, DefinitionEntry, DefinitionKind, Dir,
     Inline, ListItem, NumberType, Style, TableCell, TableRow, TypedSlot,
@@ -51,11 +52,11 @@ impl<'a> Builder<'a> {
         }
     }
 
-    pub fn blocks(&mut self, nodes: &[SafeNode]) -> Vec<Block> {
+    pub fn blocks(&mut self, nodes: &[Node]) -> Vec<Block> {
         self.flow_into(nodes, &Style::default(), Para::default())
     }
 
-    fn flow_into(&mut self, nodes: &[SafeNode], style: &Style, para: Para) -> Vec<Block> {
+    fn flow_into(&mut self, nodes: &[Node], style: &Style, para: Para) -> Vec<Block> {
         let mut out = Vec::new();
         let mut pending = Vec::new();
         self.flow(nodes, style, &para, &mut out, &mut pending);
@@ -65,7 +66,7 @@ impl<'a> Builder<'a> {
 
     fn flow(
         &mut self,
-        nodes: &[SafeNode],
+        nodes: &[Node],
         style: &Style,
         para: &Para,
         out: &mut Vec<Block>,
@@ -73,42 +74,38 @@ impl<'a> Builder<'a> {
     ) {
         for node in nodes {
             match node {
-                SafeNode::Text(text) => pending.push(Inline::Text {
+                Node::Text(text) => pending.push(Inline::Text {
                     text: text.clone(),
                     style: style.clone(),
                 }),
-                SafeNode::Element(element) => self.element(element, style, para, out, pending),
+                Node::Element(element) => self.element(element, style, para, out, pending),
             }
         }
     }
 
     fn element(
         &mut self,
-        el: &SafeElement,
+        el: &Element,
         style: &Style,
         para: &Para,
         out: &mut Vec<Block>,
         pending: &mut Vec<Inline>,
     ) {
+        // MathML only occurs inside `math`, which goes to the math engine whole.
         if el.math {
-            if el.name == "math" {
-                let mut mathml = String::new();
-                serialize_element(el, &mut mathml);
-                if el.attr("display") == Some("block") && self.inline_only == 0 {
-                    flush(para, out, pending);
-                    out.push(Block::Math {
-                        mathml,
-                        style: style.clone(),
-                        attrs: block_attrs(el),
-                    });
-                } else {
-                    pending.push(Inline::Math {
-                        mathml,
-                        style: style.clone(),
-                    });
-                }
+            let mathml = element_html(el);
+            if el.attrs.display_block && self.inline_only == 0 {
+                flush(para, out, pending);
+                out.push(Block::Math {
+                    mathml,
+                    style: style.clone(),
+                    attrs: block_attrs(el),
+                });
             } else {
-                self.flow(&el.children, style, para, out, pending);
+                pending.push(Inline::Math {
+                    mathml,
+                    style: style.clone(),
+                });
             }
             return;
         }
@@ -128,7 +125,7 @@ impl<'a> Builder<'a> {
             "br" => pending.push(Inline::LineBreak),
             "rp" => {}
             "ruby" => self.ruby(el, style, para, out, pending),
-            "span" if el.attr("data-cloze").is_some() => self.cloze(el, style, para, out, pending),
+            "span" if el.attrs.cloze.is_some() => self.cloze(el, style, para, out, pending),
             "p" => {
                 flush(para, out, pending);
                 let para = Para {
@@ -189,7 +186,7 @@ impl<'a> Builder<'a> {
 
     fn ruby(
         &mut self,
-        el: &SafeElement,
+        el: &Element,
         style: &Style,
         para: &Para,
         out: &mut Vec<Block>,
@@ -200,7 +197,7 @@ impl<'a> Builder<'a> {
         let mut base = Vec::new();
         for child in &el.children {
             match child {
-                SafeNode::Element(rt) if rt.is("rt") => {
+                Node::Element(rt) if rt.is("rt") => {
                     let mut annotation = Vec::new();
                     let rt_style = inline_style(&style, rt, self.pre > 0);
                     self.flow(&rt.children, &rt_style, para, out, &mut annotation);
@@ -209,7 +206,7 @@ impl<'a> Builder<'a> {
                         annotation,
                     });
                 }
-                SafeNode::Element(rp) if rp.is("rp") => {}
+                Node::Element(rp) if rp.is("rp") => {}
                 other => self.flow(std::slice::from_ref(other), &style, para, out, &mut base),
             }
         }
@@ -220,15 +217,17 @@ impl<'a> Builder<'a> {
 
     fn cloze(
         &mut self,
-        el: &SafeElement,
+        el: &Element,
         style: &Style,
         para: &Para,
         out: &mut Vec<Block>,
         pending: &mut Vec<Inline>,
     ) {
-        let id = el.attr("data-cloze").unwrap_or_default();
+        let id = el.attrs.cloze.as_deref().unwrap_or_default();
         let hint = el
-            .attr("title")
+            .attrs
+            .title
+            .as_deref()
             .map(str::trim)
             .filter(|h| !h.is_empty())
             .map(str::to_string);
@@ -275,14 +274,14 @@ impl<'a> Builder<'a> {
         self.flow(&el.children, &style, para, out, pending);
     }
 
-    fn code_block(&mut self, el: &SafeElement, style: &Style) -> Block {
+    fn code_block(&mut self, el: &Element, style: &Style) -> Block {
         let mut significant = el.children.iter().filter(|node| match node {
-            SafeNode::Text(text) => !text.trim().is_empty(),
-            SafeNode::Element(_) => true,
+            Node::Text(text) => !text.trim().is_empty(),
+            Node::Element(_) => true,
         });
         let language = match (significant.next(), significant.next()) {
-            (Some(SafeNode::Element(code)), None) if code.is("code") => {
-                code.attr("data-language").map(str::to_string)
+            (Some(Node::Element(code)), None) if code.is("code") => {
+                code.attrs.code_language.clone()
             }
             _ => None,
         };
@@ -321,21 +320,21 @@ impl<'a> Builder<'a> {
         }
     }
 
-    fn list(&mut self, el: &SafeElement, style: &Style) -> Block {
+    fn list(&mut self, el: &Element, style: &Style) -> Block {
         let ordered = el.name == "ol";
-        let start = el.attr("start").and_then(|v| v.parse::<i64>().ok());
-        let reversed = ordered && el.attr("reversed").is_some();
-        let number_type = el.attr("type").map(|t| match t {
-            "a" => NumberType::LowerAlpha,
-            "A" => NumberType::UpperAlpha,
-            "i" => NumberType::LowerRoman,
-            "I" => NumberType::UpperRoman,
-            _ => NumberType::Decimal,
+        let start = el.attrs.start;
+        let reversed = ordered && el.attrs.reversed;
+        let number_type = el.attrs.list_type.map(|t| match t {
+            ListType::Decimal => NumberType::Decimal,
+            ListType::LowerAlpha => NumberType::LowerAlpha,
+            ListType::UpperAlpha => NumberType::UpperAlpha,
+            ListType::LowerRoman => NumberType::LowerRoman,
+            ListType::UpperRoman => NumberType::UpperRoman,
         });
         let count = el
             .children
             .iter()
-            .filter(|n| matches!(n, SafeNode::Element(li) if li.is("li")))
+            .filter(|n| matches!(n, Node::Element(li) if li.is("li")))
             .count() as i64;
         let step = if reversed { -1 } else { 1 };
         let mut number = start.unwrap_or(if reversed { count } else { 1 });
@@ -344,8 +343,8 @@ impl<'a> Builder<'a> {
         let mut items: Vec<ListItem> = Vec::new();
         for child in &el.children {
             match child {
-                SafeNode::Element(li) if li.is("li") => {
-                    let value = li.attr("value").and_then(|v| v.parse::<i64>().ok());
+                Node::Element(li) if li.is("li") => {
+                    let value = li.attrs.value;
                     if let Some(value) = value {
                         number = value;
                     }
@@ -362,7 +361,7 @@ impl<'a> Builder<'a> {
                     });
                     number = number.saturating_add(step);
                 }
-                SafeNode::Text(text) if text.trim().is_empty() => {}
+                Node::Text(text) if text.trim().is_empty() => {}
                 other => {
                     let blocks =
                         self.flow_into(std::slice::from_ref(other), style, Para::default());
@@ -390,19 +389,19 @@ impl<'a> Builder<'a> {
         }
     }
 
-    fn definition_list(&mut self, el: &SafeElement, style: &Style) -> Block {
+    fn definition_list(&mut self, el: &Element, style: &Style) -> Block {
         let mut entries: Vec<DefinitionEntry> = Vec::new();
         // `div` may group `dt` and `dd` inside `dl`.
-        let mut nodes: Vec<&SafeNode> = Vec::new();
+        let mut nodes: Vec<&Node> = Vec::new();
         for child in &el.children {
             match child {
-                SafeNode::Element(div) if div.is("div") => nodes.extend(div.children.iter()),
+                Node::Element(div) if div.is("div") => nodes.extend(div.children.iter()),
                 other => nodes.push(other),
             }
         }
         for node in nodes {
             match node {
-                SafeNode::Element(item) if item.is("dt") || item.is("dd") => {
+                Node::Element(item) if item.is("dt") || item.is("dd") => {
                     entries.push(DefinitionEntry {
                         kind: if item.is("dt") {
                             DefinitionKind::Term
@@ -413,7 +412,7 @@ impl<'a> Builder<'a> {
                         attrs: block_attrs(item),
                     });
                 }
-                SafeNode::Text(text) if text.trim().is_empty() => {}
+                Node::Text(text) if text.trim().is_empty() => {}
                 other => {
                     let blocks =
                         self.flow_into(std::slice::from_ref(other), style, Para::default());
@@ -435,16 +434,15 @@ impl<'a> Builder<'a> {
         }
     }
 
-    fn table(&mut self, el: &SafeElement, style: &Style) -> Block {
+    fn table(&mut self, el: &Element, style: &Style) -> Block {
         let mut caption = Vec::new();
         let mut head = Vec::new();
         let mut body = Vec::new();
         let mut foot = Vec::new();
         let mut columns = 0;
-        let mut loose_rows: Vec<&SafeElement> = Vec::new();
         let elements = el.children.iter().filter_map(|n| match n {
-            SafeNode::Element(e) => Some(e),
-            SafeNode::Text(_) => None,
+            Node::Element(e) => Some(e),
+            Node::Text(_) => None,
         });
         for child in elements {
             match child.name {
@@ -452,7 +450,7 @@ impl<'a> Builder<'a> {
                     caption = self.flow_into(&child.children, style, Para::default());
                 }
                 "thead" | "tbody" | "tfoot" => {
-                    let rows: Vec<&SafeElement> = child_elements(child, "tr").collect();
+                    let rows: Vec<&Element> = child_elements(child, "tr").collect();
                     let (rows, width) = self.rows(&rows, style);
                     columns = columns.max(width);
                     match child.name {
@@ -461,14 +459,9 @@ impl<'a> Builder<'a> {
                         _ => foot.extend(rows),
                     }
                 }
-                "tr" => loose_rows.push(child),
+                // The parser puts every `tr` in a row group.
                 _ => {}
             }
-        }
-        if !loose_rows.is_empty() {
-            let (rows, width) = self.rows(&loose_rows, style);
-            columns = columns.max(width);
-            body.extend(rows);
         }
         Block::Table {
             caption,
@@ -481,7 +474,7 @@ impl<'a> Builder<'a> {
     }
 
     /// The rows of one row group, with grid columns resolved.
-    fn rows(&mut self, rows: &[&SafeElement], style: &Style) -> (Vec<TableRow>, u32) {
+    fn rows(&mut self, rows: &[&Element], style: &Style) -> (Vec<TableRow>, u32) {
         let count = rows.len() as u32;
         // Rows still covered by a cell above, per column.
         let mut covered: Vec<u32> = Vec::new();
@@ -492,17 +485,14 @@ impl<'a> Builder<'a> {
             let mut column = 0usize;
             let mut cells = Vec::new();
             for cell in row.children.iter().filter_map(|n| match n {
-                SafeNode::Element(e) if e.is("th") || e.is("td") => Some(e),
+                Node::Element(e) if e.is("th") || e.is("td") => Some(e),
                 _ => None,
             }) {
                 while covered.get(column).is_some_and(|&rows| rows > 0) {
                     column += 1;
                 }
-                let colspan: u32 = cell
-                    .attr("colspan")
-                    .and_then(|v| v.parse().ok())
-                    .unwrap_or(1);
-                let rowspan: u32 = match cell.attr("rowspan").and_then(|v| v.parse().ok()) {
+                let colspan = cell.attrs.colspan.unwrap_or(1);
+                let rowspan = match cell.attrs.rowspan {
                     Some(0) => remaining,
                     Some(n) => n.min(remaining),
                     None => 1,
@@ -519,11 +509,11 @@ impl<'a> Builder<'a> {
                     column: column as u32,
                     colspan,
                     rowspan,
-                    scope: cell.attr("scope").map(|s| match s {
-                        "row" => CellScope::Row,
-                        "col" => CellScope::Col,
-                        "rowgroup" => CellScope::Rowgroup,
-                        _ => CellScope::Colgroup,
+                    scope: cell.attrs.scope.map(|s| match s {
+                        Scope::Row => CellScope::Row,
+                        Scope::Col => CellScope::Col,
+                        Scope::RowGroup => CellScope::Rowgroup,
+                        Scope::ColGroup => CellScope::Colgroup,
                     }),
                     blocks: self.flow_into(&cell.children, style, Para::default()),
                     attrs: block_attrs(cell),
@@ -543,9 +533,9 @@ impl<'a> Builder<'a> {
     }
 }
 
-fn child_elements<'e>(el: &'e SafeElement, name: &'e str) -> impl Iterator<Item = &'e SafeElement> {
+fn child_elements<'e>(el: &'e Element, name: &'e str) -> impl Iterator<Item = &'e Element> {
     el.children.iter().filter_map(move |n| match n {
-        SafeNode::Element(e) if e.is(name) => Some(e),
+        Node::Element(e) if e.is(name) => Some(e),
         _ => None,
     })
 }
@@ -581,23 +571,23 @@ fn is_block(name: &str) -> bool {
     )
 }
 
-fn block_attrs(el: &SafeElement) -> BlockAttrs {
+fn block_attrs(el: &Element) -> BlockAttrs {
     BlockAttrs {
-        lang: el.attr("lang").map(str::to_string),
-        dir: el.attr("dir").map(parse_dir),
-        title: el.attr("title").map(str::to_string),
+        lang: el.attrs.lang.clone(),
+        dir: el.attrs.dir.map(dir),
+        title: el.attrs.title.clone(),
     }
 }
 
-fn parse_dir(dir: &str) -> Dir {
+fn dir(dir: inza_html::Dir) -> Dir {
     match dir {
-        "rtl" => Dir::Rtl,
-        "ltr" => Dir::Ltr,
-        _ => Dir::Auto,
+        inza_html::Dir::Rtl => Dir::Rtl,
+        inza_html::Dir::Ltr => Dir::Ltr,
+        inza_html::Dir::Auto => Dir::Auto,
     }
 }
 
-fn inline_style(parent: &Style, el: &SafeElement, in_pre: bool) -> Style {
+fn inline_style(parent: &Style, el: &Element, in_pre: bool) -> Style {
     let mut style = parent.clone();
     match el.name {
         "strong" | "b" => style.bold = true,
@@ -614,30 +604,24 @@ fn inline_style(parent: &Style, el: &SafeElement, in_pre: bool) -> Style {
         "samp" => style.samp = true,
         "var" => style.var = true,
         "code" if !in_pre => style.code = true,
-        "a" => {
-            if let Some(href) = el.attr("href") {
-                style.link = Some(href.to_string());
-            }
-        }
+        "a" if el.attrs.href.is_some() => style.link = el.attrs.href.clone(),
         _ => {}
     }
-    if let Some(css) = el.attr("style") {
-        let (color, background) = style_colors(css);
-        if color.is_some() {
-            style.color = color;
-        }
-        if background.is_some() {
-            style.background = background;
-        }
+    let a = &el.attrs;
+    if a.color.is_some() {
+        style.color = a.color;
     }
-    if let Some(lang) = el.attr("lang") {
-        style.lang = Some(lang.to_string());
+    if a.background.is_some() {
+        style.background = a.background;
     }
-    if let Some(dir) = el.attr("dir") {
-        style.dir = Some(parse_dir(dir));
+    if a.lang.is_some() {
+        style.lang = a.lang.clone();
     }
-    if let Some(title) = el.attr("title") {
-        style.title = Some(title.to_string());
+    if let Some(d) = a.dir {
+        style.dir = Some(dir(d));
+    }
+    if a.title.is_some() {
+        style.title = a.title.clone();
     }
     style
 }
@@ -805,14 +789,14 @@ fn apply_highlight(inlines: Vec<Inline>, language: &str) -> Vec<Inline> {
 }
 
 /// The text of a cloze answer without tags; `rt` and `rp` are left out.
-pub(crate) fn expected_answer(nodes: &[SafeNode]) -> String {
-    fn walk(nodes: &[SafeNode], out: &mut String) {
+pub(crate) fn expected_answer(nodes: &[Node]) -> String {
+    fn walk(nodes: &[Node], out: &mut String) {
         for node in nodes {
             match node {
-                SafeNode::Text(text) => out.push_str(text),
-                SafeNode::Element(el) if el.is("rt") || el.is("rp") => {}
-                SafeNode::Element(el) if el.is("br") => out.push(' '),
-                SafeNode::Element(el) => walk(&el.children, out),
+                Node::Text(text) => out.push_str(text),
+                Node::Element(el) if el.is("rt") || el.is("rp") => {}
+                Node::Element(el) if el.is("br") => out.push(' '),
+                Node::Element(el) => walk(&el.children, out),
             }
         }
     }
@@ -895,7 +879,7 @@ fn bullet(depth: u32) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::sanitize::sanitize;
+    use inza_html::parse as sanitize;
 
     fn blocks(html: &str) -> Vec<Block> {
         let mut typed = Vec::new();

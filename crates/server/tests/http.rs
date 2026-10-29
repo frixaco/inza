@@ -20,11 +20,11 @@ use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 use tokio_tungstenite::tungstenite::protocol::frame::coding::CloseCode;
 use tokio_tungstenite::tungstenite::Message as Ws;
 
-/// These tests exercise the sync protocol with generic records. Presets
-/// (`inza_core::schema::PRESET`) are plain versioned fields that the core
-/// validator accepts as they are, so the protocol is tested without
-/// building deck-format notes.
-const NOTE: u16 = inza_core::schema::PRESET;
+/// These tests exercise the sync protocol with generic records. Decks
+/// (`inza_core::schema::DECK`) have two free text fields, title (1) and
+/// description (2), so the protocol is tested without building
+/// deck-format notes.
+const NOTE: u16 = inza_core::schema::DECK;
 
 fn text(s: &str) -> Vec<u8> {
     cbor::enc(ciborium::value::Value::Text(s.into()))

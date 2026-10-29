@@ -1,114 +1,22 @@
 //! Safe HTML checks (DECK_DESIGN §6) and cloze span extraction (§8).
 //!
-//! This is a strict fragment tokenizer and tree checker, not a browser
-//! parser. It accepts standard HTML that a browser parses the same way
-//! (optional end tags such as `</li>` and `</p>` included) and reports
-//! everything outside the allowlist with its byte offset.
+//! Two passes. A strict fragment tokenizer reports everything outside the
+//! allowlist with its byte offset and, where it can, a fix. When it finds
+//! nothing, the fragment is parsed again with the parser of a browser
+//! ([`inza_html::parse_checked`]), which must build the tree as written.
+//! The allowlist and value rules come from [`inza_html::policy`], the same
+//! rules the renderer applies, and cloze spans come from the renderer's
+//! tree, so a deck that passes renders as checked.
 
 use std::collections::HashMap;
 use std::sync::OnceLock;
 
+use inza_html::policy::{self, ColorName, Dir, ListType, Scope};
+use inza_html::{HTML_ELEMENTS, MATHML_ELEMENTS, MATHVARIANTS, MAX_DEPTH, Node};
+
 use crate::error::ErrorCode;
 use crate::ids;
 use crate::lang;
-
-pub const HTML_ELEMENTS: &[&str] = &[
-    "p",
-    "br",
-    "hr",
-    "h1",
-    "h2",
-    "h3",
-    "h4",
-    "h5",
-    "h6",
-    "div",
-    "span",
-    "blockquote",
-    "pre",
-    "code",
-    "strong",
-    "b",
-    "em",
-    "i",
-    "u",
-    "s",
-    "ins",
-    "del",
-    "mark",
-    "small",
-    "sub",
-    "sup",
-    "kbd",
-    "samp",
-    "var",
-    "ul",
-    "ol",
-    "li",
-    "dl",
-    "dt",
-    "dd",
-    "table",
-    "caption",
-    "thead",
-    "tbody",
-    "tfoot",
-    "tr",
-    "th",
-    "td",
-    "a",
-    "ruby",
-    "rt",
-    "rp",
-];
-
-pub const MATHML_ELEMENTS: &[&str] = &[
-    "math",
-    "mrow",
-    "mi",
-    "mn",
-    "mo",
-    "mtext",
-    "mspace",
-    "mfrac",
-    "msqrt",
-    "mroot",
-    "msub",
-    "msup",
-    "msubsup",
-    "munder",
-    "mover",
-    "munderover",
-    "mtable",
-    "mtr",
-    "mtd",
-    "mpadded",
-    "mphantom",
-];
-
-/// The seven colour names allowed in `style`.
-pub const COLORS: &[&str] = &["red", "orange", "yellow", "green", "blue", "purple", "gray"];
-
-pub const MATHVARIANTS: &[&str] = &[
-    "normal",
-    "bold",
-    "italic",
-    "bold-italic",
-    "double-struck",
-    "bold-fraktur",
-    "script",
-    "bold-script",
-    "fraktur",
-    "sans-serif",
-    "bold-sans-serif",
-    "sans-serif-italic",
-    "sans-serif-bold-italic",
-    "monospace",
-    "initial",
-    "tailed",
-    "looped",
-    "stretched",
-];
 
 const VOID: &[&str] = &[
     "br", "hr", "img", "input", "wbr", "area", "base", "col", "embed", "link", "meta", "source",
@@ -139,10 +47,15 @@ const CLOSES_P: &[&str] = &[
 ];
 
 fn is_html(name: &str) -> bool {
-    HTML_ELEMENTS.contains(&name)
+    policy::html_element(name).is_some()
 }
 fn is_mathml(name: &str) -> bool {
-    MATHML_ELEMENTS.contains(&name)
+    policy::mathml_element(name).is_some()
+}
+
+/// The palette names, for messages.
+fn palette() -> String {
+    ColorName::ALL.map(ColorName::as_str).join(", ")
 }
 
 /// One HTML problem at a byte offset in the checked string.
@@ -198,11 +111,8 @@ struct Open {
 struct ActiveCloze {
     stack_index: usize,
     id: String,
-    hint: Option<String>,
-    valid: bool,
     content_start: usize,
-    text: String,
-    answer_text: String,
+    has_text: bool,
 }
 
 struct Checker<'a> {
@@ -280,13 +190,7 @@ impl<'a> Checker<'a> {
 
     fn text(&mut self, s: &str) {
         if let Some(c) = &mut self.cloze {
-            c.text.push_str(s);
-            let in_ruby_text = self.stack[c.stack_index..]
-                .iter()
-                .any(|e| e.name == "rt" || e.name == "rp");
-            if !in_ruby_text {
-                c.answer_text.push_str(s);
-            }
+            c.has_text |= !s.trim().is_empty();
         }
     }
 
@@ -316,7 +220,7 @@ impl<'a> Checker<'a> {
         // Anything still open.
         while let Some(open) = self.stack.pop() {
             let idx = self.stack.len();
-            self.finish_cloze_if(idx, src.len());
+            self.finish_cloze_if(idx);
             if !OPTIONAL_END.contains(&open.name.as_str())
                 && (is_html(&open.name) || is_mathml(&open.name))
             {
@@ -644,27 +548,27 @@ impl<'a> Checker<'a> {
             );
             self.closed_early.extend(blocking);
         }
-        self.pop_to(pos, start);
+        self.pop_to(pos);
         end
     }
 
     /// Pops elements down to (and including) stack index `pos`.
-    fn pop_to(&mut self, pos: usize, at: usize) {
+    fn pop_to(&mut self, pos: usize) {
         while self.stack.len() > pos {
             let idx = self.stack.len() - 1;
-            self.finish_cloze_if(idx, at);
+            self.finish_cloze_if(idx);
             self.stack.pop();
         }
     }
 
-    fn finish_cloze_if(&mut self, stack_index: usize, at: usize) {
+    fn finish_cloze_if(&mut self, stack_index: usize) {
         if self
             .cloze
             .as_ref()
             .is_some_and(|c| c.stack_index == stack_index)
         {
             let c = self.cloze.take().expect("checked");
-            if c.text.trim().is_empty() {
+            if !c.has_text {
                 self.issue(
                     c.content_start,
                     ErrorCode::ClozeEmptyAnswer,
@@ -675,19 +579,11 @@ impl<'a> Checker<'a> {
                     Some(format!("<span data-cloze=\"{}\">answer</span>", c.id)),
                 );
             }
-            if c.valid {
-                self.out.clozes.push(ClozeSpan {
-                    id: c.id,
-                    hint: c.hint,
-                    answer_html: self.src[c.content_start..at].to_string(),
-                    answer_text: c.answer_text,
-                });
-            }
         }
     }
 
     /// Closes elements with optional end tags that `name` implicitly ends.
-    fn implied_end(&mut self, name: &str, at: usize) {
+    fn implied_end(&mut self, name: &str) {
         let (targets, boundary): (&[&str], &[&str]) = match name {
             "li" => (&["li"], &["ul", "ol"]),
             "dt" | "dd" => (&["dt", "dd"], &["dl"]),
@@ -715,7 +611,7 @@ impl<'a> Checker<'a> {
                     .iter()
                     .all(|e| OPTIONAL_END.contains(&e.name.as_str()))
                 {
-                    self.pop_to(idx, at);
+                    self.pop_to(idx);
                 }
                 return;
             }
@@ -782,20 +678,17 @@ impl<'a> Checker<'a> {
             }
             return tag.end;
         }
-        self.implied_end(&name, tag.start);
+        self.implied_end(&name);
         self.stack.push(Open {
             name,
             start: tag.start,
         });
-        if let Some((id, hint, valid)) = cloze_start {
+        if let Some(id) = cloze_start {
             self.cloze = Some(ActiveCloze {
                 stack_index: self.stack.len() - 1,
                 id,
-                hint,
-                valid,
                 content_start: tag.end,
-                text: String::new(),
-                answer_text: String::new(),
+                has_text: false,
             });
         }
         tag.end
@@ -899,7 +792,7 @@ impl<'a> Checker<'a> {
     }
 
     /// Checks attributes. Returns cloze data when this tag opens a cloze.
-    fn check_attrs(&mut self, tag: &Tag) -> Option<(String, Option<String>, bool)> {
+    fn check_attrs(&mut self, tag: &Tag) -> Option<String> {
         let name = tag.name.as_str();
         let without = |idx: usize| {
             let kept: Vec<Attr> = tag
@@ -941,7 +834,7 @@ impl<'a> Checker<'a> {
                     }
                 }
                 "dir" => {
-                    if !matches!(value.as_str(), "ltr" | "rtl" | "auto") {
+                    if Dir::parse(&value).is_none() {
                         self.issue(
                             a.offset,
                             ErrorCode::HtmlAttributeValue,
@@ -954,8 +847,8 @@ impl<'a> Checker<'a> {
                     // On a cloze span, checked as the hint below.
                 }
                 "href" if name == "a" => self.check_href(tag, idx, &value),
-                "start" if name == "ol" => self.int_attr(a, &value, i64::MIN, i64::MAX),
-                "value" if name == "li" => self.int_attr(a, &value, i64::MIN, i64::MAX),
+                "start" if name == "ol" => self.int_attr(a, &value, None),
+                "value" if name == "li" => self.int_attr(a, &value, None),
                 "reversed" if name == "ol" => {
                     if !(value.is_empty() || value == "reversed") {
                         self.issue(
@@ -967,7 +860,7 @@ impl<'a> Checker<'a> {
                     }
                 }
                 "type" if name == "ol" => {
-                    if !matches!(value.as_str(), "1" | "a" | "A" | "i" | "I") {
+                    if ListType::parse(&value).is_none() {
                         self.issue(
                             a.offset,
                             ErrorCode::HtmlAttributeValue,
@@ -976,10 +869,14 @@ impl<'a> Checker<'a> {
                         );
                     }
                 }
-                "colspan" if name == "td" || name == "th" => self.int_attr(a, &value, 1, 1000),
-                "rowspan" if name == "td" || name == "th" => self.int_attr(a, &value, 0, 65534),
+                "colspan" if name == "td" || name == "th" => {
+                    self.int_attr(a, &value, Some(policy::COLSPAN))
+                }
+                "rowspan" if name == "td" || name == "th" => {
+                    self.int_attr(a, &value, Some(policy::ROWSPAN))
+                }
                 "scope" if name == "td" || name == "th" => {
-                    if !matches!(value.as_str(), "row" | "col" | "rowgroup" | "colgroup") {
+                    if Scope::parse(&value).is_none() {
                         self.issue(
                             a.offset,
                             ErrorCode::HtmlAttributeValue,
@@ -989,11 +886,11 @@ impl<'a> Checker<'a> {
                     }
                 }
                 "data-language" if name == "code" => {
-                    if value.trim().is_empty() || value.contains(char::is_whitespace) {
+                    if !policy::is_code_language(&value) {
                         self.issue(
                             a.offset,
                             ErrorCode::HtmlAttributeValue,
-                            "`data-language` names one programming language, such as `rust`, without spaces.",
+                            "`data-language` names one programming language, such as `rust` or `c++`: up to 64 letters, digits, and `+#._-`.",
                             None,
                         );
                     }
@@ -1053,9 +950,7 @@ impl<'a> Checker<'a> {
                             None,
                         );
                     } else {
-                        let mut valid = true;
                         if let Err(msg) = ids::check_id(&value) {
-                            valid = false;
                             self.issue(
                                 a.offset,
                                 ErrorCode::ClozeInvalidId,
@@ -1063,10 +958,14 @@ impl<'a> Checker<'a> {
                                 Some(format!("data-cloze=\"{}\"", ids::suggest_id(&value, "c1"))),
                             );
                         }
-                        let hint = tag.attrs.iter().find(|t| t.name == "title").map(|t| {
+                        if let Some(t) = tag.attrs.iter().find(|t| t.name == "title") {
                             let v = t.value.clone().unwrap_or_default();
                             if v.trim().is_empty() {
-                                let ti = tag.attrs.iter().position(|x| x.name == "title").unwrap_or(0);
+                                let ti = tag
+                                    .attrs
+                                    .iter()
+                                    .position(|x| x.name == "title")
+                                    .unwrap_or(0);
                                 self.out.issues.push(Issue {
                                     offset: t.offset,
                                     code: ErrorCode::ClozeEmptyHint,
@@ -1075,9 +974,8 @@ impl<'a> Checker<'a> {
                                     fix: Some(without(ti)),
                                 });
                             }
-                            v
-                        });
-                        cloze = Some((value.clone(), hint, valid));
+                        }
+                        cloze = Some(value.clone());
                     }
                 }
                 _ => self.attr_not_allowed(tag, idx),
@@ -1135,18 +1033,13 @@ impl<'a> Checker<'a> {
         self.issue(a.offset, code, message, fix);
     }
 
-    fn int_attr(&mut self, a: &Attr, value: &str, min: i64, max: i64) {
-        let ok = value
-            .trim()
-            .parse::<i64>()
-            .is_ok_and(|n| n >= min && n <= max)
-            && value.trim() == value;
+    fn int_attr(&mut self, a: &Attr, value: &str, range: Option<std::ops::RangeInclusive<i64>>) {
+        let ok =
+            policy::integer(value).is_some_and(|n| range.as_ref().is_none_or(|r| r.contains(&n)));
         if !ok {
-            let range = if min == i64::MIN {
-                String::new()
-            } else {
-                format!(" from {min} to {max}")
-            };
+            let range = range.map_or(String::new(), |r| {
+                format!(" from {} to {}", r.start(), r.end())
+            });
             self.issue(
                 a.offset,
                 ErrorCode::HtmlAttributeValue,
@@ -1158,15 +1051,10 @@ impl<'a> Checker<'a> {
 
     fn check_href(&mut self, tag: &Tag, idx: usize, value: &str) {
         let a = &tag.attrs[idx];
-        let lower = value.to_ascii_lowercase();
-        let has_rest = |p: &str| value.len() > p.len();
-        let ok = !value.chars().any(|c| c.is_whitespace() || c.is_control())
-            && ((lower.starts_with("https://") && has_rest("https://"))
-                || (lower.starts_with("http://") && has_rest("http://"))
-                || (lower.starts_with("mailto:") && has_rest("mailto:")));
-        if ok {
+        if policy::is_link(value) {
             return;
         }
+        let lower = value.to_ascii_lowercase();
         let suggestion = if let Some(rest) = value.strip_prefix("//") {
             Some(format!("https://{rest}"))
         } else if lower.starts_with("www.") {
@@ -1229,7 +1117,7 @@ impl<'a> Checker<'a> {
                     } else {
                         "background-color"
                     });
-                    if COLORS.contains(&val) {
+                    if ColorName::parse(val).is_some() {
                         fixed.push(format!("{prop}: {val}"));
                     } else {
                         let near = nearest_color(val);
@@ -1238,7 +1126,7 @@ impl<'a> Checker<'a> {
                         } else {
                             format!(
                                 "Color `{val}` is outside the palette. Use one of: {}.",
-                                COLORS.join(", ")
+                                palette()
                             )
                         };
                         issues.push((ErrorCode::HtmlStyleColor, msg));
@@ -1281,7 +1169,7 @@ impl<'a> Checker<'a> {
                         fixed.push(format!("{}: {val}", other.to_ascii_lowercase()));
                         continue;
                     }
-                    if other == "background" && COLORS.contains(&val) {
+                    if other == "background" && ColorName::parse(val).is_some() {
                         fixed.push(format!("background-color: {val}"));
                     }
                     element_hint = element_hint.or(alt);
@@ -1365,8 +1253,8 @@ fn decode_attr(raw: &str) -> String {
 pub(crate) fn nearest_color(value: &str) -> &'static str {
     let v = value.trim().to_ascii_lowercase();
     let v = v.trim_end_matches("!important").trim();
-    if let Some(c) = COLORS.iter().find(|c| **c == v) {
-        return c;
+    if let Some(c) = ColorName::parse(v) {
+        return c.as_str();
     }
     let named: &[(&str, &str)] = &[
         ("grey", "gray"),
@@ -1468,11 +1356,71 @@ pub(crate) fn check(src: &str, cloze_text: bool) -> Checked {
         closed_early: Vec::new(),
     };
     c.run();
+    let parsed = inza_html::parse_checked(src, cloze_text);
+    // The tokenizer reports the usual mistakes with a position and a fix.
+    // What it misses, the browser parser catches.
+    if c.out.issues.is_empty() {
+        if parsed.too_deep {
+            c.issue(
+                0,
+                ErrorCode::HtmlTooDeep,
+                format!("Elements nest more than {MAX_DEPTH} deep. Flatten the markup."),
+                None,
+            );
+        } else if parsed.parse_error {
+            c.issue(
+                0,
+                ErrorCode::HtmlParsesDifferently,
+                "A browser reads this HTML differently from how it is written. Close every element inside its parent, put block elements such as <div>, <ul>, and <table> outside <p> and inline elements, and keep table parts inside <table>.",
+                None,
+            );
+        }
+    }
+    c.out.clozes = clozes(&parsed.nodes);
     c.out
 }
 
-/// Lists the cloze spans in one HTML string, in document order. Spans with
-/// invalid IDs are left out.
+/// The cloze spans of a sanitized tree, in document order.
+fn clozes(nodes: &[Node]) -> Vec<ClozeSpan> {
+    fn walk(nodes: &[Node], out: &mut Vec<ClozeSpan>) {
+        for node in nodes {
+            let Node::Element(el) = node else { continue };
+            match &el.attrs.cloze {
+                Some(id) => out.push(ClozeSpan {
+                    id: id.clone(),
+                    hint: el.attrs.title.clone(),
+                    answer_html: inza_html::to_html(&el.children),
+                    answer_text: answer_text(&el.children),
+                }),
+                None => walk(&el.children, out),
+            }
+        }
+    }
+    let mut out = Vec::new();
+    walk(nodes, &mut out);
+    out
+}
+
+/// The text of a cloze answer: without tags, `rt` and `rp` left out, each
+/// `br` a space, whitespace collapsed.
+fn answer_text(nodes: &[Node]) -> String {
+    fn walk(nodes: &[Node], out: &mut String) {
+        for node in nodes {
+            match node {
+                Node::Text(text) => out.push_str(text),
+                Node::Element(el) if el.is("rt") || el.is("rp") => {}
+                Node::Element(el) if el.is("br") => out.push(' '),
+                Node::Element(el) => walk(&el.children, out),
+            }
+        }
+    }
+    let mut text = String::new();
+    walk(nodes, &mut text);
+    text.split_ascii_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// Lists the cloze spans in one HTML string, in document order, as the
+/// renderer finds them. Spans with invalid IDs are left out.
 pub fn cloze_spans(html: &str) -> Vec<ClozeSpan> {
-    check(html, true).clozes
+    clozes(&inza_html::parse(html, true))
 }

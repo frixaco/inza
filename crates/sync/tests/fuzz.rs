@@ -24,11 +24,18 @@ fn rid() -> impl Strategy<Value = RecordId> {
 }
 
 fn key() -> impl Strategy<Value = RecordKey> {
-    (prop_oneof![Just(1u16), Just(2), Just(3), Just(0xFFFF), any::<u16>()], rid()).prop_map(|(t, id)| RecordKey { rtype: t, id })
+    (
+        prop_oneof![Just(1u16), Just(2), Just(3), Just(0xFFFF), any::<u16>()],
+        rid(),
+    )
+        .prop_map(|(t, id)| RecordKey { rtype: t, id })
 }
 
 fn version() -> impl Strategy<Value = Version> {
-    prop_oneof![(0u64..20).prop_map(Version::Seq), (device(), 1u64..5).prop_map(|(d, s)| Version::Event(EventId::new(d, s)))]
+    prop_oneof![
+        (0u64..20).prop_map(Version::Seq),
+        (device(), 1u64..5).prop_map(|(d, s)| Version::Event(EventId::new(d, s)))
+    ]
 }
 
 fn bytes() -> impl Strategy<Value = Vec<u8>> {
@@ -36,7 +43,14 @@ fn bytes() -> impl Strategy<Value = Vec<u8>> {
 }
 
 fn changes() -> impl Strategy<Value = Vec<FieldChange>> {
-    prop::collection::vec((0u32..4, version(), bytes()).prop_map(|(field, base, value)| FieldChange { field, base, value }), 0..4)
+    prop::collection::vec(
+        (0u32..4, version(), bytes()).prop_map(|(field, base, value)| FieldChange {
+            field,
+            base,
+            value,
+        }),
+        0..4,
+    )
 }
 
 fn tags() -> impl Strategy<Value = Vec<String>> {
@@ -45,33 +59,82 @@ fn tags() -> impl Strategy<Value = Vec<String>> {
 
 fn body() -> impl Strategy<Value = Body> {
     prop_oneof![
-        (rid(), any::<u8>(), any::<u32>(), bytes(), bytes()).prop_map(|(card, grade, duration_ms, state_before, state_after)| {
-            Body::Review { card, grade, duration_ms, state_before, state_after }
+        (rid(), any::<u8>(), any::<u32>(), bytes(), bytes()).prop_map(
+            |(card, grade, duration_ms, state_before, state_after)| {
+                Body::Review {
+                    card,
+                    grade,
+                    duration_ms,
+                    state_before,
+                    state_after,
+                }
+            }
+        ),
+        (device(), 0u64..5).prop_map(|(d, s)| Body::ReviewUndo {
+            review: EventId::new(d, s)
         }),
-        (device(), 0u64..5).prop_map(|(d, s)| Body::ReviewUndo { review: EventId::new(d, s) }),
-        (rid(), 0u8..4, bytes()).prop_map(|(card, op, state)| Body::ScheduleSet { card, op: ScheduleOp::from_u8(op).unwrap(), state }),
+        (rid(), 0u8..4, bytes()).prop_map(|(card, op, state)| Body::ScheduleSet {
+            card,
+            op: ScheduleOp::from_u8(op).unwrap(),
+            state
+        }),
         (rid(), rid()).prop_map(|(old, new)| Body::CardRemap { old, new }),
         prop::collection::vec(rid(), 0..3).prop_map(|cards| Body::ReviewHistoryDelete { cards }),
-        (key(), prop::collection::vec((0u32..4, bytes()), 0..4), tags()).prop_map(|(key, fields, tags)| Body::RecordCreate { key, fields, tags }),
-        (key(), prop::option::of(version()), changes()).prop_map(|(key, type_base, fields)| Body::RecordEdit { key, type_base, fields }),
+        (
+            key(),
+            prop::collection::vec((0u32..4, bytes()), 0..4),
+            tags()
+        )
+            .prop_map(|(key, fields, tags)| Body::RecordCreate { key, fields, tags }),
+        (key(), prop::option::of(version()), changes()).prop_map(|(key, type_base, fields)| {
+            Body::RecordEdit {
+                key,
+                type_base,
+                fields,
+            }
+        }),
         (key(), version()).prop_map(|(key, base)| Body::RecordDelete { key, base }),
         (key(), version()).prop_map(|(key, base)| Body::RecordArchive { key, base }),
         (key(), version()).prop_map(|(key, base)| Body::RecordRestore { key, base }),
-        (key(), tags(), tags()).prop_map(|(key, add, remove)| Body::TagsChange { key, add, remove }),
-        (rid(), changes(), any::<bool>()).prop_map(|(conflict, fields, restore)| Body::ConflictResolve { conflict, fields, restore }),
-        (rid(), bytes(), "[0-9.]{0,6}").prop_map(|(preset, params, fsrs_version)| Body::FsrsParamsSet { preset, params, fsrs_version }),
+        (key(), tags(), tags()).prop_map(|(key, add, remove)| Body::TagsChange {
+            key,
+            add,
+            remove
+        }),
+        (rid(), changes(), any::<bool>()).prop_map(|(conflict, fields, restore)| {
+            Body::ConflictResolve {
+                conflict,
+                fields,
+                restore,
+            }
+        }),
+        (rid(), bytes(), "[0-9.]{0,6}").prop_map(|(preset, params, fsrs_version)| {
+            Body::FsrsParamsSet {
+                preset,
+                params,
+                fsrs_version,
+            }
+        }),
     ]
 }
 
 fn event() -> impl Strategy<Value = Event> {
-    (device(), 1u64..6, any::<i64>(), prop::option::of(any::<[u8; 16]>()), any::<bool>(), body()).prop_map(|(d, s, t, g, end, body)| Event {
-        id: EventId::new(d, s),
-        kind_version: 1,
-        device_time: t,
-        group_id: g,
-        group_end: g.is_some() && end,
-        body,
-    })
+    (
+        device(),
+        1u64..6,
+        any::<i64>(),
+        prop::option::of(any::<[u8; 16]>()),
+        any::<bool>(),
+        body(),
+    )
+        .prop_map(|(d, s, t, g, end, body)| Event {
+            id: EventId::new(d, s),
+            kind_version: 1,
+            device_time: t,
+            group_id: g,
+            group_end: g.is_some() && end,
+            body,
+        })
 }
 
 /// Flips, inserts, or removes bytes of valid CBOR.
