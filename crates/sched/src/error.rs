@@ -22,6 +22,9 @@ pub enum SchedError {
     NotEnoughReviews { have: u32, need: u32 },
     /// An error reported by fsrs-rs.
     Fsrs { message: String },
+    /// A [`crate::Schedule`] whose fields do not fit together
+    /// ([`crate::Schedule::validate`]).
+    InvalidSchedule { message: String },
 }
 
 impl fmt::Display for SchedError {
@@ -44,6 +47,7 @@ impl fmt::Display for SchedError {
                 )
             }
             Self::Fsrs { message } => write!(f, "FSRS error: {message}"),
+            Self::InvalidSchedule { message } => write!(f, "invalid schedule: {message}"),
         }
     }
 }

@@ -257,7 +257,9 @@ fn review_next(s: &Schedule, grade: Grade, ctx: &Ctx) -> Next {
 fn relearning_next(s: &Schedule, grade: Grade, ctx: &Ctx) -> Next {
     let steps = &ctx.relearn;
     let remaining = s.remaining_steps;
-    let review_days = s.interval_days;
+    // A relearning card always has an interval; at least 1 also for an
+    // invalid stored schedule.
+    let review_days = s.interval_days.max(1);
     let step = match grade {
         Grade::Again => steps.again().map(|secs| Next::Relearn {
             remaining: steps.len(),

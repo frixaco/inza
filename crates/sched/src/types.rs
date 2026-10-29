@@ -1,5 +1,17 @@
 use serde::{Deserialize, Serialize};
 
+use crate::day::DayContext;
+use crate::error::SchedError;
+
+fn phase_name(phase: Phase) -> &'static str {
+    match phase {
+        Phase::New => "new",
+        Phase::Learning => "learning",
+        Phase::Review => "review",
+        Phase::Relearning => "relearning",
+    }
+}
+
 /// The learner's answer. Keys 1–4 in the UI.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -132,10 +144,116 @@ impl Schedule {
         }
     }
 
+    /// Checks that the fields fit together. Every function of this crate
+    /// that returns a `Schedule` returns a valid one when its input is
+    /// valid. Sync calls this for the schedule of `review` and
+    /// `schedule_set` events.
+    ///
+    /// | `phase` | `due` | `interval_days` | `step_secs` | `remaining_steps` | `memory`, `last_review_day` |
+    /// |---|---|---|---|---|---|
+    /// | New | `New`, `position == new_position` | 0 | 0 | 0 | both `None` |
+    /// | Learning | `At` or `Day` | 0 | ≥ 1 | any | both `Some` |
+    /// | Relearning | `At` or `Day` | ≥ 1 | ≥ 1 | any | both `Some` |
+    /// | Review | `Day` | ≥ 1 | 0 | 0 | any (`None` after set due date on a new card) |
+    ///
+    /// A memory state has a finite stability above 0 and a finite
+    /// difficulty in `1..=10`. `remaining_steps` is not checked against the
+    /// steps, because the steps are a setting that can change.
+    ///
+    /// Functions that read schedules from storage or sync (the queue, the
+    /// forecast, answering) never drop or reject an invalid one; see
+    /// [`crate::build_queue`] for how they treat it.
+    pub fn validate(&self) -> Result<(), SchedError> {
+        let check = |ok: bool, message: &str| {
+            if ok {
+                Ok(())
+            } else {
+                Err(SchedError::InvalidSchedule {
+                    message: format!("{} card: {message}", phase_name(self.phase)),
+                })
+            }
+        };
+        let answered = self.memory.is_some() && self.last_review_day.is_some();
+        match (self.phase, self.due) {
+            (Phase::New, Due::New { position }) => {
+                check(
+                    position == self.new_position,
+                    "due position is not new_position",
+                )?;
+                check(
+                    self.interval_days == 0 && self.step_secs == 0 && self.remaining_steps == 0,
+                    "has an interval or steps",
+                )?;
+                check(
+                    self.memory.is_none() && self.last_review_day.is_none(),
+                    "has a memory state or a last review day",
+                )?;
+            }
+            (Phase::New, _) => check(false, "must be due as new")?,
+            (_, Due::New { .. }) => check(false, "only a new card can be due as new")?,
+            (Phase::Learning, _) => {
+                check(self.interval_days == 0, "has an interval")?;
+                check(self.step_secs >= 1, "has no step")?;
+                check(answered, "has no memory state or last review day")?;
+            }
+            (Phase::Relearning, _) => {
+                check(self.interval_days >= 1, "has no interval")?;
+                check(self.step_secs >= 1, "has no step")?;
+                check(answered, "has no memory state or last review day")?;
+            }
+            (Phase::Review, Due::At { .. }) => check(false, "must be due on a day")?,
+            (Phase::Review, Due::Day { .. }) => {
+                check(self.interval_days >= 1, "has no interval")?;
+                check(
+                    self.step_secs == 0 && self.remaining_steps == 0,
+                    "has learning steps",
+                )?;
+            }
+        }
+        if let Some(m) = self.memory {
+            check(
+                m.stability.is_finite()
+                    && m.stability > 0.0
+                    && m.difficulty.is_finite()
+                    && (1.0..=10.0).contains(&m.difficulty),
+                "memory state out of range",
+            )?;
+        }
+        Ok(())
+    }
+
+    /// How the queue and the forecast treat the card. This follows `phase`
+    /// and `due`, also for invalid combinations that storage or sync may
+    /// still hold, so no card is lost:
+    ///
+    /// - a new card not due as new: a new card at `new_position`;
+    /// - a learning, relearning, or review card due as new: due today;
+    /// - a review card due at a time: due on the day of that time.
+    pub(crate) fn effective_due(&self, day: &DayContext) -> EffectiveDue {
+        match (self.phase, self.due) {
+            (Phase::New, Due::New { position }) => EffectiveDue::New { position },
+            (Phase::New, _) => EffectiveDue::New {
+                position: self.new_position,
+            },
+            (Phase::Learning | Phase::Relearning, Due::At { ms }) => EffectiveDue::Intraday { ms },
+            (Phase::Learning | Phase::Relearning, Due::Day { day }) => {
+                EffectiveDue::Interday { day }
+            }
+            (Phase::Learning | Phase::Relearning, Due::New { .. }) => {
+                EffectiveDue::Interday { day: day.today }
+            }
+            (Phase::Review, Due::Day { day }) => EffectiveDue::Review { day },
+            (Phase::Review, Due::At { ms }) => EffectiveDue::Review {
+                day: day.day_of_ms(ms),
+            },
+            (Phase::Review, Due::New { .. }) => EffectiveDue::Review { day: day.today },
+        }
+    }
+
     /// Whole days since the last answer, never negative.
     pub fn elapsed_days(&self, today: i32) -> u32 {
         self.last_review_day
-            .map_or(0, |d| (today - d).max(0) as u32)
+            .map_or(0, |d| today.saturating_sub(d).max(0) as u32)
     }
 
     /// The interval this schedule represents, for a review event.
@@ -148,13 +266,33 @@ impl Schedule {
             (Phase::Learning | Phase::Relearning, Due::Day { day }) => Interval::Days {
                 days: self
                     .last_review_day
-                    .map_or(0, |last| (day - last).max(0) as u32),
+                    .map_or(0, |last| day.saturating_sub(last).max(0) as u32),
             },
             (Phase::Learning | Phase::Relearning, _) => Interval::Seconds {
                 secs: self.step_secs,
             },
         }
     }
+}
+
+/// A card's due state as the queue and the forecast see it
+/// ([`Schedule::effective_due`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum EffectiveDue {
+    New {
+        position: u32,
+    },
+    /// A learning or relearning step due at a time.
+    Intraday {
+        ms: i64,
+    },
+    /// A learning or relearning step due on a day.
+    Interday {
+        day: i32,
+    },
+    Review {
+        day: i32,
+    },
 }
 
 /// Card flags that are not part of the schedule. They are versioned record

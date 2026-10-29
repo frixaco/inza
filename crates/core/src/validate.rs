@@ -59,6 +59,21 @@ impl Validator for CoreValidator {
                 check_edit(&target, before.as_ref(), fields)
             }
             Body::TagsChange { add, .. } => add.iter().try_for_each(|t| check_tag(t)),
+            // The card that receives the history must be a well-formed card
+            // ID other than the old one (a remap is not a review, so it can
+            // be rejected, §9.5).
+            Body::CardRemap { old, new } => {
+                if old == new {
+                    return Err("a card cannot be remapped to itself".into());
+                }
+                check_card_id(&schema::id_str(new)).map(|_| ())
+            }
+            // A schedule change must hold a valid schedule (a review is
+            // never rejected, §7; the queue reads an invalid one anyway).
+            Body::ScheduleSet { state, .. } => codec::decode_schedule(state)
+                .map_err(|e| e.to_string())?
+                .validate()
+                .map_err(|e| e.to_string()),
             Body::FsrsParamsSet { params, .. } => {
                 let p: Vec<f32> = codec::dec(params).map_err(|e| e.to_string())?;
                 inza_sched::check_parameters(&p).map_err(|e| e.to_string())
@@ -74,6 +89,19 @@ fn read(state: &mut dyn StateRead, key: &RecordKey) -> Result<Option<Record>, St
 
 fn check_tag(t: &str) -> Result<(), String> {
     deck::check_tag(t).map_err(|e| format!("tag `{t}`: {e}"))
+}
+
+/// `(deck, note, variant)` of a card ID whose parts are IDs (DECK §5; the
+/// forward card's variant is empty).
+fn check_card_id(id: &str) -> Result<(String, String, String), String> {
+    let (d, n, v) = schema::parse_card_id(id)
+        .ok_or("a card ID is `<deck>:<note>:<variant>` with no other `:`")?;
+    deck::check_id(&d)?;
+    deck::check_id(&n)?;
+    if !v.is_empty() {
+        deck::check_id(&v)?;
+    }
+    Ok((d, n, v))
 }
 
 fn check_edit(
@@ -144,8 +172,7 @@ fn check_record(
             }
         }
         schema::CARD => {
-            let (d, n, v) = schema::parse_card_id(&id)
-                .ok_or("a card ID is `<deck>:<note>:<variant>` with no other `:`")?;
+            let (d, n, v) = check_card_id(&id)?;
             let c = CardRecordView::read(&key.id, &r, Status::Live);
             if (c.deck_id, c.note_id, c.variant) != (d, n, v) {
                 return Err("a card's deck, note, and variant are the parts of its ID".into());

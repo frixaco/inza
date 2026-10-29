@@ -5,7 +5,7 @@
 
 use ciborium::value::Value;
 
-use super::{CARD, DECK, NOTE, NOTE_TYPE_FIELD, PRIVATE, bad_value};
+use super::{CARD, DECK, NOTE, NOTE_TYPE_FIELD, PRIVATE, bad_value, media_value};
 use crate::builder;
 use crate::cbor;
 use crate::device::Device;
@@ -25,6 +25,23 @@ fn text(s: &str) -> Vec<u8> {
 fn val(rng: &mut Rng) -> Vec<u8> {
     if rng.chance(0.03) {
         return bad_value();
+    }
+    if rng.chance(0.05) {
+        // One of a few media blobs (§10 reference counts).
+        let mut sha = [0u8; 32];
+        sha[0] = rng.below(4) as u8;
+        return media_value(&sha);
+    }
+    if rng.chance(0.01) {
+        // A large value: up to 120 KB, so a note with three of them stays
+        // under the 512 KiB event limit while batches and responses split
+        // at 1 MiB (§8.6).
+        let n = rng.range(20_000, 120_000) as usize;
+        let mut b = Vec::with_capacity(n + 8);
+        while b.len() < n {
+            b.extend_from_slice(&rng.next_u64().to_le_bytes());
+        }
+        return cbor::enc(Value::Bytes(b));
     }
     text(rng.pick(&["a", "b", "c", "d", "e", "f"]).unwrap())
 }

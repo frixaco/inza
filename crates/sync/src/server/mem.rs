@@ -31,7 +31,7 @@ struct MemAccount {
     devices: BTreeMap<DeviceId, DeviceRow>,
     events: BTreeMap<Seq, Arc<StoredEvent>>,
     by_id: BTreeMap<EventId, Seq>,
-    groups: BTreeMap<(DeviceId, GroupId), GroupRow>,
+    groups: BTreeMap<GroupId, GroupRow>,
     state: MemState,
 }
 
@@ -263,8 +263,8 @@ impl ServerTx for MemTx<'_> {
         Ok((out, false))
     }
 
-    fn group_members(&mut self, device: &DeviceId, group: &GroupId) -> Result<Vec<StoredEvent>> {
-        let Some(g) = self.work.groups.get(&(*device, *group)) else {
+    fn group_members(&mut self, group: &GroupId) -> Result<Vec<StoredEvent>> {
+        let Some(g) = self.work.groups.get(group) else {
             return Ok(Vec::new());
         };
         if g.ended {
@@ -275,8 +275,12 @@ impl ServerTx for MemTx<'_> {
             .iter()
             .map(|s| (*self.work.events[s]).clone())
             .collect();
-        v.sort_by_key(|e| e.id.seq);
+        v.sort_by_key(|e| e.seq);
         Ok(v)
+    }
+
+    fn group_ended(&mut self, group: &GroupId) -> Result<bool> {
+        Ok(self.work.groups.get(group).is_some_and(|g| g.ended))
     }
 
     fn open_group_members(&mut self) -> Result<Vec<StoredEvent>> {
@@ -298,14 +302,10 @@ impl ServerTx for MemTx<'_> {
             return Err(Error::Storage("duplicate event".into()));
         }
         if let Some(g) = ev.group_id {
-            let row = self
-                .work
-                .groups
-                .entry((ev.id.device, g))
-                .or_insert(GroupRow {
-                    members: Vec::new(),
-                    ended: false,
-                });
+            let row = self.work.groups.entry(g).or_insert(GroupRow {
+                members: Vec::new(),
+                ended: false,
+            });
             if ev.group_end {
                 row.ended = true;
             } else if ev.outcome.status == OutcomeStatus::Pending {

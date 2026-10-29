@@ -6,7 +6,8 @@ rust-version.workspace = true
 license = "MIT"
 
 [dependencies]
-# All clients pin the same fsrs-rs version so scheduling is identical everywhere.
+# All clients pin the same fsrs-rs version, so scheduling is the same everywhere
+# (FSRS floats within about 1e-5 across platforms; see src/lib.rs).
 fsrs = { version = "=6.6.2", default-features = false }
 # Bundled tzdb only (no system zoneinfo): every platform, including WASM, uses
 # the same time zone rules, so "today" agrees on all devices and the server.

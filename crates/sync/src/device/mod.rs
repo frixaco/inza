@@ -62,7 +62,7 @@ use crate::types::{
     CONFLICT_TYPE, DeviceId, Epoch, EventId, FieldId, GroupId, Hash, RecordId, RecordKey,
     RecordType, Seq, Version, blake3_hash,
 };
-use crate::wire::{MAX_BATCH_BYTES, MAX_BATCH_EVENTS};
+use crate::wire::{MAX_BATCH_BYTES, MAX_BATCH_EVENTS, MAX_RETIRED_IDS};
 use sqlite::{STATE_TABLES, SqliteState, create_state_tables};
 
 /// A device deletes an acked outbox row only 30 days after the ack (§9.3).
@@ -942,7 +942,11 @@ CREATE TABLE IF NOT EXISTS media_local(
     /// order, up to the batch limits (§8.6).
     pub fn build_request(&mut self) -> Result<SyncRequest> {
         let st = self.state()?;
-        let rows = outbox_rows(&self.conn, "acked_at IS NULL", &[])?;
+        let retired = self.retired_ids(&st)?;
+        let rows: Vec<OutboxRow> = outbox_rows(&self.conn, "acked_at IS NULL", &[])?
+            .into_iter()
+            .filter(|r| r.id.device == st.device_id || retired.contains(&r.id.device))
+            .collect();
         let mut batch = Vec::new();
         let mut ids = Vec::new();
         let mut size = 0;
@@ -969,7 +973,25 @@ CREATE TABLE IF NOT EXISTS media_local(
             cursor_hash: st.cursor_hash,
             batch,
             full_bodies: st.need_bodies,
+            retired,
         })
+    }
+
+    /// The device IDs of outbox rows other than the current one (§9.4):
+    /// retained rows of IDs that this install held before.
+    fn retired_ids(&self, st: &SyncState) -> Result<Vec<DeviceId>> {
+        let mut q = self.conn.prepare_cached(
+            "SELECT DISTINCT device_id FROM outbox WHERE device_id != ?1 ORDER BY device_id LIMIT ?2",
+        )?;
+        let ids = q
+            .query_map(
+                params![st.device_id.0.to_vec(), MAX_RETIRED_IDS as i64],
+                |r| r.get::<_, Vec<u8>>(0),
+            )?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        ids.iter()
+            .map(|b| DeviceId::from_slice(b).ok_or_else(|| decode_err("device id")))
+            .collect()
     }
 
     /// §9.2 device action, step 1: every retained outbox event is sent again
@@ -1037,13 +1059,22 @@ CREATE TABLE IF NOT EXISTS media_local(
             // A stale response: drop it.
             return Ok(Next::Again);
         }
-        let max_acked: Option<i64> = tx.query_row(
-            "SELECT MAX(device_seq) FROM outbox WHERE device_id=?1 AND acked_at IS NOT NULL",
-            params![st.device_id.0.to_vec()],
-            |r| r.get(0),
-        )?;
+        // The server's high device_seq for the current ID and each retired
+        // one that it answered for.
+        let highs: Vec<(DeviceId, u64)> = std::iter::once((st.device_id, ok.device_high_seq))
+            .chain(ok.retired_high.iter().copied())
+            .collect();
+        let mut lost = false;
+        for (d, high) in &highs {
+            let max_acked: Option<i64> = tx.query_row(
+                "SELECT MAX(device_seq) FROM outbox WHERE device_id=?1 AND acked_at IS NOT NULL",
+                params![d.0.to_vec()],
+                |r| r.get(0),
+            )?;
+            lost |= (*high as i64) < max_acked.unwrap_or(0);
+        }
         let gap = ok.results.iter().any(|(_, r)| *r == EventResult::Gap);
-        if (ok.device_high_seq as i64) < max_acked.unwrap_or(0) || gap {
+        if lost || gap {
             // The server lost events of this device (§9.2).
             drop(tx);
             self.restore_actions()?;
@@ -1087,12 +1118,16 @@ CREATE TABLE IF NOT EXISTS media_local(
         } else {
             rebuild_local(&tx, &hooks, Some(std::mem::take(&mut pr.touched)))?;
         }
-        // Outbox retention (§9.3).
-        tx.execute(
-            "DELETE FROM outbox WHERE acked_at IS NOT NULL AND acked_at <= ?1 AND acked_epoch = ?2 AND in_confirmed = 1
-             AND (device_id != ?3 OR device_seq <= ?4)",
-            params![now - self.cfg.retention_ms, st.epoch.map(|e| e.0.to_vec()), st.device_id.0.to_vec(), ok.device_high_seq as i64],
-        )?;
+        // Outbox retention (§9.3): a row goes only when this response
+        // confirms the epoch and a high device_seq for the row's own device
+        // ID, current or retired.
+        for (d, high) in &highs {
+            tx.execute(
+                "DELETE FROM outbox WHERE acked_at IS NOT NULL AND acked_at <= ?1 AND acked_epoch = ?2 AND in_confirmed = 1
+                 AND device_id = ?3 AND device_seq <= ?4",
+                params![now - self.cfg.retention_ms, st.epoch.map(|e| e.0.to_vec()), d.0.to_vec(), *high as i64],
+            )?;
+        }
         save_state(&tx, &st)?;
         self.faults.check("device.pull.before")?;
         tx.commit()?;
@@ -1212,36 +1247,35 @@ CREATE TABLE IF NOT EXISTS media_local(
                     pe.outcome.to_bytes()
                 ])?;
             } else if let (Some(g), true) = (env.group_id, env.group_end) {
-                let members: Vec<(i64, i64, Vec<u8>)> = {
+                // A group is identified by its group_id alone (§9.4: after a
+                // clash, members can be under two device IDs).
+                let members: Vec<(Vec<u8>, i64, i64, Vec<u8>)> = {
                     let mut q = tx.prepare_cached(
-                        "SELECT device_seq, seq, bytes FROM c_pending WHERE device_id=?1 AND group_id=?2 ORDER BY device_seq",
+                        "SELECT device_id, device_seq, seq, bytes FROM c_pending WHERE group_id=?1 ORDER BY seq",
                     )?;
-                    q.query_map(params![env.id.device.0.to_vec(), g.to_vec()], |r| {
-                        Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+                    q.query_map(params![g.to_vec()], |r| {
+                        Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))
                     })?
                     .collect::<rusqlite::Result<_>>()?
                 };
-                for (dseq, _, b) in &members {
-                    let o = pe
-                        .outcome
-                        .group
-                        .iter()
-                        .find(|(s, _)| *s == *dseq as u64)
-                        .map(|(_, o)| o.clone());
-                    applied.push((EventId::new(env.id.device, *dseq as u64), b.clone(), o));
+                for (dev, dseq, _, b) in &members {
+                    let dev = DeviceId::from_slice(dev).ok_or_else(|| decode_err("device id"))?;
+                    let id = EventId::new(dev, *dseq as u64);
+                    let o = pe.outcome.member(env.id.device, &id).cloned();
+                    applied.push((id, b.clone(), o));
                 }
                 applied.push((env.id, bytes.clone(), Some(pe.outcome.clone())));
                 self.collect_touched(tx, &applied, &mut pr)?;
                 let ms: Vec<(Seq, &[u8])> = members
                     .iter()
-                    .map(|(_, s, b)| (*s as u64, b.as_slice()))
+                    .map(|(_, _, s, b)| (*s as u64, b.as_slice()))
                     .collect();
                 let mut c = SqliteState::new(tx, "c_", ct);
                 let mut t = Tracked::new(&mut c, hooks, true, false);
                 apply_group(&mut t, &ms, &bytes, &pe.outcome, pe.seq)?;
                 t.finish()?;
-                tx.prepare_cached("DELETE FROM c_pending WHERE device_id=?1 AND group_id=?2")?
-                    .execute(params![env.id.device.0.to_vec(), g.to_vec()])?;
+                tx.prepare_cached("DELETE FROM c_pending WHERE group_id=?1")?
+                    .execute(params![g.to_vec()])?;
             } else {
                 applied.push((env.id, bytes.clone(), Some(pe.outcome.clone())));
                 self.collect_touched(tx, &applied, &mut pr)?;
@@ -1304,11 +1338,7 @@ CREATE TABLE IF NOT EXISTS media_local(
                 continue;
             }
             if let (Some(g), true) = (r.group_id, r.group_end) {
-                for m in outbox_rows(
-                    tx,
-                    "device_id=?1 AND group_id=?2 AND in_confirmed=0",
-                    &[&r.id.device.0.to_vec(), &g.to_vec()],
-                )? {
+                for m in outbox_rows(tx, "group_id=?1 AND in_confirmed=0", &[&g.to_vec()])? {
                     set_confirmed(tx, &m.id)?;
                     evs.push((m.id, m.bytes, None));
                 }
@@ -1416,8 +1446,8 @@ CREATE TABLE IF NOT EXISTS media_local(
     }
 
     /// §9.4: makes a new device ID, gives new IDs to the unacked events of
-    /// the clashing device ID (and to the acked members of its incomplete
-    /// group), and rewrites event ID references inside the outbox. If the
+    /// the clashing device ID, and rewrites event ID references inside the
+    /// outbox. If the
     /// clashing ID is the current one, the new ID becomes current. Returns
     /// the `(old, new)` pairs.
     pub fn reidentify(&mut self, clashing: DeviceId) -> Result<Vec<(EventId, EventId)>> {
@@ -1428,24 +1458,14 @@ CREATE TABLE IF NOT EXISTS media_local(
         let new_dev = DeviceId::new_v7(now, rand);
         let tx = self.conn.unchecked_transaction()?;
         let mut st = load_state(&tx)?;
-        let mut rows = outbox_rows(
+        // Acked members of an incomplete group keep the old ID: the server
+        // has them, and completes the group with the members that come
+        // under the new ID (a group is identified by its group_id alone).
+        let rows = outbox_rows(
             &tx,
             "acked_at IS NULL AND device_id=?1",
             &[&clashing.0.to_vec()],
         )?;
-        let mut extra = Vec::new();
-        for r in &rows {
-            if let (Some(g), true) = (r.group_id, r.group_end) {
-                extra.extend(outbox_rows(
-                    &tx,
-                    "device_id=?1 AND group_id=?2 AND acked_at IS NOT NULL",
-                    &[&r.id.device.0.to_vec(), &g.to_vec()],
-                )?);
-            }
-        }
-        rows.extend(extra);
-        rows.sort_by_key(|r| r.ord);
-        rows.dedup_by_key(|r| r.ord);
         let map: BTreeMap<EventId, EventId> = rows
             .iter()
             .enumerate()

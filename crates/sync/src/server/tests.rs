@@ -833,6 +833,7 @@ fn protocol_bounds_do_not_overflow() {
         cursor_hash: [0; 32],
         batch: Vec::new(),
         full_bodies: false,
+        retired: Vec::new(),
     };
     assert!(matches!(
         s.handle_sync(&acct(), &req(u32::MAX), T0),
@@ -911,4 +912,333 @@ fn large_conflicting_group_can_be_pulled() {
     assert_eq!(open.len(), 45);
     assert!(open.iter().all(|k| k.fields[0].proposed.len() == 200_000
         && k.fields[0].current.as_deref() == Some(&b"from a"[..])));
+}
+
+fn device_at(seed: u64, clock: &Arc<AtomicI64>) -> Device {
+    Device::open(
+        Connection::open_in_memory().unwrap(),
+        hooks(),
+        DeviceConfig::default(),
+        TestEnv::new(clock.clone(), seed),
+    )
+    .unwrap()
+}
+
+fn create_body(id: &str) -> Body {
+    Body::RecordCreate {
+        key: RecordKey::new(NOTE, id),
+        fields: vec![(0, b"basic".to_vec())],
+        tags: vec![],
+    }
+}
+
+#[test]
+fn events_only_under_own_or_retired_device_ids() {
+    let mut s = server();
+    let (mut a, mut b) = (device(1), device(2));
+    create(&mut b);
+    sync(&mut b, &mut s);
+    a.commit(vec![create_body("x")], false).unwrap();
+    let req = a.build_request().unwrap();
+    let a_id = a.device_id().unwrap();
+    let b_id = b.device_id().unwrap();
+    let bad = |r: SResult<SyncResponse>| matches!(r, Err(ServerError::BadRequest(_)));
+
+    // a's event, sent in a request of another device ID.
+    let mut other = req.clone();
+    other.device_id = b_id;
+    assert!(bad(s.handle_sync(&acct(), &other, T0)));
+
+    // An event under b's ID, in a request of a.
+    let mut ev = Event::decode(&req.batch[0]).unwrap();
+    ev.id = EventId::new(b_id, 2);
+    let mut forged = req.clone();
+    forged.batch = vec![ev.encode()];
+    assert!(bad(s.handle_sync(&acct(), &forged, T0)));
+
+    // The server device ID: never, as the request ID, a retired ID, or an
+    // event ID.
+    let sd = server_device_id(&acct());
+    let mut as_server = req.clone();
+    as_server.device_id = sd;
+    assert!(bad(s.handle_sync(&acct(), &as_server, T0)));
+    let mut retired_server = req.clone();
+    retired_server.retired = vec![sd];
+    assert!(bad(s.handle_sync(&acct(), &retired_server, T0)));
+    ev.id = EventId::new(sd, 1);
+    let mut server_ev = req.clone();
+    server_ev.batch = vec![ev.encode()];
+    server_ev.retired = vec![];
+    assert!(bad(s.handle_sync(&acct(), &server_ev, T0)));
+    assert_eq!(s.store.events(&acct()).len(), 1, "nothing was stored");
+
+    // A retired ID that the request declares is allowed, and the response
+    // has its high device_seq.
+    let mut retired = req.clone();
+    retired.retired = vec![b_id];
+    let SyncResponse::Ok(o) = s.handle_sync(&acct(), &retired, T0).unwrap() else {
+        panic!()
+    };
+    assert!(matches!(o.results[0].1, EventResult::Stored { .. }));
+    assert_eq!(o.retired_high, vec![(b_id, 1)]);
+    assert_eq!(o.device_high_seq, 1);
+    assert_ne!(a_id, b_id);
+}
+
+/// §9.4 with a group: the server stored the first member of a's group
+/// under the old ID, then another install took the next `device_seq`.
+/// After the new ID, the group completes with the stored member and the
+/// re-identified ones. Nothing stays pending and nothing applies twice.
+#[test]
+fn clash_inside_a_group_completes_the_group() {
+    let mut s = server();
+    let mut a = device(1);
+    a.commit(
+        vec![create_body("g1"), create_body("g2"), create_body("g3")],
+        true,
+    )
+    .unwrap();
+    let old = a.device_id().unwrap();
+    let mut req = a.build_request().unwrap();
+    req.batch.truncate(1);
+    let resp = s.handle_sync(&acct(), &req, T0).unwrap();
+    a.handle_response(resp).unwrap();
+    assert_eq!(a.unacked().unwrap(), 2);
+
+    // Another install with the same device ID stores a different seq 2.
+    let mut other = Event::decode(&a.outbox().unwrap()[1].bytes).unwrap();
+    other.group_id = None;
+    other.group_end = false;
+    other.body = create_body("other");
+    let mut req2 = a.build_request().unwrap();
+    req2.batch = vec![other.encode()];
+    req2.cursor = 0;
+    req2.cursor_hash = [0; 32];
+    req2.epoch = None;
+    s.handle_sync(&acct(), &req2, T0).unwrap();
+
+    let mut t = DirectTransport {
+        server: &mut s,
+        account: acct(),
+        now: T0,
+    };
+    let r = a.sync(&mut t).unwrap();
+    assert_eq!(r.reidentified, 1);
+    assert!(r.done, "{r:?}");
+    assert_ne!(a.device_id().unwrap(), old);
+
+    let events = s.store.events(&acct());
+    for e in events.iter().filter(|e| e.outcome.is_pending()) {
+        let fin = events.iter().any(|x| {
+            x.group_id == e.group_id
+                && x.group_end
+                && x.outcome.member(x.id.device, &e.id).is_some()
+        });
+        assert!(fin, "member {:?} has no final outcome", e.id);
+    }
+    assert!(a.pending_ids().unwrap().is_empty());
+    assert!(a.rejections().unwrap().is_empty(), "{:?}", a.rejections());
+    for id in ["g1", "g2", "g3", "other"] {
+        assert!(
+            server_record(&mut s, &acct(), &RecordKey::new(NOTE, id)).is_some(),
+            "{id}"
+        );
+        assert!(
+            a.record(&RecordKey::new(NOTE, id)).unwrap().is_some(),
+            "{id}"
+        );
+    }
+    assert_eq!(
+        events.iter().filter(|e| e.id.device == old).count(),
+        2,
+        "the stored member keeps the old ID; it is not sent again"
+    );
+    assert_eq!(
+        a.confirmed_digest().unwrap(),
+        state_digest(&mut s.store.state(&acct())).unwrap()
+    );
+}
+
+/// A member of a group that is already complete (two installs finished
+/// the same group) is stored and rejected, not left pending.
+#[test]
+fn member_after_group_end_is_rejected() {
+    let mut s = server();
+    let mut a = device(1);
+    a.commit(vec![create_body("g1"), create_body("g2")], true)
+        .unwrap();
+    let req = a.build_request().unwrap();
+    s.handle_sync(&acct(), &req, T0).unwrap();
+    let mut late = Event::decode(&req.batch[0]).unwrap();
+    late.id.seq = 3;
+    late.body = create_body("late");
+    let mut req2 = req.clone();
+    req2.batch = vec![late.encode()];
+    let SyncResponse::Ok(o) = s.handle_sync(&acct(), &req2, T0).unwrap() else {
+        panic!()
+    };
+    let EventResult::Stored { outcome, .. } = &o.results[0].1 else {
+        panic!("{:?}", o.results)
+    };
+    assert!(outcome.rejection().is_some(), "{outcome:?}");
+    let mut b = device(2);
+    sync(&mut b, &mut s);
+    assert!(b.pending_ids().unwrap().is_empty());
+    assert_eq!(b.rejections().unwrap().len(), 1);
+}
+
+/// A transport that lowers the high `device_seq` the server reports for
+/// retired IDs: a failover that kept the epoch and the event at the cursor
+/// but lost events of an old device ID (§9.2, §9.3).
+struct LostRetired<'a>(DirectTransport<'a>);
+
+impl Transport for LostRetired<'_> {
+    fn sync(&mut self, req: &SyncRequest) -> crate::Result<SyncResponse> {
+        let mut r = self.0.sync(req)?;
+        if let SyncResponse::Ok(ok) = &mut r {
+            for (_, h) in &mut ok.retired_high {
+                *h = 0;
+            }
+        }
+        Ok(r)
+    }
+    fn snapshot_info(&mut self) -> crate::Result<SnapshotInfo> {
+        self.0.snapshot_info()
+    }
+    fn snapshot_range(&mut self, hash: &Hash, offset: u64, len: u64) -> crate::Result<Vec<u8>> {
+        self.0.snapshot_range(hash, offset, len)
+    }
+    fn bucket_digests(&mut self) -> crate::Result<BucketDigests> {
+        self.0.bucket_digests()
+    }
+    fn bucket_items(&mut self, buckets: &[u8]) -> crate::Result<BucketItems> {
+        self.0.bucket_items(buckets)
+    }
+    fn report_repair(&mut self, report: &RepairReport) -> crate::Result<()> {
+        self.0.report_repair(report)
+    }
+}
+
+use crate::device::Transport;
+
+/// §9.3: an acked row of an old device ID goes only after a response
+/// confirms the epoch and a high `device_seq` of that ID at least the
+/// row's. Until then it is kept, and a lower high makes the device send it
+/// again.
+#[test]
+fn retention_confirms_rows_of_old_device_ids() {
+    let mut s = server();
+    let clock = Arc::new(AtomicI64::new(T0));
+    let mut a = device_at(1, &clock);
+    create(&mut a);
+    sync(&mut a, &mut s);
+    let old = a.device_id().unwrap();
+    a.reidentify(old).unwrap();
+    assert_ne!(a.device_id().unwrap(), old);
+    clock.fetch_add(31 * 24 * 3600 * 1000, std::sync::atomic::Ordering::Relaxed);
+    let now = clock.load(std::sync::atomic::Ordering::Relaxed);
+    let old_rows = |a: &Device| {
+        a.outbox()
+            .unwrap()
+            .iter()
+            .filter(|r| r.id.device == old)
+            .count()
+    };
+    assert_eq!(old_rows(&a), 1);
+
+    // The server says it lost the old ID's events: keep and send again.
+    let mut t = LostRetired(DirectTransport {
+        server: &mut s,
+        account: acct(),
+        now,
+    });
+    let req = a.build_request().unwrap();
+    assert_eq!(req.retired, vec![old]);
+    let resp = t.sync(&req).unwrap();
+    assert_eq!(a.handle_response(resp).unwrap(), Next::Snapshot);
+    assert_eq!(old_rows(&a), 1, "kept: not confirmed");
+    assert_eq!(a.unacked().unwrap(), 1, "sent again");
+
+    // A response that confirms the old ID's high seq lets the row go.
+    let mut t = DirectTransport {
+        server: &mut s,
+        account: acct(),
+        now,
+    };
+    let r = a.sync(&mut t).unwrap();
+    assert!(r.done, "{r:?}");
+    clock.fetch_add(31 * 24 * 3600 * 1000, std::sync::atomic::Ordering::Relaxed);
+    let now = clock.load(std::sync::atomic::Ordering::Relaxed);
+    let mut t = DirectTransport {
+        server: &mut s,
+        account: acct(),
+        now,
+    };
+    a.sync(&mut t).unwrap();
+    assert_eq!(old_rows(&a), 0);
+    assert!(a.outbox().unwrap().is_empty());
+}
+
+/// Field values `m:` + 32 bytes reference that blob.
+struct PrefixMedia;
+
+impl crate::hooks::MediaRefs for PrefixMedia {
+    fn refs(&self, _: crate::types::RecordType, _: u32, v: &[u8]) -> Vec<Hash> {
+        match v.strip_prefix(b"m:") {
+            Some(h) if h.len() == 32 => vec![h.try_into().unwrap()],
+            _ => Vec::new(),
+        }
+    }
+}
+
+/// §10: a retained snapshot counts as a reference. When a rebuilt snapshot
+/// drops the last reference, the 30-day delete delay starts at that time,
+/// not at time 0 (a GC right after would delete the blob).
+#[test]
+fn snapshot_reference_starts_the_delete_delay_at_the_rebuild() {
+    let mut s = Server::new(
+        MemServerStore::new(CARD, Epoch::from_postgres(1, 1)),
+        hooks().with_media(PrefixMedia),
+        ServerConfig {
+            snapshot_min_events: 0,
+            snapshot_reuse_events: 1,
+            ..ServerConfig::default()
+        },
+    );
+    let blob = [7u8; 32];
+    let mut media = b"m:".to_vec();
+    media.extend_from_slice(&blob);
+    let mut a = device(1);
+    a.commit(
+        vec![Body::RecordCreate {
+            key: note(),
+            fields: vec![(0, b"basic".to_vec()), (1, media)],
+            tags: vec![],
+        }],
+        false,
+    )
+    .unwrap();
+    sync(&mut a, &mut s);
+    let row = |s: &Server<MemServerStore>| s.store.media.blobs[&blob].clone();
+    assert_eq!(row(&s).ref_count, 1);
+    s.snapshot_info(&acct(), T0).unwrap();
+    assert_eq!(row(&s).ref_count, 2, "the record and the snapshot");
+
+    edit(&mut a, 1, b"no media");
+    sync(&mut a, &mut s);
+    assert_eq!(row(&s).ref_count, 1, "only the snapshot");
+
+    let t1 = T0 + 3_600_000;
+    s.snapshot_info(&acct(), t1).unwrap();
+    let r = row(&s);
+    assert_eq!(r.ref_count, 0);
+    assert_eq!(r.zero_since, Some(t1));
+    let mut idx = s.store.media.clone();
+    use crate::media::MediaIndex;
+    assert!(
+        idx.unreferenced(t1 + 60_000 - 30 * 24 * 3600 * 1000)
+            .unwrap()
+            .is_empty(),
+        "not deletable one minute later"
+    );
 }

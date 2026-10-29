@@ -35,6 +35,20 @@ impl DayContext {
     pub fn secs_until_next_day(&self) -> u32 {
         ((self.next_day_start_ms - self.now_ms).max(0) / 1000).min(u32::MAX as i64) as u32
     }
+
+    /// The day of an instant, for counting: today for any instant before
+    /// the next day starts (overdue counts today), then whole 24-hour days
+    /// after that.
+    pub(crate) fn day_of_ms(&self, ms: i64) -> i32 {
+        if ms < self.next_day_start_ms {
+            self.today
+        } else {
+            let days = (ms - self.next_day_start_ms) / 86_400_000;
+            self.today
+                .saturating_add(1)
+                .saturating_add(days.min(i64::from(i32::MAX)) as i32)
+        }
+    }
 }
 
 fn time_zone(b: &DayBoundary) -> Result<TimeZone, SchedError> {
@@ -96,11 +110,17 @@ pub fn day_for_timestamp(boundary: &DayBoundary, ms: i64) -> Result<i32, SchedEr
         i64::from(date.month()),
         i64::from(date.day()),
     );
-    let day = if ms < start_of(&tz, boundary.day_start_hour, local_day)? {
-        local_day - 1
-    } else {
-        local_day
-    };
+    // Before the start hour, the instant belongs to an earlier day. Usually
+    // the previous one; when the zone skipped a calendar day (Samoa,
+    // 2011-12-30), that day has no instants and starts at the same time as
+    // the next, so go back once more.
+    let mut day = local_day;
+    while ms < start_of(&tz, boundary.day_start_hour, day)? {
+        if day < local_day - 2 {
+            return Err(SchedError::TimeOutOfRange);
+        }
+        day -= 1;
+    }
     i32::try_from(day).map_err(|_| SchedError::TimeOutOfRange)
 }
 

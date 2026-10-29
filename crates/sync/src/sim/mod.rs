@@ -11,7 +11,11 @@
 //! - clock skew, including clocks far in the future (clock guard);
 //! - device ID clashes (a device's database copied to a new install);
 //! - server restores (the store rolled back to an earlier backup, with a
-//!   new epoch) and server rollbacks (the server stops knowing a kind);
+//!   new epoch), failovers that lose the last commits but keep the epoch
+//!   (detected only by `cursor_hash` and `device_high_seq`, §9.2), and
+//!   server rollbacks (the server stops knowing a kind);
+//! - large field values (batches and responses split at 1 MiB, §8.6) and
+//!   media references (server reference counts, §10);
 //! - old device builds that do not know a kind, log pruning, snapshots,
 //!   writes by the server device (MCP).
 //!
@@ -34,7 +38,7 @@ use crate::device::{Device, DeviceConfig, Env, Next, Transport, import_db};
 use crate::error::{Error, Result};
 use crate::event::Kind;
 use crate::fault::{Faults, Rng};
-use crate::hooks::{Hooks, RejectValues, ReplayReview, Schema};
+use crate::hooks::{Hooks, MediaRefs, RejectValues, ReplayReview, Schema};
 use crate::protocol::{
     BucketDigests, BucketItems, Message, RepairReport, SnapshotInfo, SyncOk, SyncRequest,
     SyncResponse,
@@ -44,7 +48,7 @@ use crate::server::live::end_cursor;
 use crate::server::{
     LiveHub, MemServerStore, Server, ServerConfig, ServerError, ServerStore, ServerTx,
 };
-use crate::state::{dump, state_digest};
+use crate::state::{dump, record_media_refs, state_digest};
 use crate::types::{AccountId, Epoch, EventId, Hash, RecordId, RecordKey};
 use crate::wire;
 
@@ -67,14 +71,36 @@ pub fn bad_value() -> Vec<u8> {
     crate::cbor::enc(ciborium::value::Value::Text("bad".into()))
 }
 
+/// A field value that references a media blob: the CBOR byte string
+/// `m:` + SHA-256.
+pub fn media_value(sha: &Hash) -> Vec<u8> {
+    let mut b = b"m:".to_vec();
+    b.extend_from_slice(sha);
+    crate::cbor::enc(ciborium::value::Value::Bytes(b))
+}
+
+struct SimMedia;
+
+impl MediaRefs for SimMedia {
+    fn refs(&self, _: crate::types::RecordType, _: u32, v: &[u8]) -> Vec<Hash> {
+        match crate::cbor::from_bytes(v) {
+            Ok(ciborium::value::Value::Bytes(b)) if b.len() == 34 && b.starts_with(b"m:") => {
+                vec![b[2..].try_into().expect("32 bytes")]
+            }
+            _ => Vec::new(),
+        }
+    }
+}
+
 /// The hooks of the simulated domain: notes with a type field, cards,
 /// decks; a validator that rejects one value; an order-sensitive memory
-/// replay.
+/// replay; media references ([`media_value`]).
 pub fn sim_hooks() -> Hooks {
     Hooks::new(Schema::new(CARD).with_type_field(NOTE, NOTE_TYPE_FIELD))
         .with_validator(RejectValues {
             bad: vec![bad_value()],
         })
+        .with_media(SimMedia)
         .with_replay(|card: &RecordId, reviews: &[ReplayReview<'_>]| {
             let mut h = blake3::Hasher::new();
             h.update(&card.0);
@@ -129,6 +155,8 @@ pub struct SimStats {
     pub device_copies: usize,
     pub reidentified: usize,
     pub server_restores: usize,
+    /// Failovers that lost commits but kept the epoch.
+    pub failovers: usize,
     pub server_rollbacks: usize,
     pub snapshots: usize,
     pub server_writes: usize,
@@ -138,6 +166,8 @@ pub struct SimStats {
     pub rejections: usize,
     pub conflicts: usize,
     pub heal_rounds: usize,
+    /// Media blobs referenced at the end.
+    pub media_blobs: usize,
 }
 
 impl SimStats {
@@ -159,6 +189,7 @@ impl SimStats {
             device_copies,
             reidentified,
             server_restores,
+            failovers,
             server_rollbacks,
             snapshots,
             server_writes,
@@ -167,7 +198,8 @@ impl SimStats {
             events,
             rejections,
             conflicts,
-            heal_rounds
+            heal_rounds,
+            media_blobs
         );
     }
 }
@@ -895,7 +927,10 @@ impl Sim {
         }
     }
 
-    fn server_restore(&mut self) {
+    /// Rolls the server back to a backup. A restore gets a new epoch; a
+    /// failover (`keep_epoch`) keeps it, so only `cursor_hash` and
+    /// `device_high_seq` show the loss (§9.2).
+    fn server_restore(&mut self, keep_epoch: bool) {
         let now = self.now();
         // Restores stay inside the outbox retention (§9.3).
         self.backups.retain(|(t, _)| *t > now - 29 * DAY);
@@ -904,19 +939,30 @@ impl Sim {
         }
         let i = self.rng.below(self.backups.len() as u64) as usize;
         let (t, b) = self.backups[i].clone();
-        self.epochs += 1;
+        let epoch = self.server.store.current_epoch().expect("epoch");
         self.server.store = b;
-        self.server
-            .store
-            .set_epoch(Epoch::from_postgres(self.seed, self.epochs as u32));
+        if keep_epoch {
+            self.server.store.set_epoch(epoch);
+        } else {
+            self.epochs += 1;
+            self.server
+                .store
+                .set_epoch(Epoch::from_postgres(self.seed, self.epochs as u32));
+        }
         self.server.clear_caches();
         self.live = LiveHub::new();
         for d in &mut self.devices {
             d.socket = false;
         }
         self.stats.server_restores += 1;
+        self.stats.failovers += keep_epoch as usize;
         self.log(format!(
-            "server restored to backup from t+{}s",
+            "server {} to backup from t+{}s",
+            if keep_epoch {
+                "failed over (same epoch)"
+            } else {
+                "restored"
+            },
             (t - START_TIME) / 1000
         ));
     }
@@ -981,7 +1027,10 @@ impl Sim {
                         self.log(format!("copy {} to a new install", self.devices[i].name));
                         self.add_device(Some(i)).map_err(|e| e.to_string())?;
                     }
-                    1 => self.server_restore(),
+                    1 => {
+                        let keep = self.rng.chance(0.5);
+                        self.server_restore(keep)
+                    }
                     2 => {
                         let mut s = full_supported();
                         for k in [Kind::FsrsParamsSet, Kind::CardRemap, Kind::TagsChange] {
@@ -1119,13 +1168,11 @@ impl Sim {
                         // A member's final outcome is carried by its group's
                         // last event (§5.3, §6.4).
                         let done = store.events(&acct).iter().any(|x| {
-                            x.id.device == e.id.device
-                                && x.group_id == e.group_id
+                            x.group_id == e.group_id
                                 && x.group_end
                                 && x.outcome
-                                    .group
-                                    .iter()
-                                    .any(|(s, o)| *s == e.id.seq && !o.is_pending())
+                                    .member(x.id.device, &e.id)
+                                    .is_some_and(|o| !o.is_pending())
                         });
                         if !done {
                             return Err(format!(
@@ -1152,17 +1199,54 @@ impl Sim {
                 ));
             }
         }
+        // Media references (§10): every blob that the server state or the
+        // retained snapshot names is counted. Without a restore the counts
+        // are exact. A restore loses the in-memory snapshot cache, so it can
+        // only leave extra references, never fewer (a bad delete).
+        let mut want: BTreeMap<Hash, i64> = BTreeMap::new();
+        for b in &sdump.buckets {
+            for (k, r) in &b.records {
+                for h in record_media_refs(&self.server.hooks, k, r) {
+                    *want.entry(h).or_default() += 1;
+                }
+            }
+        }
+        for h in self.server.snapshot_refs(&acct) {
+            *want.entry(h).or_default() += 1;
+        }
+        let blobs = &store.media.blobs;
+        for (h, n) in &want {
+            let got = blobs.get(h).map_or(0, |r| r.ref_count);
+            if got < *n || (self.stats.server_restores == 0 && got != *n) {
+                return Err(format!(
+                    "media {:?}: ref count {got}, references {n}",
+                    &h[..2]
+                ));
+            }
+        }
+        if self.stats.server_restores == 0
+            && let Some((h, r)) = blobs
+                .iter()
+                .find(|(h, r)| r.ref_count != 0 && !want.contains_key(*h))
+        {
+            return Err(format!(
+                "media {:?}: ref count {} with no reference",
+                &h[..2],
+                r.ref_count
+            ));
+        }
+        self.stats.media_blobs = want.len();
         // Pending groups on the server.
         let events = store.events(&acct);
         let ended: BTreeSet<_> = events
             .iter()
             .filter(|e| e.group_end)
-            .map(|e| (e.id.device, e.group_id))
+            .map(|e| e.group_id)
             .collect();
         let server_pending: Vec<EventId> = {
             let mut v: Vec<EventId> = events
                 .iter()
-                .filter(|e| e.outcome.is_pending() && !ended.contains(&(e.id.device, e.group_id)))
+                .filter(|e| e.outcome.is_pending() && !ended.contains(&e.group_id))
                 .map(|e| e.id)
                 .collect();
             v.sort();
@@ -1175,9 +1259,9 @@ impl Sim {
                 if e.outcome.rejection().is_some() {
                     v.push(e.id);
                 }
-                for (s, o) in &e.outcome.group {
-                    if o.rejection().is_some() {
-                        v.push(EventId::new(e.id.device, *s));
+                for g in &e.outcome.group {
+                    if g.outcome.rejection().is_some() {
+                        v.push(g.id(e.id.device));
                     }
                 }
                 v
@@ -1192,7 +1276,7 @@ impl Sim {
                     e.outcome
                         .group
                         .iter()
-                        .map(|(s, o)| (EventId::new(e.id.device, *s), o)),
+                        .map(|g| (g.id(e.id.device), &g.outcome)),
                 );
                 for (id, o) in outs {
                     if let Some(c) = o.conflicts.iter().find(|c| c.target.rtype == PRIVATE) {
@@ -1218,7 +1302,7 @@ impl Sim {
                     + e.outcome
                         .group
                         .iter()
-                        .map(|g| g.1.conflicts.len())
+                        .map(|g| g.outcome.conflicts.len())
                         .sum::<usize>()
             })
             .sum();

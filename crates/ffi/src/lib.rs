@@ -271,6 +271,27 @@ impl AccountStore {
         })
     }
 
+    /// The next sync request as one live-channel message (SYNC §8.7, §12
+    /// wire format): send it as a binary WebSocket message on
+    /// `GET /v1/sync/live` (open the socket with the JWT; on close code
+    /// 4001, open a new one with a new token). The socket starts pushing
+    /// after the first message. Send the next request only after the reply
+    /// to this one, or after [`AccountStore::sync`].
+    pub fn live_request(&self) -> R<Vec<u8>> {
+        Ok(self.lock().live_request()?)
+    }
+
+    /// Applies one binary message from the live socket: a reply to
+    /// [`AccountStore::live_request`] or a push from the server. Returns
+    /// `"done"` when it was applied and nothing is left; anything else
+    /// (`"again"`, `"snapshot"`, `"reidentify"`, `"repair"`, `"backoff"`,
+    /// `"blocked"`) means: run [`AccountStore::sync`] over HTTP. Refresh the
+    /// UI after `"done"`.
+    pub fn live_message(&self, bytes: Vec<u8>) -> R<String> {
+        let next = self.lock().live_message(&bytes)?;
+        Ok(inza_core::http::next_name(next).to_string())
+    }
+
     /// Media sync (SYNC §10), after [`AccountStore::sync`]: uploads the
     /// local blobs that the server lacks, then downloads what
     /// `options_json` names: `MediaSyncOptions` JSON, `{"download":

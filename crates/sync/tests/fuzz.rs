@@ -206,6 +206,7 @@ proptest! {
             cursor_hash: [0; 32],
             batch,
             full_bodies: false,
+            retired: Vec::new(),
         };
         match server.handle_sync(&acct, &req, 0) {
             Ok(SyncResponse::Ok(ok)) => {

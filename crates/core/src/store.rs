@@ -447,6 +447,50 @@ CREATE TABLE IF NOT EXISTS core_undo(
         Ok(())
     }
 
+    /// Removes from the undo log the reviews in `events` and the schedule
+    /// changes of `cards` (their history is gone, so they cannot be undone);
+    /// an entry with nothing left is dropped. The caller holds the
+    /// transaction.
+    pub(crate) fn drop_undo_of(
+        &mut self,
+        cards: &[RecordId],
+        events: &BTreeSet<EventId>,
+    ) -> Result<()> {
+        let rows: Vec<(i64, Vec<u8>)> = {
+            let mut st = self
+                .device
+                .connection()
+                .prepare("SELECT id, ops FROM core_undo")?;
+            st.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
+                .collect::<rusqlite::Result<_>>()?
+        };
+        for (id, bytes) in rows {
+            let ops: Vec<UndoOp> = codec::dec(&bytes)?;
+            let n = ops.len();
+            let kept: Vec<UndoOp> = ops
+                .into_iter()
+                .filter(|op| match op {
+                    UndoOp::Review { device, seq } => {
+                        !inza_sync::types::DeviceId::from_slice(device)
+                            .is_some_and(|d| events.contains(&EventId::new(d, *seq)))
+                    }
+                    UndoOp::Schedule { card, .. } => !cards.iter().any(|c| c.0 == *card),
+                    UndoOp::Record { .. } => true,
+                })
+                .collect();
+            let c = self.device.connection();
+            if kept.is_empty() {
+                c.execute("DELETE FROM core_undo WHERE id=?1", params![id])?;
+            } else if kept.len() != n {
+                c.execute(
+                    "UPDATE core_undo SET ops=?2 WHERE id=?1",
+                    params![id, codec::enc(&kept)],
+                )?;
+            }
+        }
+        Ok(())
+    }
+
     /// The label of the operation that [`Store::undo`] would undo.
     pub fn undo_label(&self) -> Result<Option<String>> {
         Ok(self

@@ -290,3 +290,90 @@ fn media_upload_prefetch_and_on_demand() {
     assert!(t.fetch_media(&mut c, &h).is_err());
     assert!(!c.has_media(&h).unwrap());
 }
+
+/// The live channel (SYNC §8.7) as `crates/server` runs it: requests and
+/// replies as binary messages in the §12 wire format, then pushes of new
+/// events (bare `SyncOk`) from the socket cursor.
+#[test]
+fn live_channel_requests_replies_and_pushes() {
+    use inza_core::sync::device::Next;
+    use inza_core::sync::protocol::{SyncOk, SyncResponse};
+    use inza_core::sync::server::LiveHub;
+    use inza_core::sync::server::live::end_cursor;
+
+    let clock = Arc::new(AtomicI64::new(T0));
+    let acct = AccountId("acct".into());
+    let mut server = Server::new(
+        MemServerStore::new(schema::CARD, Epoch([1; 16])),
+        core_hooks(),
+        ServerConfig::default(),
+    );
+    let mut hub = LiveHub::new();
+    let mut a = Store::open_in_memory(TestEnv::new(clock.clone(), 1)).unwrap();
+    let mut b = Store::open_in_memory(TestEnv::new(clock, 2)).unwrap();
+    let b_id = b.device().device_id().unwrap();
+    // The server side of one socket message: decode, answer, move the
+    // socket cursor to the end of the reply.
+    let serve = |server: &mut Server<MemServerStore>, hub: &mut LiveHub, msg: &[u8]| {
+        let req: SyncRequest = wire::decode(wire::message_content_type(msg), msg).unwrap();
+        let resp = server.handle_sync(&acct, &req, T0).unwrap();
+        if let SyncResponse::Ok(ok) = &resp {
+            hub.synced(&acct, req.device_id, end_cursor(ok));
+        }
+        wire::encode(&resp).bytes
+    };
+
+    // B opens its socket and sends its first request.
+    hub.open(&acct, b_id, 0);
+    let reply = serve(&mut server, &mut hub, &b.live_request().unwrap());
+    assert_eq!(b.live_message(&reply).unwrap(), Next::Done);
+
+    // A imports a deck (large: the push is a zstd frame) and syncs. The
+    // server pushes the new events to B's socket.
+    let files =
+        deck::load_dir(Path::new(env!("CARGO_MANIFEST_DIR")).join("../deck/tests/fixtures/kaishi"))
+            .unwrap();
+    a.apply_import(&import::prepare(&files).unwrap(), &ImportChoices::default())
+        .unwrap();
+    let reply = serve(&mut server, &mut hub, &a.live_request().unwrap());
+    assert_eq!(a.live_message(&reply).unwrap(), Next::Done);
+    let pushes = hub.poll(&mut server, &acct).unwrap();
+    assert_eq!(pushes.len(), 1);
+    let push = wire::encode(&pushes[0].1).bytes;
+    assert_eq!(
+        wire::message_content_type(&push),
+        wire::CONTENT_TYPE_CBOR_ZSTD
+    );
+    // A push that does not start at B's cursor is dropped: B runs one POST.
+    let mut stale: SyncOk = pushes[0].1.clone();
+    stale.from_cursor += 1;
+    assert_eq!(
+        b.live_message(&wire::encode(&stale).bytes).unwrap(),
+        Next::Again
+    );
+    assert!(b.decks().unwrap().is_empty());
+    assert_eq!(b.live_message(&push).unwrap(), Next::Done);
+    assert_eq!(b.deck_notes("example/kaishi", false).unwrap().len(), 6);
+
+    // B's own change goes up over the socket; nothing is pushed back to B
+    // for it beyond the reply.
+    let deck = b.create_deck(None, "Live").unwrap();
+    let reply = serve(&mut server, &mut hub, &b.live_request().unwrap());
+    assert_eq!(b.live_message(&reply).unwrap(), Next::Done);
+    assert_eq!(b.device().unacked().unwrap(), 0);
+    assert!(hub.poll(&mut server, &acct).unwrap().is_empty());
+    assert!(
+        server
+            .store
+            .events(&acct)
+            .iter()
+            .any(|e| e.id.device == b_id)
+    );
+    let mut t = HttpTransport::new(Fake {
+        server: Rc::new(RefCell::new(server)),
+        media: Default::default(),
+        seen: Default::default(),
+    });
+    assert!(a.sync(&mut t).unwrap().done);
+    assert!(a.deck(&deck).is_ok());
+}

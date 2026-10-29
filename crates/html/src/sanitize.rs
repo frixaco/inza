@@ -161,7 +161,7 @@ impl Sanitizer {
         };
         for attr in attrs.borrow().iter() {
             if attr.name.ns.is_empty() {
-                self.attribute(&mut el, &attr.name.local, attr.value.trim());
+                self.attribute(&mut el, &attr.name.local, &attr.value);
             }
         }
         let (was_cloze, was_math) = (self.in_cloze, self.in_math);
@@ -173,7 +173,10 @@ impl Sanitizer {
     }
 
     /// Sets the attribute when it is allowed on the element with this value.
-    fn attribute(&self, el: &mut Element, name: &str, value: &str) {
+    /// Values are trimmed, except `data-cloze`: an ID cannot contain
+    /// whitespace (§5), so `" c1"` is not the ID `c1`, as the validator says.
+    fn attribute(&self, el: &mut Element, name: &str, raw: &str) {
+        let value = raw.trim();
         let a = &mut el.attrs;
         let html = !el.math;
         match (name, el.name) {
@@ -204,9 +207,9 @@ impl Sanitizer {
                 a.mathvariant = MATHVARIANTS.iter().copied().find(|v| *v == value);
             }
             ("data-cloze", "span")
-                if html && self.cloze && !self.in_cloze && policy::check_id(value).is_ok() =>
+                if html && self.cloze && !self.in_cloze && policy::check_id(raw).is_ok() =>
             {
-                a.cloze = Some(value.into());
+                a.cloze = Some(raw.into());
             }
             ("style", "span" | "mark") if html => {
                 (a.color, a.background) = policy::style_colors(value);

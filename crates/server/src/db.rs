@@ -1004,20 +1004,28 @@ impl ServerTx for PgTx {
         }
     }
 
-    fn group_members(&mut self, device: &DeviceId, group: &GroupId) -> Result<Vec<StoredEvent>> {
+    fn group_members(&mut self, group: &GroupId) -> Result<Vec<StoredEvent>> {
         let rows = self.fetch_all(
             query::<Postgres>(AssertSqlSafe(format!(
                 "SELECT {EVENT_COLS} FROM events e
-                 WHERE account_id = $1 AND device_id = $2 AND group_id = $3 AND pending
-                   AND NOT EXISTS (SELECT 1 FROM events x WHERE x.account_id = $1 AND x.device_id = $2
-                                   AND x.group_id = $3 AND x.group_end)
-                 ORDER BY device_seq"
+                 WHERE account_id = $1 AND group_id = $2 AND pending
+                   AND NOT EXISTS (SELECT 1 FROM events x WHERE x.account_id = $1
+                                   AND x.group_id = $2 AND x.group_end)
+                 ORDER BY seq"
             )))
             .bind(self.account.clone())
-            .bind(device.0.to_vec())
             .bind(group.to_vec()),
         )?;
         rows.iter().map(stored_event_from).collect()
+    }
+
+    fn group_ended(&mut self, group: &GroupId) -> Result<bool> {
+        let row = self.fetch_optional(
+            query::<Postgres>("SELECT 1 AS one FROM events WHERE account_id = $1 AND group_id = $2 AND group_end LIMIT 1")
+                .bind(self.account.clone())
+                .bind(group.to_vec()),
+        )?;
+        Ok(row.is_some())
     }
 
     fn open_group_members(&mut self) -> Result<Vec<StoredEvent>> {
@@ -1025,7 +1033,7 @@ impl ServerTx for PgTx {
             query::<Postgres>(AssertSqlSafe(format!(
                 "SELECT {EVENT_COLS} FROM events e
                  WHERE account_id = $1 AND group_id IS NOT NULL AND pending
-                   AND NOT EXISTS (SELECT 1 FROM events x WHERE x.account_id = $1 AND x.device_id = e.device_id
+                   AND NOT EXISTS (SELECT 1 FROM events x WHERE x.account_id = $1
                                    AND x.group_id = e.group_id AND x.group_end)
                  ORDER BY seq"
             )))

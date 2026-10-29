@@ -121,19 +121,63 @@ pub fn render_note(n: &deck::Note, assets: &Assets, deck_language: Option<&str>)
 }
 
 /// The plain text of HTML (tags removed, common entities decoded), for
-/// search and sort fields.
+/// search and sort fields. Inline elements (`b`, `mark`, `sub`, cloze
+/// spans, ...) do not split a word; block elements, line breaks, table
+/// cells, and ruby text do.
 pub fn plain_text(html: &str) -> String {
+    const BREAKS: &[&str] = &[
+        "p",
+        "br",
+        "hr",
+        "h1",
+        "h2",
+        "h3",
+        "h4",
+        "h5",
+        "h6",
+        "div",
+        "blockquote",
+        "pre",
+        "ul",
+        "ol",
+        "li",
+        "dl",
+        "dt",
+        "dd",
+        "table",
+        "caption",
+        "thead",
+        "tbody",
+        "tfoot",
+        "tr",
+        "th",
+        "td",
+        "rt",
+        "rp",
+        "math",
+        "mtable",
+        "mtr",
+        "mtd",
+    ];
     let mut out = String::with_capacity(html.len());
-    let mut in_tag = false;
+    let mut tag: Option<String> = None;
     for ch in html.chars() {
-        match ch {
-            '<' => in_tag = true,
-            '>' if in_tag => {
-                in_tag = false;
-                out.push(' ');
+        match (&mut tag, ch) {
+            (None, '<') => tag = Some(String::new()),
+            (Some(t), '>') => {
+                let name: String = t
+                    .trim_start_matches('/')
+                    .chars()
+                    .take_while(char::is_ascii_alphanumeric)
+                    .collect::<String>()
+                    .to_ascii_lowercase();
+                if BREAKS.contains(&name.as_str()) {
+                    out.push(' ');
+                }
+                tag = None;
             }
-            c if !in_tag => out.push(c),
-            _ => {}
+            (Some(t), c) => t.push(c),
+            (None, c) => out.push(c),
         }
     }
     let out = out

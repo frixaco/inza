@@ -18,13 +18,20 @@
 //! Media (SYNC §10) uses `POST /v1/media/missing`, `/v1/media/commit` and
 //! `/v1/media/urls` on the server, and presigned `PUT` and `GET` requests to
 //! absolute object-store URLs; [`crate::media`] has the flow and
-//! [`HttpTransport::sync_media`] runs it. The live socket
-//! (`GET /v1/sync/live`) is not wired here.
+//! [`HttpTransport::sync_media`] runs it.
+//!
+//! The live socket (`GET /v1/sync/live`, §8.7) belongs to the app's
+//! WebSocket stack; the core makes and reads its messages:
+//! [`Store::live_request`] gives the next request as one binary message,
+//! and [`Store::live_message`] applies a message from the server (a reply
+//! to that request, or a push). Anything but [`Next::Done`] means: run one
+//! [`Store::sync`] over HTTP.
 
 use ciborium::value::Value;
-use inza_sync::device::Transport;
+use inza_sync::device::{Next, Transport};
 use inza_sync::protocol::{
-    BucketDigests, BucketItems, Message, RepairReport, SnapshotInfo, SyncRequest, SyncResponse,
+    BucketDigests, BucketItems, Message, RepairReport, SnapshotInfo, SyncOk, SyncRequest,
+    SyncResponse,
 };
 use inza_sync::types::Hash;
 use inza_sync::{Error, Result, wire};
@@ -197,5 +204,55 @@ impl<C: HttpClient> Transport for HttpTransport<C> {
 
     fn report_repair(&mut self, report: &RepairReport) -> Result<()> {
         self.post("/v1/sync/repair", report.to_cbor()).map(|_| ())
+    }
+}
+
+impl Store {
+    /// The next sync request as one live-channel message (§8.7, §12 wire
+    /// format, zstd at 256 bytes or more): send it as a binary WebSocket
+    /// message on `GET /v1/sync/live`. The socket starts pushing after the
+    /// first one. Only one request is in flight per device (§8.5): wait for
+    /// its reply, or run [`Store::sync`], before the next.
+    pub fn live_request(&mut self) -> crate::Result<Vec<u8>> {
+        let req = self.device_mut().build_request()?;
+        Ok(wire::encode(&req).bytes)
+    }
+
+    /// Applies one live-channel message from the server: a reply to
+    /// [`Store::live_request`] (a `SyncResponse`), or a push (a bare
+    /// `SyncOk`, applied only if its `from_cursor` is the device cursor,
+    /// §8.5). [`Next::Done`]: applied, nothing left. Else run one
+    /// [`Store::sync`] over HTTP, which also handles snapshots, new device
+    /// IDs, repairs, backoff ([`Next::Backoff`]), and a pulled kind that
+    /// needs a newer app ([`Next::Blocked`]).
+    pub fn live_message(&mut self, bytes: &[u8]) -> crate::Result<Next> {
+        let ct = wire::message_content_type(bytes);
+        let cbor = wire::decode_bytes(ct, bytes)?;
+        let v = inza_sync::cbor::from_bytes(&cbor)?;
+        // A reply has an integer at key 0; a push has the epoch (bytes).
+        let reply = matches!(
+            &v,
+            Value::Map(m) if m.iter().any(|(k, v)| *k == Value::Integer(0.into()) && matches!(v, Value::Integer(_)))
+        );
+        let dev = self.device_mut();
+        Ok(if reply {
+            dev.handle_response(SyncResponse::from_value(v)?)?
+        } else {
+            dev.handle_live(SyncOk::from_value(v)?)?
+        })
+    }
+}
+
+/// The name of a [`Next`] for bindings: `done`, `again`, `snapshot`,
+/// `reidentify`, `repair`, `backoff`, `blocked`.
+pub fn next_name(n: Next) -> &'static str {
+    match n {
+        Next::Done => "done",
+        Next::Again => "again",
+        Next::Snapshot => "snapshot",
+        Next::Reidentify(_) => "reidentify",
+        Next::Repair => "repair",
+        Next::Backoff => "backoff",
+        Next::Blocked => "blocked",
     }
 }
