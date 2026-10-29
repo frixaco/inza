@@ -43,7 +43,17 @@ fn root(files: &Files) -> Result<String, Box<Problem>> {
     ))
 }
 
+/// The largest file a package may hold: the largest media file that sync
+/// accepts (SYNC_DESIGN §10).
+pub const MAX_FILE_BYTES: u64 = 100 * 1024 * 1024;
+
+/// The largest total size of an unpacked package.
+pub const MAX_PACKAGE_BYTES: u64 = 1024 * 1024 * 1024;
+
 /// Unpacks a ZIP archive into package files. Directory entries are skipped.
+///
+/// Sizes are checked as the entries decompress, not only from the sizes
+/// the archive claims, so a small archive cannot unpack into a large one.
 pub fn files_from_zip(bytes: &[u8]) -> Result<Files, Report> {
     let fail = |e: String| Report {
         problems: vec![Problem::new(
@@ -54,6 +64,7 @@ pub fn files_from_zip(bytes: &[u8]) -> Result<Files, Report> {
     let mut archive = zip::ZipArchive::new(Cursor::new(bytes)).map_err(|e| fail(e.to_string()))?;
     let mut files = Files::new();
     let mut problems = Vec::new();
+    let mut total: u64 = 0;
     for i in 0..archive.len() {
         let mut entry = archive.by_index(i).map_err(|e| fail(e.to_string()))?;
         if entry.is_dir() {
@@ -73,8 +84,29 @@ pub fn files_from_zip(bytes: &[u8]) -> Result<Files, Report> {
             );
             continue;
         }
+        let limit = MAX_FILE_BYTES.min(MAX_PACKAGE_BYTES - total);
+        let too_large = || {
+            let message = if limit < MAX_FILE_BYTES {
+                format!(
+                    "The package is larger than {} MiB unpacked.",
+                    MAX_PACKAGE_BYTES >> 20
+                )
+            } else {
+                format!(
+                    "`{name}` is larger than {} MiB unpacked.",
+                    MAX_FILE_BYTES >> 20
+                )
+            };
+            Report {
+                problems: vec![Problem::new(ErrorCode::PackageZipInvalid, message).file(&name)],
+            }
+        };
+        if entry.size() > limit {
+            return Err(too_large());
+        }
+        // The size in the archive can lie; the read stops past the limit.
         let mut buf = Vec::new();
-        if let Err(e) = entry.read_to_end(&mut buf) {
+        if let Err(e) = (&mut entry).take(limit + 1).read_to_end(&mut buf) {
             problems.push(
                 Problem::new(
                     ErrorCode::PackageUnreadable,
@@ -84,6 +116,10 @@ pub fn files_from_zip(bytes: &[u8]) -> Result<Files, Report> {
             );
             continue;
         }
+        if buf.len() as u64 > limit {
+            return Err(too_large());
+        }
+        total += buf.len() as u64;
         files.insert(name, buf);
     }
     if problems.is_empty() {

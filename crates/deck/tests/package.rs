@@ -345,6 +345,26 @@ fn zip_root_or_one_top_level_directory() {
 }
 
 #[test]
+fn zip_cannot_unpack_past_the_size_limits() {
+    // About 100 KiB of ZIP that unpacks to more than 100 MiB.
+    let mut files = fixture();
+    let big = MAX_FILE_BYTES as usize + 1;
+    files.insert("assets/audio/zeros.mp3".into(), vec![0; big]);
+    let zip = files_to_zip(&files);
+    assert!(zip.len() < 1 << 20);
+    let r = files_from_zip(&zip).unwrap_err();
+    assert_eq!(r.problems[0].code, ErrorCode::PackageZipInvalid);
+    assert_eq!(
+        r.problems[0].file.as_deref(),
+        Some("assets/audio/zeros.mp3")
+    );
+    // Exactly at the limit is fine.
+    files.insert("assets/audio/zeros.mp3".into(), vec![0; big - 1]);
+    let unpacked = files_from_zip(&files_to_zip(&files)).unwrap();
+    assert_eq!(unpacked["assets/audio/zeros.mp3"].len(), big - 1);
+}
+
+#[test]
 fn load_order_is_code_point_order_of_paths() {
     let mut files = Files::new();
     files.insert(

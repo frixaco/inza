@@ -45,8 +45,8 @@ pub use image::{ImageFormat, ImageInfo, image_info};
 pub use lang::check_language;
 pub use model::*;
 pub use package::{
-    check_package, files_from_zip, parse_manifest, parse_note_file, read_package, validate_note,
-    validate_package,
+    MAX_FILE_BYTES, MAX_PACKAGE_BYTES, check_package, files_from_zip, parse_manifest,
+    parse_note_file, read_package, validate_note, validate_package,
 };
 pub use schema::{DECK_SCHEMA, NOTES_SCHEMA};
 pub use template::starter_deck;
