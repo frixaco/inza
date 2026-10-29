@@ -157,8 +157,8 @@ final class LiveChannelTests: XCTestCase {
         let socket = try await openLive()
         let sync = Task { try await controller.sync() }
         await eventually("the request goes on the socket") { socket.sent.count == 2 }
-        await eventually("the reply timer") { clock.pending.contains(SyncController.liveReplyTimeout) }
-        clock.fire(SyncController.liveReplyTimeout)
+        await eventually("the reply timer") { clock.pending.contains(controller.liveReplyTimeout) }
+        clock.fire(controller.liveReplyTimeout)
         let text = try await sync.value
         XCTAssertEqual(text, "Up to date")
         XCTAssertTrue(socket.isClosed)
@@ -190,15 +190,15 @@ final class LiveChannelTests: XCTestCase {
     /// A ping with no pong in 10 s closes a half-open socket.
     func testHalfOpenSocketCloses() async throws {
         let socket = try await openLive()
-        await eventually("the ping timer") { clock.pending.contains(SyncController.pingInterval) }
-        clock.fire(SyncController.pingInterval)
+        await eventually("the ping timer") { clock.pending.contains(controller.pingInterval) }
+        clock.fire(controller.pingInterval)
         await eventually("a ping") { socket.pings.count == 1 }
         socket.pings[0](true)
-        await eventually("the next ping timer") { clock.pending.contains(SyncController.pingInterval) }
+        await eventually("the next ping timer") { clock.pending.contains(controller.pingInterval) }
         XCTAssertFalse(socket.isClosed, "a pong keeps the socket")
-        clock.fire(SyncController.pingInterval)
+        clock.fire(controller.pingInterval)
         await eventually("a second ping") { socket.pings.count == 2 }
-        clock.fire(SyncController.pongTimeout)
+        clock.fire(controller.pongTimeout)
         await eventually("the socket closes") { socket.isClosed }
         XCTAssertFalse(controller.isLive)
     }

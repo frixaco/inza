@@ -324,3 +324,81 @@ func devToken(_ server: URL, _ subject: String, ttl: Int) async throws -> String
 func recordNumber(_ name: String, _ value: Double, _ unit: String) {
     print("INZA-NUMBER \(name): \(String(format: "%.3f", value)) \(unit)")
 }
+
+/// Writes an Open Deck package folder with `count` notes, 1000 per file;
+/// `note(i)` is the YAML list item of note i (default: a short
+/// prompt_response). `assets` are files under `assets/`.
+func writeDeck(in dir: URL, id: String, title: String, count: Int,
+               assets: [String: Data] = [:], note: (Int) -> String = { i in
+                   "  - {id: n\(i), type: prompt_response, tags: [stress/t\(i % 20)], prompt: \"Question \(i) about item \(i * 7)\", answer: \"Answer \(i)\"}\n"
+               }) throws -> URL {
+    let root = dir.appendingPathComponent("deck-\(UUID().uuidString)", isDirectory: true)
+    let notes = root.appendingPathComponent("notes", isDirectory: true)
+    try FileManager.default.createDirectory(at: notes, withIntermediateDirectories: true)
+    try "format: open-deck\nid: \(id)\ntitle: \(title)\n".write(to: root.appendingPathComponent("deck.yaml"), atomically: true, encoding: .utf8)
+    var file = 0
+    for start in stride(from: 0, to: max(count, 1), by: 1000) {
+        var yaml = "notes:\n"
+        if count == 0 { yaml = "notes: []\n" }
+        for i in start..<min(count, start + 1000) { yaml += note(i) }
+        try yaml.write(to: notes.appendingPathComponent(String(format: "%05d.yaml", file)), atomically: true, encoding: .utf8)
+        file += 1
+    }
+    for (path, data) in assets {
+        let url = root.appendingPathComponent("assets/\(path)")
+        try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try data.write(to: url)
+    }
+    return root
+}
+
+/// Imports a package folder; returns its deck ID.
+@discardableResult
+func importDeck(at url: URL, into core: AppCore) async throws -> String {
+    let package = try prepareImport(path: url.path)
+    let json = try await core.run { try $0.applyImport(package: package, choicesJson: ImportChoices().json) }
+    return try AppCore.decode(ImportReport.self, json).deckId
+}
+
+/// The fault proxy of scripts/test-ios.sh (fault-proxy.py), or a skip.
+struct FaultProxy {
+    /// The sync server through the proxy.
+    let server: URL
+    let control: URL
+
+    static func fromEnvironment() throws -> FaultProxy {
+        let env = ProcessInfo.processInfo.environment
+        guard let server = env["INZA_FAULT_SERVER"].flatMap(URL.init(string:)),
+              let control = env["INZA_FAULT_PROXY"].flatMap(URL.init(string:)) else {
+            throw XCTSkip("run scripts/test-ios.sh to test with the fault proxy")
+        }
+        return FaultProxy(server: server, control: control)
+    }
+
+    /// One control call (see fault-proxy.py).
+    @discardableResult
+    func post(_ path: String, _ query: [String: String] = [:]) async throws -> [String: Any] {
+        var c = URLComponents(url: control.appendingPathComponent(path), resolvingAgainstBaseURL: false)!
+        c.queryItems = query.map { URLQueryItem(name: $0.key, value: $0.value) }
+        var request = URLRequest(url: c.url!)
+        request.httpMethod = path == "stats" ? "GET" : "POST"
+        request.timeoutInterval = 120
+        let (data, response) = try await URLSession.shared.data(for: request)
+        XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200, "proxy \(path): \(String(decoding: data, as: UTF8.self))")
+        return (try? JSONSerialization.jsonObject(with: data) as? [String: Any]) ?? [:]
+    }
+
+    /// Adds a rule; `drop` resets the open connections, so the next
+    /// request goes on a new one.
+    func rule(_ mode: String, route: String = "server", match: String = "", count: Int = 1, drop: Bool = true, _ more: [String: String] = [:]) async throws {
+        var q = more
+        q["mode"] = mode
+        q["route"] = route
+        q["match"] = match
+        q["count"] = String(count)
+        if drop { q["drop"] = "1" }
+        try await post("rule", q)
+    }
+
+    func reset() async throws { try await post("reset") }
+}

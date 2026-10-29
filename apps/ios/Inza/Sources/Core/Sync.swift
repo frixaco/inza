@@ -336,12 +336,8 @@ final class SyncController {
     nonisolated static let period: TimeInterval = 300
     nonisolated static let backoffBase: TimeInterval = 1
     nonisolated static let backoffCap: TimeInterval = 300
-    /// A live request without a reply in this time falls back to POST.
-    nonisolated static let liveReplyTimeout: TimeInterval = 15
     /// Socket rounds in a row that do not finish before a POST takes over.
     nonisolated static let maxLiveRounds = 3
-    nonisolated static let pingInterval: TimeInterval = 25
-    nonisolated static let pongTimeout: TimeInterval = 10
 
     let core: AppCore
     let settings: SyncSettings
@@ -351,6 +347,11 @@ final class SyncController {
     /// Waits (`Task.sleep`; a manual clock in tests). Throws when cancelled.
     var sleep: @Sendable (TimeInterval) async throws -> Void = { try await Task.sleep(for: .seconds($0)) }
     var random: (ClosedRange<Double>) -> Double = { Double.random(in: $0) }
+    /// A live request without a reply in this time falls back to POST.
+    var liveReplyTimeout: TimeInterval = 15
+    /// The live heartbeat: a ping this often, and the wait for its pong.
+    var pingInterval: TimeInterval = 25
+    var pongTimeout: TimeInterval = 10
     var browser: BrowserSignIn = SystemBrowserSignIn()
     /// The OAuth client ID of this build (`InzaOAuthClientID` in Info.plist).
     var clientID: String? = (Bundle.main.object(forInfoDictionaryKey: "InzaOAuthClientID") as? String).flatMap { $0.isEmpty ? nil : $0 }
@@ -401,7 +402,7 @@ final class SyncController {
 
     isolated deinit {
         observer.map(NotificationCenter.default.removeObserver)
-        for task in [soon, retry, periodic, reopen, heartbeat] { task?.cancel() }
+        for task in [soon, retry, periodic, reopen, heartbeat, mediaRetry] { task?.cancel() }
     }
 
     // MARK: Triggers
@@ -621,16 +622,48 @@ final class SyncController {
     }
 
     /// Media after events (uploads, and the prefetch of cards due soon on
-    /// an unmetered network); the result goes to `lastMedia`.
+    /// an unmetered network); the result goes to `lastMedia`. A transfer
+    /// that failed runs again after a backoff: with a live socket open no
+    /// poll would retry it.
     private func syncMedia(_ transport: URLSessionTransport) async {
         let options = NetworkStatus.shared.isUnmetered ? #"{"download":"due_soon"}"# : #"{"download":"none"}"#
+        var failed = true
         do {
             let json = try await engine.media(transport, options)
-            settings.lastMedia = try AppCore.decode(MediaSyncReport.self, json).summary
+            let report = try AppCore.decode(MediaSyncReport.self, json)
+            settings.lastMedia = report.summary
+            failed = !report.uploadFailed.isEmpty || !report.downloadFailed.isEmpty
         } catch {
-            settings.lastMedia = "Media failed: \(describe(error))"
+            let status = transport.lastReply?.status ?? 0
+            let reason = switch status {
+            case 0: "the server cannot be reached"
+            case 500...: "the server failed (HTTP \(status))"
+            default: describe(error)
+            }
+            settings.lastMedia = "Media failed: \(reason). Retried at the next sync."
+        }
+        mediaRetry?.cancel()
+        mediaRetry = nil
+        mediaRetryWait = nil
+        guard failed else {
+            mediaFailures = 0
+            return
+        }
+        mediaFailures += 1
+        let wait = Self.backoff(failures: mediaFailures, retryAfter: transport.lastReply?.retryAfter, random: random)
+        let sleep = self.sleep
+        mediaRetryWait = wait
+        mediaRetry = Task { [weak self] in
+            do { try await sleep(wait) } catch { return }
+            self?.mediaRetryWait = nil
+            self?.syncSoon(after: 0)
         }
     }
+
+    private var mediaFailures = 0
+    private var mediaRetry: Task<Void, Never>?
+    /// The wait before the media retry, while one is scheduled.
+    private(set) var mediaRetryWait: TimeInterval?
 
     // MARK: Live channel
 
@@ -682,7 +715,7 @@ final class SyncController {
         guard let bytes = try? await engine.liveRequest(), self.socket === socket, isLive else { return nil }
         let waiting = Pending<String>()
         pending = waiting
-        let next = await waiting.wait(timeout: Self.liveReplyTimeout, sleep: sleep, timedOut: "timeout") {
+        let next = await waiting.wait(timeout: liveReplyTimeout, sleep: sleep, timedOut: "timeout") {
             socket.send(bytes)
         }
         if pending === waiting { pending = nil }
@@ -780,12 +813,12 @@ final class SyncController {
     /// Pings the socket; a missing pong closes it (half-open connection).
     private func startHeartbeat(_ s: LiveSocket) {
         heartbeat?.cancel()
-        let sleep = self.sleep
+        let sleep = self.sleep, interval = pingInterval, timeout = pongTimeout
         heartbeat = Task { [weak self, weak s] in
             while true {
-                do { try await sleep(Self.pingInterval) } catch { return }
+                do { try await sleep(interval) } catch { return }
                 guard let s, self?.socket === s else { return }
-                let pong = await Pending<Bool>().wait(timeout: Self.pongTimeout, sleep: sleep, timedOut: false) { done in
+                let pong = await Pending<Bool>().wait(timeout: timeout, sleep: sleep, timedOut: false) { done in
                     s.ping { done($0) }
                 }
                 guard !Task.isCancelled else { return }
