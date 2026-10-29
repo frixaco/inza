@@ -1,5 +1,6 @@
 package dev.inza.app.ui
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -22,6 +23,8 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.Saver
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -107,7 +110,8 @@ fun HomeScreen(ctx: ScreenContext) {
     }
     val session by graph.account.session.collectAsState()
     val sync by graph.sync.status.collectAsState()
-    var selected by remember { mutableStateOf<DeckView?>(null) }
+    // The deck open in the study pane; saved, so a recreated activity keeps it.
+    var selected by rememberSaveable(stateSaver = OpenDeck) { mutableStateOf<DeckView?>(null) }
     var menu by remember { mutableStateOf<DeckView?>(null) }
     val data = loaded.value
     val state = HomeState(
@@ -144,11 +148,20 @@ fun HomeScreen(ctx: ScreenContext) {
                 }
             },
         )
+    } else if (shownDeck != null) {
+        // The window narrowed (split screen, portrait) while a deck was open: it stays open.
+        BackHandler { selected = null }
+        StudyScreen(ctx, shownDeck.id, shownDeck.title, onBack = { selected = null })
     } else {
         HomeContent(state, actions, selected = null)
     }
     menu?.let { deck -> DeckMenu(ctx, deck) { menu = null } }
 }
+
+private val OpenDeck = Saver<DeckView?, List<String>>(
+    save = { deck -> deck?.let { listOf(it.id, it.title) } },
+    restore = { DeckView(it[0], it[1]) },
+)
 
 class HomeActions(
     val openDeck: (DeckView) -> Unit = {},
