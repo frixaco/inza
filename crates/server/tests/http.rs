@@ -969,6 +969,8 @@ fn new_epoch_moves_heads_up_by_2_pow_40() {
         ts.psql("SELECT head_seq FROM accounts WHERE account_id = 'epoch'"),
         "2"
     );
+    let before = ts.transport(&tok).snapshot_info().unwrap();
+    assert_eq!(before.seq, 2);
     // As if the account was written on another database (a restore).
     ts.psql("UPDATE accounts SET epoch = '\\x0000000000000001000000010000000a'::bytea WHERE account_id = 'epoch'");
     let (db, bucket) = (ts.db.clone(), ts.bucket.clone());
@@ -988,6 +990,14 @@ fn new_epoch_moves_heads_up_by_2_pow_40() {
     // Old base versions are older than every new version: A's edit with a
     // base from before is applied (no one changed it), and new events get
     // seqs after the jump.
+    // The snapshot from before the jump is not reused: the new one is at
+    // the moved head, so a device that installs it continues after it.
+    let after = ts.transport(&tok).snapshot_info().unwrap();
+    assert_ne!(after.hash, before.hash);
+    assert_eq!(after.seq, head);
+    let mut c = device(hooks(), 15);
+    c.fetch_snapshot(&mut ts.transport(&tok)).unwrap();
+    sync_done(&mut c, &mut ts.transport(&tok));
     edit(&mut a, "n1", 1, "after");
     sync_done(&mut a, &mut ts.transport(&tok));
     assert_eq!(
@@ -1004,6 +1014,8 @@ fn new_epoch_moves_heads_up_by_2_pow_40() {
         Some(&text("after")[..])
     );
     assert_eq!(a.confirmed_digest().unwrap(), b.confirmed_digest().unwrap());
+    sync_done(&mut c, &mut ts.transport(&tok));
+    assert_eq!(c.confirmed_digest().unwrap(), a.confirmed_digest().unwrap());
 }
 
 // ---- contracts and edge cases ----
@@ -1894,4 +1906,60 @@ fn large_backlog_pages_and_snapshots_are_reused_then_replaced() {
     let rep = d.sync(&mut ts.transport(&tok)).unwrap();
     assert!(rep.done && rep.snapshots == 1, "{rep:?}");
     assert_eq!(d.confirmed_digest().unwrap(), a.confirmed_digest().unwrap());
+}
+
+#[test]
+fn digest_repair_over_http_stays_in_the_account() {
+    let ts = TestServer::start();
+    let (alice, bob) = (ts.token("repair-alice"), ts.token("repair-bob"));
+    let (mut a, mut b) = (device(hooks(), 44), device(hooks(), 45));
+    for i in 0..20 {
+        create(&mut a, &format!("a{i}"), "alice");
+    }
+    create(&mut b, "b0", "bob");
+    sync_done(&mut a, &mut ts.transport(&alice));
+    sync_done(&mut b, &mut ts.transport(&bob));
+    // Drift from a bug (§9.1): lost tags and wrong bucket digests.
+    for d in [&a, &b] {
+        d.connection()
+            .execute_batch("DELETE FROM c_tags; UPDATE c_digest SET digest = zeroblob(32);")
+            .unwrap();
+    }
+    // The next sync sees the digest differ, gets the 256 bucket digests and
+    // the items of the buckets that differ, and reports the repair (204).
+    let rep = a.sync(&mut ts.transport(&alice)).unwrap();
+    assert!(rep.done && rep.repairs == 1, "{rep:?}");
+    for i in 0..20 {
+        let r = a
+            .record(&RecordKey::new(NOTE, format!("a{i}").as_str()))
+            .unwrap()
+            .unwrap();
+        assert!(r.tags.contains("t"), "a{i}: {:?}", r.tags);
+    }
+    assert_eq!(a.check_local_view().unwrap(), None);
+    // Bob's repair brings bob's records only.
+    let rep = b.sync(&mut ts.transport(&bob)).unwrap();
+    assert!(rep.done && rep.repairs == 1, "{rep:?}");
+    assert!(
+        b.record(&RecordKey::new(NOTE, "b0"))
+            .unwrap()
+            .unwrap()
+            .tags
+            .contains("t")
+    );
+    assert!(b.record(&RecordKey::new(NOTE, "a0")).unwrap().is_none());
+    // Both agree with the server again: a fresh device of each account has
+    // the same digest.
+    let mut a2 = device(hooks(), 46);
+    sync_done(&mut a2, &mut ts.transport(&alice));
+    assert_eq!(
+        a.confirmed_digest().unwrap(),
+        a2.confirmed_digest().unwrap()
+    );
+    let mut b2 = device(hooks(), 47);
+    sync_done(&mut b2, &mut ts.transport(&bob));
+    assert_eq!(
+        b.confirmed_digest().unwrap(),
+        b2.confirmed_digest().unwrap()
+    );
 }
