@@ -7,10 +7,12 @@
 //! CLI asks it for a token directly. `--token` saves a given JWT.
 //!
 //! Sync: `inza_core::http::HttpTransport` over blocking reqwest, events
-//! first (SYNC_DESIGN §8), then media (§10). Network failures, 429, and 5xx
-//! are retried a few times with the §9.7 backoff; a refused token is
-//! refreshed once.
+//! first (SYNC_DESIGN §8), then media (§10). Network failures, timeouts,
+//! 429, and 5xx are retried with the §9.7 backoff until five fail in a row;
+//! a refused token is refreshed once. One sync runs at a time per profile
+//! (§8.5).
 
+use std::io::Read;
 use std::time::{Duration, Instant};
 
 use inza_core::http::{HttpClient, HttpRequest, HttpResponse, HttpTransport};
@@ -36,11 +38,22 @@ const SYNC_RETRIES: u32 = 5;
 /// A longer `Retry-After` ends the command instead of waiting.
 const MAX_RETRY_AFTER_MS: u64 = 60_000;
 
+/// A whole request to the server: a sync batch or snapshot range is at
+/// most a few MiB, so a server that answers nothing for this long is
+/// down or stuck.
+const REQUEST_TIMEOUT: Duration = Duration::from_secs(120);
+/// A whole media transfer (up to 100 MiB, SYNC_DESIGN §10).
+const MEDIA_TIMEOUT: Duration = Duration::from_secs(600);
+
+/// The largest answer to a server request.
+const ANSWER_LIMIT: u64 = 64 << 20;
+/// The largest media file, with room for a response's framing.
+const MEDIA_LIMIT: u64 = 101 << 20;
+
 fn http() -> reqwest::blocking::Client {
     reqwest::blocking::Client::builder()
         .connect_timeout(Duration::from_secs(15))
-        // A whole request, including a 100 MiB media transfer (§10).
-        .timeout(Duration::from_secs(600))
+        .timeout(REQUEST_TIMEOUT)
         .user_agent(concat!("inza-cli/", env!("CARGO_PKG_VERSION")))
         .build()
         .expect("the TLS backend initializes")
@@ -76,9 +89,11 @@ fn json<T: DeserializeOwned>(
 ) -> Result<T> {
     let r = r.map_err(|e| Error::network(format!("{what}: {}", reason(&e))))?;
     let status = r.status();
-    let body = r
-        .bytes()
-        .map_err(|e| Error::network(format!("{what}: {}", reason(&e))))?;
+    // Sign-in answers are small; a server that sends more is broken.
+    let mut body = Vec::new();
+    r.take(1 << 20)
+        .read_to_end(&mut body)
+        .map_err(|e| Error::network(format!("{what}: {e}")))?;
     if !status.is_success() {
         let detail = serde_json::from_slice::<OAuthError>(&body)
             .map(|e| e.to_string())
@@ -174,6 +189,9 @@ pub struct SignedIn {
 
 /// Signs in and saves the sign-in in the profile.
 pub fn login(p: &mut Profile, how: Login) -> Result<SignedIn> {
+    // Not while a sync on this profile uses the saved sign-in.
+    let _lock = p.lock_sync()?;
+    p.reload()?;
     let server = p.require_server()?;
     // The local store is a replica of one account on one server; sync
     // never crosses accounts (SYNC_DESIGN §3). The account is known only
@@ -467,7 +485,9 @@ impl HttpClient for Http {
             "POST" => self.client.post(url).body(req.body),
             other => return Err(format!("unsupported method {other}")),
         };
-        if !absolute {
+        if absolute {
+            b = b.timeout(MEDIA_TIMEOUT);
+        } else {
             b = b.bearer_auth(&self.token);
         }
         if let Some(ct) = req.content_type {
@@ -485,11 +505,23 @@ impl HttpClient for Http {
         };
         let content_type = header(reqwest::header::CONTENT_TYPE).unwrap_or_default();
         let retry_after_ms = header(reqwest::header::RETRY_AFTER).and_then(|v| retry_after_ms(&v));
+        let status = r.status().as_u16();
+        // A server answer is a few MiB at most (SYNC_DESIGN §8.6), a media
+        // file 100 MiB (§10); more is a broken or hostile server, which
+        // must not fill the memory.
+        let limit = if absolute { MEDIA_LIMIT } else { ANSWER_LIMIT };
+        let mut body = Vec::new();
+        std::io::Read::take(r, limit + 1)
+            .read_to_end(&mut body)
+            .map_err(|e| e.to_string())?;
+        if body.len() as u64 > limit {
+            return Err(format!("the answer is larger than {} MiB", limit >> 20));
+        }
         Ok(HttpResponse {
-            status: r.status().as_u16(),
+            status,
             content_type,
             retry_after_ms,
-            body: r.bytes().map_err(|e| reason(&e))?.to_vec(),
+            body,
         })
     }
 
@@ -554,11 +586,17 @@ pub struct SyncSummary {
 
 /// Syncs events, then media.
 pub fn sync(p: &mut Profile, s: &mut Store, download: MediaDownload) -> Result<SyncSummary> {
+    // One sync in flight per device (SYNC_DESIGN §8.5): a second `inza
+    // sync` on this profile waits for the first, and for an `inza login`.
+    // Then the server and sign-in are read again, before any check, since
+    // they may have changed meanwhile (a refresh token works once).
+    let _lock = p.lock_sync()?;
+    p.reload()?;
     let server = p.require_server()?;
     // The saved token and the local replica belong to the saved server;
     // never send them to another one.
     if let Some(saved) = &p.cfg.server
-        && *saved != server
+        && crate::profile::normalize_server(saved).ok().as_ref() != Some(&server)
     {
         return Err(Error::usage(format!(
             "this profile is signed in to {saved}, not {server}: use another --profile, or `inza login --server {server}`"
@@ -572,12 +610,31 @@ pub fn sync(p: &mut Profile, s: &mut Store, download: MediaDownload) -> Result<S
     });
     let mut backoff = Backoff::new();
     let mut refreshed = false;
+    // The retries count failures in a row: a round that went further than
+    // any before (the outbox at its smallest, or the cursor at its
+    // highest, in this run) starts the count again, so a long sync on a
+    // bad network ends only when it stops moving. Best values, not the last
+    // ones: a server reset moves the cursor back, and then forward again
+    // is not progress.
+    let progress = |s: &Store| -> Result<(usize, u64)> {
+        let d = s.device();
+        Ok((
+            d.unacked().map_err(inza_core::Error::from)?,
+            d.state().map_err(inza_core::Error::from)?.cursor,
+        ))
+    };
+    let mut best = progress(s)?;
     let rep = loop {
         let err = match s.sync(&mut t) {
             Ok(rep) => break rep,
             Err(inza_core::Error::Sync(e)) => e,
             Err(e) => return Err(e.into()),
         };
+        let now = progress(s)?;
+        if now.0 < best.0 || now.1 > best.1 {
+            backoff.reset();
+        }
+        best = (best.0.min(now.0), best.1.max(now.1));
         match err {
             SyncError::Http { status: 401, .. } if !refreshed => {
                 refreshed = true;
@@ -618,6 +675,20 @@ pub fn sync(p: &mut Profile, s: &mut Store, download: MediaDownload) -> Result<S
                 );
                 std::thread::sleep(Duration::from_millis(ms));
             }
+            // Another command wrote to the store while the sync read it
+            // (SQLite does not wait then): the sync is safe to run again.
+            SyncError::Sqlite(e)
+                if backoff.attempts() < SYNC_RETRIES
+                    && matches!(
+                        e.sqlite_error_code(),
+                        Some(
+                            rusqlite::ErrorCode::DatabaseBusy | rusqlite::ErrorCode::DatabaseLocked
+                        )
+                    ) =>
+            {
+                std::thread::sleep(Duration::from_millis(backoff.next_delay(jitter(), None)));
+            }
+            SyncError::Sqlite(e) => return Err(crate::error::storage(&e)),
             e => return Err(Error::network(describe(&e, &server))),
         }
     };
@@ -655,4 +726,33 @@ fn describe(e: &SyncError, server: &str) -> String {
 fn jitter() -> u64 {
     use std::hash::BuildHasher;
     std::collections::hash_map::RandomState::new().hash_one(())
+}
+
+#[cfg(test)]
+mod props {
+    use super::*;
+    use proptest::prelude::*;
+
+    proptest! {
+        #[test]
+        fn retry_after_seconds_never_overflow(n in any::<u64>(), pad in " {0,2}") {
+            prop_assert_eq!(retry_after_ms(&format!("{pad}{n}{pad}")), Some(n.saturating_mul(1000)));
+        }
+
+        #[test]
+        fn retry_after_takes_any_text(s in ".*") {
+            let _ = retry_after_ms(&s);
+        }
+    }
+
+    #[test]
+    fn retry_after_dates() {
+        assert_eq!(retry_after_ms("Wed, 21 Oct 2015 07:28:00 GMT"), Some(0));
+        let later =
+            httpdate::fmt_http_date(std::time::SystemTime::now() + Duration::from_secs(120));
+        let ms = retry_after_ms(&later).unwrap();
+        assert!((100_000..=120_000).contains(&ms), "{ms}");
+        assert_eq!(retry_after_ms("-5"), None);
+        assert_eq!(retry_after_ms("soon"), None);
+    }
 }

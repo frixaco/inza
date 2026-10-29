@@ -168,3 +168,32 @@ fn end_of_input_ends_the_session() {
     assert_eq!(t.wait(), Some(0));
     assert_eq!(e.ok(&["card", "history", "me/d:a:"])[0]["grade"], "again");
 }
+
+#[test]
+fn ctrl_c_ends_the_session_and_keeps_the_answers() {
+    let e = Env::new();
+    deck(
+        &e,
+        &[
+            "{id: a, type: prompt_response, prompt: Pa, answer: Aa}",
+            "{id: b, type: prompt_response, prompt: Pb, answer: Ab}",
+        ],
+    );
+    let mut t = study(&e);
+    t.expect("show the answer");
+    t.line("");
+    t.expect("q quit:");
+    t.line("3");
+    t.expect("Good · due");
+    // Ctrl-C at the grade prompt of the second card.
+    t.expect("show the answer");
+    t.line("");
+    t.expect("q quit:");
+    t.interrupt();
+    assert_eq!(t.wait(), None, "the interrupt ends the process");
+    // The first answer is kept, the second card is unanswered, and the
+    // store works.
+    assert_eq!(e.ok(&["stats"])["reviews_today"], 1);
+    assert_eq!(e.ok(&["card", "history", "me/d:b:"]), serde_json::json!([]));
+    assert_eq!(e.ok(&["study"])["card_id"], "me/d:b:");
+}

@@ -97,7 +97,7 @@ fn show(v: &Value) -> String {
             s.trim_end_matches('0').trim_end_matches('.').to_string()
         }
         Value::Array(a) => format!("[{}]", a.iter().map(show).collect::<Vec<_>>().join(", ")),
-        Value::String(s) => crate::paint::clean(s),
+        Value::String(s) => crate::text::one_line(s),
         Value::Null => "(none)".into(),
         other => other.to_string(),
     }
@@ -241,5 +241,45 @@ mod tests {
     fn floats_print_as_written() {
         assert_eq!(show(&serde_json::json!(0.8999999761581421)), "0.9");
         assert_eq!(show(&serde_json::json!([1.0, 10.0])), "[1, 10]");
+    }
+}
+
+#[cfg(test)]
+mod props {
+    use super::*;
+    use proptest::prelude::*;
+
+    proptest! {
+        /// Any KEY=VALUE is a valid preset or a usage error, and the
+        /// preset keeps its ID and FSRS parameters.
+        #[test]
+        fn set_keeps_the_preset_id_and_parameters(
+            kvs in proptest::collection::vec(
+                (prop_oneof![
+                    Just("id".to_string()),
+                    Just("fsrs_parameters".to_string()),
+                    Just("order".to_string()),
+                    Just("order.new_gather".to_string()),
+                    Just("new_per_day".to_string()),
+                    Just("/preset/id".to_string()),
+                    "[a-z_./]{0,12}",
+                ], ".{0,12}"),
+                1..4,
+            )
+        ) {
+            let store = inza_core::Store::open_in_memory(Box::new(
+                inza_core::sync::device::SystemEnv::default(),
+            ))
+            .unwrap();
+            let p = store.preset("default").unwrap();
+            let values: Vec<String> = kvs.iter().map(|(k, v)| format!("{k}={v}")).collect();
+            match apply(&p, &values, preset_key, "h") {
+                Ok(q) => {
+                    prop_assert_eq!(&q.id, &p.id);
+                    prop_assert_eq!(&q.preset.fsrs_parameters, &p.preset.fsrs_parameters);
+                }
+                Err(e) => prop_assert_eq!(e.kind, "usage"),
+            }
+        }
     }
 }

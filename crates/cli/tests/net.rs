@@ -428,3 +428,86 @@ fn a_profile_signs_in_to_one_account_on_one_server() {
     );
     assert_eq!(s["server"], Value::String(m.url.clone()));
 }
+
+#[test]
+fn a_broken_or_endless_answer_is_a_network_error() {
+    for (name, resp) in [
+        (
+            "garbage",
+            Resp {
+                status: 200,
+                headers: vec![(
+                    "content-type".into(),
+                    "application/vnd.inza.sync+cbor".into(),
+                )],
+                body: b"\xff\x00not cbor".to_vec(),
+            },
+        ),
+        (
+            "html",
+            Resp {
+                status: 200,
+                headers: vec![("content-type".into(), "text/html".into())],
+                body: b"<html>captive portal</html>".to_vec(),
+            },
+        ),
+        (
+            "huge",
+            Resp {
+                status: 200,
+                headers: vec![(
+                    "content-type".into(),
+                    "application/vnd.inza.sync+cbor".into(),
+                )],
+                body: vec![0; 80 * 1024 * 1024],
+            },
+        ),
+    ] {
+        let m = Mock::start(sync_answers(vec![resp]));
+        let e = Env::new();
+        signed_in(&e, &m.url, now_s() + 3600);
+        let msg = e.err(&["sync"], "network");
+        assert!(msg.contains(&m.url), "{name}: {msg}");
+        if name == "huge" {
+            assert!(msg.contains("larger than 64 MiB"), "{msg}");
+        }
+    }
+}
+
+#[test]
+fn a_waiting_sync_never_sends_a_token_to_another_server() {
+    let a = Mock::start(sync_answers(vec![Resp::status(500)]));
+    let b = Mock::start(sync_answers(vec![Resp::status(500)]));
+    let e = Env::new();
+    signed_in(&e, &a.url, now_s() + 3600);
+    e.ok(&["deck", "create", "me/x", "X"]);
+    // Another command holds the sync lock; meanwhile the profile signs in
+    // to server b.
+    let lock = std::fs::File::create(e.profile_dir("profile").join("sync.lock")).unwrap();
+    lock.lock().unwrap();
+    std::thread::scope(|s| {
+        let run = s.spawn(|| e.run(&["sync", "--json"]));
+        std::thread::sleep(Duration::from_millis(800));
+        e.set_config(
+            "profile",
+            &json!({
+                "server": b.url,
+                "account": "acc",
+                "token": {"access_token": "token-for-b"}
+            }),
+        );
+        lock.unlock().unwrap();
+        run.join().unwrap();
+    });
+    assert!(
+        a.requests()
+            .iter()
+            .all(|r| bearer(r) != "Bearer token-for-b"),
+        "server a got the token of b"
+    );
+    assert!(
+        b.requests()
+            .iter()
+            .any(|r| bearer(r) == "Bearer token-for-b")
+    );
+}

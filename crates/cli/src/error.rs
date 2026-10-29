@@ -74,6 +74,9 @@ impl From<inza_core::Error> for Error {
         if let E::Deck(r) = e {
             return r.into();
         }
+        if let E::Sqlite(sq) | E::Sync(inza_core::sync::Error::Sqlite(sq)) = &e {
+            return storage(sq);
+        }
         let kind = match &e {
             E::Deck(_) => "deck",
             E::NotFound(_) => "not_found",
@@ -94,6 +97,25 @@ impl From<inza_core::Error> for Error {
         };
         Error::new(kind, message)
     }
+}
+
+/// A local store error, with what to do for the ones a person can fix.
+pub fn storage(e: &rusqlite::Error) -> Error {
+    use rusqlite::ErrorCode as C;
+    let message = match e.sqlite_error_code() {
+        Some(C::DatabaseBusy | C::DatabaseLocked) => {
+            "the local store is busy: another inza command or app is changing it; try again when it ends".to_string()
+        }
+        Some(C::ReadOnly) => {
+            "the local store is read-only: check that you can write to the profile directory and its inza.sqlite".to_string()
+        }
+        Some(C::DiskFull) => "the disk is full: the change was not saved".to_string(),
+        Some(C::NotADatabase) => {
+            "inza.sqlite in the profile directory is not an inza store: move it away, or use another --profile".to_string()
+        }
+        _ => format!("sqlite: {e}"),
+    };
+    Error::new("storage", message)
 }
 
 impl fmt::Display for Error {

@@ -1,13 +1,15 @@
 //! `inza deck`: deck packages (new, check, import, export) and stored decks.
 
+use std::collections::BTreeMap;
 use std::io::{BufRead, IsTerminal, Write};
 use std::path::Path;
 use std::process::ExitCode;
 
 use inza_core::import::{DeckTarget, ImportPreview, MissingChoice, Pick, TargetMode};
 use inza_core::sched::DueCounts;
+use inza_core::sync::types::Status;
 use inza_core::{
-    DeckEdit, DeckView, ExportOptions, ImportChoices, RecordStatus, StudyFilter, deck as format,
+    DeckEdit, DeckView, ExportOptions, ImportChoices, RecordStatus, deck as format, schema,
 };
 use serde::Serialize;
 use serde_json::json;
@@ -183,6 +185,187 @@ fn new(cx: &mut Ctx, dir: &Path, id: Option<String>, title: Option<String>, forc
     Ok(())
 }
 
+/// Loads a package folder or ZIP, reading only regular files: no link
+/// that leads out of the package (DECK_DESIGN §11: an asset outside
+/// `assets/` is invalid), no pipe or device. Else a hostile package could
+/// make an import wait forever on a FIFO or `/dev/zero`, or copy a file
+/// such as `~/.ssh/id_ed25519` into the account, where sync sends it to
+/// the server. Each file is checked on the handle that reads it, so it
+/// cannot be swapped for a link between the check and the read. A folder
+/// has the size limits of a ZIP.
+fn load_package(path: &Path) -> Result<format::Files, format::Report> {
+    let problem = |file: Option<String>, message: String| format::Problem {
+        code: format::ErrorCode::PackageUnreadable,
+        file,
+        note_id: None,
+        note_index: None,
+        field: None,
+        line: None,
+        column: None,
+        message,
+        fix: None,
+    };
+    let unreadable = |p: &Path, e: std::io::Error| format::Report {
+        problems: vec![problem(
+            None,
+            format!("`{}` cannot be read: {e}.", p.display()),
+        )],
+    };
+    let meta = std::fs::metadata(path).map_err(|e| unreadable(path, e))?;
+    if !meta.is_dir() {
+        let bytes =
+            read_regular(path, format::MAX_PACKAGE_BYTES, false).map_err(|e| format::Report {
+                problems: vec![problem(
+                    None,
+                    match e {
+                        Unsafe::NotRegular => format!(
+                            "`{}` is not a deck folder or a ZIP file (a pipe, socket, or device).",
+                            path.display()
+                        ),
+                        Unsafe::TooLarge => format!(
+                            "`{}` is larger than {} MiB.",
+                            path.display(),
+                            format::MAX_PACKAGE_BYTES >> 20
+                        ),
+                        Unsafe::Io(e) => format!("`{}` cannot be read: {e}.", path.display()),
+                    },
+                )],
+            })?;
+        return format::files_from_zip(&bytes);
+    }
+    let root = std::fs::canonicalize(path).map_err(|e| unreadable(path, e))?;
+    let mut files = format::Files::new();
+    let mut problems = Vec::new();
+    let mut total = 0u64;
+    let mut stack = vec![root.clone()];
+    while let Some(dir) = stack.pop() {
+        let entries = std::fs::read_dir(&dir).map_err(|e| unreadable(&dir, e))?;
+        for entry in entries {
+            let entry = entry.map_err(|e| unreadable(&dir, e))?;
+            let p = entry.path();
+            let rel = p.strip_prefix(&root).unwrap_or(&p);
+            let Some(key) = rel
+                .components()
+                .map(|c| c.as_os_str().to_str())
+                .collect::<Option<Vec<_>>>()
+                .map(|parts| parts.join("/"))
+            else {
+                problems.push(problem(
+                    None,
+                    format!(
+                        "`{}` has a file name that is not valid UTF-8.",
+                        rel.display()
+                    ),
+                ));
+                continue;
+            };
+            let ft = entry.file_type().map_err(|e| unreadable(&p, e))?;
+            if ft.is_dir() {
+                stack.push(p);
+                continue;
+            }
+            // A link is read at its target, which must be in the package.
+            let target = if ft.is_symlink() {
+                match std::fs::canonicalize(&p) {
+                    Ok(t) if !t.starts_with(&root) => {
+                        problems.push(problem(
+                            Some(key.clone()),
+                            format!(
+                                "`{key}` is a link to `{}`, outside the package. Copy the file into the package instead.",
+                                t.display()
+                            ),
+                        ));
+                        continue;
+                    }
+                    Ok(t) => t,
+                    Err(e) => {
+                        problems.push(problem(
+                            Some(key.clone()),
+                            format!("`{key}` cannot be read: {e}."),
+                        ));
+                        continue;
+                    }
+                }
+            } else {
+                p.clone()
+            };
+            let limit = format::MAX_FILE_BYTES.min(format::MAX_PACKAGE_BYTES - total);
+            match read_regular(&target, limit, true) {
+                Ok(bytes) => {
+                    total += bytes.len() as u64;
+                    files.insert(key, bytes);
+                }
+                Err(e) => problems.push(problem(
+                    Some(key.clone()),
+                    match e {
+                        Unsafe::NotRegular => format!(
+                            "`{key}` is not a regular file (a folder, pipe, socket, device, or a link that changed)."
+                        ),
+                        Unsafe::TooLarge if limit < format::MAX_FILE_BYTES => format!(
+                            "The package is larger than {} MiB.",
+                            format::MAX_PACKAGE_BYTES >> 20
+                        ),
+                        Unsafe::TooLarge => format!(
+                            "`{key}` is larger than {} MiB.",
+                            format::MAX_FILE_BYTES >> 20
+                        ),
+                        Unsafe::Io(e) => format!("`{key}` cannot be read: {e}."),
+                    },
+                )),
+            }
+        }
+    }
+    if problems.is_empty() {
+        Ok(files)
+    } else {
+        Err(format::Report { problems })
+    }
+}
+
+enum Unsafe {
+    NotRegular,
+    TooLarge,
+    Io(std::io::Error),
+}
+
+/// The bytes of a regular file, at most `limit`. The open never blocks (a
+/// FIFO opens at once and fails the check) and, with `no_follow`, does not
+/// follow a link at the last component.
+fn read_regular(path: &Path, limit: u64, no_follow: bool) -> std::result::Result<Vec<u8>, Unsafe> {
+    use std::io::Read;
+    let mut o = std::fs::OpenOptions::new();
+    o.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        let nofollow = if no_follow { libc::O_NOFOLLOW } else { 0 };
+        o.custom_flags(libc::O_NONBLOCK | nofollow);
+    }
+    let f = o.open(path).map_err(|e| {
+        // A link at the last component, with O_NOFOLLOW.
+        #[cfg(unix)]
+        if e.raw_os_error() == Some(libc::ELOOP) {
+            return Unsafe::NotRegular;
+        }
+        Unsafe::Io(e)
+    })?;
+    let meta = f.metadata().map_err(Unsafe::Io)?;
+    if !meta.is_file() {
+        return Err(Unsafe::NotRegular);
+    }
+    if meta.len() > limit {
+        return Err(Unsafe::TooLarge);
+    }
+    let mut bytes = Vec::new();
+    f.take(limit + 1)
+        .read_to_end(&mut bytes)
+        .map_err(Unsafe::Io)?;
+    if bytes.len() as u64 > limit {
+        return Err(Unsafe::TooLarge);
+    }
+    Ok(bytes)
+}
+
 /// Validates a package. Problems are the command's result, not an error:
 /// they print on stdout, and the exit status is 1.
 fn check(cx: &Ctx, path: &Path) -> ExitCode {
@@ -195,7 +378,7 @@ fn check(cx: &Ctx, path: &Path) -> ExitCode {
         cards: Option<usize>,
         problems: Vec<format::Problem>,
     }
-    let result = format::load_path(path).and_then(|files| format::read_package(&files));
+    let result = load_package(path).and_then(|files| format::read_package(&files));
     let r = match result {
         Ok(p) => Check {
             valid: true,
@@ -236,7 +419,7 @@ fn check(cx: &Ctx, path: &Path) -> ExitCode {
 }
 
 fn import(cx: &mut Ctx, path: &Path, ch: &ImportChoices, preview_only: bool, yes: bool) -> Result {
-    let prepared = inza_core::import::prepare_path(path)?;
+    let prepared = inza_core::import::prepare(&load_package(path)?)?;
     let mut s = cx.store()?;
     let preview = s.preview_import(&prepared, ch)?;
     #[derive(Serialize)]
@@ -347,7 +530,7 @@ fn preview_text(p: &ImportPreview, a: Ansi) -> String {
             "{} {} \"{}\" {target}",
             a.bold("Import"),
             p.package_id,
-            crate::paint::clean(&p.title)
+            crate::text::one_line(&p.title)
         ),
         format!(
             "  Notes: {} added · {} updated · {} unchanged · {} missing from the package · {} you deleted",
@@ -521,22 +704,35 @@ struct DeckRow {
 
 fn list(cx: &mut Ctx, archived: bool) -> Result {
     let mut s = cx.store()?;
+    // One read of the notes and one queue for all decks: per-deck reads
+    // grow with decks × cards.
+    let mut due: BTreeMap<String, DueCounts> = s
+        .deck_counts()?
+        .into_iter()
+        .map(|c| (c.deck_id, c.counts))
+        .collect();
+    let mut notes: BTreeMap<String, usize> = BTreeMap::new();
+    for (id, r) in s
+        .device()
+        .records(schema::NOTE)
+        .map_err(inza_core::Error::from)?
+    {
+        if r.status == Status::Live
+            && let Some((deck, _)) = schema::parse_note_id(&id)
+        {
+            *notes.entry(deck).or_default() += 1;
+        }
+    }
     let mut rows = Vec::new();
     for d in s.decks()? {
         if d.status == RecordStatus::Deleted || (d.status == RecordStatus::Archived && !archived) {
             continue;
         }
-        let notes = s.deck_notes(&d.id, false)?.len();
-        let due = s
-            .queue(&StudyFilter {
-                decks: vec![d.id.clone()],
-                tags: Vec::new(),
-            })?
-            .counts;
         rows.push(DeckRow {
+            notes: notes.remove(&d.id).unwrap_or(0),
+            // An archived deck is out of study: nothing is due.
+            due: due.remove(&d.id).unwrap_or_default(),
             deck: d,
-            notes,
-            due,
         });
     }
     cx.out.emit(&rows, |a| {

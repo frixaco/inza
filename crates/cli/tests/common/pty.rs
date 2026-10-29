@@ -94,6 +94,12 @@ impl Pty {
         self.master.flush().unwrap();
     }
 
+    /// Sends SIGINT, as Ctrl-C at a terminal does.
+    pub fn interrupt(&mut self) {
+        let pid = i32::try_from(self.child.id()).unwrap();
+        assert_eq!(unsafe { libc::kill(pid, libc::SIGINT) }, 0);
+    }
+
     /// Waits for the exit and returns the status code.
     pub fn wait(mut self) -> Option<i32> {
         self.child.wait().unwrap().code()

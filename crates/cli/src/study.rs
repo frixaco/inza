@@ -6,7 +6,7 @@ use std::io::{BufRead, IsTerminal, Write};
 use std::time::Instant;
 
 use inza_core::render::{Field, Section, Side, TypedComparison, compare_typed};
-use inza_core::sched::{AllAnswers, DueCounts, Grade, Schedule};
+use inza_core::sched::{self, AllAnswers, DueCounts, Grade, QueueEntry, Schedule};
 use inza_core::{Store, StudyFilter};
 use serde::Serialize;
 
@@ -108,10 +108,11 @@ fn show_one(
     card: Option<String>,
     show_back: bool,
 ) -> Result {
-    let counts = s.queue(filter)?.counts;
+    let q = s.queue(filter)?;
+    let counts = q.counts;
     let id = match card {
         Some(c) => c,
-        None => match s.next_card(filter)? {
+        None => match sched::next_card(&q, s.device_mut().env_mut().now_ms()) {
             Some(e) => e.card_id,
             None => {
                 cx.out.emit(
@@ -187,8 +188,21 @@ fn interactive(cx: &Ctx, s: &mut Store, filter: &StudyFilter) -> Result {
     // (edits, imports) are never undone from here.
     let mut session: Vec<bool> = Vec::new();
     let bye = |n: usize| stdout_line(format!("\n{} studied.", crate::text::count(n, "card")));
+    // The next card and the counts, when the last answer gave them: one
+    // queue build per card, not three (it reads every card of the store).
+    let mut next: Option<(Option<QueueEntry>, DueCounts)> = None;
     'cards: loop {
-        let Some(entry) = s.next_card(filter)? else {
+        let (entry, counts) = match next.take() {
+            Some(n) => n,
+            None => {
+                let q = s.queue(filter)?;
+                (
+                    sched::next_card(&q, s.device_mut().env_mut().now_ms()),
+                    q.counts,
+                )
+            }
+        };
+        let Some(entry) = entry else {
             stdout_line(format!(
                 "\nNothing more is due. {} studied.",
                 crate::text::count(studied, "card")
@@ -196,7 +210,6 @@ fn interactive(cx: &Ctx, s: &mut Store, filter: &StudyFilter) -> Result {
             return Ok(());
         };
         let id = entry.card_id;
-        let counts = s.queue(filter)?.counts;
         let front = s.show_card(&id, Side::Front)?;
         let started = Instant::now();
         let has_hint = front.card.front.iter().any(|sec| {
@@ -212,7 +225,7 @@ fn interactive(cx: &Ctx, s: &mut Store, filter: &StudyFilter) -> Result {
         stdout_line(format!(
             "\n{}  {}",
             counts_line(counts, a),
-            a.dim(&crate::paint::clean(&front.deck_title))
+            a.dim(&crate::text::one_line(&front.deck_title))
         ));
         stdout_line(format!(
             "\n{}\n",
@@ -346,6 +359,7 @@ fn interactive(cx: &Ctx, s: &mut Store, filter: &StudyFilter) -> Result {
         let r = s.answer(&id, g, ms, filter)?;
         studied += 1;
         session.push(true);
+        next = Some((r.next.clone(), r.counts));
         let mut t = format!(
             "{} · due {}",
             grade_name(g),

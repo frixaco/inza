@@ -40,6 +40,9 @@ pub struct Token {
     pub client_id: Option<String>,
 }
 
+/// How long a command waits for another one's write to the store.
+const BUSY_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
+
 pub struct Profile {
     pub dir: PathBuf,
     pub cfg: Config,
@@ -63,21 +66,45 @@ impl Profile {
                     .join(name)
             }
         };
-        let path = dir.join("config.json");
-        let cfg = match std::fs::read(&path) {
-            Ok(b) => serde_json::from_slice(&b).map_err(|e| Error::io(&path, e))?,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Config::default(),
-            Err(e) => return Err(Error::io(&path, e)),
-        };
         Ok(Profile {
+            cfg: read_config(&dir)?,
             dir,
-            cfg,
             // An empty `INZA_SERVER` is the same as none.
             server_override: server
                 .filter(|s| !s.trim().is_empty())
                 .map(normalize_server)
                 .transpose()?,
         })
+    }
+
+    /// Reads `config.json` again.
+    pub fn reload(&mut self) -> Result {
+        self.cfg = read_config(&self.dir)?;
+        Ok(())
+    }
+
+    /// Holds `sync.lock` in the profile directory until the guard drops,
+    /// waiting while another process holds it.
+    pub fn lock_sync(&self) -> Result<std::fs::File> {
+        std::fs::create_dir_all(&self.dir).map_err(|e| Error::io(&self.dir, e))?;
+        let path = self.dir.join("sync.lock");
+        let f = std::fs::OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .write(true)
+            .open(&path)
+            .map_err(|e| Error::io(&path, e))?;
+        match f.try_lock() {
+            Ok(()) => {}
+            Err(std::fs::TryLockError::WouldBlock) => {
+                eprintln!(
+                    "Waiting for another `inza sync` or `inza login` on this profile to end…"
+                );
+                f.lock().map_err(|e| Error::io(&path, e))?;
+            }
+            Err(std::fs::TryLockError::Error(e)) => return Err(Error::io(&path, e)),
+        }
+        Ok(f)
     }
 
     /// The server of this run, if any.
@@ -87,18 +114,37 @@ impl Profile {
             .or(self.cfg.server.as_deref())
     }
 
+    /// The server of this run; a saved one that is not a URL (a hand-edited
+    /// `config.json`) is an error.
     pub fn require_server(&self) -> Result<String> {
-        self.server().map(str::to_string).ok_or_else(|| {
+        let s = self.server().ok_or_else(|| {
             Error::usage("no server for this profile: run `inza login --server URL`")
-        })
+        })?;
+        normalize_server(s).map_err(|e| e.context("the server in config.json"))
     }
 
     /// Opens (or creates) the local store.
     pub fn store(&self) -> Result<inza_core::Store> {
         std::fs::create_dir_all(&self.dir).map_err(|e| Error::io(&self.dir, e))?;
         let path = self.dir.join("inza.sqlite");
-        inza_core::Store::open_path(&path)
-            .map_err(|e| Error::io(&path, format!("cannot open the local store: {e}")))
+        let s = inza_core::Store::open_path(&path).map_err(|e| match &e {
+            inza_core::Error::Sqlite(sq)
+            | inza_core::Error::Sync(inza_core::sync::Error::Sqlite(sq))
+                if sq
+                    .sqlite_error_code()
+                    .is_some_and(|c| c != rusqlite::ErrorCode::CannotOpen) =>
+            {
+                crate::error::storage(sq).context(path.display())
+            }
+            _ => Error::io(&path, format!("cannot open the local store: {e}")),
+        })?;
+        // Another inza command can hold the write lock for a while (a large
+        // import, a sync): wait for it rather than fail at once.
+        s.device()
+            .connection()
+            .busy_timeout(BUSY_TIMEOUT)
+            .map_err(|e| crate::error::storage(&e))?;
+        Ok(s)
     }
 
     /// Saves a sign-in, with the server of this run.
@@ -119,6 +165,21 @@ impl Profile {
         let bytes = serde_json::to_vec_pretty(&self.cfg).expect("config serializes");
         write_private(&tmp, &bytes).map_err(|e| Error::io(&tmp, e))?;
         std::fs::rename(&tmp, &path).map_err(|e| Error::io(&path, e))
+    }
+}
+
+/// `config.json` of a profile directory; none is the default.
+fn read_config(dir: &Path) -> Result<Config> {
+    let path = dir.join("config.json");
+    match std::fs::read(&path) {
+        Ok(b) => serde_json::from_slice(&b).map_err(|e| {
+            Error::io(
+                &path,
+                format!("{e}. Fix the file, or move it away and sign in again with `inza login`"),
+            )
+        }),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Config::default()),
+        Err(e) => Err(Error::io(&path, e)),
     }
 }
 
@@ -236,5 +297,39 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         std::fs::write(dir.path().join("config.json"), b"{not json").unwrap();
         assert!(Profile::open(Some(dir.path().into()), "default", None).is_err());
+    }
+}
+
+#[cfg(test)]
+mod props {
+    use super::*;
+    use proptest::prelude::*;
+
+    proptest! {
+        /// A valid profile name is one segment under the profiles folder.
+        #[test]
+        fn profile_names_never_leave_the_profiles_folder(name in "[a-zA-Z0-9._/\\\\ -]{0,12}|.*") {
+            if check_name(&name).is_ok() {
+                let base = Path::new("/base/profiles");
+                let p = base.join(&name);
+                prop_assert_eq!(p.parent(), Some(base), "{}", name);
+                prop_assert!(name != "." && name != "..");
+            }
+        }
+
+        /// Normalizing is idempotent, keeps the scheme, and never leaves a
+        /// trailing `/` or whitespace; a URL without a host is refused.
+        #[test]
+        fn server_urls_normalize_once(s in "( |\t)?(https?://|ftp://|)[a-z0-9.:/ \t-]{0,20}/*( )?") {
+            match normalize_server(&s) {
+                Ok(n) => {
+                    prop_assert_eq!(normalize_server(&n).ok(), Some(n.clone()));
+                    prop_assert!(!n.ends_with('/') && n.trim() == n, "{:?}", n);
+                    let host = n.strip_prefix("https://").or_else(|| n.strip_prefix("http://"));
+                    prop_assert!(host.is_some_and(|h| !h.is_empty() && !h.contains(char::is_whitespace)), "{:?}", n);
+                }
+                Err(e) => prop_assert_eq!(e.kind, "usage"),
+            }
+        }
     }
 }

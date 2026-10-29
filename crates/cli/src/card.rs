@@ -150,16 +150,32 @@ pub fn run(cx: &mut Ctx, c: CardCmd) -> Result {
             days,
             reset_interval,
         } => {
-            let (min_days, max_days) = parse_days(&days)?;
-            cx.store()?.set_due(
+            let mut spec: DueDateSpec = days
+                .parse()
+                .map_err(|e| Error::usage(format!("--days {days}: {e}")))?;
+            spec.reset_interval |= reset_interval;
+            cx.store()?.set_due(&cards, spec)?;
+            let when = if spec.min_days == spec.max_days {
+                count(spec.min_days as usize, "day")
+            } else {
+                format!("{}-{} days", spec.min_days, spec.max_days)
+            };
+            done(cx, &cards, &format!("Due in {when}:"), "rescheduled");
+        }
+        CardCmd::DeleteHistory { cards, yes } => {
+            if !yes {
+                return Err(Error::usage(format!(
+                    "deleting the review history of {} needs --yes: it is permanent, on every device, and `inza undo` cannot bring it back",
+                    count(cards.len(), "card")
+                )));
+            }
+            cx.store()?.delete_review_history(&cards)?;
+            done(
+                cx,
                 &cards,
-                DueDateSpec {
-                    min_days,
-                    max_days,
-                    reset_interval,
-                },
-            )?;
-            done(cx, &cards, &format!("Due in {days} days:"), "rescheduled");
+                "Deleted the review history of",
+                "history_deleted",
+            );
         }
         CardCmd::Reposition {
             cards,
@@ -189,21 +205,6 @@ fn done(cx: &Ctx, cards: &[String], verb: &str, key: &str) {
     cx.out.emit(&json!({ key: cards }), |_| {
         format!("{verb} {}.", cards.join(", "))
     });
-}
-
-/// `N` or `MIN-MAX`.
-fn parse_days(s: &str) -> Result<(u32, u32)> {
-    let num = |t: &str| t.trim().parse::<u32>().ok();
-    let r = match s.split_once('-') {
-        Some((a, b)) => num(a).zip(num(b)),
-        None => num(s).map(|n| (n, n)),
-    };
-    match r {
-        Some((a, b)) if a <= b => Ok((a, b)),
-        _ => Err(Error::usage(format!(
-            "--days {s}: give a number of days (`3`) or a range (`3-7`)"
-        ))),
-    }
 }
 
 pub fn grade_name(g: Grade) -> &'static str {
@@ -344,18 +345,4 @@ pub fn optimize(cx: &mut Ctx, deck: &str) -> Result {
         }
     });
     Ok(())
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn days_are_a_number_or_a_range() {
-        assert_eq!(parse_days("0").unwrap(), (0, 0));
-        assert_eq!(parse_days("3-7").unwrap(), (3, 7));
-        for bad in ["", "x", "7-3", "-1", "3-"] {
-            assert!(parse_days(bad).is_err(), "{bad}");
-        }
-    }
 }
