@@ -1,4 +1,4 @@
-// A read-only TextKit 2 text view that sizes itself to its text.
+// Read-only TextKit 2 text views that size themselves to their text.
 
 import UIKit
 
@@ -97,6 +97,90 @@ extension UIScrollView {
             bottomEdgeEffect.isHidden = true
             leftEdgeEffect.isHidden = true
             rightEdgeEffect.isHidden = true
+        }
+    }
+}
+
+/// Read-only text that TextKit 2 lays out and this view draws itself: no
+/// selection, links or inline views. A `UITextView` costs about 1 ms to
+/// make and observes notifications that every other text view posts, so a
+/// 100 × 8 table of them took seconds. Table cells and list markers use
+/// this view unless their text has a link or an inline view.
+final class CardLabelView: UIView {
+    let text: NSAttributedString
+    private let storage = NSTextContentStorage()
+    private let layout = NSTextLayoutManager()
+    private let container = NSTextContainer(size: .zero)
+
+    init(_ text: NSAttributedString) {
+        self.text = text
+        super.init(frame: .zero)
+        isOpaque = false
+        backgroundColor = .clear
+        contentMode = .redraw
+        container.lineFragmentPadding = 0
+        layout.textContainer = container
+        storage.addTextLayoutManager(layout)
+        storage.attributedString = text
+        isAccessibilityElement = true
+        accessibilityLabel = text.string
+        accessibilityTraits = .staticText
+        registerForTraitChanges([UITraitUserInterfaceStyle.self]) { (view: CardLabelView, _: UITraitCollection) in
+            view.setNeedsDisplay()
+        }
+    }
+
+    required init?(coder: NSCoder) { fatalError() }
+
+    /// Can this view show `text`? Not with links or attachments.
+    static func canShow(_ text: NSAttributedString) -> Bool {
+        var plain = true
+        text.enumerateAttributes(in: NSRange(location: 0, length: text.length)) { attrs, _, stop in
+            if attrs[.link] != nil || attrs[.attachment] != nil {
+                plain = false
+                stop.pointee = true
+            }
+        }
+        return plain
+    }
+
+    /// Lays the text out at `width`; returns its height.
+    private func height(width: CGFloat) -> CGFloat {
+        if container.size.width != width { container.size = CGSize(width: width, height: 0) }
+        var bottom: CGFloat = 0
+        layout.enumerateTextLayoutFragments(from: layout.documentRange.location, options: [.ensuresLayout]) { fragment in
+            bottom = max(bottom, fragment.layoutFragmentFrame.maxY)
+            return true
+        }
+        return bottom
+    }
+
+    /// The width of the text on one line, without wrapping.
+    private(set) lazy var naturalWidth: CGFloat = {
+        let rect = text.boundingRect(
+            with: CGSize(width: 100_000, height: CGFloat.greatestFiniteMagnitude),
+            options: [.usesLineFragmentOrigin, .usesFontLeading], context: nil)
+        return ceil(rect.width) + 1
+    }()
+
+    private var sizes: [CGFloat: CGSize] = [:]
+
+    override func sizeThatFits(_ size: CGSize) -> CGSize {
+        let width = min(naturalWidth, size.width)
+        if let s = sizes[width] { return s }
+        let s = CGSize(width: width, height: ceil(height(width: width)))
+        sizes[width] = s
+        return s
+    }
+
+    override func draw(_ rect: CGRect) {
+        guard let context = UIGraphicsGetCurrentContext() else { return }
+        _ = height(width: bounds.width)
+        layout.enumerateTextLayoutFragments(from: layout.documentRange.location, options: [.ensuresLayout]) { fragment in
+            let frame = fragment.layoutFragmentFrame
+            if frame.minY > rect.maxY { return false }
+            if frame.maxY >= rect.minY { fragment.draw(at: frame.origin, in: context) }
+            return true
         }
     }
 }

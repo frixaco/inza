@@ -440,6 +440,16 @@ final class SyncController {
         }
     }
 
+    /// For the background task: waits for a sync in flight, syncs once
+    /// more (changes made during it), and returns when no sync runs. A
+    /// plain `sync()` returns at once while one runs, which ended the
+    /// background task in the middle of that sync.
+    func syncUntilIdle() async {
+        while isSyncing { try? await Task.sleep(for: .milliseconds(100)) }
+        _ = try? await sync()
+        while isSyncing { try? await Task.sleep(for: .milliseconds(100)) }
+    }
+
     /// Starts a sync in its own task, so cancelling a timer never cancels
     /// a sync that runs.
     private func launch() {

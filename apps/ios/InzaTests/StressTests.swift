@@ -80,13 +80,15 @@ final class StressTests: XCTestCase {
             return out
         }
         let one = try await time("deck list counts, deck_counts", limit: 10) { try await core.deckCounts() }
-        XCTAssertEqual(one, perDeck, "deck_counts gives the same numbers")
-        let rows = try await time("deck list rows on screen (decks, deck_counts)", limit: 3) { try await DeckListViewController.rows(core) }
-        // Before the progress is read the rows show no card count (they
-        // said "0 cards" for seconds before pass 3).
-        XCTAssertEqual(rows.compactMap(\.cards), [])
-        let full = try await time("deck list progress filled in (stats per deck)", limit: 20) { try await DeckListViewController.withProgress(rows, core) }
-        XCTAssertEqual(full.compactMap(\.cards).reduce(0, +), Self.big + 9 * 50)
+        XCTAssertEqual(one.mapValues(\.counts), perDeck, "deck_counts gives the same numbers")
+        // The answers today and sizes of deck_counts agree with stats.
+        for d in decks.prefix(2) {
+            let stats = try await core.stats(decks: [d.id], days: 1)
+            XCTAssertEqual(one[d.id]?.totalCards, stats.totalCards, d.id)
+            XCTAssertEqual(one[d.id]?.reviewsToday, stats.reviewsToday, d.id)
+        }
+        let rows = try await time("deck list rows (decks, deck_counts)", limit: 3) { try await DeckListViewController.rows(core) }
+        XCTAssertEqual(rows.map(\.cards).reduce(0, +), Self.big + 9 * 50)
     }
 
     /// Reloads asked for in a row (pushes, answers) run as one more

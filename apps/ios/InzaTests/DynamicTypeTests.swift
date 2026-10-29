@@ -55,7 +55,7 @@ final class DynamicTypeTests: XCTestCase {
         window.rootViewController = nav
         window.isHidden = false
         defer { window.isHidden = true }
-        await eventually("the rows and their progress load", timeout: 30) { !list.loading && list.tableView.numberOfRows(inSection: 0) == 2 && list.rows.allSatisfy { $0.cards != nil } }
+        await eventually("the rows and their progress load", timeout: 30) { !list.loading && list.tableView.numberOfRows(inSection: 0) == 2 }
         list.tableView.layoutIfNeeded()
         await settle()
         list.tableView.layoutIfNeeded()

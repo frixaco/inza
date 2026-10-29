@@ -15,7 +15,8 @@
 # Environment:
 #   CARGO_TARGET_DIR    default: <repo>/.targets/ios
 #   CARGO_BUILD_JOBS    default: 4
-#   INZA_CORE_PROFILE   dev (default) or release
+#   INZA_CORE_PROFILE   dev (default; release for an Xcode Release build)
+#                       or release
 #   INZA_CORE_TARGETS   default: "aarch64-apple-ios-sim aarch64-apple-ios"
 #
 # The Rust toolchain (rustup's default, or RUSTUP_TOOLCHAIN) needs both
@@ -26,6 +27,10 @@ set -eu
 # CPATH, deployment targets, ...), which breaks the C builds of -sys crates
 # and changes cargo's fingerprints. Start again with a clean environment.
 if [ -n "${XCODE_VERSION_ACTUAL:-}" ] && [ -z "${INZA_CORE_CLEAN_ENV:-}" ]; then
+  # The app that ships has an optimized core: the dev profile builds the
+  # workspace crates without optimization, and a card tree with deep HTML
+  # or long math then takes seconds.
+  if [ "${CONFIGURATION:-}" = Release ]; then INZA_CORE_PROFILE=${INZA_CORE_PROFILE:-release}; fi
   exec env -i INZA_CORE_CLEAN_ENV=1 HOME="$HOME" USER="${USER:-}" TMPDIR="${TMPDIR:-/tmp}" \
     PATH="/usr/bin:/bin:/usr/sbin:/sbin" \
     ${RUSTUP_TOOLCHAIN:+RUSTUP_TOOLCHAIN="$RUSTUP_TOOLCHAIN"} \

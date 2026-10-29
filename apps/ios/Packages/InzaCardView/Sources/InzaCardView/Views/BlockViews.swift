@@ -108,7 +108,7 @@ final class IndentView: UIView {
 /// `ul` / `ol`: the core computes each marker; this view draws them in a
 /// gutter as wide as the widest marker.
 final class ListView: UIView {
-    private var rows: [(marker: CardTextView?, content: ColumnView)] = []
+    private var rows: [(marker: CardLabelView?, content: ColumnView)] = []
     private let gap: CGFloat = 8
     var itemSpacing: CGFloat = 4
     private let minimumGutter: CGFloat
@@ -121,7 +121,7 @@ final class ListView: UIView {
     required init?(coder: NSCoder) { fatalError() }
 
     func add(marker: NSAttributedString?, content: ColumnView) {
-        let markerView = marker.map(CardTextView.init)
+        let markerView = marker.map(CardLabelView.init)
         if let markerView { addSubview(markerView) }
         addSubview(content)
         rows.append((markerView, content))
