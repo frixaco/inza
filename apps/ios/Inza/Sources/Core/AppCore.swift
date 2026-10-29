@@ -86,9 +86,10 @@ final class AppCore: @unchecked Sendable {
 
     /// A SQLite write fails as SQLITE_FULL when the disk is full; the core
     /// can then report its own failed rollback instead. So any SQLite
-    /// failure with less than 20 MB free counts as a full disk.
+    /// failure with less than 20 MB free counts as a full disk. The core
+    /// may wrap the SQLite message (`sync: sqlite: …`).
     private func storeError(_ error: Error) -> Error {
-        guard case let InzaError.Failed(_, message, _) = error, message.hasPrefix("sqlite:") else { return error }
+        guard case let InzaError.Failed(_, message, _) = error, message.contains("sqlite:") else { return error }
         if message.contains("database is locked") || message.contains("database table is locked") { return StoreError.busy }
         if message.contains("disk is full") || (freeSpace ?? .max) < 20_000_000 { return StoreError.full }
         return error
