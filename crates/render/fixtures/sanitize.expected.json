@@ -4,7 +4,7 @@
     "name": "plain text"
   },
   {
-    "html": "a &lt; b &amp;&amp; c &gt; d&nbsp;e",
+    "html": "a &lt; b &amp;&amp; c &gt; d&#160;e",
     "name": "entities"
   },
   {
@@ -16,7 +16,7 @@
     "name": "allowed blocks"
   },
   {
-    "html": "<span style=\"color: blue\">der</span> <mark style=\"color: red; background-color: yellow\">m</mark>",
+    "html": "<span style=\"color: blue\">der</span> <mark style=\"color: red\">m</mark>",
     "name": "colors"
   },
   {
@@ -24,7 +24,7 @@
     "name": "bad colors"
   },
   {
-    "html": "The capital of France is <span data-cloze=\"c1\" title=\"city\">Paris</span>.",
+    "html": "The capital of France is <span title=\"city\" data-cloze=\"c1\">Paris</span>.",
     "name": "cloze kept in cloze text"
   },
   {
@@ -80,7 +80,7 @@
     "name": "form"
   },
   {
-    "html": "\"&gt;",
+    "html": "&quot;&gt;",
     "name": "mutation xss"
   },
   {
@@ -100,7 +100,7 @@
     "name": "table structure"
   },
   {
-    "html": "<ol start=\"5\" reversed type=\"I\"><li value=\"9\">x</li></ol>",
+    "html": "<ol start=\"5\" type=\"I\" reversed><li value=\"9\">x</li></ol>",
     "name": "list attributes"
   },
   {

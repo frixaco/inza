@@ -17,7 +17,6 @@ mod card;
 mod color;
 mod highlight;
 mod input;
-mod sanitize;
 mod tree;
 mod typed;
 
@@ -31,7 +30,6 @@ pub use input::{
     Cloze, Content, Hide, Mask, Media, MediaKind, MediaSide, Note, NoteBody, Occlusion,
     OcclusionImage, Part, Point, PromptResponse, Shape,
 };
-pub use sanitize::sanitize_html;
 pub use tree::{
     Baseline, Block, BlockAttrs, Card, CellScope, ClozeMark, DefinitionEntry, DefinitionKind, Dir,
     Field, FrontSize, Inline, ListItem, MaskNode, MaskState, MediaPlacement, MediaSlot, NoteType,
@@ -43,5 +41,11 @@ pub use typed::{DiffKind, DiffSegment, TypedComparison, compare_typed};
 /// The expected typed answer of an HTML fragment, such as a cloze answer:
 /// its text without tags, `rt` and `rp` left out, whitespace collapsed.
 pub fn expected_answer(html: &str) -> String {
-    build::expected_answer(&sanitize::sanitize(html, false))
+    build::expected_answer(&inza_html::parse(html, false))
+}
+
+/// The sanitized HTML of a fragment, for web, which renders it in the DOM.
+/// With `cloze`, `data-cloze` is kept on spans (the `text` of a cloze note).
+pub fn sanitize_html(html: &str, cloze: bool) -> String {
+    inza_html::to_html(&inza_html::parse(html, cloze))
 }
