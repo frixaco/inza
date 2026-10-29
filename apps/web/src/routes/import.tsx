@@ -19,21 +19,41 @@ function errOf(e: unknown): CoreError {
   return e instanceof CoreCallError ? e.core : { kind: 'internal', message: String((e as Error)?.message ?? e) }
 }
 
-/** Files of a picked folder, relative to the package root (the folder that
- *  holds deck.yaml). */
-async function readFolder(files: File[]): Promise<Record<string, ArrayBuffer>> {
-  const rel = (f: File) => (f as File & { webkitRelativePath?: string }).webkitRelativePath || f.name
-  const deckYaml = files.map(rel).filter((p) => p.endsWith('deck.yaml')).sort((a, b) => a.length - b.length)[0]
-  const root = deckYaml ? deckYaml.slice(0, -'deck.yaml'.length) : ''
+/** A file of a package with its path from the picked or dropped folder. */
+interface PathFile {
+  path: string
+  file: File
+}
+
+/** The files under the package root, the folder that holds `deck.yaml`
+ *  (the shallowest one). Hidden files such as `.DS_Store` are left out. */
+async function packageFiles(files: PathFile[]): Promise<Record<string, ArrayBuffer>> {
+  const deck = files.map((f) => f.path).filter((p) => p === 'deck.yaml' || p.endsWith('/deck.yaml')).sort((a, b) => a.length - b.length)[0]
+  const root = deck ? deck.slice(0, -'deck.yaml'.length) : ''
   const out: Record<string, ArrayBuffer> = {}
-  for (const f of files) {
-    const p = rel(f)
-    if (!p.startsWith(root)) continue
-    const r = p.slice(root.length)
-    if (r.split('/').some((s) => s.startsWith('.'))) continue
-    out[r] = await f.arrayBuffer()
+  for (const { path, file } of files) {
+    if (!path.startsWith(root)) continue
+    const rel = path.slice(root.length)
+    if (rel.split('/').some((s) => s.startsWith('.'))) continue
+    out[rel] = await file.arrayBuffer()
   }
   return out
+}
+
+/** Every file under a dropped folder (File System Entry API). */
+async function entryFiles(entry: FileSystemEntry, prefix = ''): Promise<PathFile[]> {
+  if (entry.isFile) {
+    const file = await new Promise<File>((ok, fail) => (entry as FileSystemFileEntry).file(ok, fail))
+    return [{ path: prefix + entry.name, file }]
+  }
+  const reader = (entry as FileSystemDirectoryEntry).createReader()
+  const out: PathFile[] = []
+  // readEntries returns at most about 100 entries per call.
+  for (;;) {
+    const batch = await new Promise<FileSystemEntry[]>((ok, fail) => reader.readEntries(ok, fail))
+    if (!batch.length) return out
+    for (const e of batch) out.push(...(await entryFiles(e, `${prefix}${entry.name}/`)))
+  }
 }
 
 function Import() {
@@ -74,7 +94,13 @@ function Import() {
   }
 
   const onZip = async (f: File) => prepare(f.name, 'prepareZip', { bytes: await f.arrayBuffer() })
-  const onFolder = async (files: File[]) => prepare('folder', 'prepareFiles', { files: await readFolder(files) })
+  const onFolder = async (name: string, files: PathFile[]) => prepare(name, 'prepareFiles', { files: await packageFiles(files) })
+
+  const onDrop = async (data: DataTransfer) => {
+    const entry = [...data.items].map((i) => i.webkitGetAsEntry?.()).find(Boolean)
+    if (entry?.isDirectory) onFolder(entry.name, await entryFiles(entry))
+    else if (data.files[0]) onZip(data.files[0])
+  }
 
   const update = async (c: ImportChoices) => {
     if (stage.kind !== 'preview') return
@@ -122,12 +148,11 @@ function Import() {
           onDrop={(e) => {
             e.preventDefault()
             setOver(false)
-            const f = e.dataTransfer.files[0]
-            if (f) onZip(f)
+            onDrop(e.dataTransfer)
           }}
         >
           <p className="t-heading" style={{ margin: 0 }}>Choose a deck package</p>
-          <p className="t-small">A ZIP file or a folder with <span className="mono">deck.yaml</span>. Nothing is written until you confirm.</p>
+          <p className="t-small">Drop a ZIP file or a folder with <span className="mono">deck.yaml</span> here, or choose one. Nothing changes until you confirm.</p>
           <div className="row" style={{ justifyContent: 'center' }}>
             <button className="btn btn--solid" onClick={() => zipRef.current?.click()}>Choose ZIP</button>
             <button className="btn" onClick={() => dirRef.current?.click()}>Choose folder</button>
@@ -149,9 +174,9 @@ function Import() {
             multiple
             hidden
             onChange={(e) => {
-              const fs = [...(e.target.files ?? [])]
+              const fs = [...(e.target.files ?? [])].map((file) => ({ path: file.webkitRelativePath || file.name, file }))
               e.target.value = ''
-              if (fs.length) onFolder(fs)
+              if (fs.length) onFolder(fs[0].path.split('/')[0], fs)
             }}
           />
         </div>
