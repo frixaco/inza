@@ -377,7 +377,7 @@ async fn snapshot_info(State(st): State<AppState>, Authed(c): Authed) -> Respons
     let st2 = st.clone();
     let a = c.account.clone();
     let info = srv!(
-        tokio::task::spawn_blocking(move || st2.inner.snapshots.lock().unwrap().snapshot_info(&a))
+        tokio::task::spawn_blocking(move || st2.inner.snapshots.lock().unwrap().snapshot_info(&a, now_ms()))
             .await
             .unwrap_or_else(|e| Err(ServerError::Internal(Error::Storage(e.to_string()))))
     );

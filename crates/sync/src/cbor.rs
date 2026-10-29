@@ -92,6 +92,10 @@ impl MapW {
     }
 }
 
+/// The most integer keys a protocol map has. Messages have fewer than 16,
+/// so a larger map is refused before its keys are compared.
+const MAX_MAP_KEYS: usize = 64;
+
 /// Reader for a map with integer keys.
 pub struct MapR {
     entries: Vec<(u64, Value)>,
@@ -102,6 +106,12 @@ impl MapR {
         let Value::Map(m) = v else {
             return Err(decode_err("expected map"));
         };
+        if m.len() > MAX_MAP_KEYS {
+            return Err(decode_err(format!(
+                "map has {} keys, more than {MAX_MAP_KEYS}",
+                m.len()
+            )));
+        }
         let mut entries = Vec::with_capacity(m.len());
         for (k, v) in m {
             // Unknown non-integer keys are ignored as well.

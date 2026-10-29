@@ -413,7 +413,7 @@ impl<S: ServerStore> Server<S> {
         req: &SyncRequest,
         now: i64,
     ) -> SResult<SyncResponse> {
-        if req.protocol + 1 < PROTOCOL_VERSION {
+        if req.protocol < PROTOCOL_VERSION.saturating_sub(1) {
             return Err(ServerError::UpgradeRequired);
         }
         if req.protocol > PROTOCOL_VERSION {
@@ -552,7 +552,7 @@ impl<S: ServerStore> Server<S> {
         };
         let device_high_seq = tx.device(&device)?.map_or(0, |d| d.high_seq);
         Ok(Some(SyncOk {
-            epoch: row.epoch.unwrap_or(epoch),
+            epoch,
             from_cursor: cursor,
             device_high_seq,
             results,
@@ -577,7 +577,7 @@ impl<S: ServerStore> Server<S> {
         device: DeviceId,
         from: Seq,
     ) -> SResult<Option<SyncOk>> {
-        let epoch = self.store.current_epoch()?;
+        let epoch = self.current_epoch(account)?;
         match self.read_events(account, epoch, device, from, false, Vec::new())? {
             Some(ok) => Ok(if ok.events.is_empty() { None } else { Some(ok) }),
             None => {
@@ -585,7 +585,7 @@ impl<S: ServerStore> Server<S> {
                 let row = tx.account()?;
                 let device_high_seq = tx.device(&device)?.map_or(0, |d| d.high_seq);
                 Ok(Some(SyncOk {
-                    epoch: row.epoch.unwrap_or(epoch),
+                    epoch,
                     from_cursor: from,
                     device_high_seq,
                     results: Vec::new(),
@@ -664,8 +664,23 @@ impl<S: ServerStore> Server<S> {
         Ok(out)
     }
 
-    /// Builds or reuses a snapshot of the confirmed state (§11).
-    pub fn snapshot_info(&mut self, account: &AccountId) -> SResult<SnapshotInfo> {
+    /// The current epoch, with the account moved to it first. After a
+    /// restore, a read must not report the old epoch: a device would take
+    /// the rolled-back state as the state it knows.
+    fn current_epoch(&mut self, account: &AccountId) -> SResult<Epoch> {
+        let epoch = self.store.current_epoch()?;
+        let moved = self.store.begin(account, false)?.account()?.epoch == Some(epoch);
+        if !moved {
+            let mut tx = self.store.begin(account, true)?;
+            ensure_epoch(&mut tx, epoch)?;
+            tx.commit()?;
+        }
+        Ok(epoch)
+    }
+
+    /// Builds or reuses a snapshot of the confirmed state (§11). `now`
+    /// starts the delete delay of a blob that only the old snapshot held.
+    pub fn snapshot_info(&mut self, account: &AccountId, now: i64) -> SResult<SnapshotInfo> {
         let epoch = self.store.current_epoch()?;
         let ct = self.hooks.schema.card_type;
         let row = {
@@ -749,10 +764,10 @@ impl<S: ServerStore> Server<S> {
         if old != refs {
             let mut tx = self.store.begin(account, true)?;
             for h in refs.difference(&old) {
-                tx.adjust_media_ref(h, 1, 0)?;
+                tx.adjust_media_ref(h, 1, now)?;
             }
             for h in old.difference(&refs) {
-                tx.adjust_media_ref(h, -1, 0)?;
+                tx.adjust_media_ref(h, -1, now)?;
             }
             tx.commit()?;
         }
@@ -787,14 +802,14 @@ impl<S: ServerStore> Server<S> {
 
     /// The 256 bucket digests at head (§9.1).
     pub fn bucket_digests(&mut self, account: &AccountId) -> SResult<BucketDigests> {
-        let epoch = self.store.current_epoch()?;
+        let epoch = self.current_epoch(account)?;
         let mut tx = self.store.begin(account, false)?;
         let row = tx.account()?;
         let digests = (0..=255u8)
             .map(|b| tx.bucket_digest(b))
             .collect::<crate::Result<Vec<_>>>()?;
         Ok(BucketDigests {
-            epoch: row.epoch.unwrap_or(epoch),
+            epoch,
             head: row.head_seq,
             digests,
         })
@@ -802,7 +817,7 @@ impl<S: ServerStore> Server<S> {
 
     /// All items of the given buckets at head (§9.1).
     pub fn bucket_items(&mut self, account: &AccountId, buckets: &[u8]) -> SResult<BucketItems> {
-        let epoch = self.store.current_epoch()?;
+        let epoch = self.current_epoch(account)?;
         let mut tx = self.store.begin(account, false)?;
         let row = tx.account()?;
         let buckets = buckets
@@ -810,7 +825,7 @@ impl<S: ServerStore> Server<S> {
             .map(|b| tx.bucket_contents(*b))
             .collect::<crate::Result<Vec<_>>>()?;
         Ok(BucketItems {
-            epoch: row.epoch.unwrap_or(epoch),
+            epoch,
             head: row.head_seq,
             buckets,
         })

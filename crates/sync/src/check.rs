@@ -246,6 +246,17 @@ pub fn decide(
     if let Err(r) = structural(st, ev)? {
         return Ok(reject(out, r));
     }
+    // Without a type base the whole-record rule of §6.1 cannot apply, and
+    // an edit could merge into a record whose type changed under it.
+    if let Body::RecordEdit {
+        key,
+        type_base: None,
+        ..
+    } = &ev.body
+        && schema.type_field(key.rtype).is_some()
+    {
+        return Ok(reject(out, "edit without a type base".into()));
+    }
     if let Err(r) = hooks.validator.validate(ev, st) {
         return Ok(reject(out, r));
     }

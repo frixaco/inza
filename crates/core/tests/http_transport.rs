@@ -117,7 +117,7 @@ impl HttpClient for Fake {
                 let r = SyncRequest::from_cbor(&body()).unwrap();
                 ok(&s.handle_sync(&acct, &r, T0).unwrap())
             }
-            ("GET", "/v1/snapshot") => ok(&s.snapshot_info(&acct).unwrap()),
+            ("GET", "/v1/snapshot") => ok(&s.snapshot_info(&acct, T0).unwrap()),
             ("GET", "/v1/sync/buckets") => ok(&s.bucket_digests(&acct).unwrap()),
             ("POST", "/v1/sync/buckets") => {
                 let v = cbor::from_bytes(&body()).unwrap();

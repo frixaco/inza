@@ -422,7 +422,7 @@ impl Transport for Net<'_> {
         self.flaky()?;
         let r = self
             .server
-            .snapshot_info(self.account)
+            .snapshot_info(self.account, self.now)
             .map_err(|e| self.server_err(e))?;
         roundtrip(&r)
     }
@@ -1375,7 +1375,7 @@ impl Transport for DirectTransport<'_> {
 
     fn snapshot_info(&mut self) -> Result<SnapshotInfo> {
         self.server
-            .snapshot_info(&self.account)
+            .snapshot_info(&self.account, self.now)
             .map_err(|e| Error::Storage(format!("{e:?}")))
     }
 

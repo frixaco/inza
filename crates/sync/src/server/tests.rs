@@ -163,6 +163,31 @@ fn note_type_change_makes_one_conflict() {
 }
 
 #[test]
+fn edit_without_type_base_cannot_skip_the_type_check() {
+    let mut s = server();
+    let (mut a, mut b) = (device(1), device(2));
+    create(&mut a);
+    sync(&mut a, &mut s);
+    sync(&mut b, &mut s);
+    edit(&mut a, 0, b"cloze");
+    sync(&mut a, &mut s);
+    let body = Body::RecordEdit {
+        key: note(),
+        type_base: None,
+        fields: vec![crate::event::FieldChange {
+            field: 2,
+            base: b.record(&note()).unwrap().unwrap().fields[&2].version,
+            value: b"other back".to_vec(),
+        }],
+    };
+    b.commit(vec![body], false).unwrap();
+    sync(&mut b, &mut s);
+    assert_eq!(b.rejections().unwrap().len(), 1);
+    let rec = server_record(&mut s, &acct(), &note()).unwrap();
+    assert_eq!(rec.value(2), Some(&b"back"[..]));
+}
+
+#[test]
 fn delete_vs_edit_and_restore() {
     let mut s = server();
     let (mut a, mut b) = (device(1), device(2));
@@ -794,4 +819,45 @@ fn unsent_create_then_change() {
         ConflictKind::StaleDelete
     );
     assert_eq!(a.record(&key).unwrap().unwrap().status, Status::Live);
+}
+
+#[test]
+fn protocol_bounds_do_not_overflow() {
+    let mut s = server();
+    let req = |protocol| SyncRequest {
+        protocol,
+        client_version: "test".into(),
+        device_id: crate::event::test_device(1),
+        epoch: None,
+        cursor: 0,
+        cursor_hash: [0; 32],
+        batch: Vec::new(),
+        full_bodies: false,
+    };
+    assert!(matches!(
+        s.handle_sync(&acct(), &req(u32::MAX), T0),
+        Err(ServerError::BadRequest(_))
+    ));
+    // The version before the current one is still served.
+    assert!(!matches!(
+        s.handle_sync(&acct(), &req(PROTOCOL_VERSION - 1), T0),
+        Err(ServerError::UpgradeRequired)
+    ));
+    assert!(s.handle_sync(&acct(), &req(PROTOCOL_VERSION), T0).is_ok());
+}
+
+#[test]
+fn huge_maps_are_refused_before_their_keys_are_compared() {
+    use ciborium::value::Value;
+    let map = |n: u64| {
+        Value::Map(
+            (0..n)
+                .map(|k| (Value::Integer(k.into()), Value::Null))
+                .collect(),
+        )
+    };
+    assert!(crate::cbor::MapR::new(map(64)).is_ok());
+    let start = std::time::Instant::now();
+    assert!(crate::cbor::MapR::new(map(200_000)).is_err());
+    assert!(start.elapsed() < std::time::Duration::from_millis(100));
 }
