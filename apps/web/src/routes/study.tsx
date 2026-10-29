@@ -55,28 +55,33 @@ function Study() {
   const [deckTitle, setDeckTitle] = useState('')
   const [notice, setNotice] = useState<string | null>(null)
   const busy = useRef(false)
+  /** Counts card loads and reveals; a load applies only if it is the last. */
+  const gen = useRef(0)
 
-  /** Shows a queue entry (null: nothing left). The entry names the card's
-   *  queue, so the queue is read again only for its counts. */
-  const show = useCallback(async (entry: QueueEntry | null, next: DueCounts | null) => {
+  /** Shows the queue entry that `pick` gives (null: nothing left), with
+   *  its counts when it has them. The entry names the card's queue, so the
+   *  queue is read again only for its counts. */
+  const show = useCallback(async (pick: () => Promise<[QueueEntry | null, DueCounts | null]>) => {
+    // Load first, then switch in one render: the previous card must never
+    // show as a front that Space could reveal and grade again. A newer
+    // action (a reveal, an answer, another load) wins over this one.
+    const g = ++gen.current
+    const [entry, next] = await pick()
+    const counts = next ?? (await core.run<StudyQueue>('queue', { filter })).counts
+    const front = entry ? await core.run<ShownCard>('render', { card: entry.card_id, back: false }) : null
+    if (g !== gen.current) return
     setRevealed(false)
     setTyped({})
     setResults({})
     setPressed(null)
-    setCounts(next ?? (await core.run<StudyQueue>('queue', { filter })).counts)
-    if (!entry) {
-      setCur(null)
-      setDone(true)
-      return
-    }
-    const front = await core.run<ShownCard>('render', { card: entry.card_id, back: false })
-    setCur({ id: entry.card_id, kind: entry.kind, front, back: null, answers: null, shownAt: Date.now() })
-    setDone(false)
+    setCounts(counts)
+    setCur(entry && front ? { id: entry.card_id, kind: entry.kind, front, back: null, answers: null, shownAt: Date.now() } : null)
+    setDone(!entry)
   }, [filter])
 
   const loadNext = useCallback(async () => {
     try {
-      await show(await core.call<QueueEntry | null>('next_card', { filter }), null)
+      await show(async () => [await core.call<QueueEntry | null>('next_card', { filter }), null])
     } catch (e) {
       setError(errorMessage(e))
     }
@@ -106,6 +111,7 @@ function Study() {
   const reveal = useCallback(async () => {
     if (!cur || revealed || busy.current) return
     busy.current = true
+    ++gen.current
     try {
       const [back, answers] = await Promise.all([
         core.run<ShownCard>('render', { card: cur.id, back: true }),
@@ -141,10 +147,10 @@ function Study() {
         })
         setAnswered((n) => n + 1)
         setNotice(r.suspended ? 'That card is a leech: it was suspended. Edit it or unsuspend it in its note.' : r.leeched ? 'That card is a leech: it was tagged leech. Rewriting it often helps.' : null)
-        busy.current = false
-        await show(r.next, r.counts)
+        await show(async () => [r.next, r.counts])
       } catch (e) {
         setError(errorMessage(e))
+      } finally {
         busy.current = false
       }
     },
@@ -158,12 +164,12 @@ function Study() {
       await core.run('undo')
       setAnswered((n) => n - 1)
       setNotice(null)
-      busy.current = false
       await loadNext()
     } catch (e) {
-      busy.current = false
       if (e instanceof CoreCallError && e.core.kind === 'nothing_to_undo') setAnswered(0)
       else setError(errorMessage(e))
+    } finally {
+      busy.current = false
     }
   }, [loadNext, answered])
 
