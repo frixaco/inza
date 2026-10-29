@@ -15,6 +15,8 @@
 use std::borrow::Cow;
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::future::Future;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use ciborium::value::Value;
 use inza_sync::cbor::{self, as_array, as_bytes, as_u64, uint};
@@ -122,10 +124,70 @@ pub const DEFAULT_QUERY_TIMEOUT: std::time::Duration = std::time::Duration::from
 struct Rt {
     handle: Handle,
     timeout: std::time::Duration,
+    timing: Option<Arc<Timing>>,
+}
+
+/// Where the database time of one request went ([`PgStore::set_timing`]):
+/// waiting for a pooled connection, waiting for the account lock, and all
+/// statements (the first two included). The HTTP layer reports it in the
+/// `Server-Timing` header of `POST /v1/sync`.
+#[derive(Debug, Default)]
+pub struct Timing {
+    pool: AtomicU64,
+    lock: AtomicU64,
+    db: AtomicU64,
+}
+
+impl Timing {
+    fn add(c: &AtomicU64, d: std::time::Duration) {
+        c.fetch_add(d.as_nanos() as u64, Ordering::Relaxed);
+    }
+
+    fn get(c: &AtomicU64) -> std::time::Duration {
+        std::time::Duration::from_nanos(c.load(Ordering::Relaxed))
+    }
+
+    /// Waiting for a connection from the pool.
+    pub fn pool(&self) -> std::time::Duration {
+        Self::get(&self.pool)
+    }
+
+    /// Waiting for the account lock (`SELECT … FOR UPDATE`, §8.3 step 2).
+    pub fn lock(&self) -> std::time::Duration {
+        Self::get(&self.lock)
+    }
+
+    /// All database calls, pool and lock waits included.
+    pub fn db(&self) -> std::time::Duration {
+        Self::get(&self.db)
+    }
+}
+
+/// Which part of [`Timing`] a timed future counts as.
+#[derive(Clone, Copy)]
+enum Wait {
+    Pool,
+    Lock,
+}
+
+async fn timed<T>(timing: &Option<Arc<Timing>>, w: Wait, f: impl Future<Output = T>) -> T {
+    let t0 = std::time::Instant::now();
+    let r = f.await;
+    if let Some(t) = timing {
+        Timing::add(
+            match w {
+                Wait::Pool => &t.pool,
+                Wait::Lock => &t.lock,
+            },
+            t0.elapsed(),
+        );
+    }
+    r
 }
 
 fn run<T>(rt: &Rt, f: impl Future<Output = std::result::Result<T, sqlx_core::Error>>) -> Result<T> {
-    rt.handle.block_on(async {
+    let t0 = std::time::Instant::now();
+    let r = rt.handle.block_on(async {
         match tokio::time::timeout(rt.timeout, f).await {
             Ok(r) => r.map_err(db),
             Err(_) => Err(Error::Storage(format!(
@@ -133,7 +195,11 @@ fn run<T>(rt: &Rt, f: impl Future<Output = std::result::Result<T, sqlx_core::Err
                 rt.timeout
             ))),
         }
-    })
+    });
+    if let Some(t) = &rt.timing {
+        Timing::add(&t.db, t0.elapsed());
+    }
+    r
 }
 
 fn now_ms() -> i64 {
@@ -146,13 +212,15 @@ fn now_ms() -> i64 {
 /// timeline ID. The timeline is the higher of the last checkpoint's
 /// timeline and the timeline of the current WAL insert position, so a
 /// promoted standby reports its new timeline before its first checkpoint.
-pub async fn current_epoch(pool: &PgPool) -> std::result::Result<Epoch, sqlx_core::Error> {
+pub async fn current_epoch(
+    conn: impl sqlx_core::executor::Executor<'_, Database = Postgres>,
+) -> std::result::Result<Epoch, sqlx_core::Error> {
     let row = query::<Postgres>(
         "SELECT (SELECT system_identifier FROM pg_control_system()),
                 GREATEST((SELECT timeline_id FROM pg_control_checkpoint()),
                          ('x' || substr(pg_walfile_name(pg_current_wal_lsn()), 1, 8))::bit(32)::int)",
     )
-    .fetch_one(pool)
+    .fetch_one(conn)
     .await?;
     let sys: i64 = row.try_get(0)?;
     let tl: i32 = row.try_get(1)?;
@@ -226,6 +294,7 @@ impl PgStore {
             rt: Rt {
                 handle: Handle::current(),
                 timeout: DEFAULT_QUERY_TIMEOUT,
+                timing: None,
             },
             card_type,
             prefetch: Vec::new(),
@@ -236,6 +305,11 @@ impl PgStore {
     pub fn with_query_timeout(mut self, d: std::time::Duration) -> PgStore {
         self.rt.timeout = d;
         self
+    }
+
+    /// Counts the database time of the calls that follow in `t`.
+    pub fn set_timing(&mut self, t: Arc<Timing>) {
+        self.rt.timing = Some(t);
     }
 
     /// The records that a batch names (its events' targets and cards):
@@ -345,35 +419,42 @@ impl ServerStore for PgStore {
     type Tx<'a> = PgTx;
 
     fn current_epoch(&mut self) -> Result<Epoch> {
-        run(&self.rt, current_epoch(&self.pool))
+        let timing = self.rt.timing.clone();
+        run(&self.rt, async {
+            let mut c = timed(&timing, Wait::Pool, self.pool.acquire()).await?;
+            current_epoch(&mut *c).await
+        })
     }
 
     fn begin(&mut self, account: &AccountId, write: bool) -> Result<PgTx> {
         let rt = self.rt.clone();
         let account = account.0.clone();
+        let timing = rt.timing.clone();
         let (tx, row) = run(&rt, async {
+            let conn = timed(&timing, Wait::Pool, self.pool.acquire()).await?;
             if write {
-                let mut tx = self.pool.begin().await?;
+                let mut tx = Transaction::begin(conn, None).await?;
                 query::<Postgres>(
-                        "INSERT INTO accounts (account_id, jumps, created_at) VALUES ($1, $2, $3) ON CONFLICT DO NOTHING",
-                    )
-                    .bind(&account)
-                    .bind(jumps_to_bytes(&[]))
-                    .bind(now_ms())
-                    .execute(&mut *tx)
-                    .await?;
-                let r = query::<Postgres>(AssertSqlSafe(format!(
+                    "INSERT INTO accounts (account_id, jumps, created_at) VALUES ($1, $2, $3) ON CONFLICT DO NOTHING",
+                )
+                .bind(&account)
+                .bind(jumps_to_bytes(&[]))
+                .bind(now_ms())
+                .execute(&mut *tx)
+                .await?;
+                let lock = query::<Postgres>(AssertSqlSafe(format!(
                     "SELECT {ACCOUNT_COLS} FROM accounts WHERE account_id = $1 FOR UPDATE"
                 )))
                 .bind(&account)
-                .fetch_one(&mut *tx)
-                .await?;
+                .fetch_one(&mut *tx);
+                let r = timed(&timing, Wait::Lock, lock).await?;
                 Ok::<_, sqlx_core::Error>((tx, Some(r)))
             } else {
-                let tx = self
-                    .pool
-                    .begin_with("BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY")
-                    .await?;
+                let tx = Transaction::begin(
+                    conn,
+                    Some("BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY".into_sql_str()),
+                )
+                .await?;
                 Ok((tx, None))
             }
         })?;

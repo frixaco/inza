@@ -49,7 +49,7 @@ use tower_http::services::{ServeDir, ServeFile};
 use tower_http::trace::TraceLayer;
 
 use crate::auth::{self, AuthContext, Authed};
-use crate::db::{PgStore, PgTx};
+use crate::db::{PgStore, PgTx, Timing};
 use crate::live::{self, CHANNEL, Hub};
 use crate::ops::CoreOps;
 use crate::push::{Platform, PushError, PushMessage, PushSender};
@@ -236,6 +236,16 @@ impl AppState {
         account: &AccountId,
         req: SyncRequest,
     ) -> Result<SyncResponse, ServerError> {
+        self.sync_timed(account, req, None).await
+    }
+
+    /// [`AppState::sync`] that counts its database time in `timing`.
+    pub async fn sync_timed(
+        &self,
+        account: &AccountId,
+        req: SyncRequest,
+        timing: Option<Arc<Timing>>,
+    ) -> Result<SyncResponse, ServerError> {
         self.inner.limiter.check(account)?;
         // In a task of its own: when the client goes away during the
         // request, axum drops the handler, but the commit in the blocking
@@ -249,6 +259,9 @@ impl AppState {
             let card_type = st.inner.hooks.card_type();
             let resp = st
                 .blocking(move |mut s| {
+                    if let Some(t) = timing {
+                        s.store.set_timing(t);
+                    }
                     s.store.prefetch(batch_keys(&req.batch, card_type));
                     s.handle_sync(&a, &req, now_ms())
                 })
@@ -525,9 +538,33 @@ async fn sync(
     headers: HeaderMap,
     body: Bytes,
 ) -> Response {
+    let t0 = Instant::now();
     let req: SyncRequest = tri!(decode_body(&headers, &body));
-    let resp = srv!(st.sync(&c.account, req).await);
-    cbor_response(&resp)
+    let timing = Arc::new(Timing::default());
+    let resp = srv!(st.sync_timed(&c.account, req, Some(timing.clone())).await);
+    let mut r = cbor_response(&resp);
+    if let Ok(v) = server_timing(&timing, t0.elapsed()).parse() {
+        r.headers_mut().insert("server-timing", v);
+    }
+    r
+}
+
+/// The `Server-Timing` value of a sync request, in milliseconds: `pool`
+/// (waiting for a connection), `lock` (waiting for the account lock), `db`
+/// (the other database calls), `app` (the rest: decoding, checks, encoding,
+/// scheduling) and `total`.
+fn server_timing(t: &Timing, total: std::time::Duration) -> String {
+    let ms = |d: std::time::Duration| d.as_secs_f64() * 1000.0;
+    let db = t.db().saturating_sub(t.pool() + t.lock());
+    let app = total.saturating_sub(t.db());
+    format!(
+        "pool;dur={:.2}, lock;dur={:.2}, db;dur={:.2}, app;dur={:.2}, total;dur={:.2}",
+        ms(t.pool()),
+        ms(t.lock()),
+        ms(db),
+        ms(app),
+        ms(total)
+    )
 }
 
 async fn bucket_digests(State(st): State<AppState>, Authed(c): Authed) -> Response {
