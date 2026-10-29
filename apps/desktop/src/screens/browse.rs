@@ -15,7 +15,7 @@ use inza_core::{CardRow, SearchQuery, ShownCard};
 
 use crate::app::{Navigate, Route};
 use crate::card::{self, Ctx};
-use crate::state::{AppState, StateEvent};
+use crate::state::{AppState, StateEvent, lock};
 use crate::theme::{AppTheme, FONT_MONO, Palette};
 use crate::ui::{self, Badge, Btn, Size};
 
@@ -80,6 +80,7 @@ pub struct BrowseView {
     preview: Option<(ShownCard, HashMap<String, Arc<RenderImage>>)>,
     scroll: UniformListScrollHandle,
     error: Option<String>,
+    search: Task<()>,
     _subs: [Subscription; 2],
 }
 
@@ -120,6 +121,7 @@ impl BrowseView {
             preview: None,
             scroll: UniformListScrollHandle::new(),
             error: None,
+            search: Task::ready(()),
             _subs: subs,
         }
     }
@@ -167,7 +169,9 @@ impl BrowseView {
         self.reload(cx);
     }
 
-    /// Reads the cards again, keeping the selected card if it still shows.
+    /// Reads the cards again off the main thread (each search reads every
+    /// card), keeping the selected card if it still shows. A newer search
+    /// replaces one that has not finished.
     pub fn reload(&mut self, cx: &mut Context<Self>) {
         let text = self.input.read(cx).value().trim().to_string();
         let q = SearchQuery {
@@ -175,14 +179,24 @@ impl BrowseView {
             text: (!text.is_empty()).then_some(text),
             ..SearchQuery::default()
         };
+        let store = self.state.read(cx).store_handle();
+        let search = cx
+            .background_executor()
+            .spawn(async move { lock(&store).search(&q).map_err(|e| e.to_string()) });
+        self.search = cx.spawn(async move |this, cx| {
+            let r = search.await;
+            this.update(cx, |this, cx| this.show(r, cx)).ok();
+        });
+    }
+
+    fn show(&mut self, r: Result<Vec<CardRow>, String>, cx: &mut Context<Self>) {
         let selected = self.selected_row().map(|r| r.card_id.clone());
-        let r = self.state.read(cx).store().search(&q);
         match r {
             Ok(rows) => {
                 self.rows = rows;
                 self.error = None;
             }
-            Err(e) => self.error = Some(e.to_string()),
+            Err(e) => self.error = Some(e),
         }
         self.filter();
         let again =
