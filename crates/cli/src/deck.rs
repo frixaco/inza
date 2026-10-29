@@ -435,7 +435,7 @@ fn preview_text(p: &ImportPreview, a: Ansi) -> String {
             "{} {} \"{}\" {target}",
             a.bold("Import"),
             p.package_id,
-            crate::paint::clean(&p.title)
+            crate::text::one_line(&p.title)
         ),
         format!(
             "  Notes: {} added · {} updated · {} unchanged · {} missing from the package · {} you deleted",

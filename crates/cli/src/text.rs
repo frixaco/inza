@@ -99,10 +99,25 @@ pub fn event_kind(kind: u16) -> &'static str {
     }
 }
 
-/// `s` cut to `width` display columns, with `…` when cut. Control
-/// characters are removed, since `s` is often deck content.
+/// `s` as one line for a list or table: line breaks and tabs become
+/// spaces, and control characters and bidirectional overrides are removed,
+/// since `s` is often deck content (an override would reorder the rest of
+/// the line on the terminal).
+pub fn one_line(s: &str) -> String {
+    s.chars()
+        .filter_map(|c| match c {
+            '\n' | '\t' | '\r' => Some(' '),
+            '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}' => None,
+            c if c.is_control() => None,
+            c => Some(c),
+        })
+        .collect()
+}
+
+/// `s` cut to `width` display columns, with `…` when cut, on one line
+/// ([`one_line`]).
 pub fn truncate(s: &str, width: usize) -> String {
-    let s = &crate::paint::clean(s);
+    let s = &one_line(s);
     if s.width() <= width {
         return s.to_string();
     }
@@ -121,12 +136,12 @@ pub fn truncate(s: &str, width: usize) -> String {
 }
 
 /// Columns aligned by display width, with a dim header. The last column is
-/// not padded. Control characters are removed from the cells, since they
-/// often hold deck content (titles, tags).
+/// not padded. Each cell is one line ([`one_line`]), since cells often hold
+/// deck content (titles, tags).
 pub fn table(header: &[&str], rows: &[Vec<String>], a: Ansi) -> String {
     let rows: Vec<Vec<String>> = rows
         .iter()
-        .map(|r| r.iter().map(|c| crate::paint::clean(c)).collect())
+        .map(|r| r.iter().map(|c| one_line(c)).collect())
         .collect();
     let mut widths: Vec<usize> = header.iter().map(|h| h.width()).collect();
     for r in &rows {
@@ -195,5 +210,68 @@ mod tests {
             Ansi::default(),
         );
         assert_eq!(t, "ID       TITLE\nme/日本  x\na        y");
+    }
+}
+
+#[cfg(test)]
+mod props {
+    use super::*;
+    use proptest::prelude::*;
+
+    /// Text as deck content can hold it: any script, wide and combining
+    /// characters, controls, and bidirectional overrides.
+    fn content() -> impl Strategy<Value = String> {
+        proptest::collection::vec(
+            prop_oneof![
+                any::<char>(),
+                Just('\n'),
+                Just('\t'),
+                Just('\u{1b}'),
+                Just('\u{202e}'),
+                Just('\u{2067}'),
+                Just('\u{301}'),
+                Just('日'),
+                Just('👩'),
+                Just('\u{200d}'),
+            ],
+            0..40,
+        )
+        .prop_map(|v| v.into_iter().collect())
+    }
+
+    fn single_line(s: &str) -> bool {
+        !s.chars().any(|c| {
+            c.is_control() || matches!(c, '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
+        })
+    }
+
+    proptest! {
+        #[test]
+        fn truncate_fits_the_width_on_one_line(s in content(), width in 1usize..30) {
+            let t = truncate(&s, width);
+            prop_assert!(t.width() <= width, "{t:?} is wider than {width}");
+            prop_assert!(single_line(&t), "{t:?}");
+        }
+
+        #[test]
+        fn table_rows_stay_rows_and_columns_line_up(
+            cells in proptest::collection::vec((content(), content()), 1..6)
+        ) {
+            let rows: Vec<Vec<String>> = cells
+                .iter()
+                .map(|(a, b)| vec![a.clone(), b.clone(), "end".into()])
+                .collect();
+            let t = table(&["A", "B", "C"], &rows, Ansi::default());
+            let lines: Vec<&str> = t.split('\n').collect();
+            prop_assert_eq!(lines.len(), rows.len() + 1, "{}", t);
+            // The last column starts at the same display column on every
+            // line.
+            let col = |l: &str| l.rfind("end").or_else(|| l.rfind('C')).map(|i| l[..i].width());
+            let first = col(lines[0]);
+            for l in &lines[1..] {
+                prop_assert!(single_line(l), "{l:?}");
+                prop_assert_eq!(col(l), first, "{}", t);
+            }
+        }
     }
 }

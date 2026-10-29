@@ -329,7 +329,7 @@ fn issues_text(i: &Issues, a: Ansi) -> String {
             "{} {}: {}",
             a.yellow("rejected"),
             r.kind,
-            crate::paint::clean(&r.reason)
+            crate::text::one_line(&r.reason)
         ));
     }
     t.join("\n")

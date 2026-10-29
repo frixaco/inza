@@ -225,7 +225,7 @@ fn interactive(cx: &Ctx, s: &mut Store, filter: &StudyFilter) -> Result {
         stdout_line(format!(
             "\n{}  {}",
             counts_line(counts, a),
-            a.dim(&crate::paint::clean(&front.deck_title))
+            a.dim(&crate::text::one_line(&front.deck_title))
         ));
         stdout_line(format!(
             "\n{}\n",
