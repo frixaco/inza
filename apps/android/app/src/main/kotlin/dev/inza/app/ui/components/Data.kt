@@ -1,0 +1,200 @@
+package dev.inza.app.ui.components
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsFocusedAsState
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import dev.inza.app.core.DueCounts
+import dev.inza.app.ui.count
+import dev.inza.cardview.theme.InzaFonts
+import dev.inza.cardview.theme.InzaTokens
+import dev.inza.cardview.theme.LocalInzaColors
+
+enum class BadgeKind { Neutral, New, Learn, Review, Warn, Suspended }
+
+/** `.badge`, with the queue dot for queue kinds. */
+@Composable
+fun Badge(text: String, kind: BadgeKind = BadgeKind.Neutral, modifier: Modifier = Modifier) {
+    val c = LocalInzaColors.current
+    val (fg, bg) = when (kind) {
+        BadgeKind.New -> c.easyInk to c.easy.copy(alpha = 0.12f)
+        BadgeKind.Learn -> c.againInk to c.again.copy(alpha = 0.12f)
+        BadgeKind.Review -> c.goodInk to c.good.copy(alpha = 0.12f)
+        BadgeKind.Warn -> c.hardInk to c.hard.copy(alpha = 0.16f)
+        BadgeKind.Suspended -> c.ink3 to Color.Transparent
+        BadgeKind.Neutral -> c.ink2 to c.sunk
+    }
+    val shape = RoundedCornerShape(999.dp)
+    Row(
+        modifier
+            .height(24.dp)
+            .background(bg, shape)
+            .then(if (kind == BadgeKind.Suspended) Modifier.border(1.dp, c.lineStrong, shape) else Modifier)
+            .padding(horizontal = 9.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        if (kind in setOf(BadgeKind.New, BadgeKind.Learn, BadgeKind.Review, BadgeKind.Warn)) Led(fg)
+        T(text, TextStyle(fontFamily = InzaFonts.ui, fontWeight = FontWeight.Medium, fontSize = 13.sp, lineHeight = 13.sp), fg, maxLines = 1)
+    }
+}
+
+/** New, learning, and due counts in their queue inks; a zero is quiet. [current] underlines one queue. */
+@Composable
+fun CountsRow(counts: DueCounts, cell: Dp = 44.dp, fontSize: Int = 15, current: Int = -1) {
+    val c = LocalInzaColors.current
+    val cells = listOf(counts.new to c.easyInk, counts.learning to c.againInk, counts.review to c.goodInk)
+    Row(
+        Modifier.clearAndSetSemantics {
+            contentDescription = "${count(counts.new, "new card")}, ${counts.learning} learning, ${counts.review} due"
+        },
+        horizontalArrangement = Arrangement.spacedBy(2.dp),
+    ) {
+        cells.forEachIndexed { i, (n, color) ->
+            val style = TextStyle(
+                fontFamily = InzaFonts.ui,
+                fontWeight = if (n == 0) FontWeight.Normal else FontWeight.SemiBold,
+                fontSize = fontSize.sp,
+                lineHeight = (fontSize + 9).sp,
+                textAlign = TextAlign.End,
+                fontFeatureSettings = "tnum",
+            )
+            Box(Modifier.width(cell), contentAlignment = Alignment.CenterEnd) {
+                T(
+                    "%,d".format(n),
+                    style,
+                    if (n == 0) c.ink3 else color,
+                    if (i == current) Modifier.underline(color) else Modifier,
+                )
+            }
+        }
+    }
+}
+
+/** The column legends above [CountsRow]s. */
+@Composable
+fun CountsHead(cell: Dp = 44.dp) {
+    val c = LocalInzaColors.current
+    Row(Modifier.clearAndSetSemantics {}, horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+        for (label in listOf("New", "Lrn", "Due")) T(label, Type.legend, c.ink3, Modifier.width(cell), align = TextAlign.End)
+    }
+}
+
+private fun Modifier.underline(color: Color) = drawBehind {
+    val h = 2.dp.toPx()
+    drawRect(color, Offset(0f, size.height - h), Size(size.width, h))
+}
+
+/** `.deck-row`: a deck with its counts. */
+@Composable
+fun DeckRow(title: String, sub: String?, counts: DueCounts, onClick: () -> Unit, modifier: Modifier = Modifier, selected: Boolean = false) {
+    val c = LocalInzaColors.current
+    val interaction = remember { MutableInteractionSource() }
+    val focused by interaction.collectIsFocusedAsState()
+    val shape = RoundedCornerShape(InzaTokens.r3)
+    Row(
+        modifier
+            .focusRing(focused, c.focus, InzaTokens.r3)
+            .fillMaxWidth()
+            .clip(shape)
+            .background(if (selected) c.hover else c.surface)
+            .border(1.dp, if (selected) c.lineStrong else c.line, shape)
+            .selectable(selected, interaction, indication = null, role = Role.Button, onClick = onClick)
+            .heightIn(min = 64.dp)
+            .padding(horizontal = 16.dp, vertical = 12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            T(title, TextStyle(fontFamily = InzaFonts.ui, fontWeight = FontWeight.SemiBold, fontSize = 17.sp, lineHeight = 22.sp), c.ink, maxLines = 2)
+            if (sub != null) T(sub, Type.meta, c.ink3, maxLines = 1)
+        }
+        CountsRow(counts)
+    }
+}
+
+/** `.tabs`: underline tabs with counts. */
+@Composable
+fun Tabs(items: List<Pair<String, String?>>, selected: Int, onSelect: (Int) -> Unit, modifier: Modifier = Modifier) {
+    val c = LocalInzaColors.current
+    Row(
+        modifier
+            .fillMaxWidth()
+            .drawBehind { drawRect(c.line, Offset(0f, size.height - 1.dp.toPx()), Size(size.width, 1.dp.toPx())) }
+            .horizontalScroll(rememberScrollState()),
+    ) {
+        items.forEachIndexed { i, (label, n) ->
+            val on = i == selected
+            Row(
+                Modifier
+                    .height(44.dp)
+                    .selectable(on, role = Role.Tab) { onSelect(i) }
+                    .then(if (on) Modifier.underline(c.ink) else Modifier)
+                    .padding(horizontal = 7.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                T(label, TextStyle(fontFamily = InzaFonts.ui, fontWeight = FontWeight.Medium, fontSize = 15.sp, lineHeight = 20.sp), if (on) c.ink else c.ink3, maxLines = 1)
+                if (n != null) T(n, Type.legend.copy(fontFeatureSettings = "tnum"), if (on) c.ink2 else c.ink3, maxLines = 1)
+            }
+        }
+    }
+}
+
+/** `.stat`: a legend above a value. */
+@Composable
+fun Stat(label: String, value: String, modifier: Modifier = Modifier, valueColor: Color? = null) {
+    val c = LocalInzaColors.current
+    Column(modifier.semantics(mergeDescendants = true) {}, verticalArrangement = Arrangement.spacedBy(2.dp)) {
+        T(label, Type.legend, c.ink3, maxLines = 1)
+        T(value, Type.stat, valueColor ?: c.ink, maxLines = 1)
+    }
+}
+
+/** `.meter`: a plain bar for a share of a whole. */
+@Composable
+fun Meter(fraction: Float, modifier: Modifier = Modifier, color: Color = LocalInzaColors.current.ink2) {
+    val c = LocalInzaColors.current
+    Box(
+        modifier
+            .fillMaxWidth()
+            .height(6.dp)
+            .clip(RoundedCornerShape(999.dp))
+            .background(c.sunk)
+            .drawBehind { drawRect(color, size = Size(size.width * fraction.coerceIn(0f, 1f), size.height)) },
+    )
+}
