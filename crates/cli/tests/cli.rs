@@ -250,8 +250,15 @@ fn import_previews_then_merges_per_field() {
         strings(&e.ok(&["note", "list", "me/copy"]), "note_id"),
         ["a", "b"]
     );
-    let decks = strings(&e.ok(&["deck", "list"]), "id");
-    assert_eq!(decks, ["me/copy", "me/p"]);
+    // Each deck counts its own live notes and cards (me/p:c is archived).
+    let rows = e.ok(&["deck", "list"]);
+    assert_eq!(strings(&rows, "id"), ["me/copy", "me/p"]);
+    let n = |i: usize, k: &str| (rows[i]["notes"].clone(), rows[i]["due"][k].clone());
+    assert_eq!(
+        (n(0, "new"), n(1, "new")),
+        ((2.into(), 2.into()), (1.into(), 1.into())),
+        "{rows}"
+    );
 }
 
 #[test]

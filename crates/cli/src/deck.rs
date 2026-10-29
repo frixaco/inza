@@ -1,13 +1,15 @@
 //! `inza deck`: deck packages (new, check, import, export) and stored decks.
 
+use std::collections::BTreeMap;
 use std::io::{BufRead, IsTerminal, Write};
 use std::path::Path;
 use std::process::ExitCode;
 
 use inza_core::import::{DeckTarget, ImportPreview, MissingChoice, Pick, TargetMode};
 use inza_core::sched::DueCounts;
+use inza_core::sync::types::Status;
 use inza_core::{
-    DeckEdit, DeckView, ExportOptions, ImportChoices, RecordStatus, StudyFilter, deck as format,
+    DeckEdit, DeckView, ExportOptions, ImportChoices, RecordStatus, deck as format, schema,
 };
 use serde::Serialize;
 use serde_json::json;
@@ -521,22 +523,35 @@ struct DeckRow {
 
 fn list(cx: &mut Ctx, archived: bool) -> Result {
     let mut s = cx.store()?;
+    // One read of the notes and one queue for all decks: per-deck reads
+    // grow with decks × cards.
+    let mut due: BTreeMap<String, DueCounts> = s
+        .deck_counts()?
+        .into_iter()
+        .map(|c| (c.deck_id, c.counts))
+        .collect();
+    let mut notes: BTreeMap<String, usize> = BTreeMap::new();
+    for (id, r) in s
+        .device()
+        .records(schema::NOTE)
+        .map_err(inza_core::Error::from)?
+    {
+        if r.status == Status::Live
+            && let Some((deck, _)) = schema::parse_note_id(&id)
+        {
+            *notes.entry(deck).or_default() += 1;
+        }
+    }
     let mut rows = Vec::new();
     for d in s.decks()? {
         if d.status == RecordStatus::Deleted || (d.status == RecordStatus::Archived && !archived) {
             continue;
         }
-        let notes = s.deck_notes(&d.id, false)?.len();
-        let due = s
-            .queue(&StudyFilter {
-                decks: vec![d.id.clone()],
-                tags: Vec::new(),
-            })?
-            .counts;
         rows.push(DeckRow {
+            notes: notes.remove(&d.id).unwrap_or(0),
+            // An archived deck is out of study: nothing is due.
+            due: due.remove(&d.id).unwrap_or_default(),
             deck: d,
-            notes,
-            due,
         });
     }
     cx.out.emit(&rows, |a| {
