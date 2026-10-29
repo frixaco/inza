@@ -23,6 +23,11 @@ export function errorMessage(e: unknown): string {
   return e instanceof Error ? e.message : String(e)
 }
 
+/** A write whose answer was lost when the tab holding the database closed. */
+function lostWrite(): CoreCallError {
+  return new CoreCallError({ kind: 'interrupted', message: 'The Inza tab that held the database closed. Check whether the change was saved, then try again.' })
+}
+
 type Waiting = { op: string; args: Record<string, unknown>; resolve: (v: unknown) => void; reject: (e: unknown) => void }
 
 class Core {
@@ -30,7 +35,8 @@ class Core {
   /** The database could not be opened: every call fails with this. */
   fatal: CoreFailure | null = null
   persisted: boolean | null = null
-  status: SyncStatus = { state: session() ? 'idle' : 'signed_out', lastSync: null, unacked: 0 }
+  /** Until the tab that holds the database reports, sync is in progress. */
+  status: SyncStatus = { state: session() ? 'syncing' : 'signed_out', lastSync: null, unacked: 0 }
 
   private started = false
   private bc: BroadcastChannel | null = null
@@ -72,33 +78,50 @@ class Core {
       this.workerWaiting.delete(e.data.id)
       done?.(e.data)
     }
-    this.ready = this.toWorker('open', { name: databaseName() }).then((r) => {
-      if (!r.ok) throw new CoreCallError(r.error)
-    })
+    // The account this database belongs to (null: opened signed out).
+    const account = session()?.account ?? null
+    this.ready = this.open(databaseName())
     try {
       await this.ready
     } catch (e) {
       this.fatal = (e as CoreCallError).core
-      this.notifyStatus()
     }
     // The browser may delete OPFS data unless storage is persistent (SYNC §9.8).
     navigator.storage?.persist?.().then((p) => (this.persisted = p))
     this.sync = new SyncLoop(
+      account,
       (op, args = {}, transfer = []) => this.toWorker(op, args, transfer),
       (s) => this.setStatus(s),
       (ops) => this.announce(ops),
     )
-    this.status = this.sync.status
+    this.status = this.fatal ? { state: 'error', lastSync: null, unacked: 0, message: 'The database is not open.' } : this.sync.status
+    this.notifyStatus()
     this.announceLeader()
-    // Requests this tab sent to a previous holder run here now.
+    // Requests this tab sent to a previous holder: reads run here; writes
+    // may already have run there, so they fail instead of running twice.
     for (const [id, w] of this.waiting) {
       this.waiting.delete(id)
-      this.exec(w.op, w.args).then(w.resolve, w.reject)
+      if (isWrite(w.op, w.args)) w.reject(lostWrite())
+      else this.exec(w.op, w.args).then(w.resolve, w.reject)
     }
-    // Another tab signed in or out: sync with the new session.
-    window.addEventListener('storage', (e) => e.key === 'inza.session' && this.sync?.soon(0))
+    // Another tab signed in, out, or as someone else: this database belongs
+    // to the old account, so open the right one.
+    window.addEventListener('storage', (e) => {
+      if (e.key === 'inza.session' && (session()?.account ?? null) !== account) location.reload()
+    })
     if (!this.fatal) this.sync.soon(0)
     return new Promise<void>(() => {}) // hold the lock while the tab lives
+  }
+
+  /** Opens the database. Right after a leader change the old worker may
+   *  still hold the OPFS files for a moment, so failures are retried. */
+  private async open(name: string): Promise<void> {
+    for (let attempt = 0; ; attempt++) {
+      const r = await this.toWorker('open', { name })
+      if (r.ok) return
+      if (attempt === 4) throw new CoreCallError(r.error)
+      await new Promise((ok) => setTimeout(ok, 250 * 2 ** attempt))
+    }
   }
 
   private announceLeader() {
@@ -183,7 +206,15 @@ class Core {
         this.status = m.status
         this.fatal = m.fatal
         this.notifyStatus()
-        for (const [id, w] of this.waiting) this.post({ type: 'req', tab: TAB, id, op: w.op, args: w.args })
+        for (const [id, w] of this.waiting) {
+          if (!isWrite(w.op, w.args)) {
+            this.post({ type: 'req', tab: TAB, id, op: w.op, args: w.args })
+            continue
+          }
+          // The previous holder may have run it: never run a write twice.
+          this.waiting.delete(id)
+          w.reject(lostWrite())
+        }
         return
       case 'changed':
         for (const l of this.changeListeners) l(m.ops)

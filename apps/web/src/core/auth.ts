@@ -156,7 +156,7 @@ export async function beginSignIn(issuer: Issuer, back = '/settings'): Promise<n
     redirect: location.origin + CALLBACK_PATH,
     back,
   }
-  sessionStorage.setItem(PENDING, JSON.stringify(p))
+  localStorage.setItem(`${PENDING}.${p.state}`, JSON.stringify({ ...p, at: Date.now() }))
   const url = new URL(meta.authorization_endpoint)
   url.search = new URLSearchParams({
     response_type: 'code',
@@ -184,10 +184,13 @@ async function tokenRequest(endpoint: string, form: Record<string, string>): Pro
 
 /** Finishes a sign-in on `/auth/callback`. Returns the path to go back to. */
 export async function completeSignIn(params: URLSearchParams): Promise<string> {
-  const p: Pending | null = JSON.parse(sessionStorage.getItem(PENDING) ?? 'null')
-  sessionStorage.removeItem(PENDING)
+  // Kept in localStorage by state, so a provider that returns in another
+  // tab (an email link) still finishes. Each sign-in can be used once.
+  const key = `${PENDING}.${params.get('state') ?? ''}`
+  const p: (Pending & { at: number }) | null = JSON.parse(localStorage.getItem(key) ?? 'null')
+  localStorage.removeItem(key)
   if (params.get('error')) throw new Error(`Sign-in failed: ${params.get('error_description') ?? params.get('error')}`)
-  if (!p || params.get('state') !== p.state) throw new Error('This sign-in link is not from this browser. Sign in again.')
+  if (!p || params.get('state') !== p.state || Date.now() - p.at > 15 * 60_000) throw new Error('This sign-in link is not from this browser, or it is too old. Sign in again.')
   const code = params.get('code')
   if (!code) throw new Error('The sign-in provider sent no code. Sign in again.')
   const t = await tokenRequest(p.tokenEndpoint, {

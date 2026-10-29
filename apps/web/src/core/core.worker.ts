@@ -109,9 +109,14 @@ type Args = Record<string, any>
 
 const handlers: Record<string, (a: Args) => unknown> = {
   open: (a) => {
-    opening ??= init().then(async () => {
-      store = await InzaStore.openOpfs('inza', a.name)
-    })
+    opening ??= init()
+      .then(async () => {
+        store = await InzaStore.openOpfs('inza', a.name)
+      })
+      .catch((e) => {
+        opening = null // the next open tries again
+        throw e
+      })
     return opening.then(() => true)
   },
   setAuth: (a) => {

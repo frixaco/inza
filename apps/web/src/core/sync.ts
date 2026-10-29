@@ -53,13 +53,18 @@ export class SyncLoop {
   private ws: WebSocket | null = null
   private wsFailures = 0
   private wsTimer: ReturnType<typeof setTimeout> | null = null
+  /** No sync before this time (backoff, Retry-After; Infinity after 426). */
+  private notBefore = 0
 
   constructor(
+    /** The account whose database the worker has open; null when it was
+     *  opened signed out. Sync runs only while that account is signed in. */
+    private account: string | null,
     private worker: WorkerCall,
     private onStatus: (s: SyncStatus) => void,
     private onChanged: (ops: string[]) => void,
   ) {
-    this.status = { state: session() ? 'idle' : 'signed_out', lastSync: null, unacked: 0 }
+    this.status = { state: account ? 'syncing' : 'signed_out', lastSync: null, unacked: 0 }
     setInterval(() => !this.live && this.soon(0), PERIOD_MS)
   }
 
@@ -70,14 +75,22 @@ export class SyncLoop {
 
   /** Schedules a sync in `ms`; a sooner request replaces a later one. */
   soon(ms: number) {
+    const wait = Math.max(ms, this.notBefore - Date.now())
+    if (wait === Infinity) return
     if (this.timer) clearTimeout(this.timer)
-    this.timer = setTimeout(() => this.run(), ms)
+    this.timer = setTimeout(() => this.run(), wait)
   }
 
   /** A local change: send it 2 s after the last one. */
   changed() {
     this.dirty = true
+    if (this.account) this.set({ ...this.status, unacked: this.status.unacked + 1 })
     this.soon(DEBOUNCE_MS)
+  }
+
+  /** True while the signed-in account is the one whose database is open. */
+  private ours(): boolean {
+    return this.account !== null && session()?.account === this.account
   }
 
   /** The tab goes to the background: send unsent changes now. */
@@ -104,57 +117,66 @@ export class SyncLoop {
       this.again = true
       return
     }
-    if (!session()) {
+    if (!this.ours()) {
+      // Signed out, or another account signed in: this database must never
+      // sync with its token. The tab reloads with the right database.
       this.set({ ...this.status, state: 'signed_out', message: undefined })
       return
     }
     this.running = true
     this.dirty = false
     this.set({ ...this.status, state: 'syncing', message: undefined })
+    let ok = false
     try {
-      await this.once()
+      ok = await this.once()
     } finally {
       this.running = false
-      if (this.again) {
+      if (this.again && ok) {
         this.again = false
         this.soon(0)
       }
     }
   }
 
-  private async once() {
+  /** One sync; false when it failed and a backoff is set. */
+  private async once(): Promise<boolean> {
     let r = await this.sync(false)
     // A token the server refuses: renew it once and try again.
     if (!r.ok && r.error.status === 401) r = await this.sync(true)
     if (!r.ok) {
       this.failures++
       this.set(failedStatus(r.error, this.status))
-      if (this.status.state !== 'outdated') this.soon(backoffMs(this.failures, r.error.retryAfterMs))
-      return
+      this.notBefore = this.status.state === 'outdated' ? Infinity : Date.now() + backoffMs(this.failures, r.error.retryAfterMs)
+      this.soon(0)
+      return false
     }
+    this.notBefore = 0
     const rep = r.value as SyncReport
     this.onChanged(['sync'])
     if (rep.blocked) {
       // Pulled events this version cannot read (SYNC §9.6): local changes
       // are still pushed; try again later.
       this.set({ state: 'blocked', lastSync: Date.now(), unacked: rep.unacked, message: 'Another device uses a newer version of Inza. Reload the page to update.' })
-      this.soon(PERIOD_MS)
-      return
+      this.notBefore = Date.now() + PERIOD_MS
+      this.soon(0)
+      return false
     }
     if (rep.backoff) {
       this.failures++
       this.set({ state: 'error', lastSync: this.status.lastSync, unacked: rep.unacked, message: 'The server asked Inza to wait. Inza tries again soon.' })
-      this.soon(backoffMs(this.failures))
-      return
+      this.notBefore = Date.now() + backoffMs(this.failures)
+      this.soon(0)
+      return false
     }
     this.failures = 0
     this.set({ state: 'idle', lastSync: Date.now(), unacked: rep.unacked })
     if (!rep.done) {
       this.soon(0)
-      return
+      return true
     }
     await this.media()
     this.openLive()
+    return true
   }
 
   private async sync(renew: boolean): Promise<WorkerResponse> {
@@ -178,7 +200,7 @@ export class SyncLoop {
   }
 
   private async openLive() {
-    if (this.ws || this.wsTimer || typeof WebSocket === 'undefined') return
+    if (this.ws || this.wsTimer || !this.ours() || typeof WebSocket === 'undefined') return
     const token = await getToken()
     if (!token || this.ws) return
     const base = config.server || location.origin
@@ -187,6 +209,7 @@ export class SyncLoop {
     this.ws = ws
     ws.onopen = async () => {
       // The first message is a sync request; then the server pushes.
+      if (this.running) return // a POST is in flight; the server pushes after it anyway
       const r = await this.worker('liveRequest')
       if (r.ok && ws.readyState === WebSocket.OPEN) ws.send(r.value as ArrayBuffer)
     }
@@ -204,7 +227,7 @@ export class SyncLoop {
     }
     ws.onclose = (e) => {
       if (this.ws === ws) this.ws = null
-      if (!session()) return
+      if (!this.ours()) return
       // 4001: the token expired. Open again at once with a new one.
       const expired = e.code === 4001
       this.wsTimer = setTimeout(
