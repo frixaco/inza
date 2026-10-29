@@ -3,7 +3,7 @@ import { type ReactNode, useEffect, useState } from 'react'
 import { core, errorMessage } from '../core/client'
 import { useCore } from '../core/hooks'
 import type { CardRow, DeckView } from '../core/types'
-import { fmtInt, fmtSecs } from '../lib/format'
+import { dayDate, fmtInt, fmtSecs } from '../lib/format'
 
 export const Route = createFileRoute('/browse')({
   validateSearch: (s: Record<string, unknown>): { q?: string; deck?: string } => ({
@@ -33,7 +33,7 @@ const SHOWN = 500
 function dueText(r: CardRow): string {
   if (r.due.kind === 'new') return `#${r.due.position + 1}`
   if (r.due.kind === 'at') return r.due.ms <= Date.now() ? 'now' : `in ${fmtSecs((r.due.ms - Date.now()) / 1000)}`
-  return `day ${r.due.day}`
+  return dayDate(r.due.day)
 }
 
 function Browse() {

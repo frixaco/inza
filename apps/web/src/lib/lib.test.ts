@@ -1,6 +1,6 @@
 import { expect, test } from 'bun:test'
 import { nextClozeId } from './cloze'
-import { fmtSecs } from './format'
+import { dayDate, fmtSecs } from './format'
 
 test('nextClozeId continues after the highest number, never fills gaps', () => {
   expect(nextClozeId(['no cloze'])).toBe('c1')
@@ -18,4 +18,12 @@ test('fmtSecs rounds into the unit of the grade buttons', () => {
   expect(fmtSecs(86400 * 45)).toBe('1.5mo')
   expect(fmtSecs(86400 * 400)).toBe('1.1y')
   expect(fmtSecs(86400 * 365.25 * 12)).toBe('12y')
+})
+
+test('dayDate is the calendar date of a day number, in no time zone', () => {
+  // Day 0 is 1970-01-01; 20761 is 2026-11-04 (Python: date(1970,1,1) + timedelta(20761)).
+  // A local-time conversion would give Nov 3 west of UTC.
+  expect(dayDate(20761, new Date(2026, 9, 29))).toBe('Nov 4')
+  expect(dayDate(0, new Date(2026, 9, 29))).toBe('Jan 1, 1970')
+  expect(dayDate(20819, new Date(2026, 9, 29))).toBe('Jan 1, 2027')
 })
