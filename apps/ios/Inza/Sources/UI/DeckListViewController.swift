@@ -70,7 +70,14 @@ final class DeckListViewController: UITableViewController, UIDocumentPickerDeleg
         buildEmptyState()
         for name in [AppCore.didChange, SyncController.didFinish] {
             NotificationCenter.default.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
-                MainActor.assumeIsolated { self?.reload() }
+                // Only a list on screen reloads; the other one (the app has
+                // a list for compact and one for expanded widths, and study
+                // can cover it) reloads in `viewWillAppear`. Each reload
+                // reads every card, and the core runs one call at a time.
+                MainActor.assumeIsolated {
+                    guard self?.viewIfLoaded?.window != nil else { return }
+                    self?.reload()
+                }
             }
         }
         reload()
