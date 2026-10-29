@@ -21,6 +21,8 @@ pub const MAX_DECOMPRESSED_BYTES: usize = 16 * 1024 * 1024;
 pub const MAX_BATCH_BYTES: usize = 1024 * 1024;
 /// Maximum events per batch.
 pub const MAX_BATCH_EVENTS: usize = 10_000;
+/// At most this many retired device IDs in one request (§9.4).
+pub const MAX_RETIRED_IDS: usize = 1000;
 
 /// WebSocket close code when the JWT expires (§8.1).
 pub const CLOSE_TOKEN_EXPIRED: u16 = 4001;
@@ -83,6 +85,20 @@ pub fn encode<M: Message>(m: &M) -> Body {
 
 pub fn decode<M: Message>(content_type: &str, bytes: &[u8]) -> Result<M> {
     M::from_cbor(&decode_bytes(content_type, bytes)?)
+}
+
+/// The first bytes of a zstd frame.
+pub const ZSTD_MAGIC: [u8; 4] = [0x28, 0xB5, 0x2F, 0xFD];
+
+/// The content type of a WebSocket message (§12: a message has no header,
+/// so a zstd frame is recognized by its magic number; CBOR never starts
+/// with it).
+pub fn message_content_type(bytes: &[u8]) -> &'static str {
+    if bytes.starts_with(&ZSTD_MAGIC) {
+        CONTENT_TYPE_CBOR_ZSTD
+    } else {
+        CONTENT_TYPE_CBOR
+    }
 }
 
 /// Exponential backoff with full jitter: 1 s base, 5 minute cap (§9.7).

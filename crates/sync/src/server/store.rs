@@ -71,7 +71,8 @@
 //! | [`ServerStore::current_epoch`] | `SELECT system_identifier FROM pg_control_system()` and `SELECT timeline_id FROM pg_control_checkpoint()` |
 //! | [`ServerTx::event_by_id`] | `SELECT … FROM events WHERE account_id=$1 AND device_id=$2 AND device_seq=$3` |
 //! | [`ServerTx::events_after`] | `SELECT … FROM events WHERE account_id=$1 AND seq > $2 ORDER BY seq LIMIT n` |
-//! | [`ServerTx::group_members`] | `SELECT … FROM events WHERE account_id=$1 AND device_id=$2 AND group_id=$3 AND NOT group_end AND NOT EXISTS (… group_end)` |
+//! | [`ServerTx::group_members`] | `SELECT … FROM events WHERE account_id=$1 AND group_id=$2 AND pending AND NOT EXISTS (… group_end) ORDER BY seq` |
+//! | [`ServerTx::group_ended`] | `SELECT EXISTS (SELECT 1 FROM events WHERE account_id=$1 AND group_id=$2 AND group_end)` |
 //! | [`ServerTx::savepoint`] | `SAVEPOINT grp` / `ROLLBACK TO SAVEPOINT grp` / `RELEASE SAVEPOINT grp` |
 //! | [`ServerTx::adjust_media_ref`] | `INSERT INTO media_blobs … ON CONFLICT (sha256) DO UPDATE SET ref_count = media_blobs.ref_count + $2, zero_since = CASE WHEN … = 0 THEN $3 ELSE NULL END` |
 //! | `StateStore` methods | one row operation each on `records`/`fields`/`tags`/`card_events`/… |
@@ -163,9 +164,13 @@ pub trait ServerTx: StateStore {
     /// [`StoredEvent::size`] (at least one event if there is one). The
     /// flag is true when more events follow.
     fn events_after(&mut self, after: Seq, max_bytes: usize) -> Result<(Vec<StoredEvent>, bool)>;
-    /// The pending members of an open group, by `device_seq`. Empty if the
-    /// group's last event is stored.
-    fn group_members(&mut self, device: &DeviceId, group: &GroupId) -> Result<Vec<StoredEvent>>;
+    /// The pending members of an open group, by `seq`. A group is
+    /// identified by its `group_id` alone: after a device ID clash (§9.4)
+    /// its members can be under two device IDs. Empty if the group's last
+    /// event is stored.
+    fn group_members(&mut self, group: &GroupId) -> Result<Vec<StoredEvent>>;
+    /// True when the group's last event is stored.
+    fn group_ended(&mut self, group: &GroupId) -> Result<bool>;
     /// All pending members of all open groups, by `seq`.
     fn open_group_members(&mut self) -> Result<Vec<StoredEvent>>;
     fn insert_event(&mut self, ev: &StoredEvent) -> Result<()>;

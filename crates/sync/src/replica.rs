@@ -34,8 +34,8 @@ pub fn apply_bytes(
     apply_event(t, &ev, out, ver, seq)
 }
 
-/// Applies a complete group: the pending members (`(seq, bytes)`, by
-/// `device_seq`), then the last event. All changes get the `seq` of the
+/// Applies a complete group: the pending members (`(seq, bytes)`, in `seq`
+/// order), then the last event. All changes get the `seq` of the
 /// last event as their version.
 pub fn apply_group(
     t: &mut Tracked<'_>,
@@ -47,11 +47,9 @@ pub fn apply_group(
     let ver = Version::Seq(end_seq);
     for (mseq, bytes) in members {
         let env = Event::decode_envelope(bytes)?;
+        let end_device = Event::decode_envelope(end_bytes)?.id.device;
         let out = end_out
-            .group
-            .iter()
-            .find(|(s, _)| *s == env.id.seq)
-            .map(|(_, o)| o)
+            .member(end_device, &env.id)
             .ok_or_else(|| decode_err("group outcome lacks a member"))?;
         apply_bytes(t, bytes, out, ver, *mseq)?;
     }

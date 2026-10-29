@@ -16,7 +16,9 @@ use ciborium::value::Value;
 use crate::cbor::{self, MapR, MapW, as_array, as_bytes, uint};
 use crate::error::{Result, decode_err};
 use crate::record::Record;
-use crate::types::{CONFLICT_TYPE, EventId, FieldId, RecordId, RecordKey, Status, Version};
+use crate::types::{
+    CONFLICT_TYPE, DeviceId, EventId, FieldId, RecordId, RecordKey, Status, Version,
+};
 
 #[derive(Clone, PartialEq, Eq, Debug, Default)]
 pub enum OutcomeStatus {
@@ -95,10 +97,40 @@ pub struct Outcome {
     /// `conflict_resolve`: the conflict was open and is closed now.
     pub conflict_closed: bool,
     /// On the last event of a group: the final outcomes of the earlier
-    /// members, by `device_seq`. The stored rows of the members keep
-    /// `pending`: the log never changes, and every replica applies the whole
-    /// group when it reaches the last event, at the last event's `seq`.
-    pub group: Vec<(u64, Outcome)>,
+    /// members. The stored rows of the members keep `pending`: the log
+    /// never changes, and every replica applies the whole group when it
+    /// reaches the last event, at the last event's `seq`.
+    pub group: Vec<GroupOutcome>,
+}
+
+/// The final outcome of one earlier member of a group.
+///
+/// A group is identified by its `group_id` alone. Its members are normally
+/// under the device ID of the last event; after a device ID clash (§9.4),
+/// the members that the server already stored keep the retired ID, and the
+/// rest of the group comes under the new ID.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct GroupOutcome {
+    /// The member's device ID when it differs from the last event's.
+    pub device: Option<DeviceId>,
+    pub device_seq: u64,
+    pub outcome: Outcome,
+}
+
+impl GroupOutcome {
+    /// A member under `device`, relative to the last event's device.
+    pub fn new(device: DeviceId, end_device: DeviceId, device_seq: u64, outcome: Outcome) -> Self {
+        GroupOutcome {
+            device: (device != end_device).then_some(device),
+            device_seq,
+            outcome,
+        }
+    }
+
+    /// The member's event ID; `end_device` is the device of the last event.
+    pub fn id(&self, end_device: DeviceId) -> EventId {
+        EventId::new(self.device.unwrap_or(end_device), self.device_seq)
+    }
 }
 
 impl Outcome {
@@ -122,6 +154,15 @@ impl Outcome {
 
     pub fn is_pending(&self) -> bool {
         self.status == OutcomeStatus::Pending
+    }
+
+    /// On a group's last event (under `end_device`): the final outcome of
+    /// the member `id`.
+    pub fn member(&self, end_device: DeviceId, id: &EventId) -> Option<&Outcome> {
+        self.group
+            .iter()
+            .find(|g| g.id(end_device) == *id)
+            .map(|g| &g.outcome)
     }
 
     pub fn rejection(&self) -> Option<&str> {
@@ -168,7 +209,13 @@ impl Outcome {
                 7,
                 self.group
                     .iter()
-                    .map(|(s, o)| Value::Array(vec![uint(*s), o.to_value()]))
+                    .map(|g| {
+                        let mut a = vec![uint(g.device_seq), g.outcome.to_value()];
+                        if let Some(d) = g.device {
+                            a.push(cbor::bytes(&d.0));
+                        }
+                        Value::Array(a)
+                    })
                     .collect(),
             )
             .build()
@@ -221,11 +268,15 @@ impl Outcome {
         }
         let mut group = Vec::new();
         for g in m.arr(7)? {
-            let a = as_array(g)?;
-            let [s, o]: [Value; 2] = a
-                .try_into()
-                .map_err(|_| decode_err("group outcome: expected 2 items"))?;
-            group.push((cbor::as_u64(&s)?, Outcome::from_value(o)?));
+            let mut a = as_array(g)?.into_iter();
+            let (Some(s), Some(o), d, None) = (a.next(), a.next(), a.next(), a.next()) else {
+                return Err(decode_err("group outcome: expected 2 or 3 items"));
+            };
+            group.push(GroupOutcome {
+                device: d.map(cbor::device_id).transpose()?,
+                device_seq: cbor::as_u64(&s)?,
+                outcome: Outcome::from_value(o)?,
+            });
         }
         Ok(Outcome {
             status,

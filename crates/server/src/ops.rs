@@ -324,7 +324,7 @@ impl CoreOps {
         let mut applied = 0;
         for (id, o) in &out {
             let members = std::iter::once((*id, o)).chain(
-                o.group.iter().map(|(dseq, m)| (inza_sync::types::EventId::new(id.device, *dseq), m)),
+                o.group.iter().map(|g| (g.id(id.device), &g.outcome)),
             );
             for (eid, m) in members {
                 match &m.status {

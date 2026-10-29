@@ -33,6 +33,8 @@ fn sim_many_seeds() {
     assert!(total.conflicts > 0, "{total:?}");
     assert!(total.device_crashes > 0, "{total:?}");
     assert!(total.lost_responses > 0, "{total:?}");
+    assert!(total.media_blobs > 0, "{total:?}");
+    assert!(total.failovers > 0, "{total:?}");
 }
 
 /// Seeds that found bugs in long runs, with the step count the binary used

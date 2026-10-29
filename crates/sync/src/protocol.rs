@@ -67,6 +67,12 @@ pub struct SyncRequest {
     /// Ask for bodies of the requester's own events too. A device sets it
     /// when it lacks the body of one of its own events.
     pub full_bodies: bool,
+    /// Device IDs that this install used before a re-identification
+    /// (§9.4) and that still have rows in its outbox. The server accepts
+    /// batch events under `device_id` and these IDs only (never the server
+    /// device ID), and answers with their high `device_seq` for outbox
+    /// retention (§9.3).
+    pub retired: Vec<DeviceId>,
 }
 
 impl Message for SyncRequest {
@@ -83,6 +89,7 @@ impl Message for SyncRequest {
                 Value::Array(self.batch.iter().map(|b| Value::Bytes(b.clone())).collect()),
             )
             .flag(7, self.full_bodies)
+            .arr(8, self.retired.iter().map(|d| cbor::bytes(&d.0)).collect())
             .build()
     }
 
@@ -97,6 +104,11 @@ impl Message for SyncRequest {
             cursor_hash: m.hash(5)?,
             batch: m.arr(6)?.into_iter().map(as_bytes).collect::<Result<_>>()?,
             full_bodies: m.flag(7)?,
+            retired: m
+                .arr(8)?
+                .into_iter()
+                .map(cbor::device_id)
+                .collect::<Result<_>>()?,
         })
     }
 }
@@ -152,6 +164,8 @@ pub struct SyncOk {
     pub from_cursor: Seq,
     /// Highest `device_seq` that the server has for the requesting device.
     pub device_high_seq: u64,
+    /// The same for each ID of the request's `retired` list, in its order.
+    pub retired_high: Vec<(DeviceId, u64)>,
     pub results: Vec<(EventId, EventResult)>,
     /// Events after `from_cursor`, in `seq` order.
     pub events: Vec<PulledEvent>,
@@ -221,6 +235,13 @@ impl Message for SyncOk {
             .arr(4, self.events.iter().map(|e| e.to_value()).collect())
             .u(5, self.head)
             .opt(6, self.digest.as_ref().map(digest_v))
+            .arr(
+                7,
+                self.retired_high
+                    .iter()
+                    .map(|(d, s)| Value::Array(vec![cbor::bytes(&d.0), uint(*s)]))
+                    .collect(),
+            )
             .build()
     }
 
@@ -257,6 +278,16 @@ impl Message for SyncOk {
                 .collect::<Result<_>>()?,
             head: m.u64(5)?,
             digest: m.take(6).map(digest).transpose()?,
+            retired_high: m
+                .arr(7)?
+                .into_iter()
+                .map(|v| {
+                    let [d, s]: [Value; 2] = as_array(v)?
+                        .try_into()
+                        .map_err(|_| decode_err("retired high: expected 2 items"))?;
+                    Ok((cbor::device_id(d)?, cbor::as_u64(&s)?))
+                })
+                .collect::<Result<_>>()?,
         })
     }
 }

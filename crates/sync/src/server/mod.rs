@@ -20,7 +20,7 @@ use crate::error::Error;
 use crate::event::{Body, Envelope, Event, Kind, MAX_EVENT_BYTES, body_hash};
 use crate::fault::Faults;
 use crate::hooks::Hooks;
-use crate::outcome::Outcome;
+use crate::outcome::{GroupOutcome, Outcome};
 use crate::protocol::{
     BucketDigests, BucketItems, EventResult, PROTOCOL_VERSION, PulledEvent, RepairReport,
     ResetInfo, ResetReason, SnapshotInfo, SyncOk, SyncRequest, SyncResponse,
@@ -32,7 +32,7 @@ use crate::state::{StateStore, Tracked, record_media_refs, state_digest};
 use crate::types::{
     AccountId, DeviceId, EPOCH_HEAD_JUMP, Epoch, EventId, GroupId, Hash, Seq, Version, blake3_hash,
 };
-use crate::wire::{MAX_BATCH_BYTES, MAX_BATCH_EVENTS};
+use crate::wire::{MAX_BATCH_BYTES, MAX_BATCH_EVENTS, MAX_RETIRED_IDS};
 
 /// Log retention for events that are not kept for the life of the account
 /// (§11).
@@ -185,6 +185,13 @@ fn apply_tracked(
 
 /// Completes a group: decides and applies every member, then the last
 /// event. If any member is rejected, the whole group is rejected (§5.3).
+///
+/// A group is identified by its `group_id` alone (see
+/// [`GroupOutcome`](crate::outcome::GroupOutcome)). Every member must be
+/// under a device ID in `allowed`: the IDs that the requester holds now or
+/// held before (§9.4). Else the whole group is rejected, so no device can
+/// complete or change a group of another device.
+#[allow(clippy::too_many_arguments)]
 fn complete_group(
     hooks: &Hooks,
     tx: &mut impl ServerTx,
@@ -192,9 +199,11 @@ fn complete_group(
     group: &GroupId,
     bytes: &[u8],
     seq: Seq,
+    allowed: &BTreeSet<DeviceId>,
     now: i64,
 ) -> SResult<Outcome> {
-    let members = tx.group_members(&env.id.device, group)?;
+    let members = tx.group_members(group)?;
+    let foreign = members.iter().find(|m| !allowed.contains(&m.id.device));
     let mut all: Vec<(Seq, Arc<[u8]>)> = Vec::new();
     for m in &members {
         let b = m.bytes.clone().ok_or_else(|| {
@@ -204,9 +213,14 @@ fn complete_group(
     }
     all.push((seq, Arc::from(bytes)));
     tx.savepoint()?;
-    let mut outs: Vec<(u64, Outcome)> = Vec::new();
-    let mut failure = None;
-    for (mseq, b) in &all {
+    let mut outs: Vec<(EventId, Outcome)> = Vec::new();
+    let mut failure = foreign.map(|m| {
+        format!(
+            "group member {:?} is under a device ID that the sender does not hold",
+            m.id
+        )
+    });
+    for (mseq, b) in all.iter().filter(|_| failure.is_none()) {
         let ev = match Event::decode(b) {
             Ok(ev) => ev,
             Err(e) => {
@@ -222,8 +236,13 @@ fn complete_group(
         apply_tracked(hooks, tx, now, |t| {
             crate::state::apply_event(t, &ev, &out, Version::Seq(seq), *mseq)
         })?;
-        outs.push((ev.id.seq, out));
+        outs.push((ev.id, out));
     }
+    let members_of = |outs: Vec<(EventId, Outcome)>| -> Vec<GroupOutcome> {
+        outs.into_iter()
+            .map(|(id, o)| GroupOutcome::new(id.device, env.id.device, id.seq, o))
+            .collect()
+    };
     let mut end = match failure {
         Some(reason) => {
             tx.rollback_to_savepoint()?;
@@ -237,13 +256,13 @@ fn complete_group(
                         kind: env.kind,
                         reason: reason.clone(),
                     })?;
-                    outs.push((env.id.seq, Outcome::rejected(reason.clone())));
+                    outs.push((env.id, Outcome::rejected(reason.clone())));
                 }
                 Ok(())
             })?;
             outs.pop();
             let mut end = Outcome::rejected(reason);
-            end.group = outs;
+            end.group = members_of(outs);
             return Ok(end);
         }
         None => {
@@ -251,11 +270,12 @@ fn complete_group(
             outs.pop().map(|(_, o)| o).unwrap_or_default()
         }
     };
-    end.group = outs;
+    end.group = members_of(outs);
     Ok(end)
 }
 
 /// Processes one new event with the next `seq` (§8.3 step 4, last case).
+#[allow(clippy::too_many_arguments)]
 fn process_one(
     hooks: &Hooks,
     tx: &mut impl ServerTx,
@@ -263,11 +283,22 @@ fn process_one(
     bytes: &[u8],
     hash: Hash,
     seq: Seq,
+    allowed: &BTreeSet<DeviceId>,
     now: i64,
 ) -> SResult<Outcome> {
     let outcome = match (env.group_id, env.group_end) {
+        // A member of a group that is already complete can only come from a
+        // copied database (§9.4). It is stored, so nothing is lost, but it
+        // must not wait for an end that never comes.
+        (Some(g), _) if tx.group_ended(&g)? => {
+            let out = Outcome::rejected("the group of this event is already complete");
+            apply_tracked(hooks, tx, now, |t| {
+                apply_bytes(t, bytes, &out, Version::Seq(seq), seq)
+            })?;
+            out
+        }
         (Some(_), false) => Outcome::pending(),
-        (Some(g), true) => complete_group(hooks, tx, env, &g, bytes, seq, now)?,
+        (Some(g), true) => complete_group(hooks, tx, env, &g, bytes, seq, allowed, now)?,
         (None, _) => {
             let out = match Event::decode(bytes) {
                 Err(e) => Outcome::rejected(format!("malformed event: {e}")),
@@ -295,13 +326,15 @@ fn process_one(
     Ok(outcome)
 }
 
-/// §8.3 step 4 for a whole batch.
+/// §8.3 step 4 for a whole batch. `allowed` holds the device IDs that the
+/// requester may push under: its own and its retired ones (§9.4).
 fn process_batch(
     hooks: &Hooks,
     cfg: &ServerConfig,
     tx: &mut impl ServerTx,
     row: &mut AccountRow,
     batch: &[Vec<u8>],
+    allowed: &BTreeSet<DeviceId>,
     now: i64,
 ) -> SResult<Vec<(EventId, EventResult)>> {
     let envs: Vec<Envelope> = batch
@@ -311,6 +344,12 @@ fn process_batch(
                 .map_err(|e| ServerError::BadRequest(format!("event envelope: {e}")))
         })
         .collect::<SResult<_>>()?;
+    if let Some(e) = envs.iter().find(|e| !allowed.contains(&e.id.device)) {
+        return Err(ServerError::BadRequest(format!(
+            "event {:?} is not under the device ID of the request or one of its retired IDs",
+            e.id
+        )));
+    }
     let mut results = Vec::with_capacity(batch.len());
     for (env, bytes) in envs.iter().zip(batch) {
         let hash = body_hash(bytes);
@@ -345,7 +384,7 @@ fn process_batch(
         let seq = row.head_seq + 1;
         row.head_seq = seq;
         row.event_count += 1;
-        let outcome = process_one(hooks, tx, env, bytes, hash, seq, now)?;
+        let outcome = process_one(hooks, tx, env, bytes, hash, seq, allowed, now)?;
         dev.high_seq = env.id.seq;
         dev.last_seen = now;
         tx.put_device(&dev)?;
@@ -422,9 +461,18 @@ impl<S: ServerStore> Server<S> {
                 req.protocol
             )));
         }
-        if req.batch.len() > MAX_BATCH_EVENTS {
+        if req.batch.len() > MAX_BATCH_EVENTS || req.retired.len() > MAX_RETIRED_IDS {
             return Err(ServerError::PayloadTooLarge);
         }
+        let server_device = server_device_id(account);
+        if req.device_id == server_device || req.retired.contains(&server_device) {
+            return Err(ServerError::BadRequest(
+                "the server device ID is reserved for the server".into(),
+            ));
+        }
+        let allowed: BTreeSet<DeviceId> = std::iter::once(req.device_id)
+            .chain(req.retired.iter().copied())
+            .collect();
         let size: usize = req.batch.iter().map(|b| b.len()).sum();
         if size > MAX_BATCH_BYTES && req.batch.len() > 1
             || req.batch.iter().any(|b| b.len() > MAX_BATCH_BYTES)
@@ -467,7 +515,9 @@ impl<S: ServerStore> Server<S> {
             tx.commit()?;
             return Ok(r);
         }
-        let results = process_batch(&hooks, &self.cfg, &mut tx, &mut row, &req.batch, now)?;
+        let results = process_batch(
+            &hooks, &self.cfg, &mut tx, &mut row, &req.batch, &allowed, now,
+        )?;
         tx.put_account(&row)?;
         let mut dev = tx.device(&req.device_id)?.unwrap_or(DeviceRow {
             device_id: req.device_id,
@@ -484,6 +534,7 @@ impl<S: ServerStore> Server<S> {
             account,
             epoch,
             req.device_id,
+            &req.retired,
             req.cursor,
             req.full_bodies,
             results,
@@ -507,11 +558,13 @@ impl<S: ServerStore> Server<S> {
     /// cursor and the digest. `None` when the cursor is older than the log
     /// horizon (§11): events after it may have lost their bodies, so the
     /// device needs a snapshot.
+    #[allow(clippy::too_many_arguments)]
     fn read_events(
         &mut self,
         account: &AccountId,
         epoch: Epoch,
         device: DeviceId,
+        retired: &[DeviceId],
         cursor: Seq,
         full_bodies: bool,
         results: Vec<(EventId, EventResult)>,
@@ -551,10 +604,15 @@ impl<S: ServerStore> Server<S> {
             Some(state_digest(&mut tx)?)
         };
         let device_high_seq = tx.device(&device)?.map_or(0, |d| d.high_seq);
+        let mut retired_high = Vec::with_capacity(retired.len());
+        for d in retired {
+            retired_high.push((*d, tx.device(d)?.map_or(0, |r| r.high_seq)));
+        }
         Ok(Some(SyncOk {
             epoch,
             from_cursor: cursor,
             device_high_seq,
+            retired_high,
             results,
             events,
             head: row.head_seq,
@@ -578,7 +636,7 @@ impl<S: ServerStore> Server<S> {
         from: Seq,
     ) -> SResult<Option<SyncOk>> {
         let epoch = self.current_epoch(account)?;
-        match self.read_events(account, epoch, device, from, false, Vec::new())? {
+        match self.read_events(account, epoch, device, &[], from, false, Vec::new())? {
             Some(ok) => Ok(if ok.events.is_empty() { None } else { Some(ok) }),
             None => {
                 let mut tx = self.store.begin(account, false)?;
@@ -588,6 +646,7 @@ impl<S: ServerStore> Server<S> {
                     epoch,
                     from_cursor: from,
                     device_high_seq,
+                    retired_high: Vec::new(),
                     results: Vec::new(),
                     events: Vec::new(),
                     head: row.head_seq,
@@ -647,7 +706,8 @@ impl<S: ServerStore> Server<S> {
             }
             batch.push(b);
         }
-        let results = process_batch(&hooks, &self.cfg, &mut tx, &mut row, &batch, now)?;
+        let allowed = BTreeSet::from([dev]);
+        let results = process_batch(&hooks, &self.cfg, &mut tx, &mut row, &batch, &allowed, now)?;
         tx.put_account(&row)?;
         tx.commit()?;
         let mut out = Vec::new();
@@ -832,6 +892,14 @@ impl<S: ServerStore> Server<S> {
     }
 
     /// Drops cached snapshots (after the store was replaced by a backup).
+    /// The blobs that the retained snapshot of the account names (§10).
+    pub fn snapshot_refs(&self, account: &AccountId) -> BTreeSet<Hash> {
+        self.snapshots
+            .get(account)
+            .map(|c| c.refs.clone())
+            .unwrap_or_default()
+    }
+
     pub fn clear_caches(&mut self) {
         self.snapshots.clear();
         self.limiter.clear();
@@ -862,10 +930,9 @@ impl<S: ServerStore> Server<S> {
                 ) || e.outcome.rejection().is_some()
                     || e.outcome.is_pending()
                     || !e.outcome.conflicts.is_empty()
-                    || e.outcome
-                        .group
-                        .iter()
-                        .any(|(_, o)| !o.conflicts.is_empty() || o.rejection().is_some());
+                    || e.outcome.group.iter().any(|g| {
+                        !g.outcome.conflicts.is_empty() || g.outcome.rejection().is_some()
+                    });
                 if !keep && e.bytes.is_some() {
                     tx.drop_body(e.seq)?;
                     row.log_horizon = e.seq;
