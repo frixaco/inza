@@ -119,3 +119,63 @@ fn values_may_start_with_a_hyphen_after_an_equals_sign() {
     assert_eq!(o.status.code(), Some(2));
     assert_eq!(e.ok(&["deck", "list"])[0]["title"], "-5 days");
 }
+
+#[test]
+fn a_command_waits_for_another_commands_write() {
+    let e = Env::new();
+    e.ok(&["deck", "create", "me/h", "H"]);
+    let db = rusqlite::Connection::open(e.profile_dir("profile").join("inza.sqlite")).unwrap();
+    db.execute_batch("BEGIN EXCLUSIVE").unwrap();
+    let started = std::time::Instant::now();
+    std::thread::scope(|s| {
+        let add = s.spawn(|| {
+            e.ok(&[
+                "note",
+                "add",
+                "me/h",
+                "--note",
+                "{id: a, type: prompt_response, prompt: P, answer: A}",
+            ])
+        });
+        // Longer than SQLite's default wait of 5 s.
+        std::thread::sleep(std::time::Duration::from_secs(6));
+        db.execute_batch("ROLLBACK").unwrap();
+        assert_eq!(add.join().unwrap()["key"], "me/h:a");
+    });
+    assert!(started.elapsed().as_secs() >= 6);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_read_only_profile_says_so() {
+    use std::os::unix::fs::PermissionsExt;
+    let e = Env::new();
+    e.ok(&["deck", "create", "me/h", "H"]);
+    let dir = e.profile_dir("profile");
+    std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o555)).unwrap();
+    let probe = dir.join("probe");
+    if std::fs::write(&probe, "").is_ok() {
+        // Root ignores permissions.
+        std::fs::remove_file(probe).unwrap();
+    } else {
+        let m = e.err(&["deck", "create", "me/i", "I"], "storage");
+        assert!(m.contains("read-only"), "{m}");
+    }
+    std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755)).unwrap();
+}
+
+#[test]
+fn a_broken_config_says_how_to_fix_it() {
+    let e = Env::new();
+    e.write("profile/config.json", "{\"server\": 5}");
+    let m = e.err(&["deck", "list"], "io");
+    assert!(m.contains("inza login"), "{m}");
+    // A hand-edited server that is not a URL fails only where it is used.
+    e.write(
+        "profile/config.json",
+        r#"{"server": "ftp://x", "account": "a", "token": {"access_token": "t"}}"#,
+    );
+    e.ok(&["deck", "list"]);
+    let m = e.err(&["sync"], "usage");
+    assert!(m.contains("config.json"), "{m}");
+}

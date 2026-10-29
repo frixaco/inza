@@ -558,7 +558,7 @@ pub fn sync(p: &mut Profile, s: &mut Store, download: MediaDownload) -> Result<S
     // The saved token and the local replica belong to the saved server;
     // never send them to another one.
     if let Some(saved) = &p.cfg.server
-        && *saved != server
+        && crate::profile::normalize_server(saved).ok().as_ref() != Some(&server)
     {
         return Err(Error::usage(format!(
             "this profile is signed in to {saved}, not {server}: use another --profile, or `inza login --server {server}`"

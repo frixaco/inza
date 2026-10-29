@@ -40,6 +40,9 @@ pub struct Token {
     pub client_id: Option<String>,
 }
 
+/// How long a command waits for another one's write to the store.
+const BUSY_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
+
 pub struct Profile {
     pub dir: PathBuf,
     pub cfg: Config,
@@ -65,7 +68,14 @@ impl Profile {
         };
         let path = dir.join("config.json");
         let cfg = match std::fs::read(&path) {
-            Ok(b) => serde_json::from_slice(&b).map_err(|e| Error::io(&path, e))?,
+            Ok(b) => serde_json::from_slice(&b).map_err(|e| {
+                Error::io(
+                    &path,
+                    format!(
+                        "{e}. Fix the file, or move it away and sign in again with `inza login`"
+                    ),
+                )
+            })?,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Config::default(),
             Err(e) => return Err(Error::io(&path, e)),
         };
@@ -87,18 +97,37 @@ impl Profile {
             .or(self.cfg.server.as_deref())
     }
 
+    /// The server of this run; a saved one that is not a URL (a hand-edited
+    /// `config.json`) is an error.
     pub fn require_server(&self) -> Result<String> {
-        self.server().map(str::to_string).ok_or_else(|| {
+        let s = self.server().ok_or_else(|| {
             Error::usage("no server for this profile: run `inza login --server URL`")
-        })
+        })?;
+        normalize_server(s).map_err(|e| e.context("the server in config.json"))
     }
 
     /// Opens (or creates) the local store.
     pub fn store(&self) -> Result<inza_core::Store> {
         std::fs::create_dir_all(&self.dir).map_err(|e| Error::io(&self.dir, e))?;
         let path = self.dir.join("inza.sqlite");
-        inza_core::Store::open_path(&path)
-            .map_err(|e| Error::io(&path, format!("cannot open the local store: {e}")))
+        let s = inza_core::Store::open_path(&path).map_err(|e| match &e {
+            inza_core::Error::Sqlite(sq)
+            | inza_core::Error::Sync(inza_core::sync::Error::Sqlite(sq))
+                if sq
+                    .sqlite_error_code()
+                    .is_some_and(|c| c != rusqlite::ErrorCode::CannotOpen) =>
+            {
+                crate::error::storage(sq).context(path.display())
+            }
+            _ => Error::io(&path, format!("cannot open the local store: {e}")),
+        })?;
+        // Another inza command can hold the write lock for a while (a large
+        // import, a sync): wait for it rather than fail at once.
+        s.device()
+            .connection()
+            .busy_timeout(BUSY_TIMEOUT)
+            .map_err(|e| crate::error::storage(&e))?;
+        Ok(s)
     }
 
     /// Saves a sign-in, with the server of this run.
