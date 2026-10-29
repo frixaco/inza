@@ -27,7 +27,9 @@ import java.io.File
  * database, sign-in, sync, media, and the math painter. One per process,
  * so a recreated activity keeps sync running and the caches warm.
  */
-class AppGraph(context: Context, scope: CoroutineScope) {
+class AppGraph(context: Context, val scope: CoroutineScope) {
+    // [scope] lives as long as the process: work that must finish after its screen or dialog
+    // closes (an export after the save dialog, an Undo in the notice bar) runs in it.
     private val database = File(context.filesDir, "account/inza.sqlite").apply { parentFile?.mkdirs() }
 
     private fun open() = AccountStore.open(database.absolutePath)

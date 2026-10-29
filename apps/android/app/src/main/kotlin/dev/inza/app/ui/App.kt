@@ -35,7 +35,10 @@ import dev.inza.app.ui.components.BtnKind
 import dev.inza.app.ui.components.BtnSize
 import dev.inza.app.ui.components.LocalHardwareKeyboard
 import dev.inza.app.ui.components.Screen
+import dev.inza.app.ui.components.LocalNoticeSpace
 import dev.inza.app.ui.components.NoticeBar
+import dev.inza.app.ui.components.NoticeSpace
+import dev.inza.app.ui.components.noticeArea
 import dev.inza.app.ui.components.TwoPaneWidth
 import dev.inza.cardview.theme.InzaTheme
 import dev.inza.cardview.theme.LocalInzaColors
@@ -145,13 +148,15 @@ fun InzaApp(
     val config = LocalConfiguration.current
     val keyboard = config.keyboard == Configuration.KEYBOARD_QWERTY && config.hardKeyboardHidden == Configuration.HARDKEYBOARDHIDDEN_NO
     InzaTheme(dark) {
-        CompositionLocalProvider(LocalHardwareKeyboard provides keyboard) {
+        val noticeSpace = remember { NoticeSpace() }
+        CompositionLocalProvider(LocalHardwareKeyboard provides keyboard, LocalNoticeSpace provides noticeSpace) {
             BackHandler(enabled = nav.stack.size > 1) { nav.pop() }
             BoxWithConstraints(
                 Modifier
                     .fillMaxSize()
                     .background(LocalInzaColors.current.bg)
-                    .windowInsetsPadding(WindowInsets.safeDrawing),
+                    .windowInsetsPadding(WindowInsets.safeDrawing)
+                    .noticeArea(noticeSpace),
             ) {
                 val wide = maxWidth >= TwoPaneWidth
                 val ctx = ScreenContext(graph, nav, host, wide) { notice = it }
@@ -160,8 +165,8 @@ fun InzaApp(
                     NoticeBar(
                         n.text,
                         n.action?.let { (label, run) -> label to { notice = null; run() } },
-                        // Above the study screen's bottom action (Show answer, the grades), which it must not cover.
-                        Modifier.align(Alignment.BottomCenter).padding(start = 16.dp, end = 16.dp, bottom = 88.dp),
+                        // Above the screen's bottom action, if it shows one (NoticeSpace).
+                        Modifier.align(Alignment.BottomCenter).padding(start = 16.dp, end = 16.dp, bottom = noticeSpace.bottom()),
                     )
                 }
             }

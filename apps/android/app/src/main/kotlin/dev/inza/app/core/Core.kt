@@ -100,9 +100,13 @@ class Core(
 
     suspend fun deleteDeck(id: String) = write { op("delete_deck", buildJsonObject { put("id", id) }) }
 
-    /** Gives the deck its own preset, starting from [from], and returns it. */
+    /**
+     * Gives the deck its own preset, starting from [from], and returns it.
+     * A preset ID is an ID in the deck format (no `:`), so the deck's own
+     * preset is `deck-<deck id>`, as on desktop.
+     */
     suspend fun separatePreset(deck: DeckView, from: PresetView): PresetView = write {
-        val own = from.copy(id = "deck:${deck.id}", name = deck.title)
+        val own = from.copy(id = "deck-${deck.id}", name = deck.title)
         op("set_preset", buildJsonObject { put("preset", AppJson.encodeToJsonElement(PresetView.serializer(), own)) })
         op("edit_deck", buildJsonObject {
             put("id", deck.id)

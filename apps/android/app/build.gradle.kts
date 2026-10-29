@@ -199,6 +199,7 @@ android {
         versionCode = 1
         versionName = "0.1.0"
         // The OAuth client of the issuer behind the server (-Pinza.clientId=...); empty for the dev issuer.
+        testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         buildConfigField("String", "OAUTH_CLIENT_ID", "\"${providers.gradleProperty("inza.clientId").getOrElse("")}\"")
     }
 
@@ -292,4 +293,15 @@ dependencies {
     testImplementation(libs.roborazzi)
     testImplementation(libs.roborazzi.compose)
     testImplementation(libs.roborazzi.junit.rule)
+    testImplementation(libs.okhttp.mockwebserver)
+    testImplementation(libs.kotlinx.coroutines.test)
+
+    // Instrumented tests on an emulator. The server tests of EndToEndTest also need a local server
+    // with the development issuer (docker-compose.yml), reached from the emulator at 10.0.2.2:
+    //   adb shell am instrument -w -e server http://10.0.2.2:<port> dev.inza.app.test/androidx.test.runner.AndroidJUnitRunner
+    androidTestImplementation(platform(libs.compose.bom))
+    androidTestImplementation(libs.androidx.test.runner)
+    androidTestImplementation(libs.androidx.test.ext.junit)
+    androidTestImplementation(libs.espresso.intents)
+    androidTestImplementation(libs.compose.ui.test.junit4)
 }

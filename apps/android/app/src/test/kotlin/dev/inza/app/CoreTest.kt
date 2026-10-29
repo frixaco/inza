@@ -161,7 +161,14 @@ class CoreTest {
         assertEquals(listOf(2f, 15f), core.deckPreset(deckId).preset.learningStepsMins)
 
         val own = core.separatePreset(core.deck(deckId), core.deckPreset(deckId))
+        assertEquals("deck-$deckId", own.id)
         assertEquals(own.id, core.deck(deckId).preset)
+        // The deck's own preset is separate: a change to it leaves the default alone.
+        core.setPreset(own.copy(preset = own.preset.copy(newPerDay = 3)))
+        assertEquals(3, core.deckPreset(deckId).preset.newPerDay)
+        val other = importSample(ImportChoices(target = ImportChoices.Target(TargetChoice.Separate)))
+        assertEquals(preset.id, core.deck(other).preset)
+        assertEquals(7, core.deckPreset(other).preset.newPerDay)
 
         val user = core.userSettings()
         core.setUserSettings(user.copy(typedAnswers = !user.typedAnswers, settings = user.settings.copy(dayStartHour = 5)))

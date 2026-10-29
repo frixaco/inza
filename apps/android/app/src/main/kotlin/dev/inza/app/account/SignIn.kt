@@ -9,6 +9,7 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.SerializationException
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
@@ -89,7 +90,7 @@ class SignIn(private val account: Account, private val http: OkHttpClient, priva
                     put("sub", name)
                     put("ttl_s", DEV_TOKEN_SECS)
                 }
-                val tokens = AppJson.decodeFromJsonElement(Tokens.serializer(), postJson("${p.issuer}/token", body))
+                val tokens = tokens(postJson("${p.issuer}/token", body))
                 account.storeTokens(tokens, account = null, tokenEndpoint = null)
                 return@withContext Started.Done(finish())
             }
@@ -139,7 +140,7 @@ class SignIn(private val account: Account, private val http: OkHttpClient, priva
             .add("client_id", clientId)
             .add("code_verifier", pending.verifier)
             .build()
-        val tokens = AppJson.decodeFromJsonElement(Tokens.serializer(), post(pending.tokenEndpoint, form))
+        val tokens = tokens(post(pending.tokenEndpoint, form))
         account.storeTokens(tokens, account = null, tokenEndpoint = pending.tokenEndpoint)
         finish()
     }
@@ -162,7 +163,7 @@ class SignIn(private val account: Account, private val http: OkHttpClient, priva
                 .build()
             // A refused refresh means signing in again; a network failure propagates, to retry later.
             val tokens = try {
-                AppJson.decodeFromJsonElement(Tokens.serializer(), post(endpoint, form))
+                tokens(post(endpoint, form))
             } catch (e: SignInException) {
                 return@withContext null
             }
@@ -198,6 +199,13 @@ class SignIn(private val account: Account, private val http: OkHttpClient, priva
             throw SignInException("Sign-in failed (HTTP ${r.code})" + (detail?.let { ": $it" } ?: "."))
         }
         runCatching { AppJson.parseToJsonElement(text).jsonObject }.getOrElse { throw SignInException("The server sent an unexpected reply.") }
+    }
+
+    /** A token response; a reply without a token is a failed sign-in, not a crash. */
+    private fun tokens(reply: JsonObject): Tokens = try {
+        AppJson.decodeFromJsonElement(Tokens.serializer(), reply)
+    } catch (e: SerializationException) {
+        throw SignInException("The sign-in returned no token.")
     }
 
     private fun JsonObject.string(key: String): String? = this[key]?.jsonPrimitive?.contentOrNull

@@ -1,0 +1,19 @@
+notes:
+  - id: picture
+    type: prompt_response
+    prompt:
+      - html: Which set is this?
+        media:
+          - kind: image
+            src: assets/images/mandelbrot.jpg
+            alt: The Mandelbrot set in color
+    answer: The Mandelbrot set
+  - id: clip
+    type: prompt_response
+    prompt:
+      - html: What does the clip show?
+        media:
+          - kind: video
+            src: assets/video/count.mp4
+            label: A two-second test pattern
+    answer: A test pattern
