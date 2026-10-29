@@ -64,6 +64,19 @@ pub fn files_from_zip(bytes: &[u8]) -> Result<Files, Report> {
     let mut archive = zip::ZipArchive::new(Cursor::new(bytes)).map_err(|e| fail(e.to_string()))?;
     let mut files = Files::new();
     let mut problems = Vec::new();
+    // The zip crate keeps one of two entries with the same name and drops
+    // the other with no word, so which file is imported is unclear.
+    if central_directory_entries(bytes).is_some_and(|n| n > archive.len()) {
+        for name in duplicate_names(bytes) {
+            problems.push(
+                Problem::new(
+                    ErrorCode::PackageZipLayout,
+                    format!("The ZIP has two entries named `{name}`. Keep one of them."),
+                )
+                .file(&name),
+            );
+        }
+    }
     let mut total: u64 = 0;
     for i in 0..archive.len() {
         let mut entry = archive.by_index(i).map_err(|e| fail(e.to_string()))?;
@@ -127,6 +140,49 @@ pub fn files_from_zip(bytes: &[u8]) -> Result<Files, Report> {
     } else {
         Err(Report { problems })
     }
+}
+
+/// The end of central directory record: `(entry count, central directory
+/// offset)`. `None` for a ZIP64 archive or an unreadable one.
+fn end_of_central_directory(b: &[u8]) -> Option<(usize, usize)> {
+    let start = b.len().checked_sub(22)?;
+    let low = start.saturating_sub(u16::MAX as usize);
+    let at = (low..=start)
+        .rev()
+        .find(|&i| b[i..i + 4] == [0x50, 0x4b, 0x05, 0x06])?;
+    let u16_at = |i: usize| u16::from_le_bytes([b[i], b[i + 1]]);
+    let count = u16_at(at + 10);
+    let offset = u32::from_le_bytes(b[at + 16..at + 20].try_into().ok()?);
+    (count != u16::MAX && offset != u32::MAX).then_some((count as usize, offset as usize))
+}
+
+fn central_directory_entries(b: &[u8]) -> Option<usize> {
+    end_of_central_directory(b).map(|(n, _)| n)
+}
+
+/// Names that two or more central directory entries have.
+fn duplicate_names(b: &[u8]) -> Vec<String> {
+    let Some((count, mut at)) = end_of_central_directory(b) else {
+        return Vec::new();
+    };
+    let mut seen = std::collections::BTreeMap::<Vec<u8>, usize>::new();
+    for _ in 0..count {
+        let Some(h) = b.get(at..at + 46) else { break };
+        if h[..4] != [0x50, 0x4b, 0x01, 0x02] {
+            break;
+        }
+        let u16_at = |i: usize| u16::from_le_bytes([h[i], h[i + 1]]) as usize;
+        let (n, extra, comment) = (u16_at(28), u16_at(30), u16_at(32));
+        let Some(name) = b.get(at + 46..at + 46 + n) else {
+            break;
+        };
+        *seen.entry(name.to_vec()).or_default() += 1;
+        at += 46 + n + extra + comment;
+    }
+    seen.into_iter()
+        .filter(|(_, c)| *c > 1)
+        .map(|(n, _)| String::from_utf8_lossy(&n).into_owned())
+        .collect()
 }
 
 /// Resolves semantic issues into problems with positions, dropping those that
