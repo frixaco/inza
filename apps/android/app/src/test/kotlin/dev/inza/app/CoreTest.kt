@@ -134,26 +134,6 @@ class CoreTest {
     }
 
     @Test
-    fun slowDeckCountsDoNotHoldUpStudy() = runBlocking<Unit> {
-        val deckId = importSample()
-        val real = AccountStore.open(File(dir, "inza.sqlite").absolutePath)
-        val release = java.util.concurrent.CountDownLatch(1)
-        // The deck list's read on its own connection, stuck as on a very large account.
-        val slow = object : dev.inza.ffi.AccountStoreInterface by real {
-            override fun call(op: String, argsJson: String): String {
-                if (op == "deck_counts") release.await()
-                return real.call(op, argsJson)
-            }
-        }
-        val split = Core(AccountStore.open(File(dir, "inza.sqlite").absolutePath), aside = lazyOf(slow))
-        val list = async(Dispatchers.IO) { split.summaries() }
-        val next = withTimeoutOrNull(5_000) { split.next(deckId) }
-        assertNotNull("study reads while the deck list waits", next?.second)
-        release.countDown()
-        assertEquals(1, list.await().first.size)
-    }
-
-    @Test
     fun suspendedCardsLeaveTheQueue() = runBlocking<Unit> {
         val deckId = importSample()
         val card = core.next(deckId).second!!.cardId

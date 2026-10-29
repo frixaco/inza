@@ -1,10 +1,9 @@
 package dev.inza.app.ui
 
 import androidx.activity.compose.BackHandler
-import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.activity.compose.ReportDrawnWhen
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -111,6 +110,8 @@ fun HomeScreen(ctx: ScreenContext) {
     var selected by rememberSaveable(stateSaver = OpenDeck) { mutableStateOf<DeckView?>(null) }
     var menu by remember { mutableStateOf<DeckView?>(null) }
     val data = loaded.value
+    // Startup is done when the deck list shows its decks with their counts.
+    ReportDrawnWhen { data != null || loaded.error != null }
     val state = HomeState(
         decks = data?.first,
         total = data?.second ?: DueCounts(),
@@ -172,7 +173,6 @@ class HomeActions(
     val sync: () -> Unit = {},
 )
 
-@OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun HomeContent(state: HomeState, actions: HomeActions, selected: String?) {
     val c = LocalInzaColors.current
@@ -195,7 +195,7 @@ fun HomeContent(state: HomeState, actions: HomeActions, selected: String?) {
             )
             return@Column
         }
-        LazyColumn(Modifier.fillMaxSize()) {
+        LazyColumn(Modifier.fillMaxSize().testTag("deck-list")) {
             item {
                 Centered {
                     Spacer(Modifier.height(8.dp))
@@ -239,8 +239,8 @@ fun HomeContent(state: HomeState, actions: HomeActions, selected: String?) {
                         counts = item.counts,
                         selected = deck.id == selected,
                         onClick = { actions.openDeck(deck) },
+                        onLongClick = { actions.deckMenu(deck) },
                         modifier = Modifier
-                            .combinedClickable(onClick = { actions.openDeck(deck) }, onLongClick = { actions.deckMenu(deck) })
                             .semantics { customActions = listOf(CustomAccessibilityAction("Deck options") { actions.deckMenu(deck); true }) },
                     )
                 }

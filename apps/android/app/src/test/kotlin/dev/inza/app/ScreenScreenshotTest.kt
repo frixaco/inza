@@ -57,6 +57,14 @@ import dev.inza.cardview.theme.InzaTheme
 import dev.inza.cardview.theme.LocalInzaColors
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonPrimitive
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.unit.Density
+import androidx.compose.ui.test.longClick
+import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performTouchInput
+import org.junit.Assert.assertEquals
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -185,6 +193,28 @@ class PhoneScreenScreenshotTest {
     @Test fun home() = capture(compose, "phone_home") { Home() }
 
     @Test fun homeEmpty() = capture(compose, "phone_home_empty") { Home(state = HomeState(decks = emptyList())) }
+
+    /** Press and hold on a deck row opens its options; a tap opens the deck. */
+    @Test fun pressAndHoldOpensDeckOptions() {
+        var opened: String? = null
+        var menu: String? = null
+        compose.setContent {
+            InzaTheme(false) { HomeContent(homeState, HomeActions(openDeck = { opened = it.id }, deckMenu = { menu = it.id }), null) }
+        }
+        compose.onNodeWithText("Rust borrowing").performTouchInput { longClick() }
+        compose.waitForIdle()
+        assertEquals("rust/borrow", menu)
+        assertEquals(null, opened)
+        compose.onNodeWithText("Rust borrowing").performClick()
+        compose.waitForIdle()
+        assertEquals("rust/borrow", opened)
+    }
+
+    /** The largest system font with four- and five-digit counts: each count stays on one line. */
+    @Test fun homeLargeFont() = capture(compose, "phone_home_font200") {
+        val big = homeState.copy(decks = decks.map { it.copy(counts = DueCounts(it.counts.new, 1_204, 12_345)) })
+        CompositionLocalProvider(LocalDensity provides Density(LocalDensity.current.density, fontScale = 2f)) { Home(state = big) }
+    }
 
     @Test fun homeSyncWarning() = capture(compose, "phone_home_sync_warning") {
         Home(state = homeState.copy(issues = 0, syncLine = SyncLine("Sign in again to sync. Your changes are kept.", warn = true)))

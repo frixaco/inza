@@ -24,6 +24,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.testTagsAsResourceId
 import androidx.compose.ui.unit.dp
 import dev.inza.app.AppGraph
 import dev.inza.app.BuildConfig
@@ -200,6 +202,8 @@ fun InzaApp(
             BackHandler(enabled = nav.stack.size > 1) { nav.pop() }
             BoxWithConstraints(
                 Modifier
+                    // UiAutomator (the macrobenchmarks) finds nodes by their test tags.
+                    .semantics { testTagsAsResourceId = true }
                     .fillMaxSize()
                     .background(LocalInzaColors.current.bg)
                     .windowInsetsPadding(WindowInsets.safeDrawing)

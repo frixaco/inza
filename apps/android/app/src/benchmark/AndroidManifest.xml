@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <application>
+        <!-- Seeds the collection for the macrobenchmarks (:benchmark); only in the benchmark build.
+             Exported so the shell (adb, the benchmark's UiAutomation) can call it. -->
+        <provider
+            android:name=".BenchmarkSeed"
+            android:authorities="dev.inza.app.benchmark"
+            android:exported="true"
+            tools:ignore="ExportedContentProvider"
+            xmlns:tools="http://schemas.android.com/tools" />
+        <!-- Lets the shell's perfetto read the app's trace sections in a non-debuggable build. -->
+        <profileable android:shell="true" />
+    </application>
+</manifest>

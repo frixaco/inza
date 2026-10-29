@@ -34,6 +34,7 @@ import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.tracing.trace
 import dev.inza.cardview.model.Block
 import dev.inza.cardview.model.BlockAttrs
 import dev.inza.cardview.model.DefinitionKind
@@ -344,7 +345,7 @@ private fun TableView(table: Block.Table, ctx: BlockCtx) {
                             drawRect(colors.lineStrong, Offset(0f, grid.headerBottom - line), Size(size.width, line))
                         }
                     },
-                ) { measurables, _ ->
+                ) { measurables, _ -> trace("card.table") {
                     val n = columns.coerceAtLeast(1)
                     // Each column's width from its cells' widths: single-column cells first, then spans
                     // spread what they still need.
@@ -418,7 +419,7 @@ private fun TableView(table: Block.Table, ctx: BlockCtx) {
                             p.place(rect.left.toInt(), rect.top.toInt() + ((rect.height - p.height) / 2).toInt())
                         }
                     }
-                }
+                } }
             }
         }
     }

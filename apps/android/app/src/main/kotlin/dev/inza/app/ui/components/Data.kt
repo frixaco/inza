@@ -2,7 +2,10 @@ package dev.inza.app.ui.components
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsFocusedAsState
@@ -15,8 +18,8 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -31,6 +34,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.rememberTextMeasurer
@@ -95,12 +99,15 @@ fun CountsRow(counts: DueCounts, cell: Dp = 44.dp, fontSize: Int = 15, current: 
                 textAlign = TextAlign.End,
                 fontFeatureSettings = "tnum",
             )
-            Box(Modifier.width(countCell(cell, fontSize)), contentAlignment = Alignment.CenterEnd) {
+            // A count wider than the column (four digits and more at a large font) widens its cell, with
+            // a gap before it so it does not run into its neighbour; it never breaks.
+            Box(Modifier.widthIn(min = countCell(cell, fontSize)).padding(start = 8.dp), contentAlignment = Alignment.CenterEnd) {
                 T(
                     "%,d".format(n),
                     style,
                     if (n == 0) c.ink3 else color,
                     if (i == current) Modifier.underline(color) else Modifier,
+                    maxLines = 1,
                 )
             }
         }
@@ -138,7 +145,16 @@ private fun Modifier.underline(color: Color) = drawBehind {
 
 /** `.deck-row`: a deck with its counts. */
 @Composable
-fun DeckRow(title: String, sub: String?, counts: DueCounts, onClick: () -> Unit, modifier: Modifier = Modifier, selected: Boolean = false) {
+@OptIn(ExperimentalFoundationApi::class)
+fun DeckRow(
+    title: String,
+    sub: String?,
+    counts: DueCounts,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    selected: Boolean = false,
+    onLongClick: (() -> Unit)? = null,
+) {
     val c = LocalInzaColors.current
     val interaction = remember { MutableInteractionSource() }
     val focused by interaction.collectIsFocusedAsState()
@@ -150,7 +166,9 @@ fun DeckRow(title: String, sub: String?, counts: DueCounts, onClick: () -> Unit,
             .clip(shape)
             .background(if (selected) c.hover else c.surface)
             .border(1.dp, if (selected) c.lineStrong else c.line, shape)
-            .selectable(selected, interaction, indication = null, role = Role.Button, onClick = onClick)
+            // One gesture handler for tap and press-and-hold: a second one around the row never sees the press.
+            .combinedClickable(interaction, indication = null, role = Role.Button, onLongClick = onLongClick, onClick = onClick)
+            .semantics { this.selected = selected }
             .heightIn(min = 64.dp)
             .padding(horizontal = 16.dp, vertical = 12.dp),
         verticalAlignment = Alignment.CenterVertically,

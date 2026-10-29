@@ -24,6 +24,7 @@ dependencies {
     api(libs.compose.foundation)
     api(libs.kotlinx.serialization.json)
     implementation(libs.compose.ui.tooling.preview)
+    implementation(libs.androidx.tracing)
     debugImplementation(libs.compose.ui.tooling)
 
     testImplementation(libs.junit)
