@@ -473,3 +473,41 @@ fn a_broken_or_endless_answer_is_a_network_error() {
         }
     }
 }
+
+#[test]
+fn a_waiting_sync_never_sends_a_token_to_another_server() {
+    let a = Mock::start(sync_answers(vec![Resp::status(500)]));
+    let b = Mock::start(sync_answers(vec![Resp::status(500)]));
+    let e = Env::new();
+    signed_in(&e, &a.url, now_s() + 3600);
+    e.ok(&["deck", "create", "me/x", "X"]);
+    // Another command holds the sync lock; meanwhile the profile signs in
+    // to server b.
+    let lock = std::fs::File::create(e.profile_dir("profile").join("sync.lock")).unwrap();
+    lock.lock().unwrap();
+    std::thread::scope(|s| {
+        let run = s.spawn(|| e.run(&["sync", "--json"]));
+        std::thread::sleep(Duration::from_millis(800));
+        e.set_config(
+            "profile",
+            &json!({
+                "server": b.url,
+                "account": "acc",
+                "token": {"access_token": "token-for-b"}
+            }),
+        );
+        lock.unlock().unwrap();
+        run.join().unwrap();
+    });
+    assert!(
+        a.requests()
+            .iter()
+            .all(|r| bearer(r) != "Bearer token-for-b"),
+        "server a got the token of b"
+    );
+    assert!(
+        b.requests()
+            .iter()
+            .any(|r| bearer(r) == "Bearer token-for-b")
+    );
+}

@@ -97,7 +97,9 @@ impl Profile {
         match f.try_lock() {
             Ok(()) => {}
             Err(std::fs::TryLockError::WouldBlock) => {
-                eprintln!("Waiting for another `inza sync` on this profile to end…");
+                eprintln!(
+                    "Waiting for another `inza sync` or `inza login` on this profile to end…"
+                );
                 f.lock().map_err(|e| Error::io(&path, e))?;
             }
             Err(std::fs::TryLockError::Error(e)) => return Err(Error::io(&path, e)),

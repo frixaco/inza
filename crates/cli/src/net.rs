@@ -189,6 +189,9 @@ pub struct SignedIn {
 
 /// Signs in and saves the sign-in in the profile.
 pub fn login(p: &mut Profile, how: Login) -> Result<SignedIn> {
+    // Not while a sync on this profile uses the saved sign-in.
+    let _lock = p.lock_sync()?;
+    p.reload()?;
     let server = p.require_server()?;
     // The local store is a replica of one account on one server; sync
     // never crosses accounts (SYNC_DESIGN §3). The account is known only
@@ -583,6 +586,12 @@ pub struct SyncSummary {
 
 /// Syncs events, then media.
 pub fn sync(p: &mut Profile, s: &mut Store, download: MediaDownload) -> Result<SyncSummary> {
+    // One sync in flight per device (SYNC_DESIGN §8.5): a second `inza
+    // sync` on this profile waits for the first, and for an `inza login`.
+    // Then the server and sign-in are read again, before any check, since
+    // they may have changed meanwhile (a refresh token works once).
+    let _lock = p.lock_sync()?;
+    p.reload()?;
     let server = p.require_server()?;
     // The saved token and the local replica belong to the saved server;
     // never send them to another one.
@@ -593,12 +602,6 @@ pub fn sync(p: &mut Profile, s: &mut Store, download: MediaDownload) -> Result<S
             "this profile is signed in to {saved}, not {server}: use another --profile, or `inza login --server {server}`"
         )));
     }
-    // One sync in flight per device (SYNC_DESIGN §8.5): a second `inza
-    // sync` on this profile waits for the first. Then the sign-in is read
-    // again, since the first may have refreshed it (a refresh token works
-    // once).
-    let _lock = p.lock_sync()?;
-    p.reload()?;
     let token = access_token(p)?;
     let mut t = HttpTransport::new(Http {
         base: server.clone(),
@@ -607,9 +610,12 @@ pub fn sync(p: &mut Profile, s: &mut Store, download: MediaDownload) -> Result<S
     });
     let mut backoff = Backoff::new();
     let mut refreshed = false;
-    // The retries count failures in a row: a round that went through (the
-    // outbox shrank, or the cursor moved) starts the count again, so a
-    // long sync on a bad network ends only when it stops moving.
+    // The retries count failures in a row: a round that went further than
+    // any before (the outbox at its smallest, or the cursor at its
+    // highest, in this run) starts the count again, so a long sync on a
+    // bad network ends only when it stops moving. Best values, not the last
+    // ones: a server reset moves the cursor back, and then forward again
+    // is not progress.
     let progress = |s: &Store| -> Result<(usize, u64)> {
         let d = s.device();
         Ok((
@@ -617,7 +623,7 @@ pub fn sync(p: &mut Profile, s: &mut Store, download: MediaDownload) -> Result<S
             d.state().map_err(inza_core::Error::from)?.cursor,
         ))
     };
-    let mut last = progress(s)?;
+    let mut best = progress(s)?;
     let rep = loop {
         let err = match s.sync(&mut t) {
             Ok(rep) => break rep,
@@ -625,10 +631,10 @@ pub fn sync(p: &mut Profile, s: &mut Store, download: MediaDownload) -> Result<S
             Err(e) => return Err(e.into()),
         };
         let now = progress(s)?;
-        if now.0 < last.0 || now.1 > last.1 {
+        if now.0 < best.0 || now.1 > best.1 {
             backoff.reset();
         }
-        last = now;
+        best = (best.0.min(now.0), best.1.max(now.1));
         match err {
             SyncError::Http { status: 401, .. } if !refreshed => {
                 refreshed = true;
