@@ -4,7 +4,7 @@ edition.workspace = true
 version.workspace = true
 rust-version.workspace = true
 license = "AGPL-3.0-or-later"
-description = "Inza server: sync, media, auth, push, and the web app's static files"
+description = "Inza server: sync, API, MCP, media, auth, push, and the web app's static files"
 
 [[bin]]
 name = "inza-server"
@@ -17,7 +17,10 @@ default = []
 dev-issuer = []
 
 [dependencies]
+inza-core = { path = "../core" }
 inza-sync = { path = "../sync" }
+rmcp = { version = "3.8", default-features = false, features = ["server", "macros", "transport-streamable-http-server"] }
+rusqlite = "0.41"
 
 axum = { version = "0.8", features = ["ws"] }
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "signal", "sync", "time"] }
@@ -46,6 +49,7 @@ base64 = "0.22"
 aws-lc-rs = "1"
 
 [dev-dependencies]
+rmcp = { version = "3.8", default-features = false, features = ["client", "transport-streamable-http-client-reqwest", "reqwest"] }
 inza-server = { path = ".", features = ["dev-issuer"] }
 rusqlite = { version = "0.41", features = ["bundled"] }
 tokio-tungstenite = "0.30"

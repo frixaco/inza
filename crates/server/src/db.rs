@@ -42,7 +42,13 @@ pub fn migrator() -> Migrator {
     let m = |version, description: &'static str, sql: &'static str| {
         Migration::new(version, Cow::Borrowed(description), MigrationType::Simple, sql.into_sql_str(), false)
     };
-    Migrator { migrations: Cow::Owned(vec![m(1, "init", include_str!("../migrations/0001_init.sql"))]), ..Migrator::DEFAULT }
+    Migrator {
+        migrations: Cow::Owned(vec![
+            m(1, "init", include_str!("../migrations/0001_init.sql")),
+            m(2, "entry points", include_str!("../migrations/0002_entry_points.sql")),
+        ]),
+        ..Migrator::DEFAULT
+    }
 }
 
 /// Connects with retries (the database may still be starting), then runs

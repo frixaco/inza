@@ -130,6 +130,8 @@ impl Config {
                 return Err("missing environment variable AUDIENCE".into());
             }
             audiences.push(public_url.clone());
+            // Resource-bound tokens for the MCP endpoint.
+            audiences.push(format!("{public_url}{}", crate::auth::MCP_PATH));
         }
         let auth = AuthConfig {
             issuer,

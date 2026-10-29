@@ -20,7 +20,11 @@ use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 use tokio_tungstenite::tungstenite::protocol::frame::coding::CloseCode;
 use tokio_tungstenite::tungstenite::Message as Ws;
 
-const NOTE: u16 = 2;
+/// These tests exercise the sync protocol with generic records. Presets
+/// (`inza_core::schema::PRESET`) are plain versioned fields that the core
+/// validator accepts as they are, so the protocol is tested without
+/// building deck-format notes.
+const NOTE: u16 = inza_core::schema::PRESET;
 
 fn text(s: &str) -> Vec<u8> {
     cbor::enc(ciborium::value::Value::Text(s.into()))
@@ -43,16 +47,16 @@ fn sync_two_devices_with_conflict_and_review() {
     let (mut a, mut b) = (device(hooks(), 1), device(hooks(), 2));
     let (mut ta, mut tb) = (ts.transport(&tok), ts.transport(&tok));
     create(&mut a, "n1", "front");
-    a.commit(vec![Body::RecordCreate { key: RecordKey::new(CARD_TYPE, "c1"), fields: vec![(1, text("n1"))], tags: vec![] }], false).unwrap();
+    a.commit(vec![Body::RecordCreate { key: RecordKey::new(CARD_TYPE, "d:n1:"), fields: vec![(1, text("d")), (2, text("n1"))], tags: vec![] }], false).unwrap();
     a.commit(
-        vec![Body::Review { card: "c1".into(), grade: 3, duration_ms: 1200, state_before: vec![], state_after: vec![1, 2, 3] }],
+        vec![Body::Review { card: "d:n1:".into(), grade: 3, duration_ms: 1200, state_before: vec![], state_after: vec![1, 2, 3] }],
         false,
     )
     .unwrap();
     sync_done(&mut a, &mut ta);
     sync_done(&mut b, &mut tb);
     assert_eq!(b.record(&RecordKey::new(NOTE, "n1")).unwrap().unwrap().value(1), Some(&text("front")[..]));
-    assert!(b.card_state(&"c1".into()).unwrap().unwrap().answered);
+    assert!(b.card_state(&"d:n1:".into()).unwrap().unwrap().answered);
 
     // Same field on both devices: the first push wins, the other is a conflict.
     edit(&mut a, "n1", 1, "A");

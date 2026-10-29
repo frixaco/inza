@@ -1,7 +1,9 @@
 //! The Inza server (ABOUT.md, Server and Deployment): one binary that
 //! serves sync, media, push registration, the protected resource metadata,
 //! and the web app's static files, over Postgres and S3-compatible storage.
-//! The API and MCP entry points plug in through [`entry`].
+//! The API and MCP entry points plug in through [`entry`]: [`api`] and
+//! [`mcp`] over the shared tool table [`tools`] and the core operations on
+//! the server replica [`ops`].
 //!
 //! - [`app`]: routes and handlers. [`live`]: the WebSocket channel.
 //! - [`db`]: the Postgres [`inza_sync::server::ServerStore`] and media tables.
@@ -11,6 +13,7 @@
 //!   `dev-issuer`).
 //! - [`push`]: APNs/FCM sender trait. [`domain`]: the seam to the core.
 
+pub mod api;
 pub mod app;
 pub mod auth;
 pub mod config;
@@ -20,8 +23,11 @@ pub mod dev_issuer;
 pub mod domain;
 pub mod entry;
 pub mod live;
+pub mod mcp;
+pub mod ops;
 pub mod push;
 pub mod s3;
+pub mod tools;
 pub mod workos;
 
 use std::sync::Arc;

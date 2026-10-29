@@ -189,7 +189,7 @@ impl TestServer {
             rate_per_second: o.rate.0,
             rate_burst: o.rate.1,
         };
-        let (router, state) = rt.block_on(inza_server::build(&cfg, &[], o.push)).expect("build server");
+        let (router, state) = rt.block_on(inza_server::build(&cfg, &inza_server::entry::entry_points(), o.push)).expect("build server");
         rt.spawn(async move { axum::serve(listener, router).await.unwrap() });
         TestServer { rt, url, state, db, bucket, http: reqwest::blocking::Client::new() }
     }

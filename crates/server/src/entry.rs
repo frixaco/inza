@@ -30,6 +30,9 @@ pub trait EntryPoint: Send + Sync + 'static {
 }
 
 /// The entry points that the binary serves besides sync.
+/// The API and MCP share one [`crate::ops::Shared`] (working store cache
+/// and per-account write lock).
 pub fn entry_points() -> Vec<Box<dyn EntryPoint>> {
-    Vec::new()
+    let shared = std::sync::Arc::new(crate::ops::Shared::default());
+    vec![Box::new(crate::api::Api { shared: shared.clone() }), Box::new(crate::mcp::Mcp { shared })]
 }
