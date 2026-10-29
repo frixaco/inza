@@ -433,33 +433,52 @@ impl Store {
             vals.clear();
         }
         let mut bodies = vec![self.device.resolve_body(&id, vals.clone(), restore)?];
-        if view.target.rtype == NOTE
-            && let Some(rec) = self.record(&view.target)?
-            && let Some((deck_id, note_id)) = schema::parse_note_id(&view.target.id)
-        {
-            let live = rec.status != Status::Deleted;
-            if keep_delete && live {
-                // Keep the delete: the server did not apply the stale one.
-                self.plan_removed_cards(&deck_id, &note_id, &mut bodies)?;
-                bodies.push(inza_sync::builder::delete(&view.target, &rec));
-            } else if (restore || live) && rec.status != Status::Archived {
-                // The note is live after the resolve: its cards follow the
-                // chosen content (DECK §11 Cards), so a restored note comes
-                // back with its cards and their history.
-                let changes = vals.iter().map(|(f, v)| (*f, v.as_slice())).collect();
-                let src = model::Overlay {
-                    base: Some(&rec),
-                    changes,
+        let rec = self.record(&view.target)?;
+        let live = rec.as_ref().is_some_and(|r| r.status != Status::Deleted);
+        match (view.target.rtype, rec) {
+            (NOTE, Some(rec)) => {
+                let Some((deck_id, note_id)) = schema::parse_note_id(&view.target.id) else {
+                    return Err(invalid("note key"));
                 };
-                let n = model::note_from_fields(&note_id, &src, &rec.tags)?;
-                self.plan_note_cards(
-                    &deck_id,
-                    &note_id,
-                    n.variant_ids(),
-                    BTreeMap::new(),
-                    &mut bodies,
-                )?;
+                if keep_delete && live {
+                    // Keep the delete: the server did not apply the stale one.
+                    self.plan_removed_cards(&deck_id, &note_id, &mut bodies)?;
+                    bodies.push(inza_sync::builder::delete(&view.target, &rec));
+                } else if (restore || live) && rec.status != Status::Archived {
+                    // The note is live after the resolve: its cards follow
+                    // the chosen content (DECK §11 Cards), so a restored note
+                    // comes back with its cards and their history.
+                    let changes = vals.iter().map(|(f, v)| (*f, v.as_slice())).collect();
+                    let src = model::Overlay {
+                        base: Some(&rec),
+                        changes,
+                    };
+                    let n = model::note_from_fields(&note_id, &src, &rec.tags)?;
+                    if !live {
+                        bodies.extend(self.clear_deleted_with_deck(&view.target, &rec)?);
+                    }
+                    self.plan_note_cards(
+                        &deck_id,
+                        &note_id,
+                        n.variant_ids(),
+                        BTreeMap::new(),
+                        &mut bodies,
+                    )?;
+                }
             }
+            (DECK, Some(_)) => {
+                let deck_id = schema::id_str(&view.target.id);
+                if keep_delete && live {
+                    bodies.extend(self.delete_deck_bodies(&deck_id)?);
+                } else if restore {
+                    // The notes that the deck's delete removed come back.
+                    self.restore_deck_notes(&deck_id, &mut bodies)?;
+                }
+            }
+            (_, Some(rec)) if keep_delete && live => {
+                bodies.push(inza_sync::builder::delete(&view.target, &rec));
+            }
+            _ => {}
         }
         let group = bodies.len() > 1;
         self.commit(bodies, group)?;

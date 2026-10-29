@@ -495,7 +495,10 @@ impl Store {
         };
         let (deck_id, mode) = match (&choices.target, &first) {
             (DeckTarget::Update { deck_id: Some(id) }, _) => {
-                self.deck(id)?;
+                // A deleted deck can be updated too: the update restores it.
+                if self.record(&schema::deck_key(id))?.is_none() {
+                    return Err(not_found(format!("deck {id}")));
+                }
                 (id.clone(), TargetMode::Update)
             }
             (DeckTarget::Update { deck_id: None }, Some(d)) => (d.id.clone(), TargetMode::Update),
@@ -518,7 +521,8 @@ impl Store {
             (DeckTarget::Auto, Some(_)) => (separate_id(self, None)?, TargetMode::Separate),
             (DeckTarget::Auto, None) => {
                 // A deck that the learner deleted is restored and updated:
-                // its deleted notes stay deleted unless restored.
+                // the notes that its delete removed come back; notes the
+                // learner deleted one by one stay deleted unless restored.
                 match decks.get(&RecordId::from(pkg.as_str())) {
                     Some(r) if r.status == Status::Deleted => (pkg.clone(), TargetMode::Update),
                     _ => (separate_id(self, None)?, TargetMode::New),
@@ -765,7 +769,11 @@ impl Store {
                     }
                 }
                 Some(s) if s.rec.status == Status::Deleted => {
-                    if !choices.restore_deleted.contains(nid) {
+                    // A note that a deck delete removed comes back with its
+                    // deck; one the learner deleted only when asked.
+                    if !choices.restore_deleted.contains(nid)
+                        && !crate::ops::deleted_with_deck(&s.rec)
+                    {
                         pv.deleted.push(nid.to_string());
                         continue;
                     }
@@ -789,6 +797,9 @@ impl Store {
                     changes.extend(base_fields(p));
                     changes.push((nf::ASSETS, model::encode_assets(&assets)));
                     changes.push((nf::KEEP, NULL.to_vec()));
+                    if crate::ops::deleted_with_deck(&s.rec) {
+                        changes.push((nf::DELETED_WITH_DECK, NULL.to_vec()));
+                    }
                     bodies.extend(self.edit_body(&nkey, changes)?);
                     self.tag_bodies(&nkey, &s.rec.tags, &tags_set(&p.note.tags), &mut bodies);
                     let plan = CardPlan {

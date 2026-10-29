@@ -362,8 +362,16 @@ impl Store {
     }
 
     /// Deletes a deck with its notes. Answered cards are archived, the
-    /// others deleted (DECK §11 Source of truth, Deletes).
+    /// others deleted (DECK §11 Source of truth, Deletes). The notes are
+    /// marked as deleted with the deck, so a re-import or a restore of the
+    /// deck brings them back, unlike notes the learner deleted one by one.
     pub fn delete_deck(&mut self, id: &str) -> Result<()> {
+        let bodies = self.delete_deck_bodies(id)?;
+        self.commit_undoable("Delete deck", bodies, true)?;
+        Ok(())
+    }
+
+    pub(crate) fn delete_deck_bodies(&self, id: &str) -> Result<Vec<Body>> {
         let key = schema::deck_key(id);
         let rec = self
             .record(&key)?
@@ -387,17 +395,81 @@ impl Store {
                 removed: true,
             };
             self.plan_cards(&plan, &cards, &mut bodies)?;
-            bodies.push(inza_sync::builder::delete(
-                &RecordKey {
-                    rtype: NOTE,
-                    id: nid.clone(),
-                },
-                &n,
-            ));
+            let nkey = RecordKey {
+                rtype: NOTE,
+                id: nid.clone(),
+            };
+            bodies.extend(self.edit_body(&nkey, vec![(nf::DELETED_WITH_DECK, enc(&true))])?);
+            bodies.push(inza_sync::builder::delete(&nkey, &n));
         }
         bodies.push(inza_sync::builder::delete(&key, &rec));
-        self.commit_undoable("Delete deck", bodies, true)?;
+        Ok(bodies)
+    }
+
+    /// The events that bring back the notes that the delete of `deck`
+    /// removed, with their cards at their old positions.
+    pub(crate) fn restore_deck_notes(&self, deck: &str, out: &mut Vec<Body>) -> Result<()> {
+        let cards = self.records(CARD)?;
+        let prefix = format!("{deck}:");
+        for (nid, rec) in self.records(NOTE)? {
+            if !nid.0.starts_with(prefix.as_bytes())
+                || rec.status != Status::Deleted
+                || !deleted_with_deck(&rec)
+            {
+                continue;
+            }
+            let Some((_, note_id)) = schema::parse_note_id(&nid) else {
+                continue;
+            };
+            let k = RecordKey {
+                rtype: NOTE,
+                id: nid.clone(),
+            };
+            let Ok(n) = model::note_from_fields(&note_id, &rec, &rec.tags) else {
+                continue;
+            };
+            out.push(inza_sync::builder::restore(&k, &rec));
+            out.extend(self.clear_deleted_with_deck(&k, &rec)?);
+            let existing = self.cards_of_note(deck, &note_id, &cards);
+            let mut next = self.next_position(deck, &cards);
+            let positions = n
+                .variant_ids()
+                .into_iter()
+                .map(|v| {
+                    let p = match existing.get(&v) {
+                        Some((id, r)) => CardRecordView::from_record(id, r).position,
+                        None => {
+                            next += 1;
+                            next
+                        }
+                    };
+                    (v, p)
+                })
+                .collect();
+            let plan = CardPlan {
+                deck,
+                note: &note_id,
+                variants: n.variant_ids(),
+                positions,
+                reposition: false,
+                remap: BTreeMap::new(),
+                removed: false,
+            };
+            self.plan_cards(&plan, &cards, out)?;
+        }
         Ok(())
+    }
+
+    /// The edit that clears the deck-delete mark of a note being restored.
+    pub(crate) fn clear_deleted_with_deck(
+        &self,
+        k: &RecordKey,
+        rec: &Record,
+    ) -> Result<Option<Body>> {
+        if !deleted_with_deck(rec) {
+            return Ok(None);
+        }
+        self.edit_body(k, vec![(nf::DELETED_WITH_DECK, NULL.to_vec())])
     }
 
     /// Archives a deck: it leaves study and counts; notes and cards are kept.
@@ -412,14 +484,17 @@ impl Store {
         Ok(())
     }
 
+    /// Restores an archived deck, or a deleted one with the notes that its
+    /// delete removed.
     pub fn restore_deck(&mut self, id: &str) -> Result<()> {
         let key = schema::deck_key(id);
         let rec = self.record(&key)?.ok_or_else(|| not_found(id))?;
-        self.commit_undoable(
-            "Restore deck",
-            vec![inza_sync::builder::restore(&key, &rec)],
-            false,
-        )?;
+        let mut bodies = vec![inza_sync::builder::restore(&key, &rec)];
+        if rec.status == Status::Deleted {
+            self.restore_deck_notes(id, &mut bodies)?;
+        }
+        let group = bodies.len() > 1;
+        self.commit_undoable("Restore deck", bodies, group)?;
         Ok(())
     }
 
@@ -570,6 +645,7 @@ impl Store {
         let (deck_id, note_id) = schema::parse_note_id(&k.id).ok_or_else(|| invalid("note key"))?;
         let n = model::note_from_fields(&note_id, &rec, &rec.tags)?;
         let mut bodies = vec![inza_sync::builder::restore(&k, &rec)];
+        bodies.extend(self.clear_deleted_with_deck(&k, &rec)?);
         let ch = self.plan_note_cards(
             &deck_id,
             &note_id,
@@ -871,4 +947,12 @@ impl Store {
     pub(crate) fn deck_records_exist(&self, id: &str) -> Result<Option<Record>> {
         self.record(&RecordKey::new(DECK, id))
     }
+}
+
+/// The note's tombstone comes from a deck delete.
+pub(crate) fn deleted_with_deck(rec: &Record) -> bool {
+    crate::codec::dec_opt::<bool>(rec.value(nf::DELETED_WITH_DECK))
+        .ok()
+        .flatten()
+        .unwrap_or(false)
 }

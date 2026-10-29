@@ -374,3 +374,96 @@ fn resolved_delete_conflicts_leave_the_note_and_its_cards_consistent() {
         );
     }
 }
+
+/// DECK §11: deleting a deck deletes its notes, but a re-import or a
+/// restore of the deck brings back every note that the deck delete
+/// removed, with its cards and their history. A note that the learner
+/// deleted before stays deleted unless restored. The deck delete syncs as
+/// one group without conflicts with itself.
+#[test]
+fn a_deleted_deck_comes_back_with_its_notes_on_reimport_or_restore() {
+    let deck_id = "example/kaishi";
+    let answered = "example/kaishi:oxygen:";
+    let gone = "example/kaishi:de-tisch";
+    let all = StudyFilter::default();
+    let files =
+        deck::load_dir(Path::new(env!("CARGO_MANIFEST_DIR")).join("../deck/tests/fixtures/kaishi"))
+            .unwrap();
+    // How the deck comes back: an import with the default target, an
+    // import that names the deleted deck, or restore_deck.
+    for how in ["auto", "update", "restore"] {
+        let clock = Arc::new(AtomicI64::new(T0));
+        let mut server = Server::new(
+            MemServerStore::new(schema::CARD, Epoch([1; 16])),
+            core_hooks(),
+            ServerConfig::default(),
+        );
+        let mut a = Store::open_in_memory(TestEnv::new(clock.clone(), 1)).unwrap();
+        let mut b = Store::open_in_memory(TestEnv::new(clock.clone(), 2)).unwrap();
+        a.apply_import(&import::prepare(&files).unwrap(), &ImportChoices::default())
+            .unwrap();
+        a.answer(answered, Grade::Good, 1_000, &all).unwrap();
+        a.delete_note(gone).unwrap();
+        sync(&mut a, &mut server, T0);
+        sync(&mut b, &mut server, T0);
+        let cards_before = b.search(&Default::default()).unwrap().len();
+
+        a.delete_deck(deck_id).unwrap();
+        sync(&mut a, &mut server, T0 + 1);
+        sync(&mut b, &mut server, T0 + 1);
+        for s in [&a, &b] {
+            assert!(s.decks().unwrap().is_empty(), "{how}");
+            assert!(s.conflicts(true).unwrap().is_empty(), "{how}");
+        }
+
+        match how {
+            "restore" => b.restore_deck(deck_id).unwrap(),
+            _ => {
+                let target = if how == "auto" {
+                    import::DeckTarget::Auto
+                } else {
+                    import::DeckTarget::Update {
+                        deck_id: Some(deck_id.into()),
+                    }
+                };
+                let choices = ImportChoices {
+                    target,
+                    ..Default::default()
+                };
+                let p = import::prepare(&files).unwrap();
+                let pv = b.preview_import(&p, &choices).unwrap();
+                assert_eq!(pv.deleted, ["de-tisch"], "{how}");
+                b.apply_import(&p, &choices).unwrap();
+            }
+        }
+        sync(&mut b, &mut server, T0 + 2);
+        sync(&mut a, &mut server, T0 + 2);
+        for s in [&mut a, &mut b] {
+            assert!(s.conflicts(true).unwrap().is_empty(), "{how}");
+            assert_eq!(s.decks().unwrap().len(), 1, "{how}");
+            let rows = s.search(&Default::default()).unwrap();
+            assert_eq!(rows.len(), cards_before, "{how}");
+            assert!(rows.iter().all(|r| r.note_key != gone), "{how}");
+            assert_eq!(s.card_history(answered).unwrap().len(), 1, "{how}");
+            let q = s.queue(&all).unwrap();
+            assert_eq!(q.main.len() + q.learning.len(), cards_before, "{how}");
+            assert_eq!(
+                s.note(gone).unwrap().status,
+                inza_core::RecordStatus::Deleted,
+                "{how}"
+            );
+        }
+        assert_eq!(
+            a.device().confirmed_digest().unwrap(),
+            b.device().confirmed_digest().unwrap()
+        );
+
+        // The restored notes lost their deck-delete mark: one deleted on
+        // its own now stays deleted on the next re-import.
+        b.delete_note("example/kaishi:oxygen").unwrap();
+        let pv = b
+            .preview_import(&import::prepare(&files).unwrap(), &ImportChoices::default())
+            .unwrap();
+        assert_eq!(pv.deleted, ["oxygen", "de-tisch"], "{how}");
+    }
+}

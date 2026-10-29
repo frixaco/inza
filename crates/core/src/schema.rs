@@ -167,6 +167,10 @@ pub mod note {
         BASE_TYPE = 32, "base_type";
         KEEP = 33, "keep";
         ASSETS = 34, "assets";
+        /// `true` on the tombstone of a note that a deck delete removed
+        /// (not the learner one by one): the deck's re-import or restore
+        /// brings it back.
+        DELETED_WITH_DECK = 35, "deleted_with_deck";
     }
     /// Mask fields have IDs at or above this value.
     pub const MASK_START: FieldId = 1 << 31;
