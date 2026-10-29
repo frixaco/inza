@@ -521,3 +521,178 @@ fn media_syncs_through_core_and_stays_in_the_account() {
     // Alice's access is unchanged.
     assert!(urls(&tok).iter().all(Option::is_some));
 }
+
+/// POSTs JSON to the API; returns the status and the JSON body.
+fn api(ts: &TestServer, token: &str, path: &str, body: Value) -> (u16, Value) {
+    let r = ts
+        .http
+        .post(format!("{}{path}", ts.url))
+        .bearer_auth(token)
+        .json(&body)
+        .send()
+        .unwrap();
+    let status = r.status().as_u16();
+    let text = r.text().unwrap();
+    (
+        status,
+        serde_json::from_str(&text).unwrap_or(Value::String(text)),
+    )
+}
+
+#[test]
+fn entry_points_keep_accounts_apart() {
+    let ts = TestServer::start();
+    let (alice, bob) = (ts.token("alice"), ts.token("bob"));
+    let (st, r) = api(
+        &ts,
+        &alice,
+        "/v1/api/tools/create_deck",
+        json!({"id": "me/alice", "title": "Alice", "idempotency_key": "same-key"}),
+    );
+    assert_eq!(st, 200, "{r}");
+    let note = json!({"id": "q", "type": "prompt_response", "prompt": "Q", "answer": "A"});
+    let (st, r) = api(
+        &ts,
+        &alice,
+        "/v1/api/tools/create_note",
+        json!({"deck": "me/alice", "note": note, "idempotency_key": "note-1"}),
+    );
+    assert_eq!(st, 200, "{r}");
+
+    // Idempotency keys belong to one account: bob's call with alice's key
+    // runs, and does not get alice's result.
+    let (st, r) = api(
+        &ts,
+        &bob,
+        "/v1/api/tools/create_deck",
+        json!({"id": "me/bob", "title": "Bob", "idempotency_key": "same-key"}),
+    );
+    assert_eq!(st, 200, "{r}");
+    assert!(r.get("replayed").is_none(), "{r}");
+    assert_eq!(r["result"]["deck"]["id"], "me/bob");
+    let decks = |tok: &str| -> Vec<String> {
+        let (_, v) = api(&ts, tok, "/v1/api/tools/list_decks", json!({}));
+        v.as_array()
+            .unwrap()
+            .iter()
+            .map(|d| d["id"].as_str().unwrap().to_string())
+            .collect()
+    };
+    assert_eq!(decks(&alice), vec!["me/alice"]);
+    assert_eq!(decks(&bob), vec!["me/bob"]);
+    // Bob cannot read alice's records.
+    let (st, _) = api(
+        &ts,
+        &bob,
+        "/v1/api/tools/get_note",
+        json!({"key": "me/alice:q"}),
+    );
+    assert_eq!(st, 404);
+    let (st, _) = api(
+        &ts,
+        &bob,
+        "/v1/api/tools/get_deck",
+        json!({"deck": "me/alice"}),
+    );
+    assert_eq!(st, 404);
+
+    // A confirmation token belongs to one account: bob cannot use (or use
+    // up) alice's.
+    let args = json!({"card": "me/alice:q:", "idempotency_key": "hist-1"});
+    let (st, dry) = api(
+        &ts,
+        &alice,
+        "/v1/api/tools/delete_review_history",
+        args.clone(),
+    );
+    assert_eq!(st, 200, "{dry}");
+    let token = dry["confirm_token"].as_str().unwrap().to_string();
+    let mut real = args.clone();
+    real["confirm"] = json!(token);
+    let (st, e) = api(
+        &ts,
+        &bob,
+        "/v1/api/tools/delete_review_history",
+        real.clone(),
+    );
+    assert_eq!(st, 422, "{e}");
+    let (st, r) = api(&ts, &alice, "/v1/api/tools/delete_review_history", real);
+    assert_eq!(st, 200, "{r}");
+    assert!(r.get("dry_run").is_none(), "{r}");
+
+    // The undo log belongs to one account: bob's undo reverts bob's change.
+    let (st, u) = api(
+        &ts,
+        &bob,
+        "/v1/api/tools/undo",
+        json!({"idempotency_key": "undo-1"}),
+    );
+    assert_eq!(st, 200, "{u}");
+    assert!(decks(&bob).is_empty());
+    let (st, _) = api(
+        &ts,
+        &bob,
+        "/v1/api/tools/undo",
+        json!({"idempotency_key": "undo-2"}),
+    );
+    assert_eq!(st, 422);
+    assert_eq!(decks(&alice), vec!["me/alice"]);
+    let (st, n) = api(
+        &ts,
+        &alice,
+        "/v1/api/tools/get_note",
+        json!({"key": "me/alice:q"}),
+    );
+    assert_eq!(st, 200, "{n}");
+
+    // MCP: the same account rules, and DNS rebinding protection.
+    let url = ts.url.clone();
+    ts.rt.block_on(async {
+        let c = mcp(&url, &bob).await;
+        let (err, v, _) = call(&c, "list_decks", json!({})).await;
+        assert!(!err && v.as_array().unwrap().is_empty(), "{v}");
+        let (err, v, _) = call(&c, "get_note", json!({"key": "me/alice:q"})).await;
+        assert!(err, "{v}");
+        assert_eq!(v["kind"], "not_found", "{v}");
+        c.cancel().await.ok();
+    });
+    let init = json!({"jsonrpc": "2.0", "id": 1, "method": "initialize",
+        "params": {"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "t", "version": "1"}}});
+    let post_mcp = |host: Option<&str>| {
+        let mut r = ts
+            .http
+            .post(format!("{}/mcp", ts.url))
+            .bearer_auth(&alice)
+            .header("accept", "application/json, text/event-stream")
+            .json(&init);
+        if let Some(h) = host {
+            r = r.header("host", h);
+        }
+        r.send().unwrap().status().as_u16()
+    };
+    assert_eq!(post_mcp(None), 200);
+    assert_eq!(post_mcp(Some("evil.example")), 403);
+    // An expired token on MCP: 401 naming the MCP resource metadata.
+    let expired = ts.token_json(json!({"sub": "alice", "ttl_s": -120}));
+    let r = ts
+        .http
+        .post(format!("{}/mcp", ts.url))
+        .bearer_auth(&expired)
+        .json(&init)
+        .send()
+        .unwrap();
+    assert_eq!(r.status(), 401);
+    let www = r.headers()["www-authenticate"]
+        .to_str()
+        .unwrap()
+        .to_string();
+    assert!(
+        www.contains("/.well-known/oauth-protected-resource/mcp") && www.contains("invalid_token"),
+        "{www}"
+    );
+
+    let (st, v) = api(&ts, &alice, "/v1/api/tools/no_such_tool", json!({}));
+    assert_eq!((st, &v["kind"]), (422, &json!("invalid")), "{v}");
+    let (st, v) = api(&ts, &alice, "/v1/api/ops/missing_media", json!({}));
+    assert_eq!(st, 422, "{v}");
+}
