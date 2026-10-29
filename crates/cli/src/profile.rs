@@ -1,30 +1,39 @@
-//! A profile: a local store (`inza.sqlite`) and its settings
-//! (`config.json`: server URL and sign-in) in one directory.
+//! A profile: one local store (`inza.sqlite`, a full replica of the
+//! account) and its settings (`config.json`: the server and the sign-in),
+//! in one directory.
 //!
 //! The directory is `--data-dir`, else `$INZA_DATA_DIR`, else
-//! `<platform data dir>/profiles/<profile>` (profile `default`, or
-//! `--profile`, or `$INZA_PROFILE`).
+//! `<platform data dir>/profiles/<profile>`.
 
-use std::path::PathBuf;
+use std::io::Write;
+use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
 
-use crate::net::Res;
+use crate::error::{Error, Result};
 
-#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+/// The saved settings of a profile. `config.json` holds tokens, so it is
+/// readable by its owner only.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Config {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub server: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub account: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub access_token: Option<String>,
+    pub token: Option<Token>,
+}
+
+/// A sign-in: the access token, and what is needed to refresh it.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Token {
+    pub access_token: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub refresh_token: Option<String>,
     /// Unix seconds.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub expires_at: Option<i64>,
+    /// Where the refresh token is redeemed, with which client ID.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub token_endpoint: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -34,96 +43,193 @@ pub struct Config {
 pub struct Profile {
     pub dir: PathBuf,
     pub cfg: Config,
-    /// `--server` / `$INZA_SERVER` for this run (overrides the saved one).
-    pub server_override: Option<String>,
+    /// `--server` or `$INZA_SERVER` for this run; it overrides the saved
+    /// server, and `inza login` saves it.
+    server_override: Option<String>,
 }
 
-/// The default server when none is configured.
-pub const DEFAULT_SERVER: &str = "http://localhost:8080";
-
 impl Profile {
-    pub fn open(data_dir: Option<PathBuf>, profile: &str, server: Option<String>) -> Res<Profile> {
+    /// Opens the profile directory. Nothing is created until a command
+    /// writes.
+    pub fn open(data_dir: Option<PathBuf>, name: &str, server: Option<&str>) -> Result<Profile> {
         let dir = match data_dir {
             Some(d) => d,
-            None => directories::ProjectDirs::from("app", "Inza", "inza")
-                .ok_or("no home directory: pass --data-dir")?
-                .data_dir()
-                .join("profiles")
-                .join(profile),
+            None => {
+                check_name(name)?;
+                directories::ProjectDirs::from("app", "Inza", "inza")
+                    .ok_or_else(|| Error::usage("no home directory: pass --data-dir DIR"))?
+                    .data_dir()
+                    .join("profiles")
+                    .join(name)
+            }
         };
-        let cfg = match std::fs::read(dir.join("config.json")) {
-            Ok(b) => serde_json::from_slice(&b)
-                .map_err(|e| format!("{}: {e}", dir.join("config.json").display()))?,
-            Err(_) => Config::default(),
+        let path = dir.join("config.json");
+        let cfg = match std::fs::read(&path) {
+            Ok(b) => serde_json::from_slice(&b).map_err(|e| Error::io(&path, e))?,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Config::default(),
+            Err(e) => return Err(Error::io(&path, e)),
         };
         Ok(Profile {
             dir,
             cfg,
-            server_override: server.map(|s| s.trim_end_matches('/').to_string()),
+            // An empty `INZA_SERVER` is the same as none.
+            server_override: server
+                .filter(|s| !s.trim().is_empty())
+                .map(normalize_server)
+                .transpose()?,
         })
     }
 
-    pub fn server(&self) -> Res<String> {
-        Ok(self
-            .server_override
-            .clone()
-            .or_else(|| self.cfg.server.clone())
-            .unwrap_or_else(|| DEFAULT_SERVER.into()))
+    /// The server of this run, if any.
+    pub fn server(&self) -> Option<&str> {
+        self.server_override
+            .as_deref()
+            .or(self.cfg.server.as_deref())
     }
 
-    pub fn store_path(&self) -> PathBuf {
-        self.dir.join("inza.sqlite")
+    pub fn require_server(&self) -> Result<String> {
+        self.server().map(str::to_string).ok_or_else(|| {
+            Error::usage("no server for this profile: run `inza login --server URL`")
+        })
     }
 
-    pub fn store(&self) -> Res<inza_core::Store> {
-        std::fs::create_dir_all(&self.dir).map_err(|e| format!("{}: {e}", self.dir.display()))?;
-        inza_core::Store::open_path(self.store_path())
-            .map_err(|e| format!("open {}: {e}", self.store_path().display()))
+    /// Opens (or creates) the local store.
+    pub fn store(&self) -> Result<inza_core::Store> {
+        std::fs::create_dir_all(&self.dir).map_err(|e| Error::io(&self.dir, e))?;
+        let path = self.dir.join("inza.sqlite");
+        inza_core::Store::open_path(&path)
+            .map_err(|e| Error::io(&path, format!("cannot open the local store: {e}")))
     }
 
-    pub fn save(&self) -> Res<()> {
-        std::fs::create_dir_all(&self.dir).map_err(|e| format!("{}: {e}", self.dir.display()))?;
-        let p = self.dir.join("config.json");
-        let tmp = self.dir.join("config.json.tmp");
-        std::fs::write(
-            &tmp,
-            serde_json::to_vec_pretty(&self.cfg).unwrap_or_default(),
-        )
-        .map_err(|e| format!("{}: {e}", tmp.display()))?;
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            let _ = std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o600));
-        }
-        std::fs::rename(&tmp, &p).map_err(|e| format!("{}: {e}", p.display()))
-    }
-
-    /// Stores a token response (`access_token`, `expires_in`,
-    /// `refresh_token`).
-    pub fn set_token(
-        &mut self,
-        t: &Value,
-        token_endpoint: Option<String>,
-        client_id: Option<String>,
-    ) -> Res<()> {
-        let at = t["access_token"]
-            .as_str()
-            .ok_or_else(|| format!("no access token in the response: {t}"))?;
-        self.cfg.access_token = Some(at.to_string());
-        if let Some(rt) = t["refresh_token"].as_str() {
-            self.cfg.refresh_token = Some(rt.to_string());
-        }
-        let now = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map_or(0, |d| d.as_secs() as i64);
-        self.cfg.expires_at = t["expires_in"].as_i64().map(|s| now + s);
-        self.cfg.token_endpoint = token_endpoint;
-        if client_id.is_some() {
-            self.cfg.client_id = client_id;
-        }
+    /// Saves a sign-in, with the server of this run.
+    pub fn sign_in(&mut self, account: String, token: Token) -> Result {
         if let Some(s) = &self.server_override {
             self.cfg.server = Some(s.clone());
         }
+        self.cfg.account = Some(account);
+        self.cfg.token = Some(token);
+        self.save()
+    }
+
+    /// Writes `config.json` atomically, readable by its owner only.
+    pub fn save(&self) -> Result {
+        std::fs::create_dir_all(&self.dir).map_err(|e| Error::io(&self.dir, e))?;
+        let path = self.dir.join("config.json");
+        let tmp = self.dir.join("config.json.tmp");
+        let bytes = serde_json::to_vec_pretty(&self.cfg).expect("config serializes");
+        write_private(&tmp, &bytes).map_err(|e| Error::io(&tmp, e))?;
+        std::fs::rename(&tmp, &path).map_err(|e| Error::io(&path, e))
+    }
+}
+
+/// Creates (or replaces) `path` with mode 0600 from the start, so a token
+/// is never readable by others, not even for a moment.
+fn write_private(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    let mut o = std::fs::OpenOptions::new();
+    o.write(true).create(true).truncate(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        o.mode(0o600);
+    }
+    let mut f = o.open(path)?;
+    f.write_all(bytes)?;
+    f.sync_all()
+}
+
+/// A profile name is one path segment: letters, digits, `-`, `_`, `.`.
+fn check_name(name: &str) -> Result {
+    let ok = !name.is_empty()
+        && !name.starts_with('.')
+        && name
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'));
+    if ok {
         Ok(())
+    } else {
+        Err(Error::usage(format!(
+            "profile name `{name}`: use letters, digits, `-`, `_`, and `.` (not first)"
+        )))
+    }
+}
+
+/// `https://host[:port][/path]` without a trailing `/`.
+pub fn normalize_server(s: &str) -> Result<String> {
+    let t = s.trim().trim_end_matches('/');
+    let rest = t
+        .strip_prefix("https://")
+        .or_else(|| t.strip_prefix("http://"));
+    match rest {
+        Some(host) if !host.is_empty() && !host.contains(char::is_whitespace) => Ok(t.to_string()),
+        _ => Err(Error::usage(format!(
+            "server `{s}`: give an http:// or https:// URL, such as https://inza.example.com"
+        ))),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn server_urls() {
+        assert_eq!(
+            normalize_server("https://inza.example.com/").unwrap(),
+            "https://inza.example.com"
+        );
+        assert_eq!(
+            normalize_server(" http://localhost:18200 ").unwrap(),
+            "http://localhost:18200"
+        );
+        for bad in ["inza.example.com", "ftp://x", "https://", "https://a b"] {
+            assert!(normalize_server(bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn profile_names_stay_inside_the_profiles_directory() {
+        for ok in ["default", "work", "laptop-2", "a_b.c"] {
+            assert!(check_name(ok).is_ok(), "{ok}");
+        }
+        for bad in ["", "..", "../x", "a/b", ".hidden", "a b"] {
+            assert!(check_name(bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn config_is_private_and_round_trips() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut p =
+            Profile::open(Some(dir.path().into()), "default", Some("https://x.test/")).unwrap();
+        p.sign_in(
+            "alice".into(),
+            Token {
+                access_token: "at".into(),
+                refresh_token: Some("rt".into()),
+                expires_at: Some(10),
+                token_endpoint: None,
+                client_id: None,
+            },
+        )
+        .unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(dir.path().join("config.json"))
+                .unwrap()
+                .permissions()
+                .mode();
+            assert_eq!(mode & 0o777, 0o600);
+        }
+        let q = Profile::open(Some(dir.path().into()), "default", None).unwrap();
+        assert_eq!(q.cfg, p.cfg);
+        assert_eq!(q.server(), Some("https://x.test"));
+    }
+
+    #[test]
+    fn unreadable_config_is_an_error_not_a_silent_sign_out() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("config.json"), b"{not json").unwrap();
+        assert!(Profile::open(Some(dir.path().into()), "default", None).is_err());
     }
 }

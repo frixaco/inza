@@ -1,0 +1,340 @@
+//! One note given on the command line (`inza note add`, `inza note edit`).
+//!
+//! The text is one note in the deck format (YAML or JSON, which is YAML), or
+//! a note file (`notes: [...]`) with one note. It goes through the package
+//! parser, so problems read as in `inza deck check`, with the lines and
+//! columns of the text as given. A note without `id` is valid here: the
+//! store generates one.
+
+use std::path::{Path, PathBuf};
+
+use inza_core::deck::{self, ErrorCode, Problem, Report};
+use inza_core::{Assets, Store};
+
+use crate::error::{Error, Result};
+
+/// Note text and where it came from.
+pub struct Source {
+    pub text: String,
+    /// The file name, `<stdin>`, or `--note`, for problem locations.
+    pub name: String,
+    /// The directory that `assets/...` paths are relative to.
+    pub dir: PathBuf,
+}
+
+impl Source {
+    /// A file, `-` for stdin, or the inline text.
+    pub fn read(
+        file: Option<&Path>,
+        inline: Option<String>,
+        assets_dir: Option<PathBuf>,
+    ) -> Result<Source> {
+        let cwd = || PathBuf::from(".");
+        let (text, name, dir) = match (file, inline) {
+            (_, Some(t)) => (t, "--note".to_string(), cwd()),
+            (Some(f), None) if f.as_os_str() == "-" => {
+                let mut t = String::new();
+                std::io::Read::read_to_string(&mut std::io::stdin(), &mut t)
+                    .map_err(|e| Error::io(Path::new("<stdin>"), e))?;
+                (t, "<stdin>".to_string(), cwd())
+            }
+            (Some(f), None) => {
+                let t = std::fs::read_to_string(f).map_err(|e| Error::io(f, e))?;
+                let dir = f
+                    .parent()
+                    .filter(|d| !d.as_os_str().is_empty())
+                    .map_or_else(cwd, Path::to_path_buf);
+                (t, f.display().to_string(), dir)
+            }
+            (None, None) => {
+                return Err(Error::usage(
+                    "give the note as a FILE, `-` for stdin, or --note '<YAML or JSON>'",
+                ));
+            }
+        };
+        Ok(Source {
+            text,
+            name,
+            dir: assets_dir.unwrap_or(dir),
+        })
+    }
+
+    /// Parses the note. Without `id`, the note's ID is empty.
+    pub fn parse(&self) -> Result<deck::Note> {
+        if self.text.trim().is_empty() {
+            return Err(Error::usage(format!("{}: the note is empty", self.name)));
+        }
+        let wrapped = Wrapped::new(&self.text, false);
+        let parsed = match wrapped.parse() {
+            Err(problems) if problems.iter().any(is_missing_id) => {
+                Wrapped::new(&self.text, true).parse()
+            }
+            other => other,
+        };
+        let (mut notes, injected) = parsed.map_err(|problems| {
+            Error::from(Report {
+                problems: problems.into_iter().map(|p| self.locate(p)).collect(),
+            })
+        })?;
+        if notes.len() != 1 {
+            return Err(Error::usage(format!(
+                "{}: expected one note, found {}; import a deck package with `inza deck import`",
+                self.name,
+                notes.len()
+            )));
+        }
+        let mut note = notes.remove(0);
+        if injected {
+            note.id.clear();
+        }
+        Ok(note)
+    }
+
+    /// Moves a problem from the wrapped text back to the text as given.
+    fn locate(&self, mut p: Problem) -> Problem {
+        p.file = Some(self.name.clone());
+        p.note_index = None;
+        if p.note_id.as_deref() == Some(PLACEHOLDER_ID) {
+            p.note_id = None;
+        }
+        p
+    }
+
+    /// Stores the media files the note names and returns their asset map.
+    /// A path that is not a file in [`Source::dir`] must already be an
+    /// asset of the deck (the store then reuses it).
+    pub fn assets(&self, s: &mut Store, deck_id: &str, note: &deck::Note) -> Result<Assets> {
+        let mut out = Assets::new();
+        for src in inza_core::ops::note_media_srcs(note) {
+            let path = self.dir.join(&src);
+            match std::fs::read(&path) {
+                Ok(bytes) => {
+                    out.insert(src, s.add_asset(&bytes)?);
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                    if s.asset_blob(deck_id, &src)?.is_none() {
+                        return Err(Error::usage(format!(
+                            "{}: no such file, and deck {deck_id} has no asset `{src}`; pass --assets-dir DIR (the folder that holds `assets/`)",
+                            path.display()
+                        )));
+                    }
+                }
+                Err(e) => return Err(Error::io(&path, e)),
+            }
+        }
+        Ok(out)
+    }
+}
+
+/// Stands in for a missing `id` while parsing.
+const PLACEHOLDER_ID: &str = "inza-cli-missing-id";
+
+fn is_missing_id(p: &Problem) -> bool {
+    p.code == ErrorCode::FieldMissing && p.field.as_deref() == Some("id")
+}
+
+/// The text as a note file, and how its positions map back.
+struct Wrapped {
+    text: String,
+    /// The text is already a note file.
+    is_file: bool,
+    injected: bool,
+    /// Lines added before the text.
+    lines_before: u32,
+    /// Characters added before each line.
+    indent: u32,
+    /// `(line, column, width)`: text inserted into a line of the original.
+    inserted: Option<(u32, u32, u32)>,
+}
+
+impl Wrapped {
+    fn new(text: &str, inject_id: bool) -> Wrapped {
+        let first = text
+            .lines()
+            .enumerate()
+            .find(|(_, l)| !l.trim().is_empty() && !l.trim_start().starts_with('#'));
+        let is_file = first.is_some_and(|(_, l)| {
+            let l = l.trim_start();
+            l.starts_with("notes:") || l.starts_with("{\"notes\"") || l.starts_with("{notes:")
+        });
+        if is_file {
+            return Wrapped {
+                text: text.to_string(),
+                is_file,
+                injected: false,
+                lines_before: 0,
+                indent: 0,
+                inserted: None,
+            };
+        }
+        let id_entry = format!("id: \"{PLACEHOLDER_ID}\"");
+        let flow = first.filter(|(_, l)| l.trim_start().starts_with('{'));
+        let mut out = String::from("notes:\n");
+        let mut lines_before = 1;
+        let mut inserted = None;
+        if inject_id && flow.is_none() {
+            out.push_str(&format!("  - {id_entry}\n"));
+            lines_before = 2;
+        }
+        for (i, line) in text.lines().enumerate() {
+            out.push_str(if i == 0 && !(inject_id && flow.is_none()) {
+                "  - "
+            } else {
+                "    "
+            });
+            match flow {
+                Some((k, _)) if inject_id && i == k => {
+                    let brace = line.find('{').expect("a flow mapping line has `{`");
+                    let insert = format!("{id_entry}, ");
+                    out.push_str(&line[..=brace]);
+                    out.push_str(&insert);
+                    out.push_str(&line[brace + 1..]);
+                    let col = line[..=brace].chars().count() as u32 + 1;
+                    inserted = Some((i as u32 + 1, col, insert.chars().count() as u32));
+                }
+                _ => out.push_str(line),
+            }
+            out.push('\n');
+        }
+        Wrapped {
+            text: out,
+            is_file,
+            injected: inject_id,
+            lines_before,
+            indent: 4,
+            inserted,
+        }
+    }
+
+    /// The notes, and whether the ID was injected; or the problems at the
+    /// positions of the original text.
+    fn parse(&self) -> std::result::Result<(Vec<deck::Note>, bool), Vec<Problem>> {
+        match deck::parse_note_file("note", &self.text) {
+            Ok(f) => Ok((f.notes, self.injected)),
+            Err(problems) => Err(problems.into_iter().map(|p| self.unshift(p)).collect()),
+        }
+    }
+
+    fn unshift(&self, mut p: Problem) -> Problem {
+        if self.is_file {
+            return p;
+        }
+        if p.note_index == Some(0) && p.field.is_none() {
+            // A problem with the note as a whole.
+            p.note_index = None;
+        }
+        match (p.line, p.column) {
+            (Some(l), Some(c)) if l > self.lines_before => {
+                let line = l - self.lines_before;
+                let mut col = c.saturating_sub(self.indent).max(1);
+                if let Some((il, ic, w)) = self.inserted
+                    && il == line
+                    && col >= ic
+                {
+                    col = col.saturating_sub(w).max(ic);
+                }
+                p.line = Some(line);
+                p.column = Some(col);
+            }
+            (Some(_), _) => {
+                p.line = None;
+                p.column = None;
+            }
+            _ => {}
+        }
+        p
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn src(text: &str) -> Source {
+        Source {
+            text: text.into(),
+            name: "--note".into(),
+            dir: ".".into(),
+        }
+    }
+
+    fn problems(text: &str) -> Vec<Problem> {
+        match src(text).parse() {
+            Err(e) => e.problems,
+            Ok(n) => panic!("parsed: {n:?}"),
+        }
+    }
+
+    #[test]
+    fn a_note_without_id_parses_with_an_empty_id() {
+        // Mask IDs inside the note do not count as the note's ID.
+        let n = src("{type: occlusion, image: {src: assets/k.png, alt: Knee}, masks: [{id: acl, answer: ACL, shapes: [{kind: rect, x: 1, y: 1, w: 5, h: 5}]}]}")
+            .parse()
+            .unwrap();
+        assert_eq!(n.id, "");
+        let n = src("type: prompt_response\nprompt: \"id: not the id\"\nanswer: B\n")
+            .parse()
+            .unwrap();
+        assert_eq!(n.id, "");
+        let n = src("# my note\ntype: cloze\ntext: |\n  A <span data-cloze=\"c1\">b</span>.\n")
+            .parse()
+            .unwrap();
+        assert_eq!(n.id, "");
+    }
+
+    #[test]
+    fn given_ids_and_json_and_note_files_are_kept() {
+        assert_eq!(
+            src("{id: ox, type: prompt_response, prompt: P, answer: A}")
+                .parse()
+                .unwrap()
+                .id,
+            "ox"
+        );
+        let json = "{\n  \"id\": \"ox\",\n  \"type\": \"prompt_response\",\n  \"prompt\": \"P\",\n  \"answer\": \"A\"\n}";
+        assert_eq!(src(json).parse().unwrap().id, "ox");
+        let file = "notes:\n  - {id: ox, type: prompt_response, prompt: P, answer: A}\n";
+        assert_eq!(src(file).parse().unwrap().id, "ox");
+    }
+
+    #[test]
+    fn problems_point_into_the_text_as_given() {
+        // Line 3, column 1 of the block note, with and without an `id`.
+        for (text, line) in [
+            ("id: x\ntype: prompt_response\nanswr: A\nprompt: P\n", 3),
+            ("type: prompt_response\nprompt: P\nanswr: A\n", 3),
+        ] {
+            let p = problems(text);
+            let unknown = p
+                .iter()
+                .find(|p| p.code == ErrorCode::FieldUnknown)
+                .expect("unknown field");
+            assert_eq!(
+                (unknown.line, unknown.column),
+                (Some(line), Some(1)),
+                "{text}"
+            );
+            assert_eq!(unknown.file.as_deref(), Some("--note"));
+            assert_eq!(unknown.note_index, None);
+        }
+        // In a flow note without `id`, the column skips the inserted text.
+        let p = problems("{type: prompt_response, prompt: P, answr: A}");
+        let unknown = p
+            .iter()
+            .find(|p| p.code == ErrorCode::FieldUnknown)
+            .expect("unknown field");
+        assert_eq!((unknown.line, unknown.column), (Some(1), Some(36)));
+    }
+
+    #[test]
+    fn several_notes_are_refused() {
+        let e = src("notes:\n  - {id: a, type: prompt_response, prompt: P, answer: A}\n  - {id: b, type: prompt_response, prompt: P, answer: A}\n")
+            .parse()
+            .unwrap_err();
+        assert!(
+            e.message.contains("expected one note, found 2"),
+            "{}",
+            e.message
+        );
+    }
+}
