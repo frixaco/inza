@@ -11,10 +11,10 @@ final class DeckListViewController: UITableViewController, UIDocumentPickerDeleg
     struct Row: Hashable {
         var deck: DeckInfo
         var counts: DueCounts
-        /// Answers today; nil until `withProgress` reads it.
-        var done: Int?
-        /// Cards in the deck (archived ones excluded); nil until read.
-        var cards: Int?
+        /// Answers today.
+        var done: Int
+        /// Cards in the deck (archived ones excluded).
+        var cards: Int
     }
 
     private(set) var rows: [Row] = []
@@ -101,40 +101,24 @@ final class DeckListViewController: UITableViewController, UIDocumentPickerDeleg
 
     // MARK: Data
 
-    /// The rows of the live decks, by title, with the counts of all decks
-    /// from one `deck_counts` call. `done` and `cards` come from `known`
-    /// (the rows on screen) until `withProgress` fills them in.
-    static func rows(_ core: AppCore, known: [Row] = []) async throws -> [Row] {
+    /// The rows of the live decks, by title, with their counts, answers
+    /// today and sizes from one `deck_counts` call.
+    nonisolated static func rows(_ core: AppCore) async throws -> [Row] {
         let decks = try await core.decks()
             .filter { $0.status == "live" }
             .sorted { $0.title.localizedStandardCompare($1.title) == .orderedAscending }
         let counts = decks.isEmpty ? [:] : try await core.deckCounts()
-        let old = Dictionary(known.map { ($0.deck.id, $0) }, uniquingKeysWith: { a, _ in a })
         return decks.map { d in
-            Row(deck: d, counts: counts[d.id] ?? .zero, done: old[d.id]?.done, cards: old[d.id]?.cards)
+            let c = counts[d.id]
+            return Row(deck: d, counts: c?.counts ?? .zero, done: c?.reviewsToday ?? 0, cards: c?.totalCards ?? 0)
         }
-    }
-
-    /// `rows` with each deck's answers today and its size. One `stats`
-    /// call per deck, and each reads every card of the account: about
-    /// 0.5 s per deck with 20 000 cards, so this runs after the rows are
-    /// on screen.
-    static func withProgress(_ rows: [Row], _ core: AppCore) async throws -> [Row] {
-        var out = rows
-        for i in out.indices {
-            let stats = try await core.stats(decks: [out[i].deck.id], days: 1)
-            out[i].done = stats.reviewsToday
-            out[i].cards = stats.totalCards
-        }
-        return out
     }
 
     /// True while a reload runs; `reloadAgain`: one more after it.
     private(set) var loading = false
     private var reloadAgain = false
 
-    /// Reloads the rows: first the decks and counts, then their progress.
-    /// The core runs one call at a time, so a reload asked for during one
+    /// Reloads the rows. The core runs one call at a time, so a reload asked for during one
     /// runs once after it, however often it was asked (a push, an
     /// answer); a long queue of reloads would hold up study.
     func reload() {
@@ -152,7 +136,7 @@ final class DeckListViewController: UITableViewController, UIDocumentPickerDeleg
                 }
             }
             do {
-                let rows = try await Self.rows(core, known: self.rows)
+                let rows = try await Self.rows(core)
                 let all = rows.isEmpty ? .zero : try await core.queue(decks: []).counts
                 let conflicts = try await core.call("conflicts", ["open_only": true], as: [ConflictEntry].self)
                 self.all = all
@@ -160,8 +144,6 @@ final class DeckListViewController: UITableViewController, UIDocumentPickerDeleg
                 show(rows)
                 updateHeader()
                 empty.isHidden = !rows.isEmpty
-                guard !reloadAgain else { return }
-                show(try await Self.withProgress(rows, core))
             } catch {
                 showError(error, title: "Could not open the account")
             }
@@ -530,13 +512,7 @@ private final class DeckCell: UITableViewCell {
         let queues = "\(c.new) new, \(c.learning) learning, \(c.review) to review."
         counts.set(c)
         accessibilityLabel = row.deck.title
-        guard let done = row.done, let cards = row.cards else {
-            // Not read yet: a dash, not a wrong "0 cards".
-            self.sub.attributedText = NSAttributedString(string: "–", attributes: [.font: font, .foregroundColor: Palette.ink3])
-            meter.fraction = 0
-            accessibilityValue = queues
-            return
-        }
+        let done = row.done, cards = row.cards
         let today = done + c.total
         let sub = NSMutableAttributedString(string: "\(done.formatted()) / \(today.formatted())",
                                             attributes: [.font: font, .foregroundColor: Palette.ink2])

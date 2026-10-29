@@ -152,11 +152,25 @@ final class AppCore: @unchecked Sendable {
         try await call("decks")
     }
 
-    /// The queue counts of every live deck, in one call.
-    func deckCounts() async throws -> [String: DueCounts] {
-        struct Entry: Decodable { var deckId: String; var counts: DueCounts }
+    /// `inza_core::DeckCounts`: a deck's queue counts, answers today and size.
+    struct DeckCounts: Decodable, Equatable {
+        var counts: DueCounts
+        var reviewsToday: Int
+        var totalCards: Int
+    }
+
+    /// The counts of every live deck, by deck ID, in one call.
+    func deckCounts() async throws -> [String: DeckCounts] {
+        struct Entry: Decodable {
+            var deckId: String
+            var counts: DueCounts
+            var reviewsToday: Int
+            var totalCards: Int
+        }
         let entries: [Entry] = try await call("deck_counts")
-        return Dictionary(entries.map { ($0.deckId, $0.counts) }, uniquingKeysWith: { a, _ in a })
+        return Dictionary(entries.map {
+            ($0.deckId, DeckCounts(counts: $0.counts, reviewsToday: $0.reviewsToday, totalCards: $0.totalCards))
+        }, uniquingKeysWith: { a, _ in a })
     }
 
     func queue(decks: [String]) async throws -> StudyQueue {
