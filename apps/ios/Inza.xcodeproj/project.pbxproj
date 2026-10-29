@@ -553,7 +553,7 @@
 /* Begin PBXTargetDependency section */
 		75C60E6C2A18BDB6B60C84BA /* PBXTargetDependency */ = {
 			isa = PBXTargetDependency;
-			productRef = "TEMP_57E6A2C6-C40D-476E-BE37-F4CC4A592B3E" /* InzaCardView */;
+			productRef = "TEMP_B95B2BEF-DD90-40A7-9BAD-5D31EBAB83FE" /* InzaCardView */;
 		};
 		96A46E9B55A9B880CD508EE5 /* PBXTargetDependency */ = {
 			isa = PBXTargetDependency;
@@ -868,7 +868,7 @@
 			isa = XCSwiftPackageProductDependency;
 			productName = InzaCardView;
 		};
-		"TEMP_57E6A2C6-C40D-476E-BE37-F4CC4A592B3E" /* InzaCardView */ = {
+		"TEMP_B95B2BEF-DD90-40A7-9BAD-5D31EBAB83FE" /* InzaCardView */ = {
 			isa = XCSwiftPackageProductDependency;
 			productName = InzaCardView;
 		};

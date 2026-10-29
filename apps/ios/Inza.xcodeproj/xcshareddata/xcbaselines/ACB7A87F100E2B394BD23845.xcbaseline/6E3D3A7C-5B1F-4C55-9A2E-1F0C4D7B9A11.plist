@@ -1,0 +1,96 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>classNames</key>
+	<dict>
+		<key>PerformanceTests</key>
+		<dict>
+			<key>testDeckListRows()</key>
+			<dict>
+				<key>com.apple.dt.XCTMetric_Clock.time.monotonic</key>
+				<dict>
+					<key>baselineAverage</key>
+					<real>0.021</real>
+					<key>baselineIntegrationDisplayName</key>
+					<string>Local Baseline</string>
+					<key>maxPercentRegression</key>
+					<integer>50</integer>
+					<key>maxPercentRelativeStandardDeviation</key>
+					<integer>25</integer>
+				</dict>
+			</dict>
+			<key>testPaintBigTable()</key>
+			<dict>
+				<key>com.apple.dt.XCTMetric_Clock.time.monotonic</key>
+				<dict>
+					<key>baselineAverage</key>
+					<real>0.119</real>
+					<key>baselineIntegrationDisplayName</key>
+					<string>Local Baseline</string>
+					<key>maxPercentRegression</key>
+					<integer>50</integer>
+					<key>maxPercentRelativeStandardDeviation</key>
+					<integer>25</integer>
+				</dict>
+			</dict>
+			<key>testPaintFixtures()</key>
+			<dict>
+				<key>com.apple.dt.XCTMetric_Clock.time.monotonic</key>
+				<dict>
+					<key>baselineAverage</key>
+					<real>0.389</real>
+					<key>baselineIntegrationDisplayName</key>
+					<string>Local Baseline</string>
+					<key>maxPercentRegression</key>
+					<integer>50</integer>
+					<key>maxPercentRelativeStandardDeviation</key>
+					<integer>25</integer>
+				</dict>
+			</dict>
+			<key>testPaintLongCard()</key>
+			<dict>
+				<key>com.apple.dt.XCTMetric_Clock.time.monotonic</key>
+				<dict>
+					<key>baselineAverage</key>
+					<real>0.38</real>
+					<key>baselineIntegrationDisplayName</key>
+					<string>Local Baseline</string>
+					<key>maxPercentRegression</key>
+					<integer>50</integer>
+					<key>maxPercentRelativeStandardDeviation</key>
+					<integer>25</integer>
+				</dict>
+			</dict>
+			<key>testScrollBrowse()</key>
+			<dict>
+				<key>com.apple.dt.XCTMetric_Clock.time.monotonic</key>
+				<dict>
+					<key>baselineAverage</key>
+					<real>0.17</real>
+					<key>baselineIntegrationDisplayName</key>
+					<string>Local Baseline</string>
+					<key>maxPercentRegression</key>
+					<integer>50</integer>
+					<key>maxPercentRelativeStandardDeviation</key>
+					<integer>25</integer>
+				</dict>
+			</dict>
+			<key>testStudyStep()</key>
+			<dict>
+				<key>com.apple.dt.XCTMetric_Clock.time.monotonic</key>
+				<dict>
+					<key>baselineAverage</key>
+					<real>0.026</real>
+					<key>baselineIntegrationDisplayName</key>
+					<string>Local Baseline</string>
+					<key>maxPercentRegression</key>
+					<integer>50</integer>
+					<key>maxPercentRelativeStandardDeviation</key>
+					<integer>25</integer>
+				</dict>
+			</dict>
+		</dict>
+	</dict>
+</dict>
+</plist>

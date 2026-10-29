@@ -15,6 +15,10 @@ final class BrowseViewController: UITableViewController, UISearchResultsUpdating
     private var archived: Bool { states[tabs.selected] == "archived" }
     private var query = ""
     private var generation = 0
+    /// The account store (another one in tests).
+    var core: AppCore = .shared
+    /// True while a search runs.
+    private(set) var loading = false
 
     init(deckId: String?) {
         self.deckId = deckId
@@ -69,17 +73,20 @@ final class BrowseViewController: UITableViewController, UISearchResultsUpdating
         if !query.isEmpty { q["text"] = query }
         if let state = states[tabs.selected] { q["state"] = state }
         let args: [String: any Sendable] = ["query": q]
+        loading = true
         Task {
             do {
-                let rows = try await AppCore.shared.call("search", args, as: [CardRow].self)
+                let rows = try await core.call("search", args, as: [CardRow].self)
                 if deckTitles.isEmpty {
-                    deckTitles = Dictionary((try? await AppCore.shared.decks())?.map { ($0.id, $0.title) } ?? [], uniquingKeysWith: { a, _ in a })
+                    deckTitles = Dictionary((try? await core.decks())?.map { ($0.id, $0.title) } ?? [], uniquingKeysWith: { a, _ in a })
                 }
                 guard mine == generation else { return }
+                loading = false
                 self.rows = rows
                 tableView.reloadData()
                 tableView.backgroundView = rows.isEmpty ? emptyLabel() : nil
             } catch {
+                if mine == generation { loading = false }
                 showError(error, title: "Search failed")
             }
         }

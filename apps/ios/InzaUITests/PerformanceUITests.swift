@@ -1,5 +1,6 @@
 // XCTest performance tests of the app with a 20 000-note deck (the deck of
-// StressUITests): launch, launch to the deck rows, and scrolling Browse.
+// StressUITests): launch, and launch to the deck rows. (Scrolling is in
+// PerformanceTests: the hitch metric gives nothing on a simulator.)
 // Baselines are in Inza.xcodeproj/xcshareddata/xcbaselines.
 
 import XCTest
@@ -51,19 +52,5 @@ final class PerformanceUITests: XCTestCase {
             stopMeasuring()
             app.terminate()
         }
-    }
-
-    /// Fast swipes through the 500 rows Browse shows: the scroll hitch
-    /// ratio and the frame rate.
-    @MainActor
-    func testScrollBrowse() {
-        let app = importedAccount()
-        app.decksMenu("Browse cards")
-        let table = app.tables.firstMatch
-        XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH '単語'")).firstMatch.waitForExistence(timeout: 30))
-        measure(metrics: [XCTOSSignpostMetric.scrollDecelerationMetric], options: options(5)) {
-            table.swipeUp(velocity: .fast)
-        }
-        app.terminate()
     }
 }

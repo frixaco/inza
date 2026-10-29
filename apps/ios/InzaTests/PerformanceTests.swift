@@ -6,7 +6,8 @@
 //   fixture, built, laid out and drawn at the phone width.
 // - Study on a 20 000-note deck: the core calls of one study step, as
 //   `StudySession` makes them.
-// - The deck list rows of that account.
+// - The deck list rows of that account, and scrolling Browse through 500
+//   of its cards.
 
 import InzaCardView
 import UIKit
@@ -55,28 +56,23 @@ final class PerformanceTests: XCTestCase {
         get throws { try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.flatMap(\.windows).first) }
     }
 
-    /// Builds `cards`, lays them out at 358 pt in the window, and draws the
-    /// top 2400 pt of each.
+    /// Shows each card as study does: in a phone-sized scroll view in the
+    /// window, laid out at 358 pt, then committed, which draws the layers
+    /// that need it.
     private func paint(_ cards: [Card], in window: UIWindow) {
         for card in cards {
-            let stage = UIView(frame: CGRect(x: 0, y: 0, width: 390, height: 2432))
-            stage.clipsToBounds = true
+            let scroll = UIScrollView(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
             var config = CardConfiguration()
             config.math = CoreMathRenderer.shared
             let view = CardView(card: card, configuration: config)
-            stage.addSubview(view)
-            window.addSubview(stage)
+            scroll.addSubview(view)
+            window.addSubview(scroll)
             let height = ceil(view.sizeThatFits(CGSize(width: 358, height: 0)).height)
             view.frame = CGRect(x: 16, y: 16, width: 358, height: height)
-            stage.layoutIfNeeded()
-            // The layers draw on the CPU, as for the screen; a snapshot with
-            // `drawHierarchy(afterScreenUpdates:)` would add a screen commit.
-            let format = UIGraphicsImageRendererFormat()
-            format.scale = 2
-            _ = UIGraphicsImageRenderer(bounds: stage.bounds, format: format).image { context in
-                stage.layer.render(in: context.cgContext)
-            }
-            stage.removeFromSuperview()
+            scroll.contentSize = CGSize(width: 390, height: height + 32)
+            scroll.layoutIfNeeded()
+            CATransaction.flush()
+            scroll.removeFromSuperview()
         }
     }
 
@@ -101,7 +97,7 @@ final class PerformanceTests: XCTestCase {
         let html = (0..<1500).map { "<p>Paragraph \($0): the quick brown fox jumps over the lazy dog.</p>" }.joined()
         let card = try await card(html)
         let window = try window
-        measure(metrics: [XCTClockMetric(), XCTMemoryMetric()], options: options) { paint([card], in: window) }
+        measure(metrics: [XCTClockMetric()], options: options) { paint([card], in: window) }
     }
 
     func testPaintBigTable() async throws {
@@ -150,6 +146,34 @@ final class PerformanceTests: XCTestCase {
                 let rows = try await DeckListViewController.rows(core)
                 XCTAssertEqual(rows.count, 10)
             }
+        }
+    }
+
+    /// Browse with 500 cards of the large account, scrolled from top to
+    /// bottom in steps of 300 pt: each step lays out and commits, as a
+    /// frame of a scroll does.
+    func testScrollBrowse() async throws {
+        let (core, _) = try await account()
+        let browse = BrowseViewController(deckId: nil)
+        browse.core = core
+        let nav = UINavigationController(rootViewController: browse)
+        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
+        window.windowScene = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first
+        window.rootViewController = nav
+        window.isHidden = false
+        defer { window.isHidden = true }
+        await eventually("Browse shows its cards", timeout: 30) { !browse.loading && browse.tableView.numberOfRows(inSection: 0) == 500 }
+        let table = browse.tableView!
+        measure(metrics: [XCTClockMetric()], options: options) {
+            var y: CGFloat = -table.adjustedContentInset.top
+            while y < table.contentSize.height - table.bounds.height {
+                y += 300
+                table.contentOffset.y = y
+                table.layoutIfNeeded()
+                CATransaction.flush()
+            }
+            table.contentOffset.y = -table.adjustedContentInset.top
+            table.layoutIfNeeded()
         }
     }
 }
