@@ -50,6 +50,9 @@ fn sim_regressions() {
         // Two copies of one install re-identified the same unsent private
         // events; the sim took the duplicate create for a bug (c137f49).
         1_880_366_741_717_988,
+        // A log prune dropped the cached snapshot but not its media
+        // references, so a blob stayed referenced for ever (7db8154).
+        1_880_374_838_821_170,
     ];
     for &seed in SEEDS {
         let steps = 100 + (seed % 7) as usize * 100;

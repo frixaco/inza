@@ -1241,6 +1241,47 @@ fn snapshot_reference_starts_the_delete_delay_at_the_rebuild() {
     );
 }
 
+/// §10: a snapshot that a log prune drops (its seq is below the new
+/// horizon) is no longer retained, so its media references go too. Before
+/// the fix the count stayed at 1 for ever and the blob was never deleted
+/// (24-hour sim, seed 1880374838821170).
+#[test]
+fn a_pruned_snapshot_releases_its_media_references() {
+    let mut s = Server::new(
+        MemServerStore::new(CARD, Epoch::from_postgres(1, 1)),
+        hooks().with_media(PrefixMedia),
+        ServerConfig {
+            snapshot_min_events: 0,
+            ..ServerConfig::default()
+        },
+    );
+    let blob = [9u8; 32];
+    let mut media = b"m:".to_vec();
+    media.extend_from_slice(&blob);
+    let mut a = device(1);
+    a.commit(
+        vec![Body::RecordCreate {
+            key: note(),
+            fields: vec![(0, b"basic".to_vec()), (1, media)],
+            tags: vec![],
+        }],
+        false,
+    )
+    .unwrap();
+    sync(&mut a, &mut s);
+    s.snapshot_info(&acct(), T0).unwrap();
+    edit(&mut a, 1, b"no media");
+    sync(&mut a, &mut s);
+    let count = |s: &Server<MemServerStore>| s.store.media.blobs[&blob].ref_count;
+    assert_eq!(count(&s), 1, "only the snapshot");
+    let later = T0 + s.cfg.log_retention_ms + 1;
+    let horizon = s.prune_log(&acct(), later).unwrap();
+    assert!(horizon > 1, "the prune passes the snapshot");
+    assert!(s.snapshot_refs(&acct()).is_empty());
+    assert_eq!(count(&s), 0);
+    assert_eq!(s.store.media.blobs[&blob].zero_since, Some(later));
+}
+
 /// Every body of a commit is built from the state before it. A later body
 /// on a record that an earlier body changed (edit then delete, edit then
 /// edit, tags then delete) must not conflict with its own commit.
