@@ -112,10 +112,14 @@ button { font: inherit; }
 .session__count small { font-size: 16px; font-weight: 400; color: var(--ink-3); }
 
 /* Card content painter (the card tree as DOM) */
-.card__face { width: 100%; }
-.cf { width: 100%; max-width: 640px; display: flex; flex-direction: column; align-items: center; gap: 16px; }
-.cf-front { display: flex; flex-direction: column; align-items: center; gap: 16px; width: 100%; }
-.cf-part { display: flex; flex-direction: column; align-items: center; gap: 6px; width: 100%; }
+/* Content wider than the card (a deep list, a wide table or formula)
+   scrolls inside the card; the page never scrolls sideways. `safe` keeps
+   its start in reach. */
+.card { min-width: 0; }
+.card__face { width: 100%; min-width: 0; overflow-x: auto; align-items: safe center; }
+.cf { width: 100%; max-width: 640px; display: flex; flex-direction: column; align-items: safe center; gap: 16px; }
+.cf-front { display: flex; flex-direction: column; align-items: safe center; gap: 16px; width: 100%; }
+.cf-part { display: flex; flex-direction: column; align-items: safe center; gap: 6px; width: 100%; }
 .cf-part > .legend { text-transform: none; }
 .cf-blocks { display: flex; flex-direction: column; gap: 10px; width: 100%; }
 .cf-blocks p, .cf-blocks h1, .cf-blocks h2, .cf-blocks h3, .cf-blocks h4, .cf-blocks h5, .cf-blocks h6, .cf-blocks blockquote, .cf-blocks pre, .cf-blocks ul, .cf-blocks ol, .cf-blocks dl, .cf-blocks table, .cf-blocks figure { margin: 0; }
