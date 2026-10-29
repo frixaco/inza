@@ -1140,8 +1140,14 @@ impl Store {
                     stored_hashes.get(name),
                     p.field_hashes.get(name),
                 );
+                // A field of another note type (after a type change by the
+                // learner) has no place in the learner's note.
+                let fits = fid(name).is_some_and(|f| {
+                    stored_fields.contains_key(&f)
+                        || (f >= nf::MASK_START && cur.note_type() == deck::NoteType::Occlusion)
+                });
                 let learner = sh != bh;
-                let package = ph != bh;
+                let package = ph != bh && fits;
                 let take = match (learner, package) {
                     (_, false) => false,
                     (false, true) => true,

@@ -418,9 +418,10 @@ fn a_type_change_by_the_learner_is_kept_without_a_conflict() {
         .unwrap();
     let pos = row(&mut s, "t/merge:n1:c1").position;
 
-    // n2 changes in the package; n1 does not.
+    // n2 changes in the package. n1 gets a reverse, a field that the
+    // learner's cloze note does not have: it is not merged in.
     let v2 = prepare(&v(r#"
-  - {id: n1, type: prompt_response, prompt: P, answer: A}
+  - {id: n1, type: prompt_response, prompt: P, answer: A, reverse: R}
   - {id: n2, type: prompt_response, prompt: Q, answer: B2}
 "#));
     for round in 0..2 {
@@ -433,6 +434,16 @@ fn a_type_change_by_the_learner_is_kept_without_a_conflict() {
         if round == 1 {
             assert_eq!(pv.events, 0, "{pv:?}");
         }
+        let rec = s.device().record(&inza_core::sync::types::RecordKey::new(
+            inza_core::schema::NOTE,
+            "t/merge:n1",
+        ));
+        let reverse = rec.unwrap().unwrap();
+        let reverse = reverse.value(inza_core::schema::note::REVERSE);
+        assert!(
+            reverse.is_none_or(inza_core::codec::is_null),
+            "round {round}: a prompt_response field in a cloze note"
+        );
         s.apply_import(&v2, &ImportChoices::default()).unwrap();
         assert_eq!(
             s.note("t/merge:n1").unwrap().note.note_type(),
