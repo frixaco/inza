@@ -1778,3 +1778,120 @@ fn push_token_is_removed_when_the_platform_says_unregistered() {
     std::thread::sleep(Duration::from_millis(300));
     assert_eq!(gone.0.lock().unwrap().len(), 1);
 }
+
+fn maintenance_at(ts: &TestServer, at: i64) {
+    let mut obj = ts.state.objects().clone();
+    ts.rt
+        .block_on(ts.state.blocking(move |mut s| {
+            inza_server::run_maintenance(&mut s, &mut obj, at)
+                .map_err(inza_sync::server::ServerError::Internal)
+        }))
+        .unwrap();
+}
+
+#[test]
+fn large_backlog_pages_and_snapshots_are_reused_then_replaced() {
+    use inza_sync::wire::MAX_BATCH_BYTES;
+    let ts = TestServer::start();
+    let tok = ts.token("backlog");
+    let (mut a, mut b) = (device(hooks(), 40), device(hooks(), 41));
+    create(&mut a, "first", "x");
+    sync_done(&mut a, &mut ts.transport(&tok));
+    sync_done(&mut b, &mut ts.transport(&tok));
+    // Three events of 400 KiB, then more small events than the Postgres
+    // reader takes per query (256) and than `snapshot_min_events` (1000).
+    for i in 0..3 {
+        create(&mut a, &format!("big{i}"), &"x".repeat(400 * 1024));
+    }
+    for i in 0..1100 {
+        create(&mut a, &format!("s{i}"), "small");
+    }
+    sync_done(&mut a, &mut ts.transport(&tok));
+    let head = 1 + 3 + 1100;
+
+    // B pulls the backlog in responses of at most 1 MiB of events (§8.6),
+    // in seq order with no gap; the digest comes only with the last page.
+    let (mut cursor, mut pages) = (1u64, 0);
+    loop {
+        let req = b.build_request().unwrap();
+        assert_eq!(req.cursor, cursor);
+        let ok = sync_ok(&ts, &tok, &req);
+        let size: usize = ok
+            .events
+            .iter()
+            .map(|e| e.bytes.as_ref().map_or(0, Vec::len))
+            .sum();
+        assert!(size <= MAX_BATCH_BYTES, "page of {size} bytes");
+        let seqs: Vec<u64> = ok.events.iter().map(|e| e.seq).collect();
+        assert_eq!(
+            seqs,
+            (cursor + 1..=cursor + seqs.len() as u64).collect::<Vec<_>>()
+        );
+        cursor += seqs.len() as u64;
+        assert_eq!(ok.digest.is_some(), cursor == head, "digest at {cursor}");
+        pages += 1;
+        if b.handle_response(SyncResponse::Ok(ok)).unwrap() == Next::Done {
+            break;
+        }
+    }
+    assert_eq!(cursor, head);
+    assert!(pages >= 2, "{pages} pages");
+    assert_eq!(a.confirmed_digest().unwrap(), b.confirmed_digest().unwrap());
+
+    // A new device of a large account starts from a snapshot (§11).
+    let mut c = device(hooks(), 42);
+    let rep = c.sync(&mut ts.transport(&tok)).unwrap();
+    assert!(rep.done && rep.snapshots == 1, "{rep:?}");
+    assert_eq!(c.confirmed_digest().unwrap(), a.confirmed_digest().unwrap());
+    let info = |ts: &TestServer| ts.transport(&tok).snapshot_info().unwrap();
+    let first = info(&ts);
+    assert_eq!(first.seq, head);
+
+    // Reused while the account has fewer than 1000 newer events.
+    create(&mut a, "one-more", "x");
+    sync_done(&mut a, &mut ts.transport(&tok));
+    assert_eq!(info(&ts).hash, first.hash);
+    // Then replaced by a snapshot at the head. The replaced file is still
+    // served for a day (a device may be downloading it in ranges), then
+    // maintenance deletes it.
+    for i in 0..1000 {
+        create(&mut a, &format!("t{i}"), "small");
+    }
+    sync_done(&mut a, &mut ts.transport(&tok));
+    let second = info(&ts);
+    assert_ne!(second.hash, first.hash);
+    assert_eq!(second.seq, head + 1001);
+    let file = |h: &[u8; 32]| {
+        ts.http
+            .get(format!("{}/v1/snapshot/{}", ts.url, hex(h)))
+            .bearer_auth(&tok)
+            .send()
+            .unwrap()
+    };
+    assert_eq!(file(&first.hash).status(), 200);
+    maintenance_at(&ts, now_ms() + 3600 * 1000);
+    assert_eq!(
+        file(&first.hash).status(),
+        200,
+        "deleted before a day passed"
+    );
+    maintenance_at(&ts, now_ms() + 25 * 3600 * 1000);
+    assert_eq!(file(&first.hash).status(), 404);
+    assert!(
+        !ts.rt
+            .block_on(
+                ts.state
+                    .objects()
+                    .exists_async(&format!("snapshots/{}", hex(&first.hash)))
+            )
+            .unwrap()
+    );
+    let r = file(&second.hash);
+    assert_eq!(r.status(), 200);
+    assert_eq!(blake3_hash(&r.bytes().unwrap()), second.hash);
+    // A new device installs the new one.
+    let mut d = device(hooks(), 43);
+    let rep = d.sync(&mut ts.transport(&tok)).unwrap();
+    assert!(rep.done && rep.snapshots == 1, "{rep:?}");
+    assert_eq!(d.confirmed_digest().unwrap(), a.confirmed_digest().unwrap());
+}
