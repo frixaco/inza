@@ -72,7 +72,7 @@ final class InzaButton: UIButton {
             config.imagePadding = 8
         }
         config.contentInsets = NSDirectionalEdgeInsets(top: 0, leading: padding, bottom: 0, trailing: padding)
-        config.background.cornerRadius = 10
+        config.background.cornerRadius = Metrics.radiusControl
         config.cornerStyle = .fixed
         configuration = config
         configurationUpdateHandler = { [unowned self] button in
@@ -172,7 +172,7 @@ final class GradeButton: UIButton {
     init(grade: Int) {
         self.grade = grade
         super.init(frame: .zero)
-        layer.cornerRadius = 10
+        layer.cornerRadius = Metrics.radiusControl
         layer.cornerCurve = .continuous
         layer.borderWidth = 1
         title.text = Self.names[grade - 1]
@@ -380,7 +380,7 @@ class Panel: UIView {
     init(rows: [UIView] = [], inset: UIEdgeInsets = UIEdgeInsets(top: 0, left: 16, bottom: 0, right: 16)) {
         super.init(frame: .zero)
         backgroundColor = Palette.surface
-        layer.cornerRadius = 10
+        layer.cornerRadius = Metrics.radiusControl
         layer.cornerCurve = .continuous
         layer.borderWidth = 1
         stack.axis = .vertical
@@ -793,11 +793,27 @@ final class TextField: UITextField {
 /// A choice from a short list: a `.btn--sm` that opens a menu and shows the
 /// chosen title.
 final class SelectButton: UIButton {
-    private let options: [(value: String, title: String)]
     var onChange: ((String) -> Void)?
 
-    init(options: [(value: String, title: String)], selected: String?) {
-        self.options = options
+    /// A pick from a flat list; the button shows the chosen title.
+    convenience init(options: [(value: String, title: String)], selected: String?) {
+        self.init(style: ())
+        changesSelectionAsPrimaryAction = true
+        menu = UIMenu(children: options.map { option in
+            UIAction(title: option.title, state: option.value == selected ? .on : .off) { [weak self] _ in
+                self?.onChange?(option.value)
+            }
+        })
+    }
+
+    /// A pick from a menu of any shape (submenus); the button shows `title`.
+    convenience init(title: String, menu: UIMenu) {
+        self.init(style: ())
+        configuration?.title = title
+        self.menu = menu
+    }
+
+    private init(style: Void) {
         super.init(frame: .zero)
         var config = UIButton.Configuration.plain()
         config.indicator = .popup
@@ -814,12 +830,6 @@ final class SelectButton: UIButton {
         }
         configuration = config
         showsMenuAsPrimaryAction = true
-        changesSelectionAsPrimaryAction = true
-        menu = UIMenu(children: options.map { option in
-            UIAction(title: option.title, state: option.value == selected ? .on : .off) { [weak self] _ in
-                self?.onChange?(option.value)
-            }
-        })
         heightAnchor.constraint(greaterThanOrEqualToConstant: Metrics.heightMedium).isActive = true
     }
 

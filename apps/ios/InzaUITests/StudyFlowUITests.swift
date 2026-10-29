@@ -95,6 +95,7 @@ final class StudyFlowUITests: XCTestCase {
             app.navigationBars.buttons.element(boundBy: 0).tap()
             app.navigationBars["Decks"].buttons["Settings"].tap()
             XCTAssertTrue(app.buttons["Sign in"].waitForExistence(timeout: 10))
+            XCTAssertTrue(app.staticTexts["Time zone"].waitForExistence(timeout: 10))
             shot(app, "10-settings", appearance)
 
             app.terminate()

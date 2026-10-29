@@ -21,13 +21,9 @@ final class GalleryViewController: UITableViewController {
         tableView.register(FixtureCell.self, forCellReuseIdentifier: FixtureCell.id)
         tableView.contentInset.top = 8
         if fixtures.isEmpty {
-            let label = UILabel()
-            label.text = "No fixtures in the bundle. Build with the “Copy card fixtures” phase."
-            label.numberOfLines = 0
-            label.textAlignment = .center
-            label.font = CardFonts.ui(15)
-            label.textColor = Palette.ink3
-            tableView.backgroundView = label
+            let empty = label("No fixtures in the bundle. Build with the “Copy card fixtures” phase.", .small)
+            empty.textAlignment = .center
+            tableView.backgroundView = empty
         }
     }
 
@@ -51,14 +47,14 @@ private final class FixtureCell: UITableViewCell {
     private let box = UIView()
     private let title = UILabel()
     private let sub = UILabel()
-    private let badge = PaddedLabel()
+    private let badge = Badge("")
 
     override init(style: UITableViewCell.CellStyle, reuseIdentifier: String?) {
         super.init(style: style, reuseIdentifier: reuseIdentifier)
         backgroundColor = .clear
         selectionStyle = .none
         box.backgroundColor = Palette.surface
-        box.layer.cornerRadius = 10
+        box.layer.cornerRadius = Metrics.radiusControl
         box.layer.cornerCurve = .continuous
         box.layer.borderWidth = 1
         title.font = UIFontMetrics(forTextStyle: .headline).scaledFont(for: CardFonts.ui(17, weight: 600))
@@ -68,14 +64,6 @@ private final class FixtureCell: UITableViewCell {
         sub.adjustsFontForContentSizeCategory = true
         sub.textColor = Palette.ink3
         sub.numberOfLines = 2
-        badge.font = UIFontMetrics(forTextStyle: .footnote).scaledFont(for: CardFonts.ui(13, weight: 500))
-        badge.adjustsFontForContentSizeCategory = true
-        badge.textColor = Palette.ink2
-        badge.backgroundColor = Palette.sunk
-        badge.layer.cornerRadius = 12
-        badge.clipsToBounds = true
-        badge.setContentCompressionResistancePriority(.required, for: .horizontal)
-        badge.setContentHuggingPriority(.required, for: .horizontal)
 
         let text = UIStackView(arrangedSubviews: [title, sub])
         text.axis = .vertical
@@ -119,19 +107,7 @@ private final class FixtureCell: UITableViewCell {
         title.text = fixture.name
         sub.text = fixture.description
         let count = fixture.sides.count
-        badge.text = "\(count) side\(count == 1 ? "" : "s")"
+        badge.set("\(count) side\(count == 1 ? "" : "s")", tone: .neutral)
         accessibilityLabel = "\(fixture.name), \(count) sides"
-    }
-}
-
-/// `.badge`: a pill with 9pt side padding.
-private final class PaddedLabel: UILabel {
-    override var intrinsicContentSize: CGSize {
-        let size = super.intrinsicContentSize
-        return CGSize(width: size.width + 18, height: max(24, size.height + 6))
-    }
-
-    override func drawText(in rect: CGRect) {
-        super.drawText(in: rect.insetBy(dx: 9, dy: 0))
     }
 }
