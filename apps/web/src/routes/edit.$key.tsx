@@ -66,7 +66,10 @@ function cleaned(note: Note, tags: string): Note {
 function Edit() {
   const { key } = Route.useParams()
   const router = useRouter()
-  const loaded = useCore(() => core.call<NoteView>('note', { key }), [key], () => false)
+  // Read again after an undo (⌘Z, the palette), unless the learner is
+  // typing an edit.
+  const dirtyRef = useRef(false)
+  const loaded = useCore(() => core.call<NoteView>('note', { key }), [key], (ops) => ops.includes('undo') && !dirtyRef.current)
   const [note, setNote] = useState<Note | null>(null)
   const [tags, setTags] = useState('')
   const [base, setBase] = useState('')
@@ -87,6 +90,7 @@ function Edit() {
   }, [loaded.data])
 
   const dirty = note != null && JSON.stringify(cleaned(note, tags)) !== base
+  dirtyRef.current = dirty
 
   useBlocker({
     shouldBlockFn: () => !deleted.current && dirty && !window.confirm('Leave without saving your changes?'),
@@ -104,7 +108,7 @@ function Edit() {
   }
 
   const save = async () => {
-    if (!note || busy) return
+    if (!note || busy || !dirty) return
     setBusy(true)
     setError(null)
     const out = cleaned(note, tags)
@@ -118,6 +122,22 @@ function Edit() {
         ch.deleted.length ? `${fmtInt(ch.deleted.length)} removed` : '',
       ].filter(Boolean)
       setResult(said.length ? `Saved: ${said.join(', ')}.` : 'Saved.')
+    } catch (e) {
+      setError(e instanceof CoreCallError ? e.core : { kind: 'internal', message: errorMessage(e) })
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  /** Archives or restores the note (DECK_DESIGN §11 Cards: archived cards
+   *  keep their identity, schedule and history). */
+  const setStatus = async (op: 'archive_note' | 'restore_note') => {
+    setBusy(true)
+    setError(null)
+    setResult(null)
+    try {
+      await core.call(op, { key })
+      loaded.reload()
     } catch (e) {
       setError(e instanceof CoreCallError ? e.core : { kind: 'internal', message: errorMessage(e) })
     } finally {
@@ -166,6 +186,15 @@ function Edit() {
   }
   const view = loaded.data
   if (!view || !note) return <main className="main"><p className="t-meta">Loading…</p></main>
+  if (view.status === 'deleted') {
+    return (
+      <main className="main">
+        <div className="notice notice--error" role="alert"><span className="error-text">This note does not exist any more. A later import of its deck does not add it back without asking.</span></div>
+        <Link to="/browse" className="btn">Browse</Link>
+      </main>
+    )
+  }
+  const archived = view.status === 'archived'
 
   return (
     <main className="main">
@@ -174,6 +203,14 @@ function Edit() {
         <span className="badge badge--neutral">{TYPE_NAME[note.type] ?? note.type}</span>
       </div>
       <span className="t-meta">{view.deck_id} · <span className="mono">{view.note_id}</span></span>
+
+      {archived ? (
+        <div className="notice" role="status">
+          <span className="badge badge--suspended">archived</span>
+          <span className="t-small c-ink grow">This note is in the archive. Its cards keep their history and are not studied. Restore it to study and edit it again.</span>
+          <button className="btn btn--sm" onClick={() => setStatus('restore_note')} disabled={busy}>Restore note</button>
+        </div>
+      ) : null}
 
       {error ? (
         <div className="notice notice--error" role="alert">
@@ -201,7 +238,7 @@ function Edit() {
                     {label}{parts.length > 1 ? ` · ${p.label ?? `part ${i + 1}`}` : p.label ? ` · ${p.label}` : ''}
                   </label>
                   {!required ? <span className="t-meta">Optional</span> : null}
-                  {field === 'text' && note.type === 'cloze' ? (
+                  {field === 'text' && note.type === 'cloze' && !archived ? (
                     <button type="button" className="btn btn--sm editor-field__tool" onMouseDown={(e) => e.preventDefault()} onClick={() => makeCloze(i)}>Make cloze</button>
                   ) : null}
                 </div>
@@ -213,6 +250,7 @@ function Edit() {
                     else areas.current.delete(`${field}-${i}`)
                   }}
                   className="textarea"
+                  readOnly={archived}
                   value={p.html ?? ''}
                   lang={p.language ?? note.language}
                   spellCheck={false}
@@ -231,36 +269,44 @@ function Edit() {
             </div>
             <span className="setting__hint">You type this before the reveal on the forward card</span>
             <label className="field">
-              <input id="f-typed" value={typeof note.typed === 'string' ? note.typed : ''} onChange={(e) => { setResult(null); setNote({ ...note, typed: e.target.value }) }} />
+              <input id="f-typed" readOnly={archived} value={typeof note.typed === 'string' ? note.typed : ''} onChange={(e) => { setResult(null); setNote({ ...note, typed: e.target.value }) }} />
             </label>
           </div>
         ) : null}
         <div className="editor-field">
           <div className="editor-field__head"><label htmlFor="f-tags" className="setting__name">Tags</label><span className="t-meta">Optional</span></div>
           <span className="setting__hint">Separated by spaces. Use / for levels, such as jlpt/n5</span>
-          <label className="field"><input id="f-tags" value={tags} spellCheck={false} onChange={(e) => { setResult(null); setTags(e.target.value) }} /></label>
+          <label className="field"><input id="f-tags" readOnly={archived} value={tags} spellCheck={false} onChange={(e) => { setResult(null); setTags(e.target.value) }} /></label>
         </div>
         <p className="t-small">Fields take plain text or simple HTML: <span className="mono">&lt;b&gt;</span>, <span className="mono">&lt;mark&gt;</span>, <span className="mono">&lt;ruby&gt;</span>, lists, tables and MathML. Inza rejects anything else and says how to fix it.</p>
 
         <div className="row editor-actions">
-          <span className="hint-side">
-            <button className="btn btn--solid" onClick={save} disabled={busy || !dirty}>Save</button>
-            <kbd className="kbd" aria-hidden="true">{isMac ? '⌘↵' : 'Ctrl ↵'}</kbd>
-          </span>
+          {archived ? null : (
+            <span className="hint-side">
+              <button className="btn btn--solid" onClick={save} disabled={busy || !dirty}>Save</button>
+              <kbd className="kbd" aria-hidden="true">{isMac ? '⌘↵' : 'Ctrl ↵'}</kbd>
+            </span>
+          )}
           <button className="btn btn--ghost" onClick={() => router.history.back()}>Back</button>
           {result ? <span className="t-meta c-good" role="status">{result}</span> : dirty ? <span className="t-meta">Not saved</span> : null}
         </div>
       </div>
 
-      <Cards noteKey={key} type={note.type} />
+      {archived ? null : <Cards noteKey={key} type={note.type} />}
 
-      <section className="section">
-        <div className="section__head"><span className="legend legend--ink">Delete</span></div>
-        <p className="t-small">Cards you answered go to the archive with their history. A later import of the deck does not add the note back without asking.</p>
-        <div className="row">
-          <DeleteNote noteKey={key} onDone={() => { deleted.current = true; router.history.back() }} />
-        </div>
-      </section>
+      {archived ? null : (
+        <section className="section">
+          <div className="section__head"><span className="legend legend--ink">Archive or delete</span></div>
+          <p className="t-small">
+            Archive keeps the note and the history of its cards, out of study, until you restore it.
+            Delete keeps only the history of the cards you answered. A later import of the deck does not add a deleted note back without asking.
+          </p>
+          <div className="row">
+            <button className="btn" onClick={() => setStatus('archive_note')} disabled={busy}>Archive note</button>
+            <DeleteNote noteKey={key} onDone={() => { deleted.current = true; router.history.back() }} />
+          </div>
+        </section>
+      )}
     </main>
   )
 }

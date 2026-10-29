@@ -5,7 +5,8 @@ import type {
   AllAnswers, AnswerResult, DeckView, DueCounts, Grade, QueueEntry, MediaSlot, QueueEntryKind, ShownCard, StudyFilter, StudyQueue, TypedComparison,
 } from '../core/types'
 import { CardBack, CardFace } from '../components/CardView'
-import { fmtInt, fmtNext } from '../lib/format'
+import { fmtInt, fmtNext, undoText } from '../lib/format'
+import { screenUndo, useUndoLabel } from '../core/hooks'
 import { useMediaUrls, playList } from '../lib/media'
 
 export const Route = createFileRoute('/study')({
@@ -55,28 +56,33 @@ function Study() {
   const [deckTitle, setDeckTitle] = useState('')
   const [notice, setNotice] = useState<string | null>(null)
   const busy = useRef(false)
+  /** Counts card loads and reveals; a load applies only if it is the last. */
+  const gen = useRef(0)
 
-  /** Shows a queue entry (null: nothing left). The entry names the card's
-   *  queue, so the queue is read again only for its counts. */
-  const show = useCallback(async (entry: QueueEntry | null, next: DueCounts | null) => {
+  /** Shows the queue entry that `pick` gives (null: nothing left), with
+   *  its counts when it has them. The entry names the card's queue, so the
+   *  queue is read again only for its counts. */
+  const show = useCallback(async (pick: () => Promise<[QueueEntry | null, DueCounts | null]>) => {
+    // Load first, then switch in one render: the previous card must never
+    // show as a front that Space could reveal and grade again. A newer
+    // action (a reveal, an answer, another load) wins over this one.
+    const g = ++gen.current
+    const [entry, next] = await pick()
+    const counts = next ?? (await core.run<StudyQueue>('queue', { filter })).counts
+    const front = entry ? await core.run<ShownCard>('render', { card: entry.card_id, back: false }) : null
+    if (g !== gen.current) return
     setRevealed(false)
     setTyped({})
     setResults({})
     setPressed(null)
-    setCounts(next ?? (await core.run<StudyQueue>('queue', { filter })).counts)
-    if (!entry) {
-      setCur(null)
-      setDone(true)
-      return
-    }
-    const front = await core.run<ShownCard>('render', { card: entry.card_id, back: false })
-    setCur({ id: entry.card_id, kind: entry.kind, front, back: null, answers: null, shownAt: Date.now() })
-    setDone(false)
+    setCounts(counts)
+    setCur(entry && front ? { id: entry.card_id, kind: entry.kind, front, back: null, answers: null, shownAt: Date.now() } : null)
+    setDone(!entry)
   }, [filter])
 
   const loadNext = useCallback(async () => {
     try {
-      await show(await core.call<QueueEntry | null>('next_card', { filter }), null)
+      await show(async () => [await core.call<QueueEntry | null>('next_card', { filter }), null])
     } catch (e) {
       setError(errorMessage(e))
     }
@@ -106,6 +112,7 @@ function Study() {
   const reveal = useCallback(async () => {
     if (!cur || revealed || busy.current) return
     busy.current = true
+    ++gen.current
     try {
       const [back, answers] = await Promise.all([
         core.run<ShownCard>('render', { card: cur.id, back: true }),
@@ -141,41 +148,44 @@ function Study() {
         })
         setAnswered((n) => n + 1)
         setNotice(r.suspended ? 'That card is a leech: it was suspended. Edit it or unsuspend it in its note.' : r.leeched ? 'That card is a leech: it was tagged leech. Rewriting it often helps.' : null)
-        busy.current = false
-        await show(r.next, r.counts)
+        await show(async () => [r.next, r.counts])
       } catch (e) {
         setError(errorMessage(e))
+      } finally {
         busy.current = false
       }
     },
     [cur, revealed, filter, show],
   )
 
+  // Undo takes back the last change, which is usually the last answer; the
+  // button names it.
+  const undoLabel = useUndoLabel()
   const undo = useCallback(async () => {
-    if (busy.current || answered === 0) return
+    if (busy.current || !undoLabel) return
     busy.current = true
     try {
-      await core.run('undo')
-      setAnswered((n) => n - 1)
-      setNotice(null)
-      busy.current = false
+      const label = await core.run<string>('undo')
+      if (label === 'Answer') setAnswered((n) => Math.max(0, n - 1))
+      setNotice(label === 'Answer' ? null : `Undone: ${label}.`)
       await loadNext()
     } catch (e) {
+      if (!(e instanceof CoreCallError && e.core.kind === 'nothing_to_undo')) setError(errorMessage(e))
+    } finally {
       busy.current = false
-      if (e instanceof CoreCallError && e.core.kind === 'nothing_to_undo') setAnswered(0)
-      else setError(errorMessage(e))
     }
-  }, [loadNext, answered])
+  }, [loadNext, undoLabel])
+  useEffect(() => {
+    screenUndo.current = undo
+    return () => {
+      if (screenUndo.current === undo) screenUndo.current = null
+    }
+  }, [undo])
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (e.metaKey || e.ctrlKey || e.altKey) {
-        if ((e.metaKey || e.ctrlKey) && e.key === 'z' && !(e.target as HTMLElement).closest('input, textarea')) {
-          e.preventDefault()
-          undo()
-        }
-        return
-      }
+      // ⌘Z goes through the app root (screenUndo).
+      if (e.metaKey || e.ctrlKey || e.altKey) return
       if (document.querySelector('.scrim')) return
       const t = e.target as HTMLElement
       const inTyped = t.closest('[data-typed]')
@@ -253,7 +263,7 @@ function Study() {
           </p>
           <div className="row">
             <Link to="/" className="btn btn--solid">Back to decks</Link>
-            {answered > 0 ? <button className="btn btn--ghost" onClick={undo}>Undo last answer</button> : null}
+            {undoLabel ? <button className="btn btn--ghost" onClick={undo}>{undoText(undoLabel)}</button> : null}
           </div>
         </div>
       </main>
@@ -351,7 +361,7 @@ function Study() {
             </span>
           ) : null}
           <span className="hint-side">
-            <button className="btn btn--ghost btn--sm" onClick={undo} disabled={answered === 0}>Undo</button>
+            <button className="btn btn--ghost btn--sm" onClick={undo} disabled={!undoLabel}>{undoLabel ? undoText(undoLabel) : 'Undo'}</button>
             <kbd className="kbd" aria-hidden="true">Z</kbd>
           </span>
         </div>

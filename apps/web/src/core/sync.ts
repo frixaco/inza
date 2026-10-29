@@ -7,14 +7,20 @@
 // - Failures back off exponentially with full jitter (1 s base, 5 min cap),
 //   or as long as the server's Retry-After says.
 // - After a sync that reaches the head: media sync, then the live socket
-//   (`/v1/sync/live`), whose pushes the core applies when they follow the
-//   device cursor. Anything else falls back to one POST.
+//   (`/v1/sync/live`). While it is open, every sync round (local changes
+//   included) is a socket message, and the core applies the server's
+//   pushes when they follow the device cursor. Anything the socket cannot
+//   finish falls back to one POST.
 
 import { config, getToken, session } from './auth'
 import type { CoreFailure, SyncStatus, WorkerResponse } from './protocol'
 
 const DEBOUNCE_MS = 2_000
 const PERIOD_MS = 5 * 60_000
+/** A live request without an answer in this time falls back to POST. */
+const LIVE_REPLY_MS = 15_000
+/** Socket rounds in a row that do not finish before a POST takes over. */
+const MAX_LIVE_ROUNDS = 3
 
 /** Runs one operation in the core worker. */
 export type WorkerCall = (op: string, args?: Record<string, unknown>, transfer?: Transferable[]) => Promise<WorkerResponse>
@@ -43,6 +49,21 @@ export function failedStatus(e: CoreFailure, prev: SyncStatus): SyncStatus {
   return { ...base, state: 'error', message: e.message }
 }
 
+/** Whether a live message answers a request: a `SyncResponse` is a CBOR
+ *  map whose key 0 is an integer, a push (a bare `SyncOk`) has the epoch, a
+ *  byte string, at key 0 (crates/server/src/live.rs). Null for a zstd frame
+ *  (§12), which cannot be told apart without decoding. */
+export function liveReply(b: Uint8Array): boolean | null {
+  if (b[0] === 0x28 && b[1] === 0xb5 && b[2] === 0x2f && b[3] === 0xfd) return null
+  // Map header (major type 5): the length is in the first byte up to 23,
+  // else in the next 1, 2, 4 or 8 bytes; 0xbf is an indefinite map.
+  if (b[0] >> 5 !== 5) return null
+  const info = b[0] & 0x1f
+  const at = info < 24 || info === 31 ? 1 : info <= 27 ? 1 + 2 ** (info - 24) : -1
+  if (at < 0 || b[at] !== 0x00) return null
+  return b[at + 1] >> 5 === 0
+}
+
 export class SyncLoop {
   status: SyncStatus
   private timer: ReturnType<typeof setTimeout> | null = null
@@ -53,6 +74,10 @@ export class SyncLoop {
   private ws: WebSocket | null = null
   private wsFailures = 0
   private wsTimer: ReturnType<typeof setTimeout> | null = null
+  /** Resolves the live request in flight with the core's `Next`, or
+   *  `timeout` / `closed`. Only one sync request is in flight (§8.5). */
+  private reply: ((next: string) => void) | null = null
+  private liveRounds = 0
   /** No sync before this time (backoff, Retry-After; Infinity after 426). */
   private notBefore = 0
 
@@ -140,6 +165,10 @@ export class SyncLoop {
 
   /** One sync; false when it failed and a backoff is set. */
   private async once(): Promise<boolean> {
+    if (this.live) {
+      const r = await this.overSocket()
+      if (r !== null) return r
+    }
     let r = await this.sync(false)
     // A token the server refuses: renew it once and try again.
     if (!r.ok && r.error.status === 401) r = await this.sync(true)
@@ -169,6 +198,7 @@ export class SyncLoop {
       return false
     }
     this.failures = 0
+    this.liveRounds = 0
     this.set({ state: 'idle', lastSync: Date.now(), unacked: rep.unacked })
     if (!rep.done) {
       this.soon(0)
@@ -177,6 +207,44 @@ export class SyncLoop {
     await this.media()
     this.openLive()
     return true
+  }
+
+  /** One sync round over the live socket (§8.7): the request goes as a
+   *  socket message and the server answers on the socket. Null when the
+   *  round needs `POST /v1/sync`: the socket closed or did not answer, or
+   *  the answer needs more than the socket can do (a snapshot, a repair, a
+   *  new device ID, a backoff), or several rounds did not finish. */
+  private async overSocket(): Promise<boolean | null> {
+    const ws = this.ws!
+    const req = await this.worker('liveRequest')
+    if (!req.ok || ws.readyState !== WebSocket.OPEN) return null
+    const next = await new Promise<string>((resolve) => {
+      const answer = (n: string) => {
+        if (this.reply !== answer) return
+        clearTimeout(timer)
+        this.reply = null
+        resolve(n)
+      }
+      const timer = setTimeout(() => answer('timeout'), LIVE_REPLY_MS)
+      this.reply = answer
+      ws.send(req.value as ArrayBuffer)
+    })
+    if (next === 'timeout') ws.close()
+    if (next === 'done' || next === 'again') this.onChanged(['sync'])
+    if (next === 'done') {
+      this.failures = 0
+      this.liveRounds = 0
+      this.set({ state: 'idle', lastSync: Date.now(), unacked: 0 })
+      await this.media()
+      return true
+    }
+    // More to send or to pull: another round on the socket, a few times.
+    if (next === 'again' && ++this.liveRounds < MAX_LIVE_ROUNDS) {
+      this.soon(0)
+      return true
+    }
+    this.liveRounds = 0
+    return null
   }
 
   private async sync(renew: boolean): Promise<WorkerResponse> {
@@ -207,17 +275,18 @@ export class SyncLoop {
     const ws = new WebSocket(`${base.replace(/^http/, 'ws')}/v1/sync/live?access_token=${encodeURIComponent(token)}`)
     ws.binaryType = 'arraybuffer'
     this.ws = ws
-    ws.onopen = async () => {
-      // The first message is a sync request; then the server pushes.
-      if (this.running) return // a POST is in flight; the server pushes after it anyway
-      const r = await this.worker('liveRequest')
-      if (r.ok && ws.readyState === WebSocket.OPEN) ws.send(r.value as ArrayBuffer)
-    }
+    // The first request registers the socket; then the server pushes.
+    ws.onopen = () => this.soon(0)
     ws.onmessage = async (e: MessageEvent<ArrayBuffer>) => {
       if (!(e.data instanceof ArrayBuffer)) return
       this.wsFailures = 0
+      // Read before the bytes move to the worker.
+      const answer = this.reply && liveReply(new Uint8Array(e.data)) !== false ? this.reply : null
       const r = await this.worker('liveMessage', { bytes: e.data }, [e.data])
-      if (r.ok && r.value === 'done') {
+      const next = r.ok ? String(r.value) : 'error'
+      if (answer && this.reply === answer) return answer(next)
+      // A push (or a reply nobody waits for any more).
+      if (next === 'done') {
         this.set({ ...this.status, state: 'idle', lastSync: Date.now(), message: undefined })
         this.onChanged(['sync'])
         this.media()
@@ -227,6 +296,7 @@ export class SyncLoop {
     }
     ws.onclose = (e) => {
       if (this.ws === ws) this.ws = null
+      this.reply?.('closed')
       if (!this.ours()) return
       // 4001: the token expired. Open again at once with a new one.
       const expired = e.code === 4001

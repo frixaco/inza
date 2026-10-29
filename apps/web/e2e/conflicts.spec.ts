@@ -1,0 +1,158 @@
+// Conflicts (SYNC §6): two offline devices change one note. Different
+// fields merge; the same field keeps the first push and shows both values
+// on every device until the learner chooses; delete against edit asks too.
+
+import { type Page, expect, test } from '@playwright/test'
+import { account, device, expectSynced, go, importFolder, manifest, offlineReady, signIn, writeDeck } from './helpers'
+
+const DECK = writeDeck({
+  'deck.yaml': manifest('e2e/conflict', 'Conflict deck'),
+  'notes/a.yaml': 'notes:\n  - {id: n, type: prompt_response, prompt: Original prompt, answer: Original answer}\n',
+})
+
+/** Two signed-in devices of one account with the deck, both able to work
+ *  offline. */
+async function twoDevices(browser: import('@playwright/test').Browser) {
+  const name = account('conflict')
+  const a = await device(browser)
+  const b = await device(browser)
+  await signIn(a.page, name)
+  await importFolder(a.page, DECK)
+  await expectSynced(a.page)
+  await signIn(b.page, name)
+  for (const d of [a, b]) {
+    await offlineReady(d.page)
+    await openNote(d.page)
+  }
+  return { a, b }
+}
+
+async function openNote(page: Page) {
+  await go(page, 'Browse')
+  await page.getByRole('row', { name: /prompt/i }).click()
+  await expect(page.getByRole('heading', { name: 'Edit note' })).toBeVisible()
+}
+
+async function edit(page: Page, field: 'Prompt' | 'Answer', text: string) {
+  await page.getByLabel(field, { exact: true }).fill(text)
+  await page.getByRole('button', { name: 'Save' }).click()
+  await expect(page.getByRole('status')).toHaveText('Saved.')
+}
+
+/** Brings a device online and waits for its sync. */
+async function online(d: { ctx: import('@playwright/test').BrowserContext; page: Page }) {
+  await d.ctx.setOffline(false)
+  await d.page.evaluate(() => window.dispatchEvent(new Event('online')))
+  await expectSynced(d.page, 20_000)
+}
+
+async function values(page: Page) {
+  await openNote(page)
+  return [await page.getByLabel('Prompt', { exact: true }).inputValue(), await page.getByLabel('Answer', { exact: true }).inputValue()]
+}
+
+test('edits to different fields of one note merge with no conflict', async ({ browser }) => {
+  const { a, b } = await twoDevices(browser)
+  await a.ctx.setOffline(true)
+  await b.ctx.setOffline(true)
+  await edit(a.page, 'Answer', 'Answer from A')
+  await edit(b.page, 'Prompt', 'Prompt from B')
+  await online(a)
+  await online(b)
+  await expect.poll(() => values(a.page), { timeout: 15_000 }).toEqual(['Prompt from B', 'Answer from A'])
+  expect(await values(b.page)).toEqual(['Prompt from B', 'Answer from A'])
+  await go(b.page, 'Conflicts')
+  await expect(b.page.getByText('No open conflicts.')).toBeVisible()
+})
+
+test('the same field: the first push wins, both devices show both, the choice syncs', async ({ browser }) => {
+  const { a, b } = await twoDevices(browser)
+  await a.ctx.setOffline(true)
+  await b.ctx.setOffline(true)
+  await edit(a.page, 'Answer', 'Answer from A')
+  await edit(b.page, 'Answer', 'Answer from B')
+  await online(a)
+  await online(b)
+  // Nothing is overwritten silently: B now shows the server's value…
+  expect(await values(b.page)).toEqual(['Original prompt', 'Answer from A'])
+  // …and both devices list the conflict with both values.
+  for (const d of [b, a]) {
+    await expect(async () => {
+      await go(d.page, 'Conflicts')
+      await expect(d.page.getByText('Edited on two devices')).toBeVisible({ timeout: 1_000 })
+    }).toPass({ timeout: 15_000 })
+    await expect(d.page.getByRole('button', { name: /Kept · synced first/ })).toContainText('Answer from A')
+    await expect(d.page.getByRole('button', { name: /Not kept · synced later/ })).toContainText('Answer from B')
+  }
+  // An open conflict does not block study or sync.
+  await expect(a.page.locator('.topbar__end .badge')).toHaveText('Synced')
+
+  // A writes a new value (SYNC §6.2). Keep is disabled until every field
+  // has a choice.
+  await expect(a.page.getByRole('button', { name: 'Keep chosen versions' })).toBeDisabled()
+  await a.page.getByLabel('New value for Answer').fill('Answer from <b>both</b>')
+  await a.page.getByRole('button', { name: 'Keep chosen versions' }).click()
+  await expect(a.page.getByText('No open conflicts.')).toBeVisible()
+  await expectSynced(a.page)
+  await expect.poll(() => values(b.page), { timeout: 15_000 }).toEqual(['Original prompt', 'Answer from <b>both</b>'])
+  await go(b.page, 'Conflicts')
+  await expect(b.page.getByText('No open conflicts.')).toBeVisible()
+  expect(await values(a.page)).toEqual(['Original prompt', 'Answer from <b>both</b>'])
+})
+
+/** Deletes the note on A and edits it on B while both are offline, then
+ *  syncs A first: B's edit meets a deleted note. */
+async function deleteAndEdit(browser: import('@playwright/test').Browser) {
+  const { a, b } = await twoDevices(browser)
+  await a.ctx.setOffline(true)
+  await b.ctx.setOffline(true)
+  // Delete asks once more.
+  await a.page.getByRole('button', { name: 'Delete note' }).click()
+  await a.page.getByRole('button', { name: 'Delete this note?' }).click()
+  await expect(a.page.getByText('No cards match.')).toBeVisible()
+  await edit(b.page, 'Answer', 'Edited while deleted')
+  await online(a)
+  await online(b)
+  await go(b.page, 'Conflicts')
+  await expect(b.page.getByText('Deleted on one device, edited on another')).toBeVisible()
+  // The edit is the default for a restore.
+  await expect(b.page.getByRole('button', { name: /Not kept · synced later/ })).toHaveAttribute('aria-pressed', 'true')
+  return { a, b }
+}
+
+const KEY = `/edit/${encodeURIComponent('e2e/conflict:n')}`
+
+test('deleted on one device, edited on the other: restore with the edit', async ({ browser }) => {
+  const { a, b } = await deleteAndEdit(browser)
+  await b.page.getByRole('button', { name: 'Restore with the edit' }).click()
+  await expect(b.page.getByText('No open conflicts.')).toBeVisible()
+  await expectSynced(b.page)
+  for (const d of [b, a]) {
+    await expect(async () => {
+      await d.page.goto(KEY)
+      await expect(d.page.getByLabel('Answer', { exact: true })).toHaveValue('Edited while deleted', { timeout: 1_000 })
+    }).toPass({ timeout: 15_000 })
+  }
+})
+
+test('deleted on one device, edited on the other: keep deleted', async ({ browser }) => {
+  const { a, b } = await deleteAndEdit(browser)
+  await b.page.getByRole('button', { name: 'Keep deleted' }).click()
+  await expect(b.page.getByText('No open conflicts.')).toBeVisible()
+  await expectSynced(b.page)
+  for (const d of [b, a]) {
+    await d.page.goto(KEY)
+    await expect(d.page.getByText('This note does not exist any more.')).toBeVisible()
+  }
+})
+
+test('a restored note gets its cards back', async ({ browser }) => {
+  // Core: resolve_conflict with restore makes the note live but leaves its
+  // never-answered cards deleted, so the note cannot be studied.
+  test.fail()
+  const { b } = await deleteAndEdit(browser)
+  await b.page.getByRole('button', { name: 'Restore with the edit' }).click()
+  await expectSynced(b.page)
+  await go(b.page, 'Browse')
+  await expect(b.page.getByRole('row', { name: /Original prompt/ })).toBeVisible({ timeout: 5_000 })
+})

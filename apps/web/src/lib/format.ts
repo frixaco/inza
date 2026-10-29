@@ -65,3 +65,15 @@ export function htmlText(html: string): string {
   if (typeof DOMParser === 'undefined') return html
   return new DOMParser().parseFromString(html, 'text/html').body.textContent ?? ''
 }
+
+/** The undo button for a core undo label: "Answer" → "Undo answer". */
+export const undoText = (label: string) => `Undo ${label.charAt(0).toLowerCase()}${label.slice(1)}`
+
+/** The calendar date of a day number (crates/sched day.rs: local calendar
+ *  days since 1970-01-01), such as "Nov 4"; the year only when it is not
+ *  the year of `now`. */
+export function dayDate(day: number, now = new Date()): string {
+  const d = new Date(day * 86_400_000)
+  const sameYear = d.getUTCFullYear() === now.getFullYear()
+  return d.toLocaleDateString('en-US', { timeZone: 'UTC', month: 'short', day: 'numeric', ...(sameYear ? {} : { year: 'numeric' }) })
+}

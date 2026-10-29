@@ -11,7 +11,8 @@ as they are; `src/styles.css` only adds app layout.
 |---|---|
 | `src/core/core.worker.ts` | The worker: `InzaStore.openOpfs` and every core operation. The core's sync calls a blocking `request`, done with synchronous XHR. Absolute `http(s)://` paths are presigned media URLs: sent unchanged, without `Authorization`, `PUT` bodies without `Content-Type`. |
 | `src/core/client.ts` | One tab per origin holds the database (Web Lock `inza-db`); other tabs send operations to it over the `inza` BroadcastChannel (SYNC §9.4). |
-| `src/core/sync.ts` | When sync runs (SYNC §8.7, §8.8, §9.7): start, foreground, network back, 2 s after a change, every 5 min without a live socket, backoff with jitter or `Retry-After`. After a sync: media (`none` on cellular or Save-Data), then the WebSocket live channel `/v1/sync/live`. |
+| `src/core/sync.ts` | When sync runs (SYNC §8.7, §8.8, §9.7): start, foreground, network back, 2 s after a change, every 5 min without a live socket, backoff with jitter or `Retry-After`. After a sync: media (`none` on cellular or Save-Data), then the WebSocket live channel `/v1/sync/live`. While the socket is open, sync rounds (local changes too) are socket messages; a snapshot, repair, new device ID, backoff or a missing answer falls back to `POST /v1/sync`. |
+| `src/sw.js` | The service worker: precaches the build (fonts on first use), so the app opens and changes screens offline. The build writes it to `dist/client/sw.js`. |
 | `src/core/auth.ts` | Sign-in as the desktop app and the CLI do it: the server's protected resource metadata names the issuer. The server's dev issuer: a token for a typed name. Any other issuer (WorkOS AuthKit or any OIDC provider): authorization code with PKCE, back to `/auth/callback`; refresh tokens renew the session. One OPFS database per account. |
 | `src/lib/media.ts` | Media for a card: local blob first, else `fetchMedia` (one presigned GET), shown when it arrives. |
 | `src/components/CardView.tsx` | Draws the card tree (`crates/render/src/tree.rs`) as DOM. Math is the tree's sanitized MathML, drawn by the browser. |
@@ -26,6 +27,22 @@ bun run dev           # http://localhost:3000
 bun run test          # unit tests (bun test)
 bun run typecheck
 ```
+
+## End-to-end tests
+
+`e2e/` runs the built app in Chromium against the real server, Postgres and
+MinIO (Playwright). Each browser context is a device with its own database;
+two pages of one context are two tabs. Every test signs in with its own
+account, so the database needs no reset.
+
+```sh
+docker compose up -d postgres minio                          # repo root
+cargo build --release -p inza-server --features dev-issuer   # repo root
+bunx playwright install chromium
+bun run e2e           # builds the app, starts the server on :8090, runs e2e/
+```
+
+Ports and the server binary are variables; see `playwright.config.ts`.
 
 The dev server proxies `/v1`, `/.well-known` and `/dev-issuer` to
 `INZA_SERVER` (default `http://localhost:8080`). The app works without a

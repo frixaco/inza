@@ -3,6 +3,7 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 import { core } from '../core/client'
 import type { DeckView, StudyQueue } from '../core/types'
 import { fmtInt } from '../lib/format'
+import { useUndoLabel } from '../core/hooks'
 import { getTheme, setTheme } from '../lib/theme'
 
 interface Cmd {
@@ -14,11 +15,12 @@ interface Cmd {
 }
 
 /** ⌘K command palette (design system B.10). */
-export function Palette({ onClose }: { onClose: () => void }) {
+export function Palette({ onClose, onUndo }: { onClose: () => void; onUndo: () => void }) {
   const nav = useNavigate()
   const [q, setQ] = useState('')
   const [sel, setSel] = useState(0)
   const [decks, setDecks] = useState<{ d: DeckView; left: number; counts: string }[]>([])
+  const undoLabel = useUndoLabel()
   const input = useRef<HTMLInputElement>(null)
   const last = useRef<Element | null>(null)
 
@@ -54,11 +56,12 @@ export function Palette({ onClose }: { onClose: () => void }) {
       { verb: 'Import', deck: 'deck package…', meta: '', run: go(() => nav({ to: '/import' })) },
       { verb: 'Open', deck: 'conflicts', meta: '', run: go(() => nav({ to: '/conflicts' })) },
       { verb: 'Open', deck: 'settings', meta: '', run: go(() => nav({ to: '/settings' })) },
+      ...(undoLabel ? [{ verb: 'Undo', deck: undoLabel.toLowerCase(), meta: '', run: go(onUndo) }] : []),
       { verb: 'Sync', deck: 'now', meta: '', run: go(() => core.syncNow()) },
       { verb: 'Switch', deck: getTheme() === 'dark' ? 'to light theme' : 'to dark theme', meta: '', run: go(() => setTheme(getTheme() === 'dark' ? 'light' : 'dark')) },
     ],
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [decks],
+    [decks, undoLabel],
   )
 
   const needle = q.trim().toLowerCase()

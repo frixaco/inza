@@ -30,10 +30,7 @@ button { font: inherit; }
 
 /* ── App shell ─────────────────────────────────────────────── */
 .app { min-height: 100dvh; display: flex; flex-direction: column; }
-.topbar {
-  display: flex; align-items: center; gap: 8px; height: 60px; padding: 0 24px;
-  border-bottom: 1px solid var(--line);
-}
+.topbar { display: flex; align-items: center; gap: 8px; height: 60px; padding: 0 24px; }
 .brand { display: inline-flex; align-items: center; gap: 10px; margin-right: 12px; font: 600 16px/1 var(--font-ui); color: var(--ink); text-decoration: none; }
 .brand__mark { width: 10px; height: 10px; border-radius: 3px; background: var(--orange); }
 .topbar nav { display: flex; gap: 2px; flex: 1; min-width: 0; overflow-x: auto; scrollbar-width: none; }
@@ -54,6 +51,11 @@ button { font: inherit; }
 .notice--error { border-color: color-mix(in oklab, var(--again) 50%, var(--line)); }
 .error-text { color: var(--again-ink); font: 400 14px/20px var(--font-ui); }
 /* An action inside a line of text. */
+.toast {
+  position: fixed; left: 50%; bottom: 24px; z-index: 40; transform: translateX(-50%); max-width: calc(100% - 32px);
+  padding: 10px 16px; border: 1px solid var(--line-strong); border-radius: var(--r-3); background: var(--surface); box-shadow: var(--shadow);
+  font: 500 14px/20px var(--font-ui); color: var(--ink); animation: rise .16s var(--ease);
+}
 .link-button { padding: 0; border: 0; background: none; color: var(--ink); font: inherit; text-decoration: underline; text-underline-offset: 2px; cursor: pointer; }
 .link-button:hover { text-decoration-thickness: 2px; }
 .mono { font-family: var(--font-mono); font-size: 13px; }
@@ -231,8 +233,11 @@ button { font: inherit; }
   font: 400 15px/22px var(--font-ui);
 }
 .version:hover { border-color: var(--line-strong); }
-.version[aria-pressed="true"] { border-color: var(--ink); box-shadow: inset 0 0 0 1px var(--ink); background: var(--surface); }
+.version[aria-pressed="true"], .version[data-picked] { border-color: var(--ink); box-shadow: inset 0 0 0 1px var(--ink); background: var(--surface); }
 .version__value { white-space: pre-wrap; overflow-wrap: anywhere; }
+.versions--3 { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+.version__input { min-height: 44px; padding: 0; border: 0; background: none; resize: vertical; outline: none; font: inherit; color: var(--ink); caret-color: var(--focus); }
+.version:focus-within { outline: 2px solid var(--focus); outline-offset: 2px; }
 .import-actions { position: sticky; bottom: 0; padding: 12px 0 16px; margin-bottom: -16px; background: var(--bg); border-top: 1px solid var(--line); }
 .problems { margin: 0; padding: 0; list-style: none; display: flex; flex-direction: column; gap: 8px; }
 .problems li { display: flex; flex-direction: column; gap: 2px; }
@@ -243,7 +248,13 @@ button { font: inherit; }
 .table { width: 100%; border-collapse: collapse; font: 400 14px/20px var(--font-ui); }
 .table th { text-align: left; padding: 8px 12px; font: 500 var(--text-label)/18px var(--font-ui); color: var(--ink-3); border-bottom: 1px solid var(--line); }
 .table td { padding: 10px 12px; border-bottom: 1px solid var(--line); color: var(--ink-2); vertical-align: middle; }
-.table td:first-child { color: var(--ink); max-width: 360px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.table .table__card { color: var(--ink); max-width: 360px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.table .table__check { width: 1px; padding-right: 0; }
+.table input[type="checkbox"], .browse-form input[type="checkbox"] { width: 16px; height: 16px; margin: 0; accent-color: var(--ink); cursor: pointer; }
+.table tbody tr[aria-selected="true"] td { background: var(--hover); }
+.browse-actions { display: flex; flex-direction: column; gap: 12px; padding: 10px 16px; border: 1px solid var(--line); border-radius: var(--r-3); background: var(--surface); }
+.browse-form { display: flex; align-items: center; flex-wrap: wrap; gap: 8px 12px; padding-top: 12px; border-top: 1px solid var(--line); }
+.browse-form .numfield input { width: 48px; }
 .table tbody tr { cursor: pointer; }
 .table tbody tr:hover td { background: var(--hover); }
 .table .t-num { font-size: 13px; }
@@ -266,7 +277,7 @@ button { font: inherit; }
   .topbar nav .btn { padding: 0 6px; font-size: 13px; }
   .main { padding: 20px 16px 48px; }
   .sum { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-  .versions { grid-template-columns: 1fr; }
+  .versions, .versions--3 { grid-template-columns: 1fr; }
   .btn--answer { min-width: 0; width: 100%; }
   .card__face { padding: 20px 16px 28px; }
   .cf--word .cf-front { font-size: 60px; }
