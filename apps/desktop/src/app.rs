@@ -592,6 +592,14 @@ pub fn mod_key(k: &str) -> String {
 impl Render for InzaApp {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p = AppTheme::palette(cx);
+        // Images the cache dropped: free their textures (an image still on
+        // screen uploads again when it paints).
+        let evicted = self
+            .state
+            .update(cx, |s, _| std::mem::take(&mut s.images.evicted));
+        for img in evicted {
+            cx.drop_image(img, Some(window));
+        }
         let mut root =
             div()
                 .id("inza")

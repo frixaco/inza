@@ -234,9 +234,9 @@ impl BrowseView {
         let card_id = self.rows[row].card_id.clone();
         self.selected = Some(index);
         self.scroll.scroll_to_item(index, ScrollStrategy::Center);
-        self.preview = self.state.update(cx, |state, _| {
+        self.preview = self.state.update(cx, |state, cx| {
             let shown = state.store().show_card(&card_id, Side::Back).ok()?;
-            let images = state.card_images(&shown);
+            let images = state.card_images(&shown, cx);
             Some((shown, images))
         });
         cx.notify();

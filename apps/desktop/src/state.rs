@@ -306,10 +306,19 @@ impl AppState {
     }
 
     /// Decoded images of a side, by asset path.
-    pub fn card_images(&mut self, shown: &ShownCard) -> HashMap<String, Arc<RenderImage>> {
+    pub fn card_images(
+        &mut self,
+        shown: &ShownCard,
+        cx: &mut Context<Self>,
+    ) -> HashMap<String, Arc<RenderImage>> {
         let store = self.store.clone();
         let store = lock(&store);
-        self.images.for_card(&store, &shown.card, &shown.media)
+        let images = self.images.for_card(&store, &shown.card, &shown.media);
+        if !self.images.evicted.is_empty() {
+            // The window frees their textures when it draws next.
+            cx.notify();
+        }
+        images
     }
 
     /// Plays these assets of a side in order, stopping what plays. Assets

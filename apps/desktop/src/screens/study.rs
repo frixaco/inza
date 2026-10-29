@@ -258,7 +258,7 @@ impl StudyView {
     fn show(&mut self, entry: Option<QueueEntry>, window: &mut Window, cx: &mut Context<Self>) {
         self.hint_open = false;
         let state = self.state.clone();
-        let shown = state.update(cx, |state, _| {
+        let shown = state.update(cx, |state, cx| {
             let mut store = state.store();
             let counts = store.queue(&self.filter).map(|q| q.counts);
             let front = entry
@@ -270,7 +270,7 @@ impl StudyView {
             let front = front?;
             let images = front
                 .as_ref()
-                .map(|f| state.card_images(f))
+                .map(|f| state.card_images(f, cx))
                 .unwrap_or_default();
             Ok::<_, inza_core::Error>((counts?, front, images))
         });
@@ -314,7 +314,7 @@ impl StudyView {
         }
         let id = card.entry.card_id.clone();
         let typed = self.typed_values(cx);
-        let revealed = self.state.update(cx, |state, _| {
+        let revealed = self.state.update(cx, |state, cx| {
             let mut store = state.store();
             let back = store.show_card(&id, Side::Back)?;
             let answers = store.preview_answers(&id)?;
@@ -333,7 +333,7 @@ impl StudyView {
                     ))
                 })
                 .collect();
-            let images = state.card_images(&back);
+            let images = state.card_images(&back, cx);
             Ok::<_, inza_core::Error>(Revealed {
                 card: back,
                 images,
@@ -533,10 +533,10 @@ impl StudyView {
         let Some(id) = self.card_id().map(str::to_string) else {
             return;
         };
-        let reloaded = self.state.update(cx, |state, _| {
+        let reloaded = self.state.update(cx, |state, cx| {
             let front = state.store().show_card(&id, Side::Front).ok()?;
             let back = state.store().show_card(&id, Side::Back).ok()?;
-            let images = (state.card_images(&front), state.card_images(&back));
+            let images = (state.card_images(&front, cx), state.card_images(&back, cx));
             Some((front.media, back.media, images))
         });
         let (Some((front_media, back_media, (front_images, back_images))), Some(card)) =
