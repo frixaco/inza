@@ -44,11 +44,21 @@ final class BrowseViewController: UITableViewController, UISearchResultsUpdating
         reload()
     }
 
+    private var typing: Task<Void, Never>?
+
+    /// Searches 0.25 s after the last key: each search reads every card,
+    /// and the core runs one call at a time, so a search per key made the
+    /// last one wait behind all the others.
     func updateSearchResults(for searchController: UISearchController) {
         let text = searchController.searchBar.text ?? ""
         guard text != query else { return }
         query = text
-        reload()
+        typing?.cancel()
+        typing = Task { [weak self] in
+            try? await Task.sleep(for: .milliseconds(250))
+            guard !Task.isCancelled else { return }
+            self?.reload()
+        }
     }
 
     @objc private func reload() {
