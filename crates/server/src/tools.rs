@@ -724,7 +724,7 @@ async fn export(ops: &CoreOps, account: &AccountId, a: Value) -> OpResult<Value>
             Ok(v)
         })
         .await?;
-    let blobs = ops.get_blobs(shas).await?;
+    let blobs = ops.get_blobs(account, shas).await?;
     ops.read(account, move |s| {
         for b in &blobs {
             s.put_media(b)?;
@@ -755,7 +755,7 @@ async fn write(ops: &CoreOps, account: &AccountId, source: Source, name: &str, a
         "delete_review_history" => delete_history(ops, account, source, a).await,
         "create_note" | "edit_note" => {
             let files = decode_assets(&a)?;
-            ops.put_blobs(files.values().cloned().collect()).await?;
+            ops.put_blobs(account, files.values().cloned().collect()).await?;
             let assets = asset_refs(&files);
             let n = name.to_string();
             let (v, ch) = ops
@@ -887,7 +887,7 @@ async fn import(ops: &CoreOps, account: &AccountId, source: Source, a: Value) ->
         let v = ops.read(account, move |s| Ok(s.preview_import(&prepared, &choices)?)).await?;
         return Ok(json!({"preview": v}));
     }
-    ops.put_blobs(prepared.assets.values().map(|x| x.bytes.clone()).collect()).await?;
+    ops.put_blobs(account, prepared.assets.values().map(|x| x.bytes.clone()).collect()).await?;
     let (report, ch) = ops.write(account, source, "import_package", move |s| Ok(s.apply_import(&prepared, &choices)?)).await?;
     with_changes(to_json(report)?, ch)
 }

@@ -1,26 +1,17 @@
 //! Talking to the server: sign-in (OAuth device authorization, or the dev
-//! issuer in local mode), sync (`inza_core::http::HttpTransport` over
-//! blocking reqwest), and media upload and download (SYNC_DESIGN §10).
+//! issuer in local mode), and sync of events and media
+//! (`inza_core::http::HttpTransport` over blocking reqwest; the media flow of
+//! SYNC_DESIGN §10 is `inza_core::media`).
 
 use std::time::{Duration, Instant};
 
-use ciborium::value::Value as Cbor;
-use inza_core::Store;
 use inza_core::http::{HttpClient, HttpRequest, HttpResponse, HttpTransport};
-use inza_core::sync::media::{
-    CommitRequest, CommitResponse, MissingItem, MissingRequest, MissingResponse, UploadPlan,
-};
-use inza_core::sync::protocol::Message;
-use inza_core::sync::types::{Hash, sha256};
-use inza_core::sync::{cbor, wire};
+use inza_core::{MediaDownload, MediaSyncOptions, Store};
 use serde_json::{Value, json};
 
 use crate::profile::Profile;
 
 pub type Res<T> = Result<T, String>;
-
-/// Media status in `media_local`: present here and stored on the server.
-const MEDIA_UPLOADED: u8 = 3;
 
 pub fn http() -> reqwest::blocking::Client {
     reqwest::blocking::Client::builder()
@@ -218,6 +209,7 @@ pub fn access_token(p: &mut Profile) -> Res<String> {
 
 // ---- sync ----
 
+#[derive(Clone)]
 struct Client {
     base: String,
     token: String,
@@ -226,12 +218,21 @@ struct Client {
 
 impl HttpClient for Client {
     fn request(&mut self, req: HttpRequest) -> Result<HttpResponse, String> {
-        let url = format!("{}{}", self.base, req.path);
+        // An absolute URL is a presigned media URL: no base URL, no JWT.
+        let absolute = req.is_absolute();
+        let url = if absolute {
+            req.path.clone()
+        } else {
+            format!("{}{}", self.base, req.path)
+        };
         let mut b = match req.method {
             "GET" => self.http.get(url),
+            "PUT" => self.http.put(url).body(req.body),
             _ => self.http.post(url).body(req.body),
         };
-        b = b.bearer_auth(&self.token);
+        if !absolute {
+            b = b.bearer_auth(&self.token);
+        }
         if let Some(ct) = req.content_type {
             b = b.header("content-type", ct);
         }
@@ -259,17 +260,33 @@ impl HttpClient for Client {
             retry_after_ms,
         })
     }
+
+    /// Media transfers in parallel (up to 6, SYNC §10).
+    fn request_many(&mut self, reqs: Vec<HttpRequest>) -> Vec<Result<HttpResponse, String>> {
+        std::thread::scope(|sc| {
+            let handles: Vec<_> = reqs
+                .into_iter()
+                .map(|r| {
+                    let mut c = self.clone();
+                    sc.spawn(move || c.request(r))
+                })
+                .collect();
+            handles
+                .into_iter()
+                .map(|h| h.join().unwrap_or_else(|_| Err("transfer panicked".into())))
+                .collect()
+        })
+    }
 }
 
-/// Syncs the local store with the server: events, then media.
+/// Syncs the local store with the server: events, then media (every
+/// referenced blob is downloaded).
 pub fn sync(p: &mut Profile, s: &mut Store) -> Res<Value> {
     let token = access_token(p)?;
-    let base = p.server()?;
-    let c = http();
     let mut t = HttpTransport::new(Client {
-        base: base.clone(),
-        token: token.clone(),
-        http: c.clone(),
+        base: p.server()?,
+        token,
+        http: http(),
     });
     let mut rep = s.sync(&mut t).map_err(|e| format!("sync: {e}"))?;
     let mut tries = 0;
@@ -278,227 +295,34 @@ pub fn sync(p: &mut Profile, s: &mut Store) -> Res<Value> {
         tries += 1;
         rep = s.sync(&mut t).map_err(|e| format!("sync: {e}"))?;
     }
-    let uploaded = upload_media(&base, &token, &c, s)?;
-    let downloaded = download_media(&base, &token, &c, s)?;
+    let media = t
+        .sync_media(
+            s,
+            &MediaSyncOptions {
+                download: MediaDownload::All,
+            },
+        )
+        .map_err(|e| format!("media sync: {e}"))?;
+    if !media.too_large.is_empty() {
+        eprintln!(
+            "warning: {} media files are larger than 100 MiB and are not uploaded",
+            media.too_large.len()
+        );
+    }
+    if !media.upload_failed.is_empty() || !media.download_failed.is_empty() {
+        eprintln!(
+            "warning: {} media uploads and {} downloads failed; run `inza sync` again",
+            media.upload_failed.len(),
+            media.download_failed.len()
+        );
+    }
     let issues = inza_core::api::call(s, "issues", &json!({})).map_err(|e| e.to_string())?;
     Ok(json!({
         "done": rep.done, "rounds": rep.rounds, "snapshots": rep.snapshots, "repairs": rep.repairs,
         "blocked": rep.blocked, "backoff": rep.backoff,
-        "media_uploaded": uploaded, "media_downloaded": downloaded,
+        "media_uploaded": media.uploaded, "media_downloaded": media.downloaded,
+        "media": media,
         "open_conflicts": issues["conflicts"].as_array().map_or(0, Vec::len),
         "rejected": issues["rejected"].as_array().map_or(0, Vec::len),
     }))
-}
-
-fn post_cbor<Q: Message, R: Message>(
-    c: &reqwest::blocking::Client,
-    url: &str,
-    token: &str,
-    q: &Q,
-) -> Res<R> {
-    let b = wire::encode(q);
-    decode(
-        c.post(url)
-            .bearer_auth(token)
-            .header("content-type", b.content_type)
-            .body(b.bytes)
-            .send(),
-        url,
-    )
-}
-
-fn decode<R: Message>(r: reqwest::Result<reqwest::blocking::Response>, url: &str) -> Res<R> {
-    let r = r.map_err(|e| format!("{url}: {e}"))?;
-    if !r.status().is_success() {
-        return Err(format!("{url}: HTTP {}", r.status()));
-    }
-    let ct = r
-        .headers()
-        .get("content-type")
-        .and_then(|v| v.to_str().ok())
-        .unwrap_or("")
-        .to_string();
-    let bytes = r.bytes().map_err(|e| e.to_string())?;
-    wire::decode(&ct, &bytes).map_err(|e| format!("{url}: {e}"))
-}
-
-/// Blobs of this device that the server does not have yet (§10 upload).
-fn upload_media(
-    base: &str,
-    token: &str,
-    c: &reqwest::blocking::Client,
-    s: &mut Store,
-) -> Res<usize> {
-    let mut todo: Vec<(Hash, Vec<u8>)> = Vec::new();
-    {
-        let conn = s.device().connection();
-        let mut st = conn
-            .prepare("SELECT m.sha256, m.bytes FROM core_media m LEFT JOIN media_local l ON l.sha256 = m.sha256 WHERE l.status IS NULL OR l.status <> ?1")
-            .map_err(|e| e.to_string())?;
-        let rows = st
-            .query_map([MEDIA_UPLOADED], |r| {
-                Ok((r.get::<_, Vec<u8>>(0)?, r.get::<_, Vec<u8>>(1)?))
-            })
-            .map_err(|e| e.to_string())?;
-        for r in rows {
-            let (h, b) = r.map_err(|e| e.to_string())?;
-            if let Ok(h) = <Hash>::try_from(h.as_slice()) {
-                todo.push((h, b));
-            }
-        }
-    }
-    if todo.is_empty() {
-        return Ok(0);
-    }
-    let req = MissingRequest {
-        items: todo.iter().map(|(h, b)| (*h, b.len() as u64)).collect(),
-    };
-    let resp: MissingResponse = post_cbor(c, &format!("{base}/v1/media/missing"), token, &req)?;
-    let mut staged = Vec::new();
-    let mut done = Vec::new();
-    for (h, item) in resp.items {
-        let Some((_, bytes)) = todo.iter().find(|(x, _)| *x == h) else {
-            continue;
-        };
-        match item {
-            MissingItem::Present => done.push(h),
-            MissingItem::TooLarge => {
-                eprintln!("warning: a media file is larger than 100 MiB and is not uploaded")
-            }
-            MissingItem::Upload { staging_key, plan } => {
-                match plan {
-                    UploadPlan::Single { url } => put(c, &url, bytes.clone())?,
-                    UploadPlan::Multipart {
-                        part_bytes,
-                        part_urls,
-                        ..
-                    } => {
-                        for (i, url) in part_urls.iter().enumerate() {
-                            let lo = i * part_bytes as usize;
-                            let hi = (lo + part_bytes as usize).min(bytes.len());
-                            put(c, url, bytes[lo..hi].to_vec())?;
-                        }
-                    }
-                }
-                staged.push((staging_key, h));
-            }
-        }
-    }
-    let mut n = 0;
-    if !staged.is_empty() {
-        let r: CommitResponse = post_cbor(
-            c,
-            &format!("{base}/v1/media/commit"),
-            token,
-            &CommitRequest {
-                staging_keys: staged.iter().map(|(k, _)| k.clone()).collect(),
-            },
-        )?;
-        for (k, res) in r.results {
-            if res == inza_core::sync::media::CommitResult::Stored
-                && let Some((_, h)) = staged.iter().find(|(x, _)| *x == k)
-            {
-                done.push(*h);
-                n += 1;
-            }
-        }
-    }
-    for h in done {
-        s.device_mut()
-            .set_media(&h, MEDIA_UPLOADED)
-            .map_err(|e| e.to_string())?;
-    }
-    Ok(n)
-}
-
-fn put(c: &reqwest::blocking::Client, url: &str, bytes: Vec<u8>) -> Res<()> {
-    let r = c
-        .put(url)
-        .body(bytes)
-        .send()
-        .map_err(|e| format!("upload: {e}"))?;
-    if !r.status().is_success() {
-        return Err(format!("upload: HTTP {}", r.status()));
-    }
-    Ok(())
-}
-
-/// `POST /v1/media/urls` body and response: CBOR `{0: [sha256, ...]}` →
-/// `{0: [[sha256, url or null], ...]}`.
-struct Urls(Vec<Hash>, Vec<(Hash, Option<String>)>);
-
-impl Message for Urls {
-    fn to_value(&self) -> Cbor {
-        Cbor::Map(vec![(
-            Cbor::Integer(0.into()),
-            Cbor::Array(self.0.iter().map(|h| Cbor::Bytes(h.to_vec())).collect()),
-        )])
-    }
-
-    fn from_value(v: Cbor) -> inza_core::sync::Result<Self> {
-        let mut out = Vec::new();
-        if let Cbor::Map(m) = v {
-            for (_, items) in m {
-                for it in cbor::as_array(items)? {
-                    let mut a = cbor::as_array(it)?.into_iter();
-                    let h = cbor::as_hash(a.next().unwrap_or(Cbor::Null))?;
-                    let u = match a.next() {
-                        Some(Cbor::Text(t)) => Some(t),
-                        _ => None,
-                    };
-                    out.push((h, u));
-                }
-            }
-        }
-        Ok(Urls(Vec::new(), out))
-    }
-}
-
-/// Downloads the blobs that live notes name and this device lacks.
-fn download_media(
-    base: &str,
-    token: &str,
-    c: &reqwest::blocking::Client,
-    s: &mut Store,
-) -> Res<usize> {
-    let missing = s.missing_media().map_err(|e| e.to_string())?;
-    let hashes: Vec<Hash> = missing.iter().filter_map(|h| unhex(h)).collect();
-    let mut n = 0;
-    for chunk in hashes.chunks(500) {
-        let r: Urls = post_cbor(
-            c,
-            &format!("{base}/v1/media/urls"),
-            token,
-            &Urls(chunk.to_vec(), Vec::new()),
-        )?;
-        for (h, url) in r.1 {
-            let Some(url) = url else { continue };
-            let bytes = c
-                .get(&url)
-                .send()
-                .and_then(|r| r.error_for_status())
-                .and_then(|r| r.bytes())
-                .map_err(|e| format!("download: {e}"))?;
-            if sha256(&bytes) != h {
-                return Err("a downloaded media file does not match its hash".into());
-            }
-            s.put_media(&bytes).map_err(|e| e.to_string())?;
-            s.device_mut()
-                .set_media(&h, MEDIA_UPLOADED)
-                .map_err(|e| e.to_string())?;
-            n += 1;
-        }
-    }
-    Ok(n)
-}
-
-fn unhex(s: &str) -> Option<Hash> {
-    if s.len() != 64 {
-        return None;
-    }
-    let mut h = [0u8; 32];
-    for (i, b) in h.iter_mut().enumerate() {
-        *b = u8::from_str_radix(s.get(2 * i..2 * i + 2)?, 16).ok()?;
-    }
-    Some(h)
 }

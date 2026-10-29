@@ -16,8 +16,12 @@ use crate::hooks::core_hooks;
 use crate::model::{self, CardRecordView, DeckView, NoteView, PresetView, UserSettingsView};
 use crate::schema::{self, CARD, DECK, NOTE, PRESET, USER};
 
-/// Media status codes in the sync crate's `media_local` table.
+/// Media status codes in the sync crate's `media_local` table: the blob is
+/// on this device.
 pub const MEDIA_PRESENT: u8 = 1;
+/// The blob is on this device and on the server (uploaded, or downloaded
+/// from it; [`crate::media`]).
+pub const MEDIA_UPLOADED: u8 = 3;
 /// The undo log keeps this many operations.
 pub const UNDO_LIMIT: i64 = 200;
 

@@ -4,6 +4,11 @@
 //! creates a note twice with one idempotency key, gets validator errors,
 //! reads the format rules, undoes, and deletes review history with a
 //! confirmation token; the devices see every change after a sync.
+//!
+//! Media (SYNC_DESIGN §10) through inza-core's `HttpTransport`: device A
+//! uploads the example's blobs, device B downloads every one with matching
+//! hashes, and another account that knows the hashes (and even references
+//! them) gets no URL until it uploads the bytes itself.
 
 mod common;
 
@@ -12,7 +17,8 @@ use std::path::Path;
 use common::*;
 use inza_core::http::{HttpClient, HttpRequest, HttpResponse, HttpTransport};
 use inza_core::sync::device::SystemEnv;
-use inza_core::{ImportChoices, Store, import};
+use inza_core::sync::types::{hex, sha256};
+use inza_core::{ImportChoices, MediaDownload, MediaSyncOptions, MediaSyncReport, Store, import};
 use rmcp::ServiceExt;
 use rmcp::model::{CallToolRequestParams, ReadResourceRequestParams, ResourceContents};
 use rmcp::service::{RoleClient, RunningService};
@@ -30,9 +36,17 @@ struct Http {
 
 impl HttpClient for Http {
     fn request(&mut self, req: HttpRequest) -> Result<HttpResponse, String> {
-        let url = format!("{}{}", self.base, req.path);
-        let mut b = if req.method == "GET" { self.http.get(url) } else { self.http.post(url).body(req.body) };
-        b = b.bearer_auth(&self.token);
+        // Presigned media URLs are absolute: no base URL, no JWT.
+        let absolute = req.is_absolute();
+        let url = if absolute { req.path.clone() } else { format!("{}{}", self.base, req.path) };
+        let mut b = match req.method {
+            "GET" => self.http.get(url),
+            "PUT" => self.http.put(url).body(req.body),
+            _ => self.http.post(url).body(req.body),
+        };
+        if !absolute {
+            b = b.bearer_auth(&self.token);
+        }
         if let Some(ct) = req.content_type {
             b = b.header("content-type", ct);
         }
@@ -50,11 +64,28 @@ fn store() -> Store {
     Store::open_in_memory(Box::new(SystemEnv::default())).unwrap()
 }
 
+fn transport(ts: &TestServer, token: &str) -> HttpTransport<Http> {
+    HttpTransport::new(Http { base: ts.url.clone(), token: token.into(), http: ts.http.clone() })
+}
+
 fn sync(s: &mut Store, ts: &TestServer, token: &str) {
-    let mut t = HttpTransport::new(Http { base: ts.url.clone(), token: token.into(), http: ts.http.clone() });
-    let r = s.sync(&mut t).expect("sync");
+    let r = s.sync(&mut transport(ts, token)).expect("sync");
     assert!(r.done, "{r:?}");
     assert_eq!(r.repairs, 0, "a digest repair is a bug");
+}
+
+/// Media sync through inza-core (SYNC_DESIGN §10), as every client does.
+fn sync_media(s: &mut Store, ts: &TestServer, token: &str, download: MediaDownload) -> MediaSyncReport {
+    let r = transport(ts, token).sync_media(s, &MediaSyncOptions { download }).expect("media sync");
+    assert!(r.upload_failed.is_empty() && r.download_failed.is_empty() && r.too_large.is_empty(), "{r:?}");
+    r
+}
+
+/// Every local blob of a store: sha256 hex → bytes.
+fn blobs(s: &Store) -> std::collections::BTreeMap<String, Vec<u8>> {
+    let mut st = s.device().connection().prepare("SELECT bytes FROM core_media").unwrap();
+    let all: Vec<Vec<u8>> = st.query_map([], |r| r.get(0)).unwrap().map(Result::unwrap).collect();
+    all.into_iter().map(|b| (hex(&sha256(&b)), b)).collect()
 }
 
 type Client = RunningService<RoleClient, ()>;
@@ -75,25 +106,6 @@ async fn call(c: &Client, name: &str, args: Value) -> (bool, Value, String) {
     (r.is_error == Some(true), v, text)
 }
 
-/// Uploads every blob of a device (SYNC_DESIGN §10), as `inza sync` does.
-fn upload_media(s: &Store, ts: &TestServer, token: &str) {
-    use inza_sync::media::{CommitRequest, CommitResponse, CommitResult, MissingItem, MissingRequest, MissingResponse, UploadPlan};
-    let mut st = s.device().connection().prepare("SELECT bytes FROM core_media").unwrap();
-    let blobs: Vec<Vec<u8>> = st.query_map([], |r| r.get(0)).unwrap().map(Result::unwrap).collect();
-    let req = MissingRequest { items: blobs.iter().map(|b| (inza_sync::types::sha256(b), b.len() as u64)).collect() };
-    let resp: MissingResponse = ts.call(token, "/v1/media/missing", &req).unwrap();
-    let mut keys = Vec::new();
-    for (h, item) in resp.items {
-        if let MissingItem::Upload { staging_key, plan: UploadPlan::Single { url } } = item {
-            let b = blobs.iter().find(|b| inza_sync::types::sha256(b) == h).unwrap();
-            assert!(ts.http.put(url).body(b.clone()).send().unwrap().status().is_success());
-            keys.push(staging_key);
-        }
-    }
-    let r: CommitResponse = ts.call(token, "/v1/media/commit", &CommitRequest { staging_keys: keys }).unwrap();
-    assert!(r.results.iter().all(|(_, c)| *c == CommitResult::Stored));
-}
-
 fn fixture() -> std::path::PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../deck/tests/fixtures/kaishi")
 }
@@ -108,7 +120,7 @@ fn devices_api_and_mcp_share_one_account() {
     let prepared = import::prepare_path(fixture()).unwrap();
     a.apply_import(&prepared, &ImportChoices::default()).unwrap();
     sync(&mut a, &ts, &tok);
-    upload_media(&a, &ts, &tok);
+    sync_media(&mut a, &ts, &tok, MediaDownload::None);
     let mut b = store();
     sync(&mut b, &ts, &tok);
     assert_eq!(b.deck_notes(DECK, false).unwrap().len(), 6);
@@ -265,4 +277,86 @@ fn devices_api_and_mcp_share_one_account() {
     let mut m = store();
     sync(&mut m, &ts, &other);
     assert!(m.decks().unwrap().is_empty());
+}
+
+#[test]
+fn media_syncs_through_core_and_stays_in_the_account() {
+    let ts = TestServer::start();
+    let tok = ts.token("alice");
+
+    // Device A imports the §13 example, syncs events, then media.
+    let mut a = store();
+    a.apply_import(&import::prepare_path(fixture()).unwrap(), &ImportChoices::default()).unwrap();
+    let local = blobs(&a);
+    assert!(local.len() >= 2, "{local:?}");
+    sync(&mut a, &ts, &tok);
+    let r = sync_media(&mut a, &ts, &tok, MediaDownload::None);
+    assert_eq!(r.uploaded, local.len(), "{r:?}");
+    assert_eq!(a.media_status().unwrap().pending_upload, 0);
+    let r = sync_media(&mut a, &ts, &tok, MediaDownload::None);
+    assert_eq!((r.uploaded, r.already_on_server), (0, 0), "{r:?}");
+
+    // Device B: placeholders until media sync, then every blob, checked.
+    let mut b = store();
+    sync(&mut b, &ts, &tok);
+    let missing = b.missing_media().unwrap();
+    assert_eq!(missing.len(), local.len());
+    let st = b.media_status().unwrap();
+    assert_eq!((st.missing, st.missing_due_soon), (local.len(), local.len()), "{st:?}");
+    let one = transport(&ts, &tok).fetch_media(&mut b, &missing[0]).unwrap().expect("on demand");
+    assert_eq!(one, local[&missing[0]]);
+    let r = sync_media(&mut b, &ts, &tok, MediaDownload::DueSoon);
+    assert_eq!(r.downloaded, local.len() - 1, "{r:?}");
+    assert!(r.unavailable.is_empty(), "{r:?}");
+    assert!(b.missing_media().unwrap().is_empty());
+    assert_eq!(blobs(&b), local);
+    // Downloaded blobs are on the server: B has nothing to upload.
+    assert_eq!(b.media_status().unwrap().pending_upload, 0);
+
+    // The account reads its blobs both ways.
+    let h = missing[0].clone();
+    let no_redirect = reqwest::blocking::Client::builder().redirect(reqwest::redirect::Policy::none()).build().unwrap();
+    let get = |token: &str| no_redirect.get(format!("{}/v1/media/{h}", ts.url)).bearer_auth(token).send().unwrap();
+    let r = get(&tok);
+    assert_eq!(r.status(), 302);
+    let got = ts.http.get(r.headers()["location"].to_str().unwrap()).send().unwrap().bytes().unwrap();
+    assert_eq!(hex(&sha256(&got)), h);
+
+    // Account B knows every hash: no URL, not even a hint that they exist.
+    let mallory = ts.token("mallory");
+    let hashes: Vec<[u8; 32]> = local.keys().map(|k| inza_core::codec::unhex(k).unwrap()).collect();
+    let urls = |token: &str| -> Vec<Option<String>> {
+        let u: inza_core::media::UrlsResponse = ts.call(token, "/v1/media/urls", &inza_core::media::UrlsRequest(hashes.clone())).unwrap();
+        u.0.into_iter().map(|(_, u)| u).collect()
+    };
+    assert!(urls(&tok).iter().all(Option::is_some));
+    assert!(urls(&mallory).iter().all(Option::is_none));
+    assert_eq!(get(&mallory).status(), 404);
+    let bogus = hex(&[9; 32]);
+    assert_eq!(no_redirect.get(format!("{}/v1/media/{bogus}", ts.url)).bearer_auth(&mallory).send().unwrap().status(), 404);
+
+    // It references the blobs in its own notes but never had the bytes (a
+    // note can name any hash): still no URL.
+    let mut m = store();
+    m.apply_import(&import::prepare_path(fixture()).unwrap(), &ImportChoices::default()).unwrap();
+    sync(&mut m, &ts, &mallory);
+    m.device().connection().execute("DELETE FROM core_media", []).unwrap();
+    let r = sync_media(&mut m, &ts, &mallory, MediaDownload::All);
+    assert_eq!((r.uploaded, r.downloaded), (0, 0), "{r:?}");
+    assert_eq!(r.unavailable.len(), local.len(), "{r:?}");
+    assert!(urls(&mallory).iter().all(Option::is_none));
+    assert_eq!(get(&mallory).status(), 404);
+    assert_eq!(transport(&ts, &mallory).fetch_media(&mut m, &h).unwrap(), None);
+
+    // A device of that account that has the bytes uploads them (the server
+    // says "upload", not "present"); then the account reads its blobs.
+    let mut m2 = store();
+    m2.apply_import(&import::prepare_path(fixture()).unwrap(), &ImportChoices::default()).unwrap();
+    let r = sync_media(&mut m2, &ts, &mallory, MediaDownload::None);
+    assert_eq!((r.uploaded, r.already_on_server), (local.len(), 0), "{r:?}");
+    let r = sync_media(&mut m, &ts, &mallory, MediaDownload::All);
+    assert_eq!(r.downloaded, local.len(), "{r:?}");
+    assert_eq!(blobs(&m), local);
+    // Alice's access is unchanged.
+    assert!(urls(&tok).iter().all(Option::is_some));
 }

@@ -1,7 +1,7 @@
 use inza_core::http::{HttpClient, HttpRequest, HttpResponse, HttpTransport};
 use inza_core::import::{self, PreparedImport};
 use inza_core::render::Side;
-use inza_core::{ExportOptions, ImportChoices, Store, StudyFilter, api};
+use inza_core::{ExportOptions, ImportChoices, MediaSyncOptions, Store, StudyFilter, api};
 use inza_sync::device::Env;
 use js_sys::{Function, Object, Reflect, Uint8Array};
 use wasm_bindgen::prelude::*;
@@ -177,7 +177,8 @@ impl InzaStore {
     }
 
     /// Syncs until up to date. `request(method, path, contentType | null,
-    /// range | null, body: Uint8Array)` must return synchronously
+    /// range | null, body: Uint8Array)` (crate docs: `path` may be an
+    /// absolute URL) must return synchronously
     /// `{status, contentType, body, retryAfterMs}` (synchronous XHR with
     /// `responseType = "arraybuffer"` in the worker); it throws when the
     /// server cannot be reached. Returns `SyncReport` JSON.
@@ -190,6 +191,37 @@ impl InzaStore {
             "snapshots": r.snapshots, "repairs": r.repairs, "unacked": unacked,
         })
         .to_string())
+    }
+
+    /// Media sync (SYNC §10), after `sync`: uploads local blobs the server
+    /// lacks, then downloads what `options_json` names (`{"download":
+    /// "none" | "due_soon" | "all"}`, empty: `none`; `due_soon` = cards due
+    /// in the next 7 days). `request` as for `sync`; it also gets absolute
+    /// presigned URLs (see the crate docs). Returns `MediaSyncReport` JSON.
+    #[wasm_bindgen(js_name = syncMedia)]
+    pub fn sync_media(&mut self, request: Function, options_json: &str) -> R<String> {
+        let o: MediaSyncOptions = parse(options_json)?;
+        let r = self
+            .store
+            .sync_media(&mut JsHttp(request), &o)
+            .map_err(err)?;
+        Ok(to_json(&r))
+    }
+
+    /// One media blob on demand: the local bytes, else a download checked
+    /// against the SHA-256; `undefined` while the server has no copy yet.
+    #[wasm_bindgen(js_name = fetchMedia)]
+    pub fn fetch_media(&mut self, request: Function, sha256: &str) -> R<Option<Vec<u8>>> {
+        self.store
+            .fetch_media(&mut JsHttp(request), sha256)
+            .map_err(err)
+    }
+
+    /// `MediaStatus` JSON: `local`, `pending_upload`, `missing`,
+    /// `missing_due_soon`.
+    #[wasm_bindgen(js_name = mediaStatus)]
+    pub fn media_status(&mut self) -> R<String> {
+        Ok(to_json(&self.store.media_status().map_err(err)?))
     }
 
     #[wasm_bindgen(js_name = studyQueue)]

@@ -6,11 +6,21 @@
 //! errors are thrown as `Error` objects whose `message` is the error JSON
 //! (`{kind, message, problems?}`).
 //!
-//! Sync: `sync(post)` takes a JavaScript function
-//! `post(path, contentType, body: Uint8Array) -> {status, contentType,
-//! body: Uint8Array, retryAfterMs?}` that runs synchronously. In a
+//! Sync: `sync(request)`, `syncMedia(request, options)` and
+//! `fetchMedia(request, sha256)` take a JavaScript function
+//! `request(method, path, contentType | null, range | null, body:
+//! Uint8Array) -> {status, contentType, body: Uint8Array, retryAfterMs?}`
+//! that runs synchronously and throws when the network fails. In a
 //! dedicated worker a synchronous `XMLHttpRequest` with
 //! `responseType = "arraybuffer"` does this.
+//!
+//! `path` is either a server path (`/v1/...`: prefix the server URL, add
+//! the JWT) or an absolute URL (starts with `https://` or `http://`): a
+//! presigned media URL on the object store (SYNC §10). Send an absolute URL
+//! unchanged with no `Authorization` header. `method` is `GET`, `POST`, or
+//! `PUT` (absolute URLs only, media upload, no `Content-Type`). The object
+//! store must allow the app origin in its CORS rules for `GET` and `PUT`.
+//! The calls are sequential (one worker thread).
 //!
 //! Only `wasm32-unknown-unknown` has the API; other targets build an empty
 //! crate.

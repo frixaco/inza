@@ -46,6 +46,7 @@ pub fn migrator() -> Migrator {
         migrations: Cow::Owned(vec![
             m(1, "init", include_str!("../migrations/0001_init.sql")),
             m(2, "entry points", include_str!("../migrations/0002_entry_points.sql")),
+            m(3, "account media", include_str!("../migrations/0003_account_media.sql")),
         ]),
         ..Migrator::DEFAULT
     }
@@ -1094,6 +1095,18 @@ impl ServerTx for PgTx {
             if count < 0 {
                 return Err(Error::Storage(format!("negative ref count for {}", inza_sync::types::hex(&sha))));
             }
+            // The same change for this account: download access (§10).
+            run(
+                &self.rt,
+                query::<Postgres>(
+                    "INSERT INTO account_media (account_id, sha256, ref_count) VALUES ($1, $2, $3)
+                     ON CONFLICT (account_id, sha256) DO UPDATE SET ref_count = account_media.ref_count + EXCLUDED.ref_count",
+                )
+                .bind(self.account.clone())
+                .bind(sha.to_vec())
+                .bind(delta)
+                .execute(&mut **self.tx.as_mut().expect("open transaction")),
+            )?;
         }
         let rt = self.rt.clone();
         let tx = self.tx.take().expect("open transaction");
@@ -1101,8 +1114,8 @@ impl ServerTx for PgTx {
     }
 }
 
-/// The `media_blobs` and `media_uploads` tables (§10). Each call is its own
-/// statement.
+/// The `media_blobs`, `media_uploads` and `account_media` tables (§10).
+/// Each call is its own statement.
 #[derive(Clone)]
 pub struct PgMediaIndex {
     pool: PgPool,
@@ -1133,6 +1146,106 @@ fn upload_from(r: &PgRow) -> Result<UploadRow> {
 
 const UPLOAD_COLS: &str = "account_id, staging_key, sha256, size, created_at, multipart_id";
 
+impl PgMediaIndex {
+    /// Records that `account` has the bytes of a blob (a committed upload
+    /// with the right SHA-256, or bytes the server stored for it).
+    pub fn mark_uploaded(&self, account: &AccountId, sha: &Hash) -> Result<()> {
+        run(
+            &self.rt,
+            query::<Postgres>(
+                "INSERT INTO account_media (account_id, sha256, uploaded) VALUES ($1, $2, true)
+                 ON CONFLICT (account_id, sha256) DO UPDATE SET uploaded = true",
+            )
+            .bind(account.0.clone())
+            .bind(sha.to_vec())
+            .execute(&self.pool),
+        )
+        .map(|_| ())
+    }
+
+    /// The blobs of `shas` that `account` has uploaded and that are stored.
+    pub fn uploaded_by(&self, account: &AccountId, shas: &[Hash]) -> Result<std::collections::HashSet<Hash>> {
+        self.select_hashes(
+            "SELECT a.sha256 FROM account_media a JOIN media_blobs b ON b.sha256 = a.sha256
+             WHERE a.account_id = $1 AND a.sha256 = ANY($2) AND a.uploaded AND b.size IS NOT NULL",
+            account,
+            shas,
+        )
+    }
+
+    /// The blobs of `shas` that `account` may download: stored, referenced
+    /// by the account, and uploaded by it (§10, `0003_account_media.sql`).
+    pub fn readable_by(&self, account: &AccountId, shas: &[Hash]) -> Result<std::collections::HashSet<Hash>> {
+        self.select_hashes(
+            "SELECT a.sha256 FROM account_media a JOIN media_blobs b ON b.sha256 = a.sha256
+             WHERE a.account_id = $1 AND a.sha256 = ANY($2) AND a.uploaded AND a.ref_count > 0 AND b.size IS NOT NULL",
+            account,
+            shas,
+        )
+    }
+
+    fn select_hashes(&self, sql: &'static str, account: &AccountId, shas: &[Hash]) -> Result<std::collections::HashSet<Hash>> {
+        if shas.is_empty() {
+            return Ok(Default::default());
+        }
+        let list: Vec<Vec<u8>> = shas.iter().map(|h| h.to_vec()).collect();
+        let rows: Vec<Vec<u8>> =
+            run(&self.rt, query_scalar::<Postgres, Vec<u8>>(sql).bind(account.0.clone()).bind(list).fetch_all(&self.pool))?;
+        Ok(rows.into_iter().filter_map(|h| Hash::try_from(h.as_slice()).ok()).collect())
+    }
+}
+
+/// The media index as one account sees it in `POST /v1/media/missing`: a
+/// blob is present only if this account uploaded it. Any other blob gets a
+/// staging URL, so an account proves it has the bytes before it can read a
+/// shared blob. Only [`crate::app`] uses it, and only for
+/// [`inza_sync::media::missing`], which reads blobs and writes uploads.
+pub struct AccountMediaView<'a> {
+    pub idx: &'a mut PgMediaIndex,
+    pub account: AccountId,
+}
+
+impl MediaIndex for AccountMediaView<'_> {
+    fn blob(&mut self, sha: &Hash) -> Result<Option<BlobRow>> {
+        if self.idx.uploaded_by(&self.account, &[*sha])?.is_empty() {
+            return Ok(None);
+        }
+        self.idx.blob(sha)
+    }
+
+    fn put_blob(&mut self, row: &BlobRow) -> Result<()> {
+        self.idx.put_blob(row)
+    }
+
+    fn delete_blob(&mut self, sha: &Hash) -> Result<()> {
+        self.idx.delete_blob(sha)
+    }
+
+    fn unreferenced(&mut self, before: i64) -> Result<Vec<BlobRow>> {
+        self.idx.unreferenced(before)
+    }
+
+    fn put_upload(&mut self, row: &UploadRow) -> Result<()> {
+        self.idx.put_upload(row)
+    }
+
+    fn upload(&mut self, account: &AccountId, key: &str) -> Result<Option<UploadRow>> {
+        self.idx.upload(account, key)
+    }
+
+    fn delete_upload(&mut self, account: &AccountId, key: &str) -> Result<()> {
+        self.idx.delete_upload(account, key)
+    }
+
+    fn uploads_before(&mut self, before: i64) -> Result<Vec<UploadRow>> {
+        self.idx.uploads_before(before)
+    }
+
+    fn adjust_ref(&mut self, sha: &Hash, delta: i64, now: i64) -> Result<()> {
+        self.idx.adjust_ref(sha, delta, now)
+    }
+}
+
 impl MediaIndex for PgMediaIndex {
     fn blob(&mut self, sha: &Hash) -> Result<Option<BlobRow>> {
         let r = run(
@@ -1161,6 +1274,7 @@ impl MediaIndex for PgMediaIndex {
     }
 
     fn delete_blob(&mut self, sha: &Hash) -> Result<()> {
+        run(&self.rt, query::<Postgres>("DELETE FROM account_media WHERE sha256 = $1").bind(sha.to_vec()).execute(&self.pool))?;
         run(&self.rt, query::<Postgres>("DELETE FROM media_blobs WHERE sha256 = $1").bind(sha.to_vec()).execute(&self.pool))
             .map(|_| ())
     }

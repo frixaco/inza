@@ -15,8 +15,11 @@
 //! | `POST /v1/sync/buckets` | `{0: [bucket, ...]}` | `BucketItems` |
 //! | `POST /v1/sync/repair` | `RepairReport` | empty (204) |
 //!
-//! The live socket (`GET /v1/sync/live`) and the media endpoints are not
-//! wired here.
+//! Media (SYNC §10) uses `POST /v1/media/missing`, `/v1/media/commit` and
+//! `/v1/media/urls` on the server, and presigned `PUT` and `GET` requests to
+//! absolute object-store URLs; [`crate::media`] has the flow and
+//! [`HttpTransport::sync_media`] runs it. The live socket
+//! (`GET /v1/sync/live`) is not wired here.
 
 use ciborium::value::Value;
 use inza_sync::device::Transport;
@@ -25,6 +28,9 @@ use inza_sync::protocol::{
 };
 use inza_sync::types::Hash;
 use inza_sync::{Error, Result, wire};
+
+use crate::Store;
+use crate::media::{MediaSyncOptions, MediaSyncReport};
 
 /// One HTTP response.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -36,12 +42,24 @@ pub struct HttpResponse {
     pub retry_after_ms: Option<u64>,
 }
 
-/// One HTTP request to the sync server. The app adds the base URL and the
-/// JWT. For `GET`, `body` is empty and `content_type` is `None`.
+/// One HTTP request.
+///
+/// - A server path (`/v1/...`): the app adds the base URL and the JWT.
+/// - An absolute URL (`path` starts with `https://` or `http://`, see
+///   [`HttpRequest::is_absolute`]): a presigned object-store URL for media.
+///   The app sends it as it is, with no base URL and **no**
+///   `Authorization` header (the URL carries its own signature; S3 refuses
+///   a second one, and the JWT must not leave for the object store).
+///
+/// For `GET`, `body` is empty and `content_type` is `None`. A `PUT` (media
+/// upload, absolute URLs only) has a body and no `content_type`: the app
+/// sends no `Content-Type` header, or a neutral one, since the URL is
+/// signed without it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct HttpRequest {
-    /// `GET` or `POST`.
+    /// `GET`, `POST`, or `PUT` (absolute URLs only).
     pub method: &'static str,
+    /// A server path, or an absolute URL.
     pub path: String,
     pub content_type: Option<&'static str>,
     /// A `Range` header value (`bytes=a-b`), for snapshot downloads.
@@ -49,10 +67,29 @@ pub struct HttpRequest {
     pub body: Vec<u8>,
 }
 
+impl HttpRequest {
+    /// True when `path` is an absolute URL (`https://…` or `http://…`)
+    /// rather than a path on the sync server.
+    pub fn is_absolute(&self) -> bool {
+        self.path.starts_with("https://") || self.path.starts_with("http://")
+    }
+}
+
 /// The app's HTTP stack: one blocking request. A failure to reach the
 /// server is `Err(message)`.
 pub trait HttpClient {
     fn request(&mut self, req: HttpRequest) -> std::result::Result<HttpResponse, String>;
+
+    /// Independent media transfers (absolute URLs, at most
+    /// [`inza_sync::media::PARALLEL_TRANSFERS`] at a time, §10). The results
+    /// are in the order of `reqs`. The default runs them one after another;
+    /// a client that can should run them in parallel.
+    fn request_many(
+        &mut self,
+        reqs: Vec<HttpRequest>,
+    ) -> Vec<std::result::Result<HttpResponse, String>> {
+        reqs.into_iter().map(|r| self.request(r)).collect()
+    }
 }
 
 pub struct HttpTransport<C: HttpClient> {
@@ -98,6 +135,24 @@ impl<C: HttpClient> HttpTransport<C> {
 
     fn decode<M: Message>(r: HttpResponse) -> Result<M> {
         wire::decode(&r.content_type, &r.body)
+    }
+
+    /// Media sync after an event sync ([`Store::sync_media`]).
+    pub fn sync_media(
+        &mut self,
+        store: &mut Store,
+        opts: &MediaSyncOptions,
+    ) -> crate::Result<MediaSyncReport> {
+        store.sync_media(&mut self.client, opts)
+    }
+
+    /// One blob on demand ([`Store::fetch_media`]).
+    pub fn fetch_media(
+        &mut self,
+        store: &mut Store,
+        sha256_hex: &str,
+    ) -> crate::Result<Option<Vec<u8>>> {
+        store.fetch_media(&mut self.client, sha256_hex)
     }
 }
 

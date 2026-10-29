@@ -11,8 +11,8 @@
 //! | `GET /v1/snapshot/{hash}` | The snapshot file, with HTTP `Range` (206). |
 //! | `POST /v1/media/missing` | Which blobs are missing, with presigned PUT URLs (§10). |
 //! | `POST /v1/media/commit` | Checks and stores staged uploads (§10). |
-//! | `POST /v1/media/urls` | Presigned GET URLs. Body: CBOR `{0: [sha256, ...]}`; response `{0: [[sha256, url or null], ...]}`. |
-//! | `GET /v1/media/{sha256}` | 302 redirect to a presigned GET URL. |
+//! | `POST /v1/media/urls` | Presigned GET URLs. Body: CBOR `{0: [sha256, ...]}`; response `{0: [[sha256, url or null], ...]}`. Only for blobs the account references and uploaded; else `null`. |
+//! | `GET /v1/media/{sha256}` | 302 redirect to a presigned GET URL; 404 unless the account may read the blob (as for `urls`). |
 //! | `POST /v1/push/register` | Sets or clears a device's APNs or FCM token. JSON. |
 //! | `GET /healthz` | Health check (database reachable). |
 //! | `GET /.well-known/oauth-protected-resource[/mcp]` | Protected resource metadata (RFC 9728). |
@@ -37,7 +37,8 @@ use ciborium::value::Value;
 use inza_sync::cbor::{self, MapR, MapW, as_array, uint};
 use inza_sync::error::Error;
 use inza_sync::hooks::Hooks;
-use inza_sync::media::{self, CommitRequest, MediaIndex, MissingRequest};
+use inza_core::media::{UrlsRequest, UrlsResponse};
+use inza_sync::media::{self, CommitRequest, CommitResult, MediaIndex, MissingRequest};
 use inza_sync::outcome::Outcome;
 use inza_sync::event::Body as EventBody;
 use inza_sync::protocol::{EventResult, Message, RepairReport, SyncRequest, SyncResponse};
@@ -52,7 +53,7 @@ use tower_http::services::{ServeDir, ServeFile};
 use tower_http::trace::TraceLayer;
 
 use crate::auth::{self, AuthContext, Authed};
-use crate::db::{PgStore, PgTx};
+use crate::db::{AccountMediaView, PgMediaIndex, PgStore, PgTx};
 use crate::entry::EntryPoint;
 use crate::live::{self, CHANNEL, Hub};
 use crate::push::{Platform, PushError, PushMessage, PushSender};
@@ -476,7 +477,9 @@ async fn media_missing(State(st): State<AppState>, Authed(c): Authed, headers: H
     let r = srv!(
         st.blocking(move |_| {
             let mut uuid = || *uuid::Uuid::new_v4().as_bytes();
-            storage(media::missing(&mut idx, &mut obj, &c.account, &req, now_ms(), &mut uuid))
+            // "Present" only for blobs this account uploaded (§10 access).
+            let mut view = AccountMediaView { idx: &mut idx, account: c.account.clone() };
+            storage(media::missing(&mut view, &mut obj, &c.account, &req, now_ms(), &mut uuid))
         })
         .await
     );
@@ -493,84 +496,61 @@ async fn media_commit(State(st): State<AppState>, Authed(c): Authed, headers: He
         st.blocking(move |_| {
             // A device cannot sign CompleteMultipartUpload; the server
             // completes multipart uploads before the check.
+            let mut shas = HashMap::new();
             for key in &req.staging_keys {
-                if let Some(up) = storage(idx.upload(&c.account, key))?
-                    && let Some(id) = &up.multipart_id
-                {
-                    obj.finish_multipart(key, id);
+                if let Some(up) = storage(idx.upload(&c.account, key))? {
+                    if let Some(id) = &up.multipart_id {
+                        obj.finish_multipart(key, id);
+                    }
+                    shas.insert(key.clone(), up.sha256);
                 }
             }
-            storage(media::commit(&mut idx, &mut obj, &c.account, &req, now_ms()))
+            let r = storage(media::commit(&mut idx, &mut obj, &c.account, &req, now_ms()))?;
+            // The account showed it has these bytes: it may read the blob.
+            for (key, res) in &r.results {
+                if *res == CommitResult::Stored
+                    && let Some(sha) = shas.get(key)
+                {
+                    storage(idx.mark_uploaded(&c.account, sha))?;
+                }
+            }
+            Ok(r)
         })
         .await
     );
     cbor_response(&r)
 }
 
-/// Body and response of `POST /v1/media/urls`.
-struct UrlsRequest(Vec<Hash>);
-struct UrlsResponse(Vec<(Hash, Option<String>)>);
-
-impl Message for UrlsRequest {
-    fn to_value(&self) -> Value {
-        MapW::new().v(0, Value::Array(self.0.iter().map(|h| Value::Bytes(h.to_vec())).collect())).build()
+/// Presigned GET URLs, only for blobs that the account may read: it
+/// references them and uploaded them (`0003_account_media.sql`). Any other
+/// hash gets `null`, the same answer as for a blob that does not exist, so
+/// the response does not tell whether another account has the blob.
+fn readable_urls(idx: &mut PgMediaIndex, obj: &mut S3Store, account: &AccountId, hashes: Vec<Hash>) -> Result<Vec<(Hash, Option<String>)>, ServerError> {
+    let ok = storage(idx.readable_by(account, &hashes))?;
+    let mut out = Vec::with_capacity(hashes.len());
+    for h in hashes {
+        let url = if ok.contains(&h) { storage(media::download_url(idx, obj, &h))? } else { None };
+        out.push((h, url));
     }
-
-    fn from_value(v: Value) -> inza_sync::Result<Self> {
-        let mut m = MapR::new(v)?;
-        Ok(UrlsRequest(as_array(m.req(0)?)?.into_iter().map(cbor::as_hash).collect::<inza_sync::Result<_>>()?))
-    }
+    Ok(out)
 }
 
-impl Message for UrlsResponse {
-    fn to_value(&self) -> Value {
-        let items = self
-            .0
-            .iter()
-            .map(|(h, u)| Value::Array(vec![Value::Bytes(h.to_vec()), u.clone().map_or(Value::Null, Value::Text)]))
-            .collect();
-        MapW::new().v(0, Value::Array(items)).build()
-    }
-
-    fn from_value(v: Value) -> inza_sync::Result<Self> {
-        let mut m = MapR::new(v)?;
-        let mut out = Vec::new();
-        for i in as_array(m.req(0)?)? {
-            let mut a = as_array(i)?.into_iter();
-            let h = cbor::as_hash(a.next().ok_or_else(|| Error::Decode("url item".into()))?)?;
-            let u = match a.next() {
-                Some(Value::Text(t)) => Some(t),
-                _ => None,
-            };
-            out.push((h, u));
-        }
-        Ok(UrlsResponse(out))
-    }
-}
-
-async fn media_urls(State(st): State<AppState>, Authed(_): Authed, headers: HeaderMap, body: Bytes) -> Response {
+async fn media_urls(State(st): State<AppState>, Authed(c): Authed, headers: HeaderMap, body: Bytes) -> Response {
     let UrlsRequest(hashes) = tri!(decode_body(&headers, &body));
     if hashes.len() > 1000 {
         return (StatusCode::PAYLOAD_TOO_LARGE, "too many items").into_response();
     }
     let (mut idx, mut obj) = (st.inner.store.media(), st.inner.objects.clone());
-    let r = srv!(
-        st.blocking(move |_| {
-            let mut out = Vec::with_capacity(hashes.len());
-            for h in hashes {
-                out.push((h, storage(media::download_url(&mut idx, &mut obj, &h))?));
-            }
-            Ok(UrlsResponse(out))
-        })
-        .await
-    );
+    let r = srv!(st.blocking(move |_| Ok(UrlsResponse(readable_urls(&mut idx, &mut obj, &c.account, hashes)?))).await);
     cbor_response(&r)
 }
 
-async fn media_get(State(st): State<AppState>, Authed(_): Authed, Path(sha): Path<String>) -> Response {
+async fn media_get(State(st): State<AppState>, Authed(c): Authed, Path(sha): Path<String>) -> Response {
     let Some(h) = parse_hash(&sha) else { return StatusCode::NOT_FOUND.into_response() };
     let (mut idx, mut obj) = (st.inner.store.media(), st.inner.objects.clone());
-    let url = srv!(st.blocking(move |_| storage(media::download_url(&mut idx, &mut obj, &h))).await);
+    let url = srv!(
+        st.blocking(move |_| Ok(readable_urls(&mut idx, &mut obj, &c.account, vec![h])?.pop().and_then(|(_, u)| u))).await
+    );
     match url {
         Some(u) => (StatusCode::FOUND, [(LOCATION, u)]).into_response(),
         None => StatusCode::NOT_FOUND.into_response(),

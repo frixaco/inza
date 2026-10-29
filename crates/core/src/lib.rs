@@ -20,7 +20,9 @@
 //! - import ([`import::prepare`] → [`Store::preview_import`] →
 //!   [`Store::apply_import`]) and export ([`Store::export_files`]);
 //! - media blobs ([`Store::put_media`], [`Store::get_media`]);
-//! - sync ([`Store::sync`], with [`http::HttpTransport`] for apps).
+//! - sync ([`Store::sync`], with [`http::HttpTransport`] for apps) and
+//!   media sync ([`Store::sync_media`], [`Store::fetch_media`],
+//!   [`Store::media_status`]; see [`media`]).
 //!
 //! The store keeps no state in memory: every operation reads the local
 //! view and writes one commit (one SQLite transaction with its outbox
@@ -34,6 +36,7 @@ pub mod export;
 pub mod hooks;
 pub mod http;
 pub mod import;
+pub mod media;
 pub mod model;
 pub mod ops;
 pub mod render_map;
@@ -46,6 +49,7 @@ pub use error::{Error, Result};
 pub use export::ExportOptions;
 pub use hooks::core_hooks;
 pub use import::{ImportChoices, ImportPreview, ImportReport, PreparedImport};
+pub use media::{MediaDownload, MediaStatus, MediaSyncOptions, MediaSyncReport};
 pub use model::{
     AssetRef, Assets, CardRecordView, DeckView, NoteView, PresetView, RecordStatus,
     UserSettingsView,

@@ -500,8 +500,8 @@ impl CoreOps {
 
     /// Stores blobs under `blobs/{sha256}` (the server checked the hash
     /// itself, so no staging is needed), before the events that reference
-    /// them.
-    pub async fn put_blobs(&self, blobs: Vec<Vec<u8>>) -> OpResult<()> {
+    /// them. The account has the bytes, so it may read the blobs (§10).
+    pub async fn put_blobs(&self, account: &AccountId, blobs: Vec<Vec<u8>>) -> OpResult<()> {
         for bytes in blobs {
             let sha = inza_sync::types::sha256(&bytes);
             let mut idx = self.st.store().media();
@@ -510,33 +510,40 @@ impl CoreOps {
                 Ok(idx.blob(&sha)?.is_some_and(|b| b.size.is_some()))
             })
             .await?;
-            if present {
-                continue;
+            if !present {
+                let size = bytes.len() as u64;
+                self.st.objects().put_async(&inza_sync::media::blob_key(&sha), bytes).await?;
+                let mut idx = self.st.store().media();
+                blocking(move || {
+                    use inza_sync::media::{BlobRow, MediaIndex};
+                    let now = now_ms();
+                    let mut row = idx.blob(&sha)?.unwrap_or(BlobRow { sha256: sha, size: None, ref_count: 0, zero_since: Some(now) });
+                    row.size = Some(size);
+                    if row.ref_count == 0 && row.zero_since.is_none() {
+                        row.zero_since = Some(now);
+                    }
+                    idx.put_blob(&row)?;
+                    Ok(())
+                })
+                .await?;
             }
-            let size = bytes.len() as u64;
-            self.st.objects().put_async(&inza_sync::media::blob_key(&sha), bytes).await?;
-            let mut idx = self.st.store().media();
-            blocking(move || {
-                use inza_sync::media::{BlobRow, MediaIndex};
-                let now = now_ms();
-                let mut row = idx.blob(&sha)?.unwrap_or(BlobRow { sha256: sha, size: None, ref_count: 0, zero_since: Some(now) });
-                row.size = Some(size);
-                if row.ref_count == 0 && row.zero_since.is_none() {
-                    row.zero_since = Some(now);
-                }
-                idx.put_blob(&row)?;
-                Ok(())
-            })
-            .await?;
+            let idx = self.st.store().media();
+            let a = account.clone();
+            blocking(move || Ok(idx.mark_uploaded(&a, &sha)?)).await?;
         }
         Ok(())
     }
 
-    /// The bytes of stored blobs (missing blobs are left out).
-    pub async fn get_blobs(&self, shas: Vec<String>) -> OpResult<Vec<Vec<u8>>> {
+    /// The bytes of stored blobs that the account may read (others are
+    /// left out, like missing blobs).
+    pub async fn get_blobs(&self, account: &AccountId, shas: Vec<String>) -> OpResult<Vec<Vec<u8>>> {
+        let hashes: Vec<[u8; 32]> = shas.iter().filter_map(|s| parse_sha(s)).collect();
+        let idx = self.st.store().media();
+        let a = account.clone();
+        let h2 = hashes.clone();
+        let ok = blocking(move || Ok(idx.readable_by(&a, &h2)?)).await?;
         let mut out = Vec::new();
-        for s in shas {
-            let Some(h) = parse_sha(&s) else { continue };
+        for h in hashes.into_iter().filter(|h| ok.contains(h)) {
             if let Some(b) = self.st.objects().get_async(&inza_sync::media::blob_key(&h)).await? {
                 out.push(b);
             }

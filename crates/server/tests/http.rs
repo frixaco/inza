@@ -342,21 +342,24 @@ fn media_upload_commit_download_against_minio() {
     // A retried commit: the staged object is gone.
     let c: CommitResponse = ts.call(&tok, "/v1/media/commit", &CommitRequest { staging_keys: vec![staging_key.clone()] }).unwrap();
     assert_eq!(c.results[0].1, CommitResult::Missing);
-    // Another account asks for the same blob: present, nothing to upload.
+    // The same account asks again: present, nothing to upload.
+    let r: MissingResponse = ts.call(&tok, "/v1/media/missing", &MissingRequest { items: vec![(sha, data.len() as u64)] }).unwrap();
+    assert_eq!(r.items[0].1, MissingItem::Present);
+    // Another account must upload the bytes itself before it may read the
+    // blob: knowing the hash is not enough.
     let other = ts.token("someone-else");
     let r: MissingResponse = ts.call(&other, "/v1/media/missing", &MissingRequest { items: vec![(sha, data.len() as u64)] }).unwrap();
-    assert_eq!(r.items[0].1, MissingItem::Present);
+    assert!(matches!(r.items[0].1, MissingItem::Upload { .. }), "{r:?}");
 
-    // Download through a presigned URL, two ways.
+    // No URL for a blob that no record of the account references (with
+    // references, `entry.rs` downloads both ways), nor for an unknown one.
     let u: UrlsResponse = ts.call(&tok, "/v1/media/urls", &UrlsRequest(vec![sha, [7; 32]])).unwrap();
-    assert_eq!(u.0[1].1, None);
-    let got = ts.http.get(u.0[0].1.as_ref().unwrap()).send().unwrap().bytes().unwrap();
-    assert_eq!(sha256(&got), sha);
+    assert_eq!(u.0, vec![(sha, None), ([7; 32], None)]);
     let no_redirect = reqwest::blocking::Client::builder().redirect(reqwest::redirect::Policy::none()).build().unwrap();
     let r = no_redirect.get(format!("{}/v1/media/{}", ts.url, hex(&sha))).bearer_auth(&tok).send().unwrap();
-    assert_eq!(r.status(), 302);
-    let got = ts.http.get(r.headers()["location"].to_str().unwrap()).send().unwrap().bytes().unwrap();
-    assert_eq!(&got[..], &data[..]);
+    assert_eq!(r.status(), 404);
+    let stored = ts.rt.block_on(ts.state.objects().get_async(&format!("blobs/{}", hex(&sha)))).unwrap().unwrap();
+    assert_eq!(stored, data);
     // No URL writes to blobs/: a presigned PUT exists only for staging keys,
     // and an unsigned write is refused.
     let blob_url = format!("{}/{}/blobs/{}", infra().minio_endpoint, ts.bucket, hex(&sha));
@@ -386,8 +389,7 @@ fn media_upload_commit_download_against_minio() {
     }
     let c: CommitResponse = ts.call(&tok, "/v1/media/commit", &CommitRequest { staging_keys: vec![staging_key.clone()] }).unwrap();
     assert_eq!(c.results[0].1, CommitResult::Stored);
-    let u: UrlsResponse = ts.call(&tok, "/v1/media/urls", &UrlsRequest(vec![bsha])).unwrap();
-    let got = ts.http.get(u.0[0].1.as_ref().unwrap()).send().unwrap().bytes().unwrap();
+    let got = ts.rt.block_on(ts.state.objects().get_async(&format!("blobs/{}", hex(&bsha)))).unwrap().unwrap();
     assert_eq!(sha256(&got), bsha);
 
     // Copy only if absent.
@@ -409,9 +411,8 @@ fn media_upload_commit_download_against_minio() {
             inza_server::run_maintenance(&mut s, &mut obj, later).map_err(inza_sync::server::ServerError::Internal)
         }))
         .unwrap();
-    let r = no_redirect.get(format!("{}/v1/media/{}", ts.url, hex(&sha))).bearer_auth(&tok).send().unwrap();
-    assert_eq!(r.status(), 404);
     assert_eq!(ts.rt.block_on(ts.state.objects().get_async(&format!("blobs/{}", hex(&sha)))).unwrap(), None);
+    assert_eq!(ts.psql(&format!("SELECT count(*) FROM account_media WHERE sha256 = '\\x{}'", hex(&sha))), "0");
 }
 
 // ---- snapshots ----

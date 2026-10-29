@@ -13,7 +13,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use inza_core::http::{HttpClient, HttpRequest, HttpResponse, HttpTransport as CoreHttp};
 use inza_core::import::{self, PreparedImport};
 use inza_core::render::Side;
-use inza_core::{ExportOptions, ImportChoices, Store, StudyFilter, api};
+use inza_core::{ExportOptions, ImportChoices, MediaSyncOptions, Store, StudyFilter, api};
 
 uniffi::setup_scaffolding!();
 
@@ -83,10 +83,22 @@ pub struct HttpReply {
     pub error: Option<String>,
 }
 
-/// The app's HTTP stack: one blocking request to `path` on the sync server
-/// (the app adds the base URL and the JWT). `method` is `GET` or `POST`;
-/// `content_type` is set for `POST`; `range` is a `Range` header value for
-/// snapshot downloads. Statuses 200, 204 and 206 are success.
+/// The app's HTTP stack: one blocking request.
+///
+/// - `path` is a path on the sync server (`/v1/...`): the app adds the base
+///   URL and the JWT.
+/// - `path` is an absolute URL (starts with `https://` or `http://`): a
+///   presigned media URL on the object store (SYNC §10). The app sends it
+///   unchanged, with **no** base URL and **no** `Authorization` header.
+///
+/// `method` is `GET`, `POST`, or `PUT` (`PUT` only for absolute URLs: a
+/// media upload, with no `Content-Type`). `content_type` is set for `POST`;
+/// `range` is a `Range` header value for snapshot downloads. Any 2xx status
+/// is success for an absolute URL; for the server, 200, 204 and 206 are.
+///
+/// Media transfers (absolute URLs only) call `request` from up to 6
+/// threads at once, so the implementation must be thread-safe (URLSession
+/// and OkHttp are). Server paths are never called concurrently.
 #[uniffi::export(foreign)]
 pub trait HttpTransport: Send + Sync {
     fn request(
@@ -118,6 +130,29 @@ impl HttpClient for Foreign {
             content_type: r.content_type,
             body: r.body,
             retry_after_ms: r.retry_after_ms,
+        })
+    }
+
+    /// Media transfers in parallel, one thread each (at most 6, §10).
+    fn request_many(&mut self, reqs: Vec<HttpRequest>) -> Vec<Result<HttpResponse, String>> {
+        if reqs.len() < 2 {
+            return reqs.into_iter().map(|r| self.request(r)).collect();
+        }
+        std::thread::scope(|sc| {
+            let handles: Vec<_> = reqs
+                .into_iter()
+                .map(|r| {
+                    let mut f = Foreign(self.0.clone());
+                    sc.spawn(move || f.request(r))
+                })
+                .collect();
+            handles
+                .into_iter()
+                .map(|h| {
+                    h.join()
+                        .unwrap_or_else(|_| Err("HTTP callback panicked".into()))
+                })
+                .collect()
         })
     }
 }
@@ -234,6 +269,32 @@ impl AccountStore {
             repairs: r.repairs as u32,
             unacked: s.device().unacked().map_err(inza_core::Error::from)? as u32,
         })
+    }
+
+    /// Media sync (SYNC §10), after [`AccountStore::sync`]: uploads the
+    /// local blobs that the server lacks, then downloads what
+    /// `options_json` names: `MediaSyncOptions` JSON, `{"download":
+    /// "none" | "due_soon" | "all"}` (empty: `none`). Use `due_soon` on
+    /// Wi-Fi (cards due in the next 7 days), `none` otherwise. Returns
+    /// `MediaSyncReport` JSON.
+    pub fn sync_media(&self, http: Arc<dyn HttpTransport>, options_json: String) -> R<String> {
+        let o: MediaSyncOptions = parse(&options_json)?;
+        let mut c = Foreign(http);
+        Ok(to_json(&self.lock().sync_media(&mut c, &o)?))
+    }
+
+    /// One media blob on demand (a card shows a placeholder): the local
+    /// bytes, else a download checked against the SHA-256. `None` while the
+    /// server has no copy yet.
+    pub fn fetch_media(&self, http: Arc<dyn HttpTransport>, sha256: String) -> R<Option<Vec<u8>>> {
+        let mut c = Foreign(http);
+        Ok(self.lock().fetch_media(&mut c, &sha256)?)
+    }
+
+    /// Local media counts: `MediaStatus` JSON (`local`, `pending_upload`,
+    /// `missing`, `missing_due_soon`).
+    pub fn media_status(&self) -> R<String> {
+        Ok(to_json(&self.lock().media_status()?))
     }
 
     /// The study queue (`StudyQueue` JSON) for a `StudyFilter` JSON

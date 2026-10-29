@@ -10,6 +10,9 @@ use std::sync::atomic::AtomicI64;
 use inza_core::deck;
 use inza_core::http::{HttpClient, HttpRequest, HttpResponse, HttpTransport};
 use inza_core::import;
+use inza_core::media::{MediaDownload, MediaSyncOptions, UrlsRequest, UrlsResponse};
+use inza_core::sync::media::{self, CommitRequest, MediaIndex, MemMediaIndex, MemObjectStore, MissingRequest};
+use inza_core::sync::types::sha256;
 use inza_core::sync::protocol::{Message, RepairReport, SyncRequest};
 use inza_core::sync::server::{MemServerStore, Server, ServerConfig};
 use inza_core::sync::sim::TestEnv;
@@ -19,9 +22,26 @@ use inza_core::{ImportChoices, Store, core_hooks, schema};
 
 const T0: i64 = 1_767_268_800_000;
 
+#[derive(Default)]
+struct Media {
+    idx: MemMediaIndex,
+    obj: MemObjectStore,
+    uuid: u8,
+}
+
 struct Fake {
     server: Rc<RefCell<Server<MemServerStore>>>,
+    media: Rc<RefCell<Media>>,
     seen: Rc<RefCell<Vec<String>>>,
+}
+
+fn empty(status: u16) -> HttpResponse {
+    HttpResponse {
+        status,
+        content_type: String::new(),
+        body: Vec::new(),
+        retry_after_ms: None,
+    }
 }
 
 fn ok<M: Message>(m: &M) -> HttpResponse {
@@ -45,7 +65,50 @@ impl HttpClient for Fake {
             assert_eq!(req.method, "POST");
             wire::decode_bytes(req.content_type.unwrap(), &req.body).unwrap()
         };
+        let mut guard = self.media.borrow_mut();
+        let m = &mut *guard;
+        // Presigned URLs are absolute and must not get the server's JWT.
+        assert_eq!(req.path.starts_with("mem://"), req.method != "POST" && !req.path.starts_with("/v1/"));
         Ok(match (req.method, req.path.as_str()) {
+            ("POST", "/v1/media/missing") => {
+                let r = MissingRequest::from_cbor(&body()).unwrap();
+                let mut uuid = || {
+                    m.uuid += 1;
+                    [m.uuid; 16]
+                };
+                ok(&media::missing(&mut m.idx, &mut m.obj, &acct, &r, T0, &mut uuid).unwrap())
+            }
+            ("POST", "/v1/media/commit") => {
+                let r = CommitRequest::from_cbor(&body()).unwrap();
+                for k in &r.staging_keys {
+                    if let Some(id) = m.idx.upload(&acct, k).unwrap().and_then(|u| u.multipart_id) {
+                        m.obj.complete_multipart(k, &id).unwrap();
+                    }
+                }
+                ok(&media::commit(&mut m.idx, &mut m.obj, &acct, &r, T0).unwrap())
+            }
+            ("POST", "/v1/media/urls") => {
+                let r = UrlsRequest::from_cbor(&body()).unwrap();
+                let out = r
+                    .0
+                    .iter()
+                    .map(|h| (*h, media::download_url(&mut m.idx, &mut m.obj, h).unwrap()))
+                    .collect();
+                ok(&UrlsResponse(out))
+            }
+            ("PUT", p) => match m.obj.put_url(p, &req.body) {
+                Ok(()) => empty(200),
+                Err(_) => empty(403),
+            },
+            ("GET", p) if p.starts_with("mem://") => match m.obj.get_url(p) {
+                Some(b) => HttpResponse {
+                    status: 200,
+                    content_type: "application/octet-stream".into(),
+                    body: b,
+                    retry_after_ms: None,
+                },
+                None => empty(404),
+            },
             ("POST", "/v1/sync") => {
                 let r = SyncRequest::from_cbor(&body()).unwrap();
                 ok(&s.handle_sync(&acct, &r, T0).unwrap())
@@ -105,6 +168,7 @@ fn http_transport_syncs_two_devices() {
     let seen = Rc::new(RefCell::new(Vec::new()));
     let mut t = HttpTransport::new(Fake {
         server: server.clone(),
+        media: Default::default(),
         seen: seen.clone(),
     });
     let mut a = Store::open_in_memory(TestEnv::new(clock.clone(), 1)).unwrap();
@@ -118,4 +182,79 @@ fn http_transport_syncs_two_devices() {
     assert!(b.sync(&mut t).unwrap().done);
     assert_eq!(b.deck_notes("example/kaishi", false).unwrap().len(), 6);
     assert!(seen.borrow().iter().any(|r| r == "POST /v1/sync"));
+}
+
+#[test]
+fn media_upload_prefetch_and_on_demand() {
+    let clock = Arc::new(AtomicI64::new(T0));
+    let server = Rc::new(RefCell::new(Server::new(
+        MemServerStore::new(schema::CARD, Epoch([1; 16])),
+        core_hooks(),
+        ServerConfig::default(),
+    )));
+    let media = Rc::new(RefCell::new(Media::default()));
+    let mut t = HttpTransport::new(Fake {
+        server,
+        media: media.clone(),
+        seen: Default::default(),
+    });
+    let mut a = Store::open_in_memory(TestEnv::new(clock.clone(), 1)).unwrap();
+    let files =
+        deck::load_dir(Path::new(env!("CARGO_MANIFEST_DIR")).join("../deck/tests/fixtures/kaishi"))
+            .unwrap();
+    a.apply_import(&import::prepare(&files).unwrap(), &ImportChoices::default())
+        .unwrap();
+    // A blob above 16 MiB goes up in parts.
+    let big: Vec<u8> = (0..(16 * 1024 * 1024 + 7)).map(|i| (i % 251) as u8).collect();
+    a.put_media(&big).unwrap();
+    let blobs = a.media_status().unwrap().local;
+    assert!(blobs >= 3, "{blobs}");
+    assert!(a.sync(&mut t).unwrap().done);
+    let r = t.sync_media(&mut a, &MediaSyncOptions::default()).unwrap();
+    assert_eq!(r.uploaded, blobs, "{r:?}");
+    assert!(r.upload_failed.is_empty(), "{r:?}");
+    assert!(media.borrow_mut().idx.blob(&sha256(&big)).unwrap().unwrap().size.is_some());
+    assert_eq!(a.media_status().unwrap().pending_upload, 0);
+    // Nothing left to upload the second time.
+    let r = t.sync_media(&mut a, &MediaSyncOptions::default()).unwrap();
+    assert_eq!((r.uploaded, r.already_on_server), (0, 0), "{r:?}");
+
+    // Device B: no download without a request, then one blob on demand,
+    // then the prefetch of cards due soon (every fixture card is new).
+    let mut b = Store::open_in_memory(TestEnv::new(clock, 2)).unwrap();
+    assert!(b.sync(&mut t).unwrap().done);
+    let missing = b.missing_media().unwrap();
+    assert_eq!(missing.len(), blobs - 1);
+    let st = b.media_status().unwrap();
+    assert_eq!(st.missing, missing.len());
+    assert_eq!(st.missing_due_soon, missing.len());
+    let r = t.sync_media(&mut b, &MediaSyncOptions::default()).unwrap();
+    assert_eq!(r.downloaded, 0);
+    let one = t.fetch_media(&mut b, &missing[0]).unwrap().unwrap();
+    assert_eq!(inza_core::codec::hex(&sha256(&one)), missing[0]);
+    assert_eq!(t.fetch_media(&mut b, &inza_core::codec::hex(&[7; 32])).unwrap(), None);
+    let r = t
+        .sync_media(&mut b, &MediaSyncOptions { download: MediaDownload::DueSoon })
+        .unwrap();
+    assert_eq!(r.downloaded, st.missing_due_soon - 1, "{r:?}");
+    let r = t
+        .sync_media(&mut b, &MediaSyncOptions { download: MediaDownload::All })
+        .unwrap();
+    assert!(r.unavailable.is_empty() && r.download_failed.is_empty(), "{r:?}");
+    assert!(b.missing_media().unwrap().is_empty());
+    for h in &missing {
+        let got = b.get_media(h).unwrap().unwrap();
+        assert_eq!(&inza_core::codec::hex(&sha256(&got)), h);
+    }
+    // Downloaded blobs count as on the server: B uploads nothing.
+    assert_eq!(b.media_status().unwrap().pending_upload, 0);
+
+    // A corrupted object on the store is refused.
+    let h = missing[0].clone();
+    let mut c = Store::open_in_memory(TestEnv::new(Arc::new(AtomicI64::new(T0)), 3)).unwrap();
+    assert!(c.sync(&mut t).unwrap().done);
+    let key = media::blob_key(&inza_core::codec::unhex(&h).unwrap());
+    media.borrow_mut().obj.objects.insert(key, b"bad".to_vec());
+    assert!(t.fetch_media(&mut c, &h).is_err());
+    assert!(!c.has_media(&h).unwrap());
 }
