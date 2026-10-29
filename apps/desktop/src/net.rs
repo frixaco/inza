@@ -14,7 +14,7 @@
 
 use std::io::{Read, Write};
 use std::net::TcpListener;
-use std::sync::{Arc, Mutex};
+use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 use base64::Engine as _;
@@ -408,46 +408,52 @@ pub struct SyncSummary {
 /// and the blobs of cards due in the next 7 days, SYNC §10). Other blobs
 /// come on demand ([`fetch_media`]).
 ///
-/// The store stays locked while it syncs: the core's sync and media sync
-/// take `&mut Store` for the whole exchange.
-pub fn sync(acct: &Mutex<Account>, store: &Arc<Mutex<Store>>) -> Res<SyncSummary> {
+/// `s` is the sync worker's own connection to the account database, so the
+/// UI's connection stays free while this waits on the network (the core
+/// commits each step in its own short transaction; WAL lets the UI read
+/// meanwhile).
+pub fn sync(acct: &Mutex<Account>, s: &mut Store) -> Res<SyncSummary> {
     let mut t = transport(acct)?;
-    let mut s = store.lock().unwrap();
-    let mut rep = s.sync(&mut t).map_err(|e| format!("sync: {e}"))?;
+    let mut rep = s.sync(&mut t).map_err(|e| sync_error("sync", e))?;
     let mut tries = 0;
     while rep.backoff && tries < 3 {
-        drop(s);
         std::thread::sleep(Duration::from_secs(1 << tries));
         tries += 1;
-        s = store.lock().unwrap();
-        rep = s.sync(&mut t).map_err(|e| format!("sync: {e}"))?;
+        rep = s.sync(&mut t).map_err(|e| sync_error("sync", e))?;
     }
     t.sync_media(
-            &mut s,
-            &MediaSyncOptions {
-                download: MediaDownload::DueSoon,
-            },
-        )
-        .map_err(|e| format!("media sync: {e}"))?;
+        s,
+        &MediaSyncOptions {
+            download: MediaDownload::DueSoon,
+        },
+    )
+    .map_err(|e| sync_error("media sync", e))?;
     let open_conflicts = s.conflicts(true).map(|c| c.len()).unwrap_or(0);
     Ok(SyncSummary { open_conflicts })
 }
 
+/// A sync error for the learner. HTTP 401: the server no longer accepts the
+/// token (it expired without a refresh token, or a dev issuer restarted
+/// with a new key).
+fn sync_error(what: &str, e: inza_core::Error) -> String {
+    match e {
+        inza_core::Error::Sync(inza_core::sync::Error::Http { status: 401, .. }) => {
+            "The server no longer accepts this sign-in: sign out and sign in again in Settings.".into()
+        }
+        e => format!("{what}: {e}"),
+    }
+}
+
 /// Downloads blobs that a shown card needs and this device lacks. Returns
 /// how many arrived.
-pub fn fetch_media(acct: &Mutex<Account>, store: &Arc<Mutex<Store>>, hashes: &[String]) -> Res<usize> {
+pub fn fetch_media(acct: &Mutex<Account>, s: &mut Store, hashes: &[String]) -> Res<usize> {
     let mut t = transport(acct)?;
     let mut n = 0;
     for h in hashes {
-        let mut s = store.lock().unwrap();
         if s.has_media(h).unwrap_or(false) {
             continue;
         }
-        if t
-            .fetch_media(&mut s, h)
-            .map_err(|e| format!("media: {e}"))?
-            .is_some()
-        {
+        if t.fetch_media(s, h).map_err(|e| format!("media: {e}"))?.is_some() {
             n += 1;
         }
     }

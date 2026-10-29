@@ -223,7 +223,8 @@ impl InzaApp {
                 if st.syncing { "syncing".to_string() } else { format!("last sync {}", ago(st.last_ok)) }
             );
             if st.unacked > 0 {
-                hint.push_str(&format!(" · {} changes not synced", st.unacked));
+                let s = if st.unacked == 1 { "" } else { "s" };
+                hint.push_str(&format!(" · {} change{s} not synced", st.unacked));
             }
             let mut text = div()
                 .flex()

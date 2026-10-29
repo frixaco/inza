@@ -111,7 +111,7 @@ impl InzaApp {
                                 ))
                                 .child(ui::version(
                                     SharedString::from(format!("prop-{ci}-{fi}")),
-                                    "Other device",
+                                    "Synced later",
                                     ui::content_text(&f.proposed),
                                     pick == Some(true),
                                     set(true),

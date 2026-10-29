@@ -3,8 +3,9 @@
 //! is open (SYNC_DESIGN §8.7, §8.8). It also runs sign-in, which blocks on
 //! the network and the browser, and on-demand media downloads.
 //!
-//! The worker and the UI share the store behind a mutex; events go back to
-//! the UI on a channel the window awaits.
+//! The worker has its own connection to the account database, so a sync
+//! that waits on the network never blocks the UI's connection; events go
+//! back to the UI on a channel the window awaits.
 
 use std::sync::mpsc::{self, RecvTimeoutError};
 use std::sync::{Arc, Mutex};
@@ -63,12 +64,12 @@ impl SyncHandle {
     }
 }
 
-pub fn start(acct: Arc<Mutex<Account>>, store: Arc<Mutex<Store>>) -> (SyncHandle, UnboundedReceiver<Event>) {
+pub fn start(acct: Arc<Mutex<Account>>) -> (SyncHandle, UnboundedReceiver<Event>) {
     let (tx, rx) = mpsc::channel();
     let (etx, erx) = unbounded();
     std::thread::Builder::new()
         .name("inza-sync".into())
-        .spawn(move || worker(rx, etx, acct, store))
+        .spawn(move || worker(rx, etx, acct))
         .expect("sync thread");
     (SyncHandle { tx }, erx)
 }
@@ -77,8 +78,9 @@ fn worker(
     rx: mpsc::Receiver<Trigger>,
     events: UnboundedSender<Event>,
     acct: Arc<Mutex<Account>>,
-    store: Arc<Mutex<Store>>,
 ) {
+    // Opened on this thread: the worker's own connection (WAL).
+    let mut store: Option<Store> = None;
     let mut due = Some(Instant::now());
     let mut periodic = Instant::now() + PERIOD;
     loop {
@@ -105,7 +107,8 @@ fn worker(
             }
             Ok(Trigger::Fetch(hashes)) => {
                 if acct.lock().unwrap().signed_in() {
-                    match net::fetch_media(&acct, &store, &hashes) {
+                    let r = own(&mut store, &acct).and_then(|s| net::fetch_media(&acct, s, &hashes));
+                    match r {
                         Ok(n) if n > 0 => {
                             if events.unbounded_send(Event::MediaFetched).is_err() {
                                 return;
@@ -129,10 +132,18 @@ fn worker(
             if events.unbounded_send(Event::Started).is_err() {
                 return;
             }
-            let r = net::sync(&acct, &store);
+            let r = own(&mut store, &acct).and_then(|s| net::sync(&acct, s));
             if events.unbounded_send(Event::Finished(r)).is_err() {
                 return;
             }
         }
     }
+}
+
+/// The worker's connection, opened on first use.
+fn own<'a>(store: &'a mut Option<Store>, acct: &Mutex<Account>) -> Result<&'a mut Store, String> {
+    if store.is_none() {
+        *store = Some(acct.lock().unwrap().open_store()?);
+    }
+    Ok(store.as_mut().expect("opened"))
 }

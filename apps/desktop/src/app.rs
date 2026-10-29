@@ -137,7 +137,7 @@ impl InzaApp {
         let focus = cx.focus_handle();
         focus.focus(window, cx);
         let (sync, audio) = if live {
-            let (handle, mut events) = crate::sync::start(acct.clone(), store.clone());
+            let (handle, mut events) = crate::sync::start(acct.clone());
             let task = cx.spawn_in(window, async move |this, cx| {
                 while let Some(ev) = events.next().await {
                     if this
@@ -167,6 +167,23 @@ impl InzaApp {
         }));
         subs.push(cx.observe_window_appearance(window, |this, window, cx| {
             this.apply_theme(window, cx);
+        }));
+        // ⌘↵ saves a note even while a field has focus. Interceptors run
+        // before key bindings; a textarea's own ⌘↵ binding would insert a
+        // newline first.
+        let this = cx.weak_entity();
+        let id = window.window_handle().window_id();
+        subs.push(cx.intercept_keystrokes(move |ev, window, cx| {
+            let k = &ev.keystroke;
+            if window.window_handle().window_id() != id || !k.modifiers.platform || k.key != "enter" {
+                return;
+            }
+            let _ = this.update(cx, |this, cx| {
+                if this.screen == Screen::Edit && this.palette.is_none() {
+                    this.save_edit(window, cx);
+                    cx.stop_propagation();
+                }
+            });
         }));
         let mut app = InzaApp {
             store,
@@ -363,7 +380,12 @@ impl InzaApp {
             }
             _ => {}
         }
-        self.focus.focus(window, cx);
+        if screen == Screen::Browse {
+            // Type to search right away; Esc returns focus to the app.
+            self.browse.input.update(cx, |i, cx| i.focus(window, cx));
+        } else {
+            self.focus.focus(window, cx);
+        }
         cx.notify();
     }
 
@@ -500,6 +522,7 @@ impl InzaApp {
             return;
         }
         let root = self.focus.is_focused(window);
+        // With a field focused, the keystroke interceptor in `new` saves.
         if self.screen == Screen::Edit && m.platform && key == "enter" {
             self.save_edit(window, cx);
             cx.stop_propagation();
