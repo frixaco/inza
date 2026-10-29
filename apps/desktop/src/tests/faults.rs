@@ -56,11 +56,14 @@ fn a_sync_cut_in_the_middle_loses_nothing() {
     // Three cuts, each after 150 KB on one connection, in either
     // direction (the batches are 1 MiB).
     srv.proxy.cut_after(150_000, 3);
+    // The live socket goes too: else the push takes it, an open
+    // connection the cuts do not reach.
+    srv.proxy.cut();
     import(&a, &big_deck(3000));
     let cards = a.cards();
     assert_eq!(cards, 3000);
     let t0 = Instant::now();
-    // About 105 s alone on a release server; more beside other tests.
+    // A few seconds alone on a release server; more beside other tests.
     assert!(
         a.wait(300.0, |s| unacked(s) == 0),
         "unacked: {} ({:?})",
