@@ -2,7 +2,7 @@ import { Link, createFileRoute, useNavigate } from '@tanstack/react-router'
 import { useEffect } from 'react'
 import { core } from '../core/client'
 import { useCore } from '../core/hooks'
-import type { DeckCounts, DeckView, DueCounts, StudyQueue } from '../core/types'
+import type { DeckCounts, DeckView, DueCounts } from '../core/types'
 import { fmtInt } from '../lib/format'
 
 export const Route = createFileRoute('/')({ component: Decks })
@@ -32,10 +32,9 @@ async function loadDecks(): Promise<{ rows: DeckRowData[]; all: DueCounts }> {
   // The counts of every deck in one call. Today's answers and the card
   // count have no such call yet, so they still come from one stats call
   // per deck (days: 0, no forecast).
-  const [counts, stats, all] = await Promise.all([
+  const [counts, stats] = await Promise.all([
     core.call<DeckCounts[]>('deck_counts'),
     Promise.all(decks.map((d) => core.call<{ reviews_today: number; total_cards: number }>('stats', { filter: { decks: [d.id] }, days: 0 }))),
-    core.run<StudyQueue>('queue', { filter: {} }),
   ])
   const byDeck = new Map(counts.map((c) => [c.deck_id, c.counts]))
   const rows = decks.map((deck, i): DeckRowData => {
@@ -43,7 +42,15 @@ async function loadDecks(): Promise<{ rows: DeckRowData[]; all: DueCounts }> {
     return { deck, counts: c, total: c.new + c.learning + c.review, done: stats[i].reviews_today, cards: stats[i].total_cards }
   })
   rows.sort((a, b) => a.deck.title.localeCompare(b.deck.title))
-  return { rows, all: all.counts }
+  // Something is due in all decks exactly when something is due in one
+  // (the user limits apply to each deck's counts too); only that is shown.
+  const all = { new: 0, learning: 0, review: 0 }
+  for (const r of rows) {
+    all.new += r.counts.new
+    all.learning += r.counts.learning
+    all.review += r.counts.review
+  }
+  return { rows, all }
 }
 
 function Count({ n, cls }: { n: number; cls: string }) {
