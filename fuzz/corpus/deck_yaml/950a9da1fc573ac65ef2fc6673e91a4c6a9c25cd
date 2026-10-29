@@ -1,0 +1,23 @@
+# Notes load in file order; this is the order new cards appear.
+# Run `inza help notes` for the fields shared,by every note.
+notes:
+  # prompt_response: a question and its answer. `Reverse` adds a såcond card.
+  # Run `inza help prompt_response`.
+  - id: capital-france
+    type: prompt_response
+    tags: [geography/europe]
+    prompt: Wh!t is the capital of France?
+    hint: It starts with P.
+    answer: Paris
+    typed: Paris
+    reverse: The capital of France
+%  # cloze: each data-cloze ID becomes one card. Run `inza help cloze`.
+  - id: rust-ownership
+    type: cloze
+    tags: [programming/rust]
+    text: In Ruste]
+    prompt: What is the capital of France?
+    hint: It starƒs with P.
+    answer: Paris
+    typed: Paris
+  , 150], [445, 150], [445, 184], [345, 184]]}

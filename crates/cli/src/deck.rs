@@ -46,7 +46,9 @@ pub fn run(cx: &mut Ctx, c: DeckCmd) -> Result<ExitCode> {
                 None => ImportChoices::default(),
             };
             if let Some(deck_id) = update {
-                ch.target = DeckTarget::Update { deck_id };
+                ch.target = DeckTarget::Update {
+                    deck_id: Some(deck_id),
+                };
             }
             if let Some(id) = separate {
                 ch.target = DeckTarget::Separate {

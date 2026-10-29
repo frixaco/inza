@@ -270,22 +270,33 @@ impl Font {
         }
         let min_overlap = self.c.min_connector_overlap;
         let has_ext = parts.iter().any(|p| p.part_flags.extender());
-        let mut repeats = 0;
-        let expanded = loop {
-            let list: Vec<math::GlyphPart> = parts
-                .iter()
-                .flat_map(|p| {
-                    let n = if p.part_flags.extender() { repeats } else { 1 };
-                    std::iter::repeat_n(*p, n)
-                })
-                .collect();
-            let sum: f32 = list.iter().map(|p| f32::from(p.full_advance)).sum();
-            let max = sum - min_overlap * list.len().saturating_sub(1) as f32;
-            if max >= target || !has_ext || repeats >= MAX_REPEATS {
-                break list;
-            }
-            repeats += 1;
+        // The longest assembly with `repeats` copies of each extender,
+        // computed without building it: building each candidate made one
+        // stretch quadratic in MAX_REPEATS.
+        let advance = |ext: bool| -> (usize, f32) {
+            let mine = parts.iter().filter(|p| p.part_flags.extender() == ext);
+            (
+                mine.clone().count(),
+                mine.map(|p| f32::from(p.full_advance)).sum(),
+            )
         };
+        let (fixed_count, fixed_sum) = advance(false);
+        let (ext_count, ext_sum) = advance(true);
+        let longest = |repeats: usize| {
+            let len = fixed_count + repeats * ext_count;
+            fixed_sum + repeats as f32 * ext_sum - min_overlap * len.saturating_sub(1) as f32
+        };
+        let mut repeats = 0;
+        while longest(repeats) < target && has_ext && repeats < MAX_REPEATS {
+            repeats += 1;
+        }
+        let expanded: Vec<math::GlyphPart> = parts
+            .iter()
+            .flat_map(|p| {
+                let n = if p.part_flags.extender() { repeats } else { 1 };
+                std::iter::repeat_n(*p, n)
+            })
+            .collect();
         if expanded.is_empty() {
             return None;
         }

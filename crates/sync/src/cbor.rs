@@ -30,6 +30,95 @@ pub fn from_bytes(bytes: &[u8]) -> Result<Value> {
     Ok(v)
 }
 
+/// Checks that the CBOR item at the start of `bytes` has at most `max` data
+/// items (every header counts: map keys, array elements, tags, chunks),
+/// without allocating. A decoded `Value` takes tens of bytes per item, so a
+/// 16 MiB body of one-byte items would take gigabytes; a decoder of a
+/// message with a known shape refuses such a body first.
+pub fn check_items(bytes: &[u8], max: usize) -> Result<()> {
+    // Per open container: the items still expected (`None`: indefinite,
+    // until a break).
+    let mut open: Vec<Option<u64>> = Vec::new();
+    let mut pos = 0usize;
+    let mut items = 0usize;
+    loop {
+        let Some(&ib) = bytes.get(pos) else {
+            return Err(decode_err("cbor: truncated item"));
+        };
+        pos += 1;
+        let (major, ai) = (ib >> 5, ib & 0x1f);
+        if ib == 0xff {
+            // A break closes the innermost indefinite container.
+            match open.pop() {
+                Some(None) => {}
+                _ => return Err(decode_err("cbor: unexpected break")),
+            }
+        } else {
+            items += 1;
+            if items > max {
+                return Err(decode_err(format!("cbor: more than {max} items")));
+            }
+            let arg = match ai {
+                0..=23 => Some(ai as u64),
+                24..=27 => {
+                    let n = 1usize << (ai - 24);
+                    let b = bytes
+                        .get(pos..pos + n)
+                        .ok_or_else(|| decode_err("cbor: truncated header"))?;
+                    pos += n;
+                    Some(b.iter().fold(0u64, |a, x| (a << 8) | *x as u64))
+                }
+                31 if matches!(major, 2..=5) => None,
+                _ => return Err(decode_err("cbor: invalid header")),
+            };
+            let rest = (bytes.len() - pos) as u64;
+            let children = match (major, arg) {
+                (0 | 1 | 7, _) => 0,
+                (2 | 3, Some(len)) => {
+                    if len > rest {
+                        return Err(decode_err("cbor: truncated string"));
+                    }
+                    pos += len as usize;
+                    0
+                }
+                (6, _) => 1,
+                (2..=5, None) => {
+                    if open.len() >= MAX_DEPTH {
+                        return Err(decode_err("cbor: nested too deep"));
+                    }
+                    open.push(None);
+                    continue;
+                }
+                // Every item takes at least one byte.
+                (4, Some(n)) if n <= rest => n,
+                (5, Some(n)) if n <= rest / 2 => 2 * n,
+                _ => return Err(decode_err("cbor: truncated container")),
+            };
+            if children > 0 {
+                if open.len() >= MAX_DEPTH {
+                    return Err(decode_err("cbor: nested too deep"));
+                }
+                open.push(Some(children));
+                continue;
+            }
+        }
+        // One item is complete: count it against its containers.
+        loop {
+            match open.last_mut() {
+                None => return Ok(()),
+                Some(None) => break,
+                Some(Some(n)) => {
+                    *n -= 1;
+                    if *n > 0 {
+                        break;
+                    }
+                    open.pop();
+                }
+            }
+        }
+    }
+}
+
 /// Builder for a map with integer keys. Entries are written in the order of
 /// the calls; callers use increasing keys.
 #[derive(Default)]

@@ -349,11 +349,28 @@ pub fn read_package(files: &Files) -> Result<Package, Report> {
         Ok(p) => p,
         Err(p) => return Err(Report { problems: vec![*p] }),
     };
-    let rel: BTreeMap<&str, &Vec<u8>> = files
+    let mut rel: BTreeMap<&str, &Vec<u8>> = files
         .iter()
         .filter_map(|(k, v)| k.strip_prefix(prefix.as_str()).map(|r| (r, v)))
         .filter(|(k, _)| !hidden(k))
         .collect();
+    // `a/` and `a//b` cannot be files in a directory or a ZIP (an entry
+    // ending in `/` is a directory), so the package could not be written.
+    // Other files are not read, so they are ignored as before.
+    rel.retain(|path, _| {
+        let read = path.starts_with("notes/") || path.starts_with("assets/");
+        let ok = !read || !path.split('/').any(str::is_empty);
+        if !ok {
+            problems.push(
+                Problem::new(
+                    ErrorCode::PackageUnreadable,
+                    format!("`{path}` is not a file path: it has an empty segment."),
+                )
+                .file(path),
+            );
+        }
+        ok
+    });
     let assets: BTreeMap<String, Vec<u8>> = rel
         .iter()
         .filter(|(k, _)| k.starts_with("assets/"))

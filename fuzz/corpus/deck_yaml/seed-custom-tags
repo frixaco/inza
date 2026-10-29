@@ -1,0 +1,4 @@
+format: !!str open-deck
+id: !custom a/b
+title: !<tag:x> T
+notes: !!seq []

@@ -20,8 +20,8 @@ use inza_sync::types::{FieldId, RecordId, RecordKey, Status};
 use serde::{Deserialize, Serialize};
 
 use crate::codec::{self, NULL, dec_opt, enc};
-use crate::error::{Error, Result, invalid};
-use crate::model::{self, AssetRef, Assets, DeckView};
+use crate::error::{Error, Result, invalid, not_found};
+use crate::model::{self, AssetRef, Assets, CardRecordView, DeckView};
 use crate::ops::{CardChanges, CardPlan, note_media_srcs};
 use crate::schema::{self, CARD, DECK, NOTE, deck as df, note as nf};
 use crate::store::{MEDIA_PRESENT, Records, Store};
@@ -119,8 +119,13 @@ pub enum DeckTarget {
     /// The preview's default.
     #[default]
     Auto,
-    /// Update this stored deck.
-    Update { deck_id: String },
+    /// Update this stored deck; without an ID, the deck that matches the
+    /// package (the preview's first candidate, or a deleted deck with the
+    /// package's ID).
+    Update {
+        #[serde(default)]
+        deck_id: Option<String>,
+    },
     /// Import as a separate deck (with this ID, or a generated one).
     Separate {
         #[serde(default)]
@@ -489,9 +494,23 @@ impl Store {
             unreachable!()
         };
         let (deck_id, mode) = match (&choices.target, &first) {
-            (DeckTarget::Update { deck_id }, _) => {
-                self.deck(deck_id)?;
-                (deck_id.clone(), TargetMode::Update)
+            (DeckTarget::Update { deck_id: Some(id) }, _) => {
+                // A deleted deck can be updated too: the update restores it.
+                if self.record(&schema::deck_key(id))?.is_none() {
+                    return Err(not_found(format!("deck {id}")));
+                }
+                (id.clone(), TargetMode::Update)
+            }
+            (DeckTarget::Update { deck_id: None }, Some(d)) => (d.id.clone(), TargetMode::Update),
+            (DeckTarget::Update { deck_id: None }, None) => {
+                match decks.get(&RecordId::from(pkg.as_str())) {
+                    Some(r) if r.status == Status::Deleted => (pkg.clone(), TargetMode::Update),
+                    _ => {
+                        return Err(not_found(format!(
+                            "a deck to update with the package ID `{pkg}`"
+                        )));
+                    }
+                }
             }
             (DeckTarget::Separate { deck_id }, _) => {
                 (separate_id(self, deck_id.as_ref())?, TargetMode::Separate)
@@ -502,7 +521,8 @@ impl Store {
             (DeckTarget::Auto, Some(_)) => (separate_id(self, None)?, TargetMode::Separate),
             (DeckTarget::Auto, None) => {
                 // A deck that the learner deleted is restored and updated:
-                // its deleted notes stay deleted unless restored.
+                // the notes that its delete removed come back; notes the
+                // learner deleted one by one stay deleted unless restored.
                 match decks.get(&RecordId::from(pkg.as_str())) {
                     Some(r) if r.status == Status::Deleted => (pkg.clone(), TargetMode::Update),
                     _ => (separate_id(self, None)?, TargetMode::New),
@@ -643,10 +663,20 @@ impl Store {
                 variants
                     .iter()
                     .map(|v| {
+                        // A card that the package does not order (a
+                        // learner's variant) keeps its position.
+                        let stored = || {
+                            let id = RecordId::from(schema::card_id(&deck_id, nid, v));
+                            cards
+                                .get(&id)
+                                .filter(|r| r.status != Status::Deleted)
+                                .map(|r| CardRecordView::from_record(&id, r).position)
+                        };
                         let p = prepared
                             .positions
                             .get(&(nid.to_string(), v.clone()))
                             .copied()
+                            .or_else(stored)
                             .unwrap_or_else(|| {
                                 next += 1;
                                 next
@@ -749,7 +779,11 @@ impl Store {
                     }
                 }
                 Some(s) if s.rec.status == Status::Deleted => {
-                    if !choices.restore_deleted.contains(nid) {
+                    // A note that a deck delete removed comes back with its
+                    // deck; one the learner deleted only when asked.
+                    if !choices.restore_deleted.contains(nid)
+                        && !crate::ops::deleted_with_deck(&s.rec)
+                    {
                         pv.deleted.push(nid.to_string());
                         continue;
                     }
@@ -773,6 +807,9 @@ impl Store {
                     changes.extend(base_fields(p));
                     changes.push((nf::ASSETS, model::encode_assets(&assets)));
                     changes.push((nf::KEEP, NULL.to_vec()));
+                    if crate::ops::deleted_with_deck(&s.rec) {
+                        changes.push((nf::DELETED_WITH_DECK, NULL.to_vec()));
+                    }
                     bodies.extend(self.edit_body(&nkey, changes)?);
                     self.tag_bodies(&nkey, &s.rec.tags, &tags_set(&p.note.tags), &mut bodies);
                     let plan = CardPlan {
@@ -1031,8 +1068,13 @@ impl Store {
             }
         };
         // Whole-note decisions: a learner-created note with this ID, or a
-        // type change of a note the learner edited.
-        let whole = base.is_none() || (pkg_type != cur.note_type() && learner_edited);
+        // type change by the package of a note the learner edited. A type
+        // change by the learner alone is a learner edit (DECK §11).
+        let pkg_changed_type = match &base_type {
+            Some(b) => b.as_str() != pkg_type.as_str(),
+            None => pkg_type != cur.note_type(),
+        };
+        let whole = base.is_none() || (pkg_changed_type && learner_edited);
         let mut take_package_whole = false;
         if whole {
             let chosen = choices.conflict(nid, "*");
@@ -1048,7 +1090,7 @@ impl Store {
         let mut type_change = None;
         if whole && !take_package_whole {
             merged = stored_fields.clone();
-        } else if take_package_whole || pkg_type != cur.note_type() {
+        } else if take_package_whole || (pkg_changed_type && pkg_type != cur.note_type()) {
             // The package version of every field (a type change of an
             // unedited note, or the learner chose the package).
             merged = pkg_fields.clone();
@@ -1098,8 +1140,14 @@ impl Store {
                     stored_hashes.get(name),
                     p.field_hashes.get(name),
                 );
+                // A field of another note type (after a type change by the
+                // learner) has no place in the learner's note.
+                let fits = fid(name).is_some_and(|f| {
+                    stored_fields.contains_key(&f)
+                        || (f >= nf::MASK_START && cur.note_type() == deck::NoteType::Occlusion)
+                });
                 let learner = sh != bh;
-                let package = ph != bh;
+                let package = ph != bh && fits;
                 let take = match (learner, package) {
                     (_, false) => false,
                     (false, true) => true,

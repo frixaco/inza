@@ -1,0 +1,23 @@
+notes:
+  - id: h
+    type: cloze
+    text: |
+      <b><b><b><b><b><b><b>8b><b><ˇˇˇˇˇˇˇˇˇˇˇˇˇˇˇˇˇˇˇˇˇˇˇˇˇˇˇˇˇˇˇˇˇˇˇˇˇˇˇˇˇˇˇˇˇˇˇˇˇˇˇˇˇˇˇˇˇˇˇˇˇˇˇˇˇˇˇˇˇˇˇˇˇ/t/t/t/t/t/t/t/t/t/t/t/t/t/t/t/t/t/t/t/t/t/t/t/t/t/t/t/t/t/t/t/t/t/t/t/t/t/t/t/t/t/t/t/t/t/t/t/t/t/t/t/t/t/t/t/t/t/t/t/t/t/t/t/t/t/t/t/t/t//t/t/t/t/t/t/t/t/t/t/t/t/t/t/t/t/t/t/t/t/t/t/t/t/t/t/t/t/t/t/t/t/t/t/t/t/t/t/t/t/t/t/t/t/t/t/t/t/t/t/t/t/t/t/t/t/t/t/t/t/t/t/tshi-sentence.mp6
+            label: Sentence audio
+          - kind: image
+            src: assets/images/jikosyoukai˛Ôÿ&_man.webp
+            alt: A man introducing himself to three people
+      - label: Translation
+        html: I am Ann.
+      - label: Notes
+       te, general)
+
+  # A cloze with audio held back until the reveal.
+  - id: wa-topic
+    type: cloze
+    language: ja
+    text:
+      - html: ÁßÅ<span data-cloze="c1">„ÅØ</span>„Ç¢„É≥„Åß„Åô„ÄÇ
+        media:
+          - kind: audio
+            src: assets/audio/t/t/t/t/t/t/t/t/t/t/t/t/t/t/t/t/t/t/t/t/t/t/t/t/t/t/t/t/t/t/t/t/t/t/t/t/t/t/t/t/t/t/t/t/t/t/t//t/t/t/t/t/t/t/t/t/t/t/t/t/t/t/t/t/t/t/t/t/t/t/t/t/t/t/t/t/t/t/t/t/t/t/t˝/t/t/t/t/t/t/t/t/t/t/t/t/t/t/t/t/t/t/t/t/t/t/t/t/t/t/t/t/t/t/t/t/t/tt/t/t/t/t/t/t/t/t/t/t/t/t/t/t/t/t/t/t/t/t/t/t/t/t/t/t/t/t/t/t/t/t/t/t/t/t/t/t/t/t/t/t/t/t/t/t/t/t/t/t/t/t/t/t/t/t/t/t/t/t/t/t/t/t/t/t/t/t/tb><b><b><b><b><b><b><b><b><b>b><b><b><b><b><b><b><b><b><b><b>b><<b><b><b><b><b><b><b><b

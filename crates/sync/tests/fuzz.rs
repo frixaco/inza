@@ -227,3 +227,89 @@ proptest! {
         prop_assert_eq!(wire::decode_bytes(w.content_type, &w.bytes).unwrap(), b);
     }
 }
+
+/// A 16 MiB body of one-byte CBOR items compresses to about 500 bytes. A
+/// request decoder refuses it before it builds a `Value` tree (which took
+/// 670 MB and a second of CPU per request).
+#[test]
+fn request_item_bomb_is_refused_before_decoding() {
+    use inza_sync::protocol::RepairReport;
+    for item in [0x00u8, 0x80, 0xa0, 0xf6] {
+        let n = wire::MAX_DECOMPRESSED_BYTES - 9;
+        let mut b = vec![0x9b];
+        b.extend_from_slice(&(n as u64).to_be_bytes());
+        b.extend(std::iter::repeat_n(item, n));
+        let z = wire::encode_bytes(b);
+        assert!(z.bytes.len() < 4096);
+        let t = std::time::Instant::now();
+        let e = wire::decode::<SyncRequest>(z.content_type, &z.bytes).unwrap_err();
+        assert!(e.to_string().contains("items"), "{e}");
+        let e = wire::decode::<RepairReport>(z.content_type, &z.bytes).unwrap_err();
+        assert!(e.to_string().contains("items"), "{e}");
+        assert!(t.elapsed() < std::time::Duration::from_millis(500));
+    }
+    // The same inside a valid request: a map key whose value is the bomb.
+    let mut b = vec![0xa2, 0x00, 0x01, 0x18, 0x63, 0x9a];
+    let n = 1_000_000u32;
+    b.extend_from_slice(&n.to_be_bytes());
+    b.extend(std::iter::repeat_n(0u8, n as usize));
+    assert!(SyncRequest::from_cbor(&b).is_err());
+}
+
+/// The item count check accepts every valid request, including one at the
+/// limits of §8.6 (10 000 events, 1000 retired IDs), indefinite lengths,
+/// and tags, and refuses truncated, deep, or malformed items without
+/// panicking.
+#[test]
+fn request_item_check_accepts_valid_requests() {
+    use inza_sync::cbor::check_items;
+    let ev = Event {
+        id: EventId::new(DeviceId([1; 16]), 1),
+        kind_version: 1,
+        device_time: 0,
+        group_id: None,
+        group_end: false,
+        body: Body::ReviewUndo {
+            review: EventId::new(DeviceId([1; 16]), 1),
+        },
+    }
+    .encode();
+    let req = SyncRequest {
+        protocol: 1,
+        client_version: "x".into(),
+        device_id: DeviceId([1; 16]),
+        epoch: Some(Epoch([2; 16])),
+        cursor: 3,
+        cursor_hash: [4; 32],
+        batch: vec![ev; wire::MAX_BATCH_EVENTS],
+        full_bodies: true,
+        retired: vec![DeviceId([5; 16]); wire::MAX_RETIRED_IDS],
+    };
+    assert_eq!(SyncRequest::from_cbor(&req.to_cbor()).unwrap(), req);
+    // Indefinite lengths and tags.
+    for b in [
+        &[0x9f, 0x01, 0x5f, 0x41, 0x00, 0xff, 0xff][..],
+        &[0xbf, 0x00, 0xc2, 0x41, 0x01, 0xff],
+        &[0x7f, 0x61, 0x61, 0xff],
+        &[0xa0],
+        &[0x80],
+    ] {
+        check_items(b, 100).unwrap();
+    }
+    // Truncated, unexpected break, invalid header, too deep, too many.
+    for b in [
+        &[][..],
+        &[0x82, 0x00],
+        &[0xff],
+        &[0x9f, 0x00],
+        &[0x1c],
+        &[0x5b, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff],
+        &[0xbb, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff],
+        &[0x19, 0x01],
+    ] {
+        assert!(check_items(b, 100).is_err(), "{b:?}");
+    }
+    assert!(check_items(&[0x81; 200].iter().copied().chain([0]).collect::<Vec<_>>(), 1000).is_err());
+    assert!(check_items(&[0x83, 0, 0, 0], 3).is_err());
+    check_items(&[0x83, 0, 0, 0], 4).unwrap();
+}

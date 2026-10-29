@@ -1,0 +1,114 @@
+# Fuzz targets (cargo-fuzz, libFuzzer). Not a workspace member: it needs a
+# nightly toolchain. Run one target:
+#
+#   RUSTUP_TOOLCHAIN=nightly cargo fuzz run <target> fuzz/corpus/<target> -- -max_total_time=600
+#
+# `fuzz/corpus/<target>` holds the seed and minimized corpus of each target.
+[package]
+name = "inza-fuzz"
+version = "0.0.0"
+publish = false
+edition = "2024"
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+libfuzzer-sys = "0.4"
+arbitrary = { version = "1", features = ["derive"] }
+serde_json = "1"
+inza-core = { path = "../crates/core" }
+inza-deck = { path = "../crates/deck" }
+inza-html = { path = "../crates/html" }
+inza-render = { path = "../crates/render" }
+inza-math = { path = "../crates/math" }
+inza-sched = { path = "../crates/sched" }
+inza-sync = { path = "../crates/sync" }
+
+[profile.release]
+debug = 1
+
+[[bin]]
+name = "deck_zip"
+path = "fuzz_targets/deck_zip.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "deck_files"
+path = "fuzz_targets/deck_files.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "deck_yaml"
+path = "fuzz_targets/deck_yaml.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "html_sanitize"
+path = "fuzz_targets/html_sanitize.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "render_card"
+path = "fuzz_targets/render_card.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "math_layout"
+path = "fuzz_targets/math_layout.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "sched_time"
+path = "fuzz_targets/sched_time.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "sync_wire"
+path = "fuzz_targets/sync_wire.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "sync_server"
+path = "fuzz_targets/sync_server.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "sync_device"
+path = "fuzz_targets/sync_device.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "core_api"
+path = "fuzz_targets/core_api.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "core_import"
+path = "fuzz_targets/core_import.rs"
+test = false
+doc = false
+bench = false
+

@@ -1,0 +1,6 @@
+notes:
+  - id: o
+    type: occlusioAn
+    image: {src: assets/x.png, dlt: A}
+    masks:
+      - {id: m, answer: a, shapes: [{kind: polygon, points: [[0, 0], [1e308, 1e308], [-1e308, 0], [.nan, 1]]}, {kind: rect, x: .inf, y: 0, w: 0, h: -1}]}

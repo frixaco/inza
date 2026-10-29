@@ -11,6 +11,7 @@ use crate::error::{Result, decode_err};
 use crate::outcome::Outcome;
 use crate::record::{BucketContents, CardEvent, CardEventKind, Field, Record, Rejection, Remap};
 use crate::types::{DeviceId, Epoch, EventId, Hash, RecordId, Seq, Status};
+use crate::wire::{MAX_BATCH_EVENTS, MAX_RETIRED_IDS};
 
 /// The current protocol version (§9.6). The server supports this version and
 /// the one before it.
@@ -18,6 +19,12 @@ pub const PROTOCOL_VERSION: u32 = 1;
 
 /// A message with a CBOR form.
 pub trait Message: Sized {
+    /// The most CBOR data items that a valid message has. A body with more
+    /// is refused before it is decoded, so a small compressed body cannot
+    /// make the decoder allocate gigabytes (§8.6). Messages that the server
+    /// decodes set it; the default does not limit.
+    const MAX_ITEMS: usize = usize::MAX;
+
     fn to_value(&self) -> Value;
     fn from_value(v: Value) -> Result<Self>;
 
@@ -26,6 +33,9 @@ pub trait Message: Sized {
     }
 
     fn from_cbor(b: &[u8]) -> Result<Self> {
+        if Self::MAX_ITEMS != usize::MAX {
+            cbor::check_items(b, Self::MAX_ITEMS)?;
+        }
         Self::from_value(cbor::from_bytes(b)?)
     }
 }
@@ -76,6 +86,11 @@ pub struct SyncRequest {
 }
 
 impl Message for SyncRequest {
+    /// The map, its keys and scalars, one item per batch event (at most
+    /// 10 000, §8.6) and per retired ID, and room for keys of a newer
+    /// client.
+    const MAX_ITEMS: usize = MAX_BATCH_EVENTS + MAX_RETIRED_IDS + 256;
+
     fn to_value(&self) -> Value {
         MapW::new()
             .u(0, self.protocol as u64)
@@ -449,6 +464,9 @@ pub struct RepairReport {
 }
 
 impl Message for RepairReport {
+    /// At most 256 buckets.
+    const MAX_ITEMS: usize = 256 + 64;
+
     fn to_value(&self) -> Value {
         MapW::new()
             .b(0, &self.device_id.0)

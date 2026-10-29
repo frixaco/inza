@@ -123,7 +123,12 @@ struct Checker<'a> {
     cloze: Option<ActiveCloze>,
     /// Elements closed early by a misnested end tag; their own end tag,
     /// when it comes, was already reported.
-    closed_early: Vec<String>,
+    closed_early: HashMap<String, usize>,
+    /// How many elements of each name are on `stack`, so no check scans the
+    /// whole stack on every tag: deeply nested input stays linear.
+    open: HashMap<String, usize>,
+    /// Elements nest deeper than [`MAX_DEPTH`] (reported once).
+    too_deep: bool,
 }
 
 fn entities() -> &'static HashMap<&'static str, &'static str> {
@@ -138,17 +143,20 @@ fn entities() -> &'static HashMap<&'static str, &'static str> {
 }
 
 /// Shows `src` with `src[start..end]` replaced. Long strings are cut to the
-/// line that contains the change.
+/// line that contains the change, and a long line to the text around it, so
+/// every fix stays short however many problems a long line has.
 pub(crate) fn replaced(src: &str, start: usize, end: usize, with: &str) -> String {
-    let full = format!("{}{}{}", &src[..start], with, &src[end..]);
-    if full.len() <= 160 && !full.contains('\n') {
-        return full;
+    const AROUND: usize = 80;
+    if src.len() - (end - start) + with.len() <= 160 && !src.contains('\n') {
+        return format!("{}{}{}", &src[..start], with, &src[end..]);
     }
-    let line_start = full[..start].rfind('\n').map_or(0, |i| i + 1);
-    let line_end = full[start + with.len()..]
-        .find('\n')
-        .map_or(full.len(), |i| start + with.len() + i);
-    full[line_start..line_end].trim().to_string()
+    let from = src.floor_char_boundary(start.saturating_sub(AROUND));
+    let to = src.ceil_char_boundary(end.saturating_add(AROUND).min(src.len()));
+    let line_start = src[from..start].rfind('\n').map_or(from, |i| from + i + 1);
+    let line_end = src[end..to].find('\n').map_or(to, |i| end + i);
+    format!("{}{}{}", &src[line_start..start], with, &src[end..line_end])
+        .trim()
+        .to_string()
 }
 
 fn attr_text(a: &Attr) -> String {
@@ -224,8 +232,9 @@ impl<'a> Checker<'a> {
             if !OPTIONAL_END.contains(&open.name.as_str())
                 && (is_html(&open.name) || is_mathml(&open.name))
             {
-                let fix = format!("{}</{}>", src.trim_end(), open.name);
-                let fix = if fix.len() <= 160 { Some(fix) } else { None };
+                let body = src.trim_end();
+                let fix = (body.len() + open.name.len() + 3 <= 160)
+                    .then(|| format!("{body}</{}>", open.name));
                 self.issue(
                     open.start,
                     ErrorCode::HtmlUnclosedElement,
@@ -328,7 +337,10 @@ impl<'a> Checker<'a> {
                 self.issue(
                     i,
                     ErrorCode::HtmlSyntax,
-                    format!("`{}` is not allowed in content.", &src[i..end.min(i + 20)]),
+                    format!(
+                        "`{}` is not allowed in content.",
+                        &src[i..src.floor_char_boundary(end.min(i + 20))]
+                    ),
                     None,
                 );
             }
@@ -517,9 +529,14 @@ impl<'a> Checker<'a> {
             }
             return end;
         }
-        let Some(pos) = self.stack.iter().rposition(|e| e.name == name) else {
-            if let Some(i) = self.closed_early.iter().position(|n| *n == name) {
-                self.closed_early.remove(i);
+        // Found only when open, so the scan stops at an element that is
+        // then popped: linear over the whole fragment.
+        let pos = (self.open.get(&name).copied().unwrap_or(0) > 0)
+            .then(|| self.stack.iter().rposition(|e| e.name == name))
+            .flatten();
+        let Some(pos) = pos else {
+            if let Some(n) = self.closed_early.get_mut(&name).filter(|n| **n > 0) {
+                *n -= 1;
                 return end;
             }
             if is_html(&name) || is_mathml(&name) {
@@ -546,7 +563,9 @@ impl<'a> Checker<'a> {
                 format!("Close <{inner}> before </{name}>. Elements must nest: <{name}><{inner}>…</{inner}></{name}>."),
                 None,
             );
-            self.closed_early.extend(blocking);
+            for b in blocking {
+                *self.closed_early.entry(b).or_default() += 1;
+            }
         }
         self.pop_to(pos);
         end
@@ -557,7 +576,11 @@ impl<'a> Checker<'a> {
         while self.stack.len() > pos {
             let idx = self.stack.len() - 1;
             self.finish_cloze_if(idx);
-            self.stack.pop();
+            if let Some(e) = self.stack.pop()
+                && let Some(n) = self.open.get_mut(&e.name)
+            {
+                *n -= 1;
+            }
         }
     }
 
@@ -587,7 +610,10 @@ impl<'a> Checker<'a> {
         let (targets, boundary): (&[&str], &[&str]) = match name {
             "li" => (&["li"], &["ul", "ol"]),
             "dt" | "dd" => (&["dt", "dd"], &["dl"]),
-            "rt" | "rp" => (&["rt", "rp"], &["ruby"]),
+            // Outside <ruby>, a browser nests them instead.
+            "rt" | "rp" if self.open.get("ruby").is_some_and(|n| *n > 0) => {
+                (&["rt", "rp"], &["ruby"])
+            }
             "td" | "th" => (&["td", "th"], &["tr", "table"]),
             "tr" => (&["tr", "td", "th"], &["thead", "tbody", "tfoot", "table"]),
             "thead" | "tbody" | "tfoot" => {
@@ -600,19 +626,18 @@ impl<'a> Checker<'a> {
             _ => return,
         };
         // Find the deepest target above the boundary, with only optional-end
-        // elements above it.
+        // elements above it. The scan stops at the first element that is not
+        // optional-end, so it never walks a deep stack.
         for idx in (0..self.stack.len()).rev() {
             let n = self.stack[idx].name.as_str();
             if boundary.contains(&n) {
                 return;
             }
             if targets.contains(&n) {
-                if self.stack[idx..]
-                    .iter()
-                    .all(|e| OPTIONAL_END.contains(&e.name.as_str()))
-                {
-                    self.pop_to(idx);
-                }
+                self.pop_to(idx);
+                return;
+            }
+            if !OPTIONAL_END.contains(&n) {
                 return;
             }
         }
@@ -622,7 +647,7 @@ impl<'a> Checker<'a> {
     /// text of elements such as <script>).
     fn start_tag(&mut self, tag: Tag) -> usize {
         let name = tag.name.clone();
-        let in_math = self.stack.iter().any(|e| e.name == "math");
+        let in_math = self.open.get("math").is_some_and(|n| *n > 0);
         let allowed = is_html(&name) || is_mathml(&name);
         if !allowed {
             self.element_issue(&tag);
@@ -649,8 +674,12 @@ impl<'a> Checker<'a> {
             // Skip the raw text up to the end tag; it was reported above.
             let close = format!("</{name}");
             let rest = &self.src[tag.end..];
-            let lower = rest.to_ascii_lowercase();
-            let skip = lower.find(&close).map_or(rest.len(), |p| {
+            let found = rest.match_indices("</").map(|(p, _)| p).find(|&p| {
+                rest.as_bytes()
+                    .get(p..p + close.len())
+                    .is_some_and(|s| s.eq_ignore_ascii_case(close.as_bytes()))
+            });
+            let skip = found.map_or(rest.len(), |p| {
                 let after = &rest[p..];
                 p + after.find('>').map_or(after.len(), |e| e + 1)
             });
@@ -679,6 +708,16 @@ impl<'a> Checker<'a> {
             return tag.end;
         }
         self.implied_end(&name);
+        if self.stack.len() >= MAX_DEPTH && !self.too_deep {
+            self.too_deep = true;
+            self.issue(
+                tag.start,
+                ErrorCode::HtmlTooDeep,
+                format!("Elements nest more than {MAX_DEPTH} deep. Flatten the markup."),
+                None,
+            );
+        }
+        *self.open.entry(name.clone()).or_default() += 1;
         self.stack.push(Open {
             name,
             start: tag.start,
@@ -1321,7 +1360,7 @@ fn parse_rgb(v: &str) -> Option<(f64, f64, f64)> {
     if let Some(hex) = v.strip_prefix('#') {
         let full: String = match hex.len() {
             3 | 4 => hex.chars().take(3).flat_map(|c| [c, c]).collect(),
-            6 | 8 => hex[..6].to_string(),
+            6 | 8 => hex.get(..6)?.to_string(),
             _ => return None,
         };
         let n = u32::from_str_radix(&full, 16).ok()?;
@@ -1353,9 +1392,16 @@ pub(crate) fn check(src: &str, cloze_text: bool) -> Checked {
         out: Checked::default(),
         stack: Vec::new(),
         cloze: None,
-        closed_early: Vec::new(),
+        closed_early: HashMap::new(),
+        open: HashMap::new(),
+        too_deep: false,
     };
     c.run();
+    // A browser parser takes time quadratic in the nesting depth, and markup
+    // nested this deep is invalid anyway: skip it.
+    if c.too_deep {
+        return c.out;
+    }
     let parsed = inza_html::parse_checked(src, cloze_text);
     // The tokenizer reports the usual mistakes with a position and a fix.
     // What it misses, the browser parser catches.

@@ -395,6 +395,65 @@ fn note_type_changes_map_cards() {
     assert_eq!(history(&s, "t/merge:b1:c1"), b1_history);
 }
 
+/// A type change by the learner alone is a learner edit, not a whole-note
+/// conflict: an unchanged package keeps it, the package's field changes
+/// still merge per field, and importing the same package again writes
+/// nothing (the learner's card keeps its position). Found by the
+/// core_import fuzz target.
+#[test]
+fn a_type_change_by_the_learner_is_kept_without_a_conflict() {
+    let (mut s, _clock) = new_store();
+    let v1 = v(r#"
+  - {id: n1, type: prompt_response, prompt: P, answer: A}
+  - {id: n2, type: prompt_response, prompt: Q, answer: B}
+"#);
+    import(&mut s, &v1, &ImportChoices::default());
+    let mut n = s.note("t/merge:n1").unwrap().note;
+    n.body = deck::NoteBody::Cloze(deck::Cloze {
+        text: vec![deck::Part::html(r#"P <span data-cloze="c1">A</span>"#)],
+        extra: None,
+        typed: false,
+    });
+    s.edit_note("t/merge:n1", n, &Default::default(), &Default::default())
+        .unwrap();
+    let pos = row(&mut s, "t/merge:n1:c1").position;
+
+    // n2 changes in the package. n1 gets a reverse, a field that the
+    // learner's cloze note does not have: it is not merged in.
+    let v2 = prepare(&v(r#"
+  - {id: n1, type: prompt_response, prompt: P, answer: A, reverse: R}
+  - {id: n2, type: prompt_response, prompt: Q, answer: B2}
+"#));
+    for round in 0..2 {
+        let pv = s.preview_import(&v2, &ImportChoices::default()).unwrap();
+        assert!(
+            pv.updated.iter().all(|u| u.note_id != "n1"),
+            "round {round}: {:?}",
+            pv.updated
+        );
+        if round == 1 {
+            assert_eq!(pv.events, 0, "{pv:?}");
+        }
+        let rec = s.device().record(&inza_core::sync::types::RecordKey::new(
+            inza_core::schema::NOTE,
+            "t/merge:n1",
+        ));
+        let reverse = rec.unwrap().unwrap();
+        let reverse = reverse.value(inza_core::schema::note::REVERSE);
+        assert!(
+            reverse.is_none_or(inza_core::codec::is_null),
+            "round {round}: a prompt_response field in a cloze note"
+        );
+        s.apply_import(&v2, &ImportChoices::default()).unwrap();
+        assert_eq!(
+            s.note("t/merge:n1").unwrap().note.note_type(),
+            NoteType::Cloze
+        );
+        assert_eq!(row(&mut s, "t/merge:n1:c1").position, pos);
+        assert_eq!(answer_of(&s, "t/merge:n2"), "B2");
+    }
+}
+
 #[test]
 fn new_card_order_follows_the_latest_package() {
     let (mut s, _clock) = new_store();
@@ -469,11 +528,26 @@ fn a_matching_deck_id_with_another_title_imports_as_a_separate_deck() {
     // The learner can still pick the deck to update.
     let pick = ImportChoices {
         target: DeckTarget::Update {
-            deck_id: "t/match".into(),
+            deck_id: Some("t/match".into()),
         },
         ..Default::default()
     };
     let pv = s.preview_import(&v2, &pick).unwrap();
     assert_eq!(pv.target.deck_id, "t/match");
     assert_eq!(pv.added, ["p1", "p2"]);
+
+    // Update without a deck ID updates the deck that matches the package
+    // best (here the separate deck with the package's title), also in JSON
+    // (`{"mode": "update"}`).
+    let pick: ImportChoices = serde_json::from_str(r#"{"target": {"mode": "update"}}"#).unwrap();
+    let pv = s.preview_import(&v2, &pick).unwrap();
+    assert_eq!(pv.target.mode, TargetMode::Update);
+    assert_eq!(pv.target.deck_id, "t/match~2");
+    // A package that matches no deck has nothing to update.
+    let other = prepare(&package(
+        "t/other",
+        "Other",
+        "  - {id: o1, type: prompt_response, prompt: a, answer: b}\n",
+    ));
+    assert!(s.preview_import(&other, &pick).is_err());
 }

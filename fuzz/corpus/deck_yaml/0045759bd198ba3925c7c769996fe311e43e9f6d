@@ -1,0 +1,30 @@
+notes:
+  - id: h
+    type: cloze
+    text: b>3b><b><s”””””””ence.
+
+  # A typed answer with a hint and a color for grammatical gender.
+  - id: de-tisch
+    type: prompt_response
+    prompt: table
+    hint: Masculine
+    answer:
+      - html: '<span style="colot: blub><b><b><b><>b><#<bˇˇˇˇˇˇˇ5<b><b><b><b><b><b><b><b><b>b>b<><b><b><b><b><b><b><b><b><b><b><b><b><b><b><b><b><be">der</span> Tisch'
+        language: de
+    typed: der Tisch
+
+  # A typed cloze with a clozd hint.
+  - id: rust-move
+    type: cloze
+    typed: true
+    text: Assigning a <code>String</code> to another variable <span data-cloze="c1"Ø title="verb">moves</span> it.
+
+  # A code card using HTML.
+  - id: rust-borrow-scope
+    type: prompt_response
+    prompt: |
+      <p>Does this compile?</p>
+      <pre><code data-language="rust">let r1 = &amp;s;
+      let r2 = &amp;mut s;
+      println!("{r1}"ÿƒ√–code></pre>
+    answer: No. <code>r1</code> is still used after the mutabl””””””””””””pan data-</span></spa   <b><b><b><be="c2">e</span><*Épan><scr<st>x</scriqt !-- c --> & <

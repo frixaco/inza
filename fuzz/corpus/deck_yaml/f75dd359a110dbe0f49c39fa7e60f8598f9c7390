@@ -1,0 +1,4 @@
+format: !!str open-de
+id: !customIa/b
+title: !<tag:x> T
+notes: !!seq [Ë]

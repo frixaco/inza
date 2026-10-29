@@ -365,6 +365,39 @@ fn zip_cannot_unpack_past_the_size_limits() {
 }
 
 #[test]
+fn a_path_with_an_empty_segment_is_not_a_file() {
+    // Fuzz (deck_files): `assets/x.webp)/` read as valid, but a ZIP entry
+    // ending in `/` is a directory, so `write_zip` lost the file.
+    for path in [
+        "assets/images/x.webp)/",
+        "assets//a.mp3",
+        "notes//b.yaml",
+        "notes/b.yaml/",
+    ] {
+        let mut files = fixture();
+        files.insert(path.into(), b"notes: []\n".to_vec());
+        let r = check_package(&files);
+        assert_eq!(r.problems.len(), 1, "{path}: {r}");
+        assert_eq!(r.problems[0].code, ErrorCode::PackageUnreadable, "{path}");
+        assert_eq!(r.problems[0].file.as_deref(), Some(path));
+    }
+    // Inside one top-level directory too.
+    let mut nested = Files::new();
+    for (k, v) in fixture() {
+        nested.insert(format!("kaishi/{k}"), v);
+    }
+    nested.insert("kaishi/assets/x/".into(), vec![1]);
+    let r = check_package(&nested);
+    assert_eq!(r.problems[0].file.as_deref(), Some("assets/x/"));
+    // Files outside `notes/` and `assets/` are not read; the top directory
+    // itself is no file at all.
+    nested.remove("kaishi/assets/x/");
+    nested.insert("kaishi/".into(), vec![1]);
+    nested.insert("kaishi/extra//readme".into(), vec![1]);
+    assert!(check_package(&nested).is_ok());
+}
+
+#[test]
 fn load_order_is_code_point_order_of_paths() {
     let mut files = Files::new();
     files.insert(
@@ -526,5 +559,255 @@ fn error_codes_are_unique_and_stable_strings() {
         assert!(seen.insert(c.as_str()), "{c}");
         assert_eq!(serde_json::to_value(c).unwrap(), c.as_str());
         assert!(c.as_str().contains('.'));
+    }
+}
+
+// ---- Properties -----------------------------------------------------------
+
+mod properties {
+    use proptest::prelude::*;
+
+    use inza_deck::*;
+
+    const SHAPES: &str = "assets/images/shapes.png";
+    const AUDIO: &str = "assets/audio/a b/私.mp3";
+
+    /// Text (§2): any characters, at least one that is not whitespace.
+    fn text() -> impl Strategy<Value = String> {
+        (
+            "\\PC{0,8}",
+            "[^\\s\\p{C}]",
+            prop_oneof![
+                Just(String::new()),
+                "[ \\t\\n\"'#:\\-\\[\\]{}&*!|>%@`\\\\]{0,4}"
+            ],
+            "\\PC{0,8}",
+        )
+            .prop_map(|(a, b, c, d)| format!("{a}{b}{c}{d}"))
+    }
+
+    /// HTML without markup, and with characters YAML quoting must keep.
+    fn html() -> impl Strategy<Value = String> {
+        "[a-zA-Z0-9 .,!?'\"()#:\\-\\[\\]{}|>%@`\\\\私é]{0,12}[a-z私]".prop_map(String::from)
+    }
+
+    fn id() -> impl Strategy<Value = String> {
+        "[a-zA-Z0-9_\\-/.私é#'\"\\[\\]&*!|>%@`]{1,12}"
+    }
+
+    fn media() -> impl Strategy<Value = Media> {
+        (any::<bool>(), proptest::option::of(text())).prop_map(|(image, t)| Media {
+            kind: if image {
+                MediaKind::Image
+            } else {
+                MediaKind::Audio
+            },
+            src: if image { SHAPES } else { AUDIO }.to_string(),
+            alt: if image {
+                Some(t.clone().unwrap_or("x".into()))
+            } else {
+                None
+            },
+            label: if image { None } else { t },
+            side: Side::Both,
+        })
+    }
+
+    fn content() -> impl Strategy<Value = Content> {
+        prop::collection::vec(
+            (
+                html(),
+                proptest::option::of(text()),
+                proptest::option::of(prop_oneof![Just("en"), Just("pt-BR")]),
+                prop::collection::vec(media(), 0..2),
+            )
+                .prop_map(|(h, label, language, media)| Part {
+                    html: Some(h),
+                    label,
+                    language: language.map(String::from),
+                    media,
+                }),
+            1..3,
+        )
+    }
+
+    fn body() -> impl Strategy<Value = NoteBody> {
+        prop_oneof![
+            (
+                content(),
+                content(),
+                proptest::option::of(content()),
+                proptest::option::of(text()),
+                proptest::option::of(content())
+            )
+                .prop_map(|(prompt, answer, hint, typed, reverse)| {
+                    NoteBody::PromptResponse(PromptResponse {
+                        prompt,
+                        answer,
+                        hint,
+                        typed,
+                        reverse,
+                    })
+                }),
+            (html(), id(), any::<bool>(), proptest::option::of(content())).prop_map(
+                |(h, c, typed, extra)| {
+                    let span = format!(
+                        "<span data-cloze=\"{}\">{h}</span>",
+                        c.replace('&', "&amp;").replace('"', "&quot;")
+                    );
+                    NoteBody::Cloze(Cloze {
+                        text: vec![Part::html(format!("{h} {span}"))],
+                        extra,
+                        typed,
+                    })
+                }
+            ),
+            (
+                text(),
+                prop::collection::btree_set(id(), 1..3),
+                any::<bool>()
+            )
+                .prop_map(|(alt, mask_ids, one)| {
+                    NoteBody::Occlusion(Occlusion {
+                        prompt: None,
+                        image: OcclusionImage {
+                            src: SHAPES.into(),
+                            alt,
+                        },
+                        masks: mask_ids
+                            .into_iter()
+                            .map(|id| Mask {
+                                id,
+                                answer: vec![Part::html("a")],
+                                shapes: vec![
+                                    Shape::Rect {
+                                        x: 1.0,
+                                        y: 2.0,
+                                        w: 3.5,
+                                        h: 4.0,
+                                    },
+                                    Shape::Polygon {
+                                        points: vec![[0.0, 0.0], [10.0, 0.0], [0.0, 10.25]],
+                                    },
+                                ],
+                            })
+                            .collect(),
+                        hide: if one { Hide::One } else { Hide::All },
+                        extra: None,
+                    })
+                }),
+        ]
+    }
+
+    fn package() -> impl Strategy<Value = Package> {
+        let note = (
+            prop::collection::btree_set("[a-z][a-z0-9/\\-]{0,6}[a-z]", 0..3),
+            proptest::option::of(Just("ja")),
+            prop::collection::vec(media(), 0..2),
+            proptest::option::of(content()),
+            body(),
+        );
+        (
+            id(),
+            text(),
+            proptest::option::of(text()),
+            prop::collection::vec(prop::collection::vec(note, 0..4), 1..3),
+        )
+            .prop_map(|(deck_id, title, description, files)| {
+                let mut n = 0;
+                let note_files = files
+                    .into_iter()
+                    .enumerate()
+                    .map(|(i, notes)| NoteFile {
+                        path: format!("notes/{i}/f.yaml"),
+                        notes: notes
+                            .into_iter()
+                            .map(|(tags, language, media, personal, body)| {
+                                n += 1;
+                                Note {
+                                    id: format!("n{n}"),
+                                    tags: tags.into_iter().filter(|t| !t.contains("//")).collect(),
+                                    language: language.map(String::from),
+                                    media,
+                                    personal,
+                                    body,
+                                }
+                            })
+                            .collect(),
+                    })
+                    .collect();
+                let starter = starter_deck("a/b", "B");
+                let mut assets = std::collections::BTreeMap::new();
+                assets.insert(SHAPES.to_string(), starter[SHAPES].clone());
+                assets.insert(AUDIO.to_string(), vec![0xFF, 0xFB, 0x90, 0x00]);
+                Package {
+                    manifest: Manifest {
+                        format_version: FORMAT_VERSION,
+                        id: deck_id,
+                        title,
+                        description,
+                        language: Some("en".into()),
+                        license: None,
+                    },
+                    note_files,
+                    assets,
+                }
+            })
+    }
+
+    proptest! {
+        #![proptest_config(ProptestConfig::with_cases(64))]
+
+        /// Export keeps everything (§11 "Source of truth"): a valid package
+        /// written and read again is the same package with the same cards.
+        #[test]
+        fn valid_package_survives_write_and_read(p in package()) {
+            let report = validate_package(&p);
+            prop_assert!(report.is_ok(), "generated package is invalid:\n{report}");
+            let opts = WriteOptions { include_personal: true };
+            let files = write_package(&p, &opts);
+            let again = read_package(&files).map_err(|r| {
+                let text: Vec<String> = files.iter().filter(|(k, _)| k.ends_with(".yaml"))
+                    .map(|(k, v)| format!("# {k}\n{}", String::from_utf8_lossy(v))).collect();
+                TestCaseError::fail(format!("{r}\n{}", text.join("\n")))
+            })?;
+            prop_assert_eq!(&again, &p);
+            prop_assert_eq!(again.cards(), p.cards());
+            prop_assert_eq!(write_package(&again, &opts), files);
+        }
+
+        #[test]
+        fn zip_round_trips_files(
+            files in prop::collection::btree_map(
+                "[a-zA-Z0-9 _.\\-私]{1,6}(/[a-zA-Z0-9 _\\-私]{1,6}){0,2}",
+                prop::collection::vec(any::<u8>(), 0..64),
+                0..8,
+            )
+        ) {
+            // A path that is also a directory of another path cannot be in
+            // a ZIP and on disk at once.
+            // `..` is unsafe and rejected (tested above).
+            let files: Files = files.iter().filter(|(k, _)| {
+                !files.keys().any(|o| o.starts_with(&format!("{k}/")))
+                    && !k.split('/').any(|s| s == "..")
+            }).map(|(k, v)| (k.clone(), v.clone())).collect();
+            let back = files_from_zip(&files_to_zip(&files)).map_err(|r| TestCaseError::fail(r.to_string()))?;
+            prop_assert_eq!(back, files);
+        }
+
+        /// §5: an accepted ID has none of the forbidden characters; §3: an
+        /// accepted tag has no whitespace and no empty level.
+        #[test]
+        fn id_and_tag_checks_hold_for_any_string(s in "\\PC{0,12}|.{0,12}|[ :{}/\\t\\u{0}-\\u{1f}a]{0,6}") {
+            if check_id(&s).is_ok() {
+                prop_assert!(!s.is_empty());
+                prop_assert!(!s.chars().any(|c| c.is_whitespace() || c.is_control() || matches!(c, ':' | '{' | '}')), "{s:?}");
+            }
+            if check_tag(&s).is_ok() {
+                prop_assert!(!s.is_empty() && !s.chars().any(char::is_whitespace), "{s:?}");
+                prop_assert!(s.split('/').all(|l| !l.is_empty()), "{s:?}");
+            }
+            let _ = check_language(&s);
+        }
     }
 }

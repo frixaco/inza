@@ -942,13 +942,21 @@ impl<S: ServerStore> Server<S> {
                 break;
             }
         }
-        tx.put_account(&row)?;
-        tx.commit()?;
-        if self
+        // A snapshot below the horizon can no longer be served. Dropping it
+        // drops its media references too (§10), in the same transaction;
+        // else its blobs stay referenced for ever.
+        let drop = self
             .snapshots
             .get(account)
-            .is_some_and(|c| c.info.seq < row.log_horizon)
-        {
+            .is_some_and(|c| c.info.seq < row.log_horizon);
+        if drop {
+            for h in &self.snapshots[account].refs {
+                tx.adjust_media_ref(h, -1, now)?;
+            }
+        }
+        tx.put_account(&row)?;
+        tx.commit()?;
+        if drop {
             self.snapshots.remove(account);
         }
         Ok(row.log_horizon)

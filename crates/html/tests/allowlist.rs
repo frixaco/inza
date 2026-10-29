@@ -309,3 +309,316 @@ fn everything_else_goes() {
         }
     }
 }
+
+// ---- Robustness and properties ----------------------------------------------
+
+use inza_html::{Element, MATHVARIANTS, MAX_DEPTH, Node, cloze_ids, parse_checked, policy};
+use proptest::prelude::*;
+
+/// Checks that a tree holds only the allowlist, with valid values, nested
+/// at most `MAX_DEPTH` deep.
+fn assert_allowlist(nodes: &[Node], cloze: bool, depth: usize, in_math: bool, in_cloze: bool) {
+    for node in nodes {
+        let Node::Element(el) = node else { continue };
+        assert!(depth < MAX_DEPTH, "deeper than MAX_DEPTH");
+        assert_element(el, cloze, in_math, in_cloze);
+        let in_cloze = in_cloze || el.attrs.cloze.is_some();
+        assert_allowlist(&el.children, cloze, depth + 1, el.math, in_cloze);
+    }
+}
+
+fn assert_element(el: &Element, cloze: bool, in_math: bool, in_cloze: bool) {
+    let a = &el.attrs;
+    let html = !el.math;
+    if el.math {
+        assert!(MATHML_ELEMENTS.contains(&el.name), "{}", el.name);
+        assert!(in_math || el.name == "math", "{} outside math", el.name);
+    } else {
+        assert!(HTML_ELEMENTS.contains(&el.name) && !in_math, "{}", el.name);
+    }
+    if let Some(lang) = &a.lang {
+        assert!(policy::is_language_tag(lang), "{lang:?}");
+    }
+    if let Some(href) = &a.href {
+        assert!(html && el.name == "a" && policy::is_link(href), "{href:?}");
+    }
+    let ol = html && el.name == "ol";
+    assert!(ol || (a.start.is_none() && !a.reversed && a.list_type.is_none()));
+    assert!((html && el.name == "li") || a.value.is_none());
+    let cell = html && matches!(el.name, "th" | "td");
+    assert!(cell || (a.colspan.is_none() && a.rowspan.is_none() && a.scope.is_none()));
+    if let Some(l) = &a.code_language {
+        assert!(html && el.name == "code" && policy::is_code_language(l));
+    }
+    assert!(!a.display_block || el.name == "math");
+    assert!(
+        a.mathvariant
+            .is_none_or(|v| el.math && MATHVARIANTS.contains(&v))
+    );
+    if let Some(id) = &a.cloze {
+        assert!(cloze && html && el.name == "span" && !in_cloze);
+        assert!(policy::check_id(id).is_ok());
+    }
+    if a.color.is_some() || a.background.is_some() {
+        assert!(
+            html && matches!(el.name, "span" | "mark"),
+            "style on {}",
+            el.name
+        );
+    }
+}
+
+const PIECES: &[&str] = &[
+    "<p>",
+    "</p>",
+    "<div>",
+    "</div>",
+    "<span>",
+    "</span>",
+    "<b>",
+    "</b>",
+    "<i>",
+    "</i>",
+    "<a href=\"https://x.y\">",
+    "<a href=\"javascript:x\">",
+    "</a>",
+    "<table>",
+    "</table>",
+    "<tr>",
+    "<td colspan=\"2\">",
+    "</td>",
+    "<ul>",
+    "<li value=\"3\">",
+    "</ul>",
+    "<ol start=\"2\" reversed>",
+    "</ol>",
+    "<ruby>",
+    "<rt>",
+    "<rp>",
+    "</ruby>",
+    "<pre>",
+    "</pre>",
+    "<code data-language=\"rust\">",
+    "</code>",
+    "<math>",
+    "<math display=\"block\">",
+    "</math>",
+    "<mi>",
+    "</mi>",
+    "<mrow>",
+    "</mrow>",
+    "<mtext>",
+    "<semantics>",
+    "<annotation-xml encoding=\"text/html\">",
+    "<svg>",
+    "</svg>",
+    "<template>",
+    "<noscript>",
+    "<script>",
+    "</script>",
+    "<style>",
+    "<textarea>",
+    "<xmp>",
+    "<!--",
+    "-->",
+    "<![CDATA[",
+    "]]>",
+    "<!DOCTYPE html>",
+    "&amp;",
+    "&lt;",
+    "&#13;",
+    "&#0;",
+    "&nbsp;",
+    "\r\n",
+    "\n",
+    "\0",
+    " ",
+    "x",
+    "私",
+    "<span data-cloze=\"c1\" title=\"h\">",
+    "<span data-cloze=\"c 2\">",
+    "<span style=\"color: red; background-color: blue\">",
+    "<mark style=\"color: grey\">",
+    "<span lang=\"ja\" dir=\"rtl\" title=\"t\">",
+    "<p class=\"c\" id=\"i\" onclick=\"x()\">",
+    "<form>",
+    "<select>",
+    "<option>",
+    "<frameset>",
+    "<body>",
+    "<h1>",
+    "<br>",
+    "</br>",
+    "<hr>",
+    "<img src=x>",
+    "<font>",
+    "<x>",
+    "</x>",
+    "<mglyph>",
+    "<foreignObject>",
+    "<nobr>",
+];
+
+fn html_ish() -> impl Strategy<Value = String> {
+    prop::collection::vec(
+        prop_oneof![
+            4 => prop::sample::select(PIECES).prop_map(str::to_string),
+            1 => "[a-z<>/=\"' &;#\n]{0,8}",
+        ],
+        0..40,
+    )
+    .prop_map(|pieces| pieces.concat())
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(300))]
+
+    /// Sanitizing is idempotent, and the output holds only the allowlist.
+    #[test]
+    fn sanitized_html_is_stable_and_allowlist_only(html in html_ish(), cloze: bool) {
+        let nodes = parse(&html, cloze);
+        assert_allowlist(&nodes, cloze, 0, false, false);
+        prop_assert!(cloze || cloze_ids(&nodes).is_empty());
+        let out = to_html(&nodes);
+        let again = parse(&out, cloze);
+        prop_assert_eq!(&again, &nodes, "{:?} -> {:?}", html, out);
+        prop_assert_eq!(to_html(&again), out);
+    }
+}
+
+#[test]
+fn deep_elements_outside_the_allowlist_do_not_overflow_the_stack() {
+    // Each element outside the allowlist used to cost a stack frame without
+    // counting towards MAX_DEPTH.
+    for html in [
+        "<x>".repeat(50_000),
+        format!("<math>{}", "<semantics>".repeat(50_000)),
+        format!(
+            "{}<span data-cloze=\"c1\">a</span>",
+            "<font>".repeat(50_000)
+        ),
+    ] {
+        let parsed = parse_checked(&html, true);
+        assert!(parsed.too_deep);
+        assert_allowlist(&parsed.nodes, true, 0, false, false);
+    }
+    // Elements outside the allowlist count towards the depth.
+    let html = format!("{}<b>deep</b>", "<font>".repeat(MAX_DEPTH));
+    let parsed = parse_checked(&html, false);
+    assert!(parsed.too_deep && parsed.nodes.is_empty());
+}
+
+#[test]
+fn serialized_html_parses_back_to_the_same_tree() {
+    for html in [
+        // The parser drops one newline after `<pre>`.
+        "<pre>\n\nx</pre>",
+        "<pre>\n\n</pre>",
+        "<pre><code>\nx</code></pre>",
+        // A raw carriage return parses as a newline.
+        "a&#13;b",
+        "a&#13;&#10;b",
+        "<pre>&#13;x</pre>",
+        "<span title=\"a&#13;b\">x</span>",
+        "<math><mtext>a&#13;b</mtext></math>",
+    ] {
+        for cloze in [false, true] {
+            let nodes = parse(html, cloze);
+            let out = to_html(&nodes);
+            assert_eq!(parse(&out, cloze), nodes, "{html:?} -> {out:?}");
+        }
+    }
+    assert_eq!(clean("<pre>\n\nx</pre>"), "<pre>\n\nx</pre>");
+    assert_eq!(clean("a&#13;b"), "a&#13;b");
+}
+
+#[test]
+fn removing_an_element_does_not_change_how_the_rest_parses() {
+    // The parser nests `h6` in the unknown `ah.` inside `h5`; without
+    // `ah.`, `<h6>` closes `h5`. The sanitized tree is the one the
+    // serialized HTML parses to, as on web.
+    let html =
+        "<h5>Five<Ah.><h6 lang=\"fr\">Six</h6>loose text<blockquote><p>Q</p></blockquote><hr>";
+    for cloze in [false, true] {
+        let nodes = parse(html, cloze);
+        assert_eq!(parse(&to_html(&nodes), cloze), nodes);
+    }
+    assert_eq!(
+        clean(html),
+        "<h5>Five</h5><h6 lang=\"fr\">Six</h6>loose text<blockquote><p>Q</p></blockquote><hr>"
+    );
+}
+
+#[test]
+fn trees_the_parser_builds_from_misnested_markup_are_stable() {
+    // The adoption agency puts `a` inside `a` and `h4` inside `h4`, which
+    // markup cannot express; the sanitized tree is the one its own HTML
+    // parses to.
+    for html in [
+        "<h4>F</h4:<h5>x<a \u{1}(=ve</h5><h2 lang</h1>Q<h3>T</h><h4>F</h4:<h5>y<a (=ve</h5><h2 lang=\"",
+        "<a>x<h3>t</h>y<a>z</a>",
+        "<b><p>a<b>c</p>d</b>",
+        "<a><table><a>x</table></a>",
+    ] {
+        for cloze in [false, true] {
+            let nodes = parse(html, cloze);
+            let out = to_html(&nodes);
+            assert_eq!(parse(&out, cloze), nodes, "{html:?} -> {out:?}");
+        }
+    }
+}
+
+#[test]
+fn deeply_nested_markup_is_parsed_in_linear_time() {
+    // The parser takes time quadratic in the nesting depth: 30 000 nested
+    // `div`s took seconds. It stops reading far past MAX_DEPTH.
+    for html in [
+        "<div>".repeat(30_000),
+        "<rt>".repeat(30_000),
+        format!("<table>{}", "<div>".repeat(30_000)),
+        format!("<p>a</p>{}", "<blockquote><ul><li>".repeat(10_000)),
+        // Found by fuzzing: each end tag scans the whole open-element stack.
+        "x</span><annotation-xml encoding=\"text/html\">".repeat(15_000),
+    ] {
+        let start = std::time::Instant::now();
+        let parsed = parse_checked(&html, false);
+        assert!(
+            start.elapsed() < std::time::Duration::from_secs(1),
+            "{:?}",
+            start.elapsed()
+        );
+        assert!(parsed.too_deep);
+        assert_allowlist(&parsed.nodes, false, 0, false, false);
+    }
+    // Shallow content after deep content still counts as too deep.
+    let html = format!("{}{}after", "<div>".repeat(300), "</div>".repeat(300));
+    assert!(parse_checked(&html, false).too_deep);
+}
+
+#[test]
+fn input_read_in_chunks_parses_as_one_piece() {
+    // The parser reads 1024 bytes at a time; nothing splits at a boundary.
+    for (tail, want) in [
+        ("\r\nb", "\nb"),
+        ("&amp;b", "&b"),
+        ("&notin;b", "∉b"),
+        ("私b", "私b"),
+        ("<b>x</b>", "x"),
+    ] {
+        for pad in 1015..1025 {
+            let html = format!("{}{tail}", "a".repeat(pad));
+            let nodes = parse(&html, false);
+            let text: String = nodes
+                .iter()
+                .map(|n| match n {
+                    Node::Text(t) => t.clone(),
+                    Node::Element(e) => match &e.children[..] {
+                        [Node::Text(t)] => t.clone(),
+                        _ => String::new(),
+                    },
+                })
+                .collect();
+            assert_eq!(text, format!("{}{want}", "a".repeat(pad)), "{pad} {tail:?}");
+        }
+    }
+}
