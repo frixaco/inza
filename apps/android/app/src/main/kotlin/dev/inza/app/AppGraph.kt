@@ -47,7 +47,7 @@ class AppGraph(context: Context, val account: Account) {
 
     private fun open() = AccountStore.open(file.absolutePath).also { synchronized(stores) { stores += it } }
 
-    val core = Core(open())
+    val core = Core(open(), aside = lazy { open() })
     val signIn = SignIn(account, SharedHttp, BuildConfig.OAUTH_CLIENT_ID)
     val sync = SyncController(
         core = core,

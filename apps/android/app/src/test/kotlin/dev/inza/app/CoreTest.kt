@@ -12,7 +12,10 @@ import dev.inza.app.ui.contentHtml
 import dev.inza.app.ui.editedNote
 import dev.inza.ffi.AccountStore
 import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -128,6 +131,26 @@ class CoreTest {
         assertTrue(core.decks().none { it.id == deckId })
         assertEquals("sync hears of it", 1, announced)
         assertTrue("screens reload", core.changes.value > revision)
+    }
+
+    @Test
+    fun slowDeckCountsDoNotHoldUpStudy() = runBlocking<Unit> {
+        val deckId = importSample()
+        val real = AccountStore.open(File(dir, "inza.sqlite").absolutePath)
+        val release = java.util.concurrent.CountDownLatch(1)
+        // The deck list's read on its own connection, stuck as on a very large account.
+        val slow = object : dev.inza.ffi.AccountStoreInterface by real {
+            override fun call(op: String, argsJson: String): String {
+                if (op == "deck_counts") release.await()
+                return real.call(op, argsJson)
+            }
+        }
+        val split = Core(AccountStore.open(File(dir, "inza.sqlite").absolutePath), aside = lazyOf(slow))
+        val list = async(Dispatchers.IO) { split.summaries() }
+        val next = withTimeoutOrNull(5_000) { split.next(deckId) }
+        assertNotNull("study reads while the deck list waits", next?.second)
+        release.countDown()
+        assertEquals(1, list.await().first.size)
     }
 
     @Test
