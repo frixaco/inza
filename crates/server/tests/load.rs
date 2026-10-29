@@ -17,6 +17,8 @@
 //! | `LOAD_PG_CONNECTIONS` | 20 | `DATABASE_MAX_CONNECTIONS` of the server |
 //! | `LOAD_IMPORTS` | 2000,5000 | Notes per deck import from a device (one run each, alone) |
 //! | `LOAD_API_IMPORT` | 2000 | Notes of one `import_package` call through the API |
+//! | `LOAD_BIG_PUSH` | 1 | `0`: no large pushes during the steady phase |
+//! | `LOAD_SERVER_BIN` | this build | Another `inza-server` binary (to compare two builds in the same conditions) |
 //!
 //! It prints, per phase: throughput, latency percentiles, where the server
 //! spent the time of a sync request (its `Server-Timing` header: waiting
@@ -90,7 +92,9 @@ impl ServerProc {
         let (db, url) = new_database();
         let port = listen().local_addr().unwrap().port();
         let public = format!("http://127.0.0.1:{port}");
-        let child = Command::new(env!("CARGO_BIN_EXE_inza-server"))
+        let bin = std::env::var("LOAD_SERVER_BIN")
+            .unwrap_or_else(|_| env!("CARGO_BIN_EXE_inza-server").to_string());
+        let child = Command::new(bin)
             .env("BIND", "127.0.0.1")
             .env("PORT", port.to_string())
             .env("PUBLIC_URL", &public)
@@ -495,6 +499,7 @@ fn load() {
     let lat = samples();
     let events = Arc::new(AtomicU64::new(0));
     let errors = Arc::new(AtomicU64::new(0));
+    s.reset_statements();
     let start = Instant::now();
     std::thread::scope(|sc| {
         sc.spawn(|| sampler(&s, &stop, &peaks));
@@ -536,6 +541,9 @@ fn load() {
         // One large push under the load, three times: 1000 single
         // events, then a group of 1000 events (an import).
         let big = sc.spawn(|| {
+            if env("LOAD_BIG_PUSH", 1) == 0 {
+                return Vec::new();
+            }
             let tok = s.token("load-big");
             let mut dev = device(hooks(), 999_999);
             let mut t = s.transport(&tok, samples());
@@ -590,6 +598,7 @@ fn load() {
         }
         eprintln!("  {}", peaks.line());
         eprintln!("  machine load after: {}", loadavg());
+        eprintln!("  statements with the most time:\n{}", s.top_statements(12));
     });
 
     // ---- live sockets: open many, then measure push latency ----
