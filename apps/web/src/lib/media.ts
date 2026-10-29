@@ -1,9 +1,9 @@
 // Media blobs as object URLs, and sequential playback. A blob that is not
 // on this device shows a placeholder while the core downloads it on demand
-// (`fetchMedia`, SYNC §10); it is tried again after the next sync when no
-// device has uploaded it yet.
+// (`fetchMedia`, SYNC §10). When no device has uploaded it yet, it is tried
+// again after the next sync, and on a timer: an upload brings no event.
 
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { core } from '../core/client'
 import type { MediaInfo, PlayItem } from '../core/types'
 
@@ -14,6 +14,9 @@ const MIME: Record<string, string> = {
 }
 
 const cache = new Map<string, Promise<string | null>>()
+
+/** How long before missing media is tried again: 2 s, 4 s, 8 s … up to a minute. */
+const retryDelayMs = (attempt: number) => Math.min(60_000, 2_000 * 2 ** attempt)
 
 function blobUrl(info: MediaInfo, path: string): Promise<string | null> {
   let p = cache.get(info.sha256)
@@ -40,7 +43,11 @@ export function useMediaUrls(media: Record<string, MediaInfo> | undefined): [Rec
   const [urls, setUrls] = useState<Record<string, string>>({})
   const [settledKey, setSettledKey] = useState<string | null>(null)
   const [round, setRound] = useState(0)
+  const attempts = useRef(0)
   const key = media ? Object.entries(media).map(([k, v]) => `${k}=${v.sha256}`).join('|') : ''
+  useEffect(() => {
+    attempts.current = 0
+  }, [key])
 
   // Missing blobs may arrive with a sync (another device uploaded them).
   useEffect(() => core.onChanged((ops) => (ops.includes('sync') || ops.includes('media')) && setRound((r) => r + 1)), [])
@@ -48,15 +55,18 @@ export function useMediaUrls(media: Record<string, MediaInfo> | undefined): [Rec
   useEffect(() => {
     if (!media) return
     let live = true
+    let timer: ReturnType<typeof setTimeout> | undefined
     Promise.all(Object.entries(media).map(async ([path, v]) => [path, await blobUrl(v, path)] as const)).then((pairs) => {
       if (!live) return
       const out: Record<string, string> = {}
       for (const [p, u] of pairs) if (u) out[p] = u
       setUrls(out)
       setSettledKey(key)
+      if (pairs.some(([, u]) => !u)) timer = setTimeout(() => setRound((r) => r + 1), retryDelayMs(attempts.current++))
     })
     return () => {
       live = false
+      clearTimeout(timer)
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [key, round])
