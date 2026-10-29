@@ -64,6 +64,13 @@ pub struct AnswerResult {
     pub counts: sched::DueCounts,
 }
 
+/// The due counts of one deck, for the deck list.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DeckCounts {
+    pub deck_id: String,
+    pub counts: sched::DueCounts,
+}
+
 /// `(new, review)` answers today per deck, then the totals.
 type DoneToday = (BTreeMap<String, (u32, u32)>, u32, u32);
 
@@ -101,6 +108,39 @@ impl Store {
     pub fn queue(&mut self, filter: &StudyFilter) -> Result<StudyQueue> {
         let req = self.queue_request(filter)?;
         Ok(sched::build_queue(&req))
+    }
+
+    /// The due counts of every live deck, by deck ID: for each deck the
+    /// counts of `queue` with a filter of that deck alone (its own limits,
+    /// the user limits, and burying), from one read of the records.
+    pub fn deck_counts(&mut self) -> Result<Vec<DeckCounts>> {
+        let req = self.queue_request(&StudyFilter::default())?;
+        let mut by_deck: BTreeMap<&str, Vec<QueueCard>> = BTreeMap::new();
+        for c in &req.cards {
+            by_deck
+                .entry(c.deck_id.as_str())
+                .or_default()
+                .push(c.clone());
+        }
+        Ok(req
+            .decks
+            .iter()
+            .map(|d| {
+                let one = QueueRequest {
+                    cards: by_deck.remove(d.deck_id.as_str()).unwrap_or_default(),
+                    decks: vec![d.clone()],
+                    tag_filter: Vec::new(),
+                    user: req.user.clone(),
+                    user_new_done_today: req.user_new_done_today,
+                    user_reviews_done_today: req.user_reviews_done_today,
+                    day: req.day,
+                };
+                DeckCounts {
+                    deck_id: d.deck_id.clone(),
+                    counts: sched::build_queue(&one).counts,
+                }
+            })
+            .collect())
     }
 
     /// The next card of a queue.
@@ -440,6 +480,38 @@ impl Store {
     pub fn forget(&mut self, card_ids: &[String], reset_counts: bool) -> Result<()> {
         self.schedule_sets("Forget", card_ids, ScheduleOp::Forget, |c, s, _| {
             sched::forget(s, c.position, reset_counts)
+        })
+    }
+
+    /// Deletes the review history of cards permanently
+    /// (`review_history_delete`, SYNC §5.2): every review and schedule
+    /// event of each card. With no live event left, a card is new again
+    /// (§7). An explicit learner action that cannot be undone; the undo log
+    /// forgets the deleted reviews and schedule changes of these cards.
+    pub fn delete_review_history(&mut self, card_ids: &[String]) -> Result<()> {
+        let mut cards: Vec<RecordId> = Vec::new();
+        let mut events = BTreeSet::new();
+        for id in card_ids {
+            let rid = RecordId::from(id.as_str());
+            if self.record(&RecordKey::new(CARD, id.as_str()))?.is_none() {
+                return Err(not_found(format!("card {id}")));
+            }
+            events.extend(self.card_events(&rid)?.into_iter().map(|e| e.id));
+            if !cards.contains(&rid) {
+                cards.push(rid);
+            }
+        }
+        if cards.is_empty() {
+            return Ok(());
+        }
+        self.atomically(|s| {
+            s.commit(
+                vec![Body::ReviewHistoryDelete {
+                    cards: cards.clone(),
+                }],
+                false,
+            )?;
+            s.drop_undo_of(&cards, &events)
         })
     }
 

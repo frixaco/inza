@@ -207,7 +207,9 @@ impl Store {
         out.extend(creates);
         out.extend(later);
         for (old, new) in &plan.remap {
-            if !wanted.contains(new.as_str()) {
+            // An equal variant ID is the same card: it keeps its history
+            // without a remap.
+            if old == new || !wanted.contains(new.as_str()) {
                 continue;
             }
             let old_id = schema::card_id(plan.deck, plan.note, old);

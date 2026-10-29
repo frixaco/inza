@@ -1,0 +1,201 @@
+//! Search, stats, and card history through `Store`.
+
+mod common;
+
+use common::*;
+use inza_core::sched::{DueDateSpec, Grade, Phase};
+use inza_core::{SearchQuery, StateFilter, Store};
+
+fn due(days: u32) -> DueDateSpec {
+    DueDateSpec {
+        min_days: days,
+        max_days: days,
+        reset_interval: false,
+    }
+}
+
+/// One card in each state: new, learning, review due, review later,
+/// suspended, buried, and archived (a reviewed cloze edited away).
+fn states() -> (Store, Clock) {
+    let (mut s, clock) = new_store();
+    s.create_deck(Some("me/b"), "Browse").unwrap();
+    s.create_deck(Some("me/other"), "Other").unwrap();
+    let mut ox = basic("new", "Symbol for <b>Ox</b>ygen?", "O");
+    ox.tags = vec!["chem/elements".into()];
+    s.create_note("me/b", ox, &Default::default()).unwrap();
+    for id in ["learn", "due", "later", "susp", "bur"] {
+        s.create_note(
+            "me/b",
+            basic(id, id, "<p>first</p><p>second</p>"),
+            &Default::default(),
+        )
+        .unwrap();
+    }
+    s.create_note(
+        "me/b",
+        cloze(
+            "gone",
+            r#"<span data-cloze="c1">a</span> <span data-cloze="c2">b</span>"#,
+        ),
+        &Default::default(),
+    )
+    .unwrap();
+    s.create_note(
+        "me/other",
+        basic("x", "elsewhere", "a"),
+        &Default::default(),
+    )
+    .unwrap();
+    answer(&mut s, "me/b:learn:", Grade::Again);
+    s.set_due(&["me/b:due:".into()], due(0)).unwrap();
+    s.set_due(&["me/b:later:".into()], due(5)).unwrap();
+    s.suspend(&["me/b:susp:".into()], true).unwrap();
+    s.bury(&["me/b:bur:".into()]).unwrap();
+    answer(&mut s, "me/b:gone:c1", Grade::Good);
+    s.edit_note(
+        "me/b:gone",
+        cloze("gone", r#"<span data-cloze="c2">b</span>"#),
+        &Default::default(),
+        &Default::default(),
+    )
+    .unwrap();
+    (s, clock)
+}
+
+fn ids(s: &mut Store, q: SearchQuery) -> Vec<String> {
+    let mut v: Vec<String> = s
+        .search(&q)
+        .unwrap()
+        .into_iter()
+        .map(|r| r.card_id)
+        .collect();
+    v.sort();
+    v
+}
+
+fn by_state(s: &mut Store, st: StateFilter) -> Vec<String> {
+    ids(
+        s,
+        SearchQuery {
+            deck: Some("me/b".into()),
+            state: Some(st),
+            ..Default::default()
+        },
+    )
+}
+
+#[test]
+fn search_filters() {
+    let (mut s, _clock) = states();
+    assert_eq!(
+        by_state(&mut s, StateFilter::New),
+        ["me/b:bur:", "me/b:gone:c2", "me/b:new:", "me/b:susp:"]
+    );
+    assert_eq!(by_state(&mut s, StateFilter::Learning), ["me/b:learn:"]);
+    assert_eq!(
+        by_state(&mut s, StateFilter::Review),
+        ["me/b:due:", "me/b:later:"]
+    );
+    // Due today: learning and review cards, not new or later ones.
+    assert_eq!(
+        by_state(&mut s, StateFilter::Due),
+        ["me/b:due:", "me/b:learn:"]
+    );
+    assert_eq!(by_state(&mut s, StateFilter::Suspended), ["me/b:susp:"]);
+    assert_eq!(by_state(&mut s, StateFilter::Buried), ["me/b:bur:"]);
+    assert_eq!(by_state(&mut s, StateFilter::Archived), ["me/b:gone:c1"]);
+    // Archived cards only on request.
+    let all_b = |inc: bool| SearchQuery {
+        deck: Some("me/b".into()),
+        include_archived: inc,
+        ..Default::default()
+    };
+    assert_eq!(ids(&mut s, all_b(false)).len(), 7);
+    assert_eq!(ids(&mut s, all_b(true)).len(), 8);
+
+    // Text: case-insensitive, with HTML removed.
+    let text = |t: &str| SearchQuery {
+        text: Some(t.into()),
+        ..Default::default()
+    };
+    assert_eq!(ids(&mut s, text("OXYGEN")), ["me/b:new:"]);
+    assert!(ids(&mut s, text("<b>")).is_empty());
+    // Inline elements do not split words; blocks do.
+    assert_eq!(ids(&mut s, text("for oxygen?")), ["me/b:new:"]);
+    assert_eq!(ids(&mut s, text("first second")).len(), 5);
+    assert!(ids(&mut s, text("firstsecond")).is_empty());
+    assert_eq!(ids(&mut s, text("elsewhere")), ["me/other:x:"]);
+    // Tags are hierarchical; note type; limit.
+    let tag = |t: &str| SearchQuery {
+        tags: vec![t.into()],
+        ..Default::default()
+    };
+    assert_eq!(ids(&mut s, tag("chem")), ["me/b:new:"]);
+    assert!(ids(&mut s, tag("che")).is_empty());
+    let clozes = SearchQuery {
+        note_type: Some("cloze".into()),
+        include_archived: true,
+        ..Default::default()
+    };
+    assert_eq!(ids(&mut s, clozes), ["me/b:gone:c1", "me/b:gone:c2"]);
+    let limited = SearchQuery {
+        limit: 3,
+        ..Default::default()
+    };
+    assert_eq!(s.search(&limited).unwrap().len(), 3);
+}
+
+#[test]
+fn stats_count_cards_and_todays_reviews() {
+    let (mut s, clock) = states();
+    let st = s.stats(&deck_filter("me/b"), 7).unwrap();
+    assert_eq!(st.total_cards, 7, "{st:#?}");
+    assert_eq!(
+        (st.new_cards, st.learning_cards, st.review_cards),
+        (4, 1, 2)
+    );
+    assert_eq!((st.suspended_cards, st.archived_cards), (1, 1));
+    // Two answers of 1 s each (helper duration) today in this deck.
+    assert_eq!((st.reviews_today, st.time_today_ms), (2, 2_000));
+    assert_eq!(st.due, s.queue(&deck_filter("me/b")).unwrap().counts);
+    // An undone answer does not count; other decks do not count.
+    answer(&mut s, "me/other:x:", Grade::Good);
+    answer(&mut s, "me/b:new:", Grade::Good);
+    s.undo().unwrap();
+    let st = s.stats(&deck_filter("me/b"), 7).unwrap();
+    assert_eq!(st.reviews_today, 2);
+    assert_eq!(s.stats(&all(), 7).unwrap().reviews_today, 3);
+    // The next day, yesterday's answers are not today's.
+    clock.days(1);
+    assert_eq!(s.stats(&deck_filter("me/b"), 7).unwrap().reviews_today, 0);
+}
+
+#[test]
+fn card_history_is_oldest_first_with_the_schedule_after_each_answer() {
+    let (mut s, clock) = new_store();
+    s.create_deck(Some("me/h"), "History").unwrap();
+    s.create_note("me/h", basic("n", "q", "a"), &Default::default())
+        .unwrap();
+    let c = "me/h:n:";
+    let mut after = Vec::new();
+    for (i, g) in [Grade::Again, Grade::Good, Grade::Good]
+        .into_iter()
+        .enumerate()
+    {
+        clock.set(T0 + i as i64 * 60_000 * 15);
+        after.push(s.answer(c, g, 1_000, &all()).unwrap().schedule);
+    }
+    let h = history(&s, c);
+    let times: Vec<i64> = h.iter().map(|e| e.0).collect();
+    assert_eq!(times, [T0, T0 + 900_000, T0 + 1_800_000]);
+    let grades: Vec<u8> = h.iter().map(|e| e.1).collect();
+    assert_eq!(grades, [1, 3, 3]);
+    let schedules: Vec<_> = h.iter().map(|e| e.2.clone()).collect();
+    assert_eq!(schedules, after);
+    assert!(h.iter().all(|e| e.3));
+    s.undo().unwrap();
+    let live: Vec<bool> = history(&s, c).iter().map(|e| e.3).collect();
+    assert_eq!(live, [true, true, false]);
+    assert_eq!(row(&mut s, c).phase, after[1].phase);
+    assert_ne!(after[1].phase, Phase::New);
+}

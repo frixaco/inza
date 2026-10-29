@@ -19,6 +19,7 @@
 //! | `rename_tag` | `from`, `to` | notes changed |
 //! | `tags` | | `[[tag, count]]` |
 //! | `queue` | `filter?` | `StudyQueue` |
+//! | `deck_counts` | | `[DeckCounts]`: per live deck, the counts of `queue` for that deck alone |
 //! | `next_card` | `filter?` | `QueueEntry` or null |
 //! | `show_card` | `card`, `back?` | `ShownCard` |
 //! | `preview_answers` | `card` | `AllAnswers` |
@@ -28,8 +29,9 @@
 //! | `suspend` | `cards`, `suspended` | |
 //! | `bury` / `unbury` | `cards` | |
 //! | `forget` | `cards`, `reset_counts?` | |
-//! | `set_due` | `cards`, `spec: DueDateSpec` | |
+//! | `set_due` | `cards`, `spec: DueDateSpec` or a string such as `"0"`, `"1-7"`, `"5!"` | |
 //! | `reposition` | `cards`, `spec: RepositionSpec` | |
+//! | `delete_review_history` | `cards`, `confirm: true` (required) | |
 //! | `search` | `query: SearchQuery` | `[CardRow]` |
 //! | `stats` | `filter?`, `days?` | `Stats` |
 //! | `card_history` | `card` | `[[time, grade, schedule, live]]` |
@@ -111,6 +113,7 @@ pub fn call(s: &mut Store, op: &str, a: &Value) -> Result<Value> {
         "rename_tag" => out(s.rename_tag(&arg::<String>(a, "from")?, &arg::<String>(a, "to")?)?),
         "tags" => out(s.tags()?),
         "queue" => out(s.queue(&filter()?)?),
+        "deck_counts" => out(s.deck_counts()?),
         "next_card" => out(s.next_card(&filter()?)?),
         "show_card" => {
             let side = if opt::<bool>(a, "back")? {
@@ -138,8 +141,26 @@ pub fn call(s: &mut Store, op: &str, a: &Value) -> Result<Value> {
         "bury" => out(s.bury(&arg::<Vec<String>>(a, "cards")?)?),
         "unbury" => out(s.unbury(&arg::<Vec<String>>(a, "cards")?)?),
         "forget" => out(s.forget(&arg::<Vec<String>>(a, "cards")?, opt(a, "reset_counts")?)?),
-        "set_due" => out(s.set_due(&arg::<Vec<String>>(a, "cards")?, arg(a, "spec")?)?),
+        "set_due" => {
+            let spec = match a.get("spec") {
+                Some(Value::String(t)) => t.parse().map_err(|e: inza_sched::SchedError| {
+                    invalid(format!("argument `spec`: {e}"))
+                })?,
+                _ => arg(a, "spec")?,
+            };
+            out(s.set_due(&arg::<Vec<String>>(a, "cards")?, spec)?)
+        }
         "reposition" => out(s.reposition(&arg::<Vec<String>>(a, "cards")?, arg(a, "spec")?)?),
+        "delete_review_history" => {
+            let cards = arg::<Vec<String>>(a, "cards")?;
+            // ABOUT: destroying review history needs explicit confirmation.
+            if !opt::<bool>(a, "confirm")? {
+                return Err(invalid(
+                    "delete_review_history deletes review history permanently: pass `confirm: true`",
+                ));
+            }
+            out(s.delete_review_history(&cards)?)
+        }
         "search" => out(s.search(&opt(a, "query")?)?),
         "stats" => {
             let days: Option<u32> = opt(a, "days")?;

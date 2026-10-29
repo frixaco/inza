@@ -454,10 +454,16 @@ impl Store {
             .filter(|d| d.id == *pkg || d.package_id.as_deref() == Some(pkg.as_str()))
             .collect();
         candidates.sort_by_key(|d| (d.id != *pkg, d.id.clone()));
-        let first = candidates.first().cloned();
-        let title_differs = first
-            .as_ref()
-            .is_some_and(|d| d.title.trim() != prepared.manifest.title.trim());
+        // The deck to update by default: the first candidate with the
+        // package's title (a separate deck made by an earlier import), else
+        // the first candidate.
+        let same_title = |d: &DeckView| d.title.trim() == prepared.manifest.title.trim();
+        let first = candidates
+            .iter()
+            .find(|d| same_title(d))
+            .or(candidates.first())
+            .cloned();
+        let title_differs = first.as_ref().is_some_and(|d| !same_title(d));
         let default_mode = match &first {
             None => TargetMode::New,
             Some(_) if title_differs => TargetMode::Separate,

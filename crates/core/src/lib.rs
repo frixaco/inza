@@ -14,7 +14,8 @@
 //!   [`Store::rename_tag`]);
 //! - study: [`Store::queue`], [`Store::show_card`], [`Store::answer`],
 //!   [`Store::undo`], [`Store::suspend`], [`Store::bury`],
-//!   [`Store::forget`], [`Store::set_due`], [`Store::reposition`];
+//!   [`Store::forget`], [`Store::set_due`], [`Store::reposition`],
+//!   [`Store::delete_review_history`], [`Store::deck_counts`];
 //! - [`Store::conflicts`] and [`Store::resolve_conflict`];
 //! - [`Store::search`], [`Store::stats`], [`Store::optimize`];
 //! - import ([`import::prepare`] → [`Store::preview_import`] →
@@ -57,7 +58,7 @@ pub use model::{
 };
 pub use ops::{CardChanges, DeckEdit};
 pub use store::Store;
-pub use study::{AnswerResult, ShownCard, StudyFilter, compare_typed};
+pub use study::{AnswerResult, DeckCounts, ShownCard, StudyFilter, compare_typed};
 
 pub use inza_deck as deck;
 pub use inza_render as render;
