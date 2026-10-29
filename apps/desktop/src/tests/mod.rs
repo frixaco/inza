@@ -1,7 +1,9 @@
 //! The app in GPUI test windows: real views on a real account database,
 //! driven through key bindings, clicks on buttons, and typed text.
 
+mod live;
 mod screens;
+mod server;
 mod study;
 mod sync;
 

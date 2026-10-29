@@ -13,6 +13,7 @@ mod audio;
 mod card;
 mod fixtures;
 mod gallery;
+mod live;
 mod media;
 mod net;
 mod palette;

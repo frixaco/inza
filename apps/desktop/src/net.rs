@@ -474,15 +474,15 @@ fn transport(acct: &Mutex<Account>) -> Result<HttpTransport<Client>, SyncError> 
     }))
 }
 
-/// Syncs the local store with the server: events, then media (uploads,
-/// and the blobs of cards due in the next 7 days, SYNC §10). Other blobs
-/// come on demand ([`fetch_media`]).
+/// Syncs the local store with the server over `POST /v1/sync`: events,
+/// then media ([`sync_media`]). True when the device reached the server's
+/// head (the live socket can open).
 ///
 /// `s` is the sync worker's own connection to the account database, so the
 /// UI's connection stays free while this waits on the network (the core
 /// commits each step in its own short transaction; WAL lets the UI read
 /// meanwhile).
-pub fn sync(acct: &Mutex<Account>, s: &mut Store) -> Result<(), SyncError> {
+pub fn sync(acct: &Mutex<Account>, s: &mut Store) -> Result<bool, SyncError> {
     let mut t = transport(acct)?;
     let rep = s.sync(&mut t).map_err(sync_error)?;
     if rep.blocked {
@@ -497,11 +497,29 @@ pub fn sync(acct: &Mutex<Account>, s: &mut Store) -> Result<(), SyncError> {
             "The server is busy; Inza tries again soon.",
         ));
     }
+    media(&mut t, s)?;
+    Ok(rep.done)
+}
+
+/// Media (SYNC §10): uploads, and the blobs of cards due in the next 7
+/// days. Other blobs come on demand ([`fetch_media`]).
+pub fn sync_media(acct: &Mutex<Account>, s: &mut Store) -> Result<(), SyncError> {
+    media(&mut transport(acct)?, s)
+}
+
+fn media(t: &mut HttpTransport<Client>, s: &mut Store) -> Result<(), SyncError> {
     let media = MediaSyncOptions {
         download: MediaDownload::DueSoon,
     };
     t.sync_media(s, &media).map_err(sync_error)?;
     Ok(())
+}
+
+/// Opens the live socket with the account's token (§8.7).
+pub fn live(acct: &Mutex<Account>) -> Result<crate::live::Live, crate::live::Closed> {
+    let token = access_token(acct).map_err(|e| crate::live::Closed::Failed(e.message))?;
+    let server = lock(acct).server();
+    crate::live::Live::connect(&server, &token)
 }
 
 /// A sync error for the learner.
