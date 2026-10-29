@@ -4,7 +4,7 @@
 // does not fail it but a regression by an order of magnitude does.
 
 import { type Page, expect, test } from '@playwright/test'
-import { device, front, go, importFolder, manifest, writeDeck } from './helpers'
+import { bigDeck, device, front, go, importFolder, manifest, writeDeck } from './helpers'
 
 const BIG = Number(process.env.STRESS_NOTES ?? 20_000)
 
@@ -63,19 +63,7 @@ test('many decks: the deck list and the palette load in one pass', async ({ brow
 })
 
 test('a deck with tens of thousands of notes: import, deck list, browse, search, study, memory', async ({ browser }) => {
-  // Notes over 40 files, with tags, a cloze every tenth note.
-  const files: Record<string, string> = { 'deck.yaml': manifest('stress/big', 'Big deck') }
-  const per = Math.ceil(BIG / 40)
-  for (let f = 0; f < 40; f++) {
-    const lines: string[] = []
-    for (let i = f * per; i < Math.min(BIG, (f + 1) * per); i++) {
-      lines.push(i % 10 === 9
-        ? `  - {id: c${i}, type: cloze, tags: [big/t${i % 7}], text: 'Fact ${i}: the <span data-cloze="c1">answer ${i}</span> is here.'}`
-        : `  - {id: n${i}, type: prompt_response, tags: [big/t${i % 7}], prompt: 'Question number ${i}', answer: 'Answer ${i}'}`)
-    }
-    files[`notes/f${String(f).padStart(2, '0')}.yaml`] = `notes:\n${lines.join('\n')}\n`
-  }
-  const dir = writeDeck(files)
+  const dir = bigDeck(BIG)
   const { page } = await device(browser)
   const errors: string[] = []
   page.on('pageerror', (e) => errors.push(e.message))

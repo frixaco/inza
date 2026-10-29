@@ -8,6 +8,7 @@ import { CardBack, CardFace } from '../components/CardView'
 import { fmtInt, fmtNext, undoText } from '../lib/format'
 import { screenUndo, useUndoLabel } from '../core/hooks'
 import { useMediaUrls, playList } from '../lib/media'
+import { nextOf } from '../lib/queue'
 
 export const Route = createFileRoute('/study')({
   validateSearch: (s: Record<string, unknown>): { deck?: string } => ({
@@ -59,16 +60,19 @@ function Study() {
   /** Counts card loads and reveals; a load applies only if it is the last. */
   const gen = useRef(0)
 
+  /** The back and the grade intervals of the card on show, loaded while
+   *  the learner reads the front (the worker is idle then), so the reveal
+   *  does not wait for the core. */
+  const ahead = useRef<{ id: string; at: number; p: Promise<[ShownCard, AllAnswers]> } | null>(null)
+
   /** Shows the queue entry that `pick` gives (null: nothing left), with
-   *  its counts when it has them. The entry names the card's queue, so the
-   *  queue is read again only for its counts. */
-  const show = useCallback(async (pick: () => Promise<[QueueEntry | null, DueCounts | null]>) => {
+   *  its counts. */
+  const show = useCallback(async (pick: () => Promise<[QueueEntry | null, DueCounts]>) => {
     // Load first, then switch in one render: the previous card must never
     // show as a front that Space could reveal and grade again. A newer
     // action (a reveal, an answer, another load) wins over this one.
     const g = ++gen.current
-    const [entry, next] = await pick()
-    const counts = next ?? (await core.run<StudyQueue>('queue', { filter })).counts
+    const [entry, counts] = await pick()
     const front = entry ? await core.run<ShownCard>('render', { card: entry.card_id, back: false }) : null
     if (g !== gen.current) return
     setRevealed(false)
@@ -78,11 +82,27 @@ function Study() {
     setCounts(counts)
     setCur(entry && front ? { id: entry.card_id, kind: entry.kind, front, back: null, answers: null, shownAt: Date.now() } : null)
     setDone(!entry)
-  }, [filter])
+    if (entry && front) {
+      const p = Promise.all([
+        core.run<ShownCard>('render', { card: entry.card_id, back: true }),
+        core.run<AllAnswers>('preview', { card: entry.card_id }),
+      ])
+      p.catch(() => {}) // the reveal loads again
+      ahead.current = { id: entry.card_id, at: Date.now(), p }
+    }
+  }, [])
 
+  // Any change (a sync, an edit in another tab) may change the back.
+  useEffect(() => core.onChanged(() => (ahead.current = null)), [])
+
+  /** The queue and its next card in one core call (`next_card` builds the
+   *  same queue again; at 20 000 cards each build takes most of a second). */
   const loadNext = useCallback(async () => {
     try {
-      await show(async () => [await core.call<QueueEntry | null>('next_card', { filter }), null])
+      await show(async () => {
+        const q = await core.run<StudyQueue>('queue', { filter })
+        return [nextOf(q), q.counts]
+      })
     } catch (e) {
       setError(errorMessage(e))
     }
@@ -114,7 +134,11 @@ function Study() {
     busy.current = true
     ++gen.current
     try {
-      const [back, answers] = await Promise.all([
+      // The prefetched back, unless something changed since (a change
+      // reloads the card) or the intervals are old (they count from now).
+      const a = ahead.current
+      const fresh = a && a.id === cur.id && Date.now() - a.at < 60_000 ? await a.p.catch(() => null) : null
+      const [back, answers] = fresh ?? await Promise.all([
         core.run<ShownCard>('render', { card: cur.id, back: true }),
         core.run<AllAnswers>('preview', { card: cur.id }),
       ])
