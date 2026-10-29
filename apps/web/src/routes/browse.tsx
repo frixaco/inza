@@ -1,6 +1,6 @@
 import { createFileRoute, useNavigate } from '@tanstack/react-router'
-import { useEffect, useState } from 'react'
-import { core } from '../core/client'
+import { type ReactNode, useEffect, useState } from 'react'
+import { core, errorMessage } from '../core/client'
 import { useCore } from '../core/hooks'
 import type { CardRow, DeckView } from '../core/types'
 import { fmtInt, fmtSecs } from '../lib/format'
@@ -13,14 +13,18 @@ export const Route = createFileRoute('/browse')({
   component: Browse,
 })
 
-type Tab = 'all' | 'new' | 'learning' | 'review' | 'suspended'
+type Tab = 'all' | 'new' | 'learning' | 'review' | 'suspended' | 'archived'
+
+const live = (r: CardRow) => r.status !== 'archived'
 
 const TABS: { tab: Tab; label: string; cls: string; has: (r: CardRow) => boolean }[] = [
-  { tab: 'all', label: 'All', cls: 'c-ink-2', has: () => true },
-  { tab: 'new', label: 'New', cls: 'c-easy', has: (r) => r.phase === 'new' },
-  { tab: 'learning', label: 'Learning', cls: 'c-again', has: (r) => r.phase === 'learning' || r.phase === 'relearning' },
-  { tab: 'review', label: 'Review', cls: 'c-good', has: (r) => r.phase === 'review' },
-  { tab: 'suspended', label: 'Suspended', cls: 'c-ink-3', has: (r) => r.suspended },
+  { tab: 'all', label: 'All', cls: 'c-ink-2', has: live },
+  { tab: 'new', label: 'New', cls: 'c-easy', has: (r) => live(r) && r.phase === 'new' },
+  { tab: 'learning', label: 'Learning', cls: 'c-again', has: (r) => live(r) && (r.phase === 'learning' || r.phase === 'relearning') },
+  { tab: 'review', label: 'Review', cls: 'c-good', has: (r) => live(r) && r.phase === 'review' },
+  { tab: 'suspended', label: 'Suspended', cls: 'c-ink-3', has: (r) => live(r) && r.suspended },
+  // DECK_DESIGN §11: archived cards keep their history and are not studied.
+  { tab: 'archived', label: 'Archived', cls: 'c-ink-3', has: (r) => !live(r) },
 ]
 
 /** Rows drawn at once; the search narrows the rest. */
@@ -39,19 +43,31 @@ function Browse() {
   const [tab, setTab] = useState<Tab>('all')
   const deck = search.deck ?? ''
   const [q, setQ] = useState(text)
+  const [selected, setSelected] = useState<Set<string>>(new Set())
 
   useEffect(() => {
     const t = setTimeout(() => setQ(text), 200)
     return () => clearTimeout(t)
   }, [text])
+  // A new search or tab starts with nothing selected.
+  useEffect(() => setSelected(new Set()), [q, deck, tab])
 
   const decks = useCore(() => core.call<DeckView[]>('decks'), [])
   // One search; the tabs count and filter its rows.
-  const all = useCore(() => core.call<CardRow[]>('search', { query: { deck: deck || null, text: q || null } }), [q, deck])
+  const all = useCore(() => core.call<CardRow[]>('search', { query: { deck: deck || null, text: q || null, include_archived: true } }), [q, deck])
   const counts = Object.fromEntries(TABS.map((t) => [t.tab, all.data?.filter(t.has).length ?? 0])) as Record<Tab, number>
   const matching = all.data?.filter(TABS.find((t) => t.tab === tab)!.has)
   const rows = matching?.slice(0, SHOWN)
   const title = (id: string) => decks.data?.find((d) => d.id === id)?.title ?? id
+  // Cards that left the list (another device, an action) are not selected.
+  const chosen = matching?.filter((r) => selected.has(r.card_id)) ?? []
+  const toggle = (id: string) => setSelected((s) => {
+    const n = new Set(s)
+    if (n.has(id)) n.delete(id)
+    else n.add(id)
+    return n
+  })
+  const allShown = !!rows?.length && rows.every((r) => selected.has(r.card_id))
 
   return (
     <main className="main main--wide">
@@ -88,12 +104,20 @@ function Browse() {
           </button>
         ))}
       </div>
+      {tab === 'archived' && rows?.length ? <p className="t-small">Archived cards keep their schedule and history. Restore a card's note to study it again.</p> : null}
+      {chosen.length && tab !== 'archived' ? <Actions cards={chosen} onDone={() => setSelected(new Set())} /> : null}
       {all.error ? <p className="error-text">{all.error.message}</p> : null}
       {rows && rows.length === 0 ? <p className="t-body">No cards match.</p> : null}
       {rows && rows.length > 0 ? (
         <table className="table">
           <thead>
             <tr>
+              {tab !== 'archived' ? (
+                <th className="table__check">
+                  <input type="checkbox" aria-label="Select all shown cards" checked={allShown}
+                    onChange={() => setSelected(allShown ? new Set() : new Set(rows.map((r) => r.card_id)))} />
+                </th>
+              ) : null}
               <th>Card</th>
               <th className="hide-sm">Deck</th>
               <th>State</th>
@@ -105,14 +129,28 @@ function Browse() {
           <tbody>
             {rows.map((r) => (
               <tr key={r.card_id} onClick={() => nav({ to: '/edit/$key', params: { key: r.note_key } })} tabIndex={0}
-                onKeyDown={(e) => e.key === 'Enter' && nav({ to: '/edit/$key', params: { key: r.note_key } })}>
-                <td title={r.sort_field}>
+                aria-selected={tab !== 'archived' ? selected.has(r.card_id) : undefined}
+                onKeyDown={(e) => {
+                  if (e.target !== e.currentTarget) return
+                  if (e.key === 'Enter') nav({ to: '/edit/$key', params: { key: r.note_key } })
+                  if (e.key === ' ' && tab !== 'archived') {
+                    e.preventDefault()
+                    toggle(r.card_id)
+                  }
+                }}>
+                {tab !== 'archived' ? (
+                  <td className="table__check" onClick={(e) => e.stopPropagation()}>
+                    <input type="checkbox" aria-label={`Select ${r.sort_field || r.note_key}`} checked={selected.has(r.card_id)} onChange={() => toggle(r.card_id)} />
+                  </td>
+                ) : null}
+                <td className="table__card" title={r.sort_field}>
                   {r.sort_field || <span className="c-ink-3">{r.note_key}</span>}
                   {r.variant ? <span className="t-meta"> · {r.variant}</span> : null}
                 </td>
                 <td className="hide-sm">{title(r.deck_id)}</td>
                 <td>
-                  {r.suspended ? <span className="badge badge--suspended">suspended</span>
+                  {!live(r) ? <span className="badge badge--suspended">archived</span>
+                    : r.suspended ? <span className="badge badge--suspended">suspended</span>
                     : r.phase === 'new' ? <span className="badge badge--new"><i className="led" />new</span>
                     : r.phase === 'review' ? <span className="badge badge--review"><i className="led" />review</span>
                     : <span className="badge badge--learn"><i className="led" />learning</span>}
@@ -127,5 +165,127 @@ function Browse() {
       ) : null}
       {matching && matching.length > SHOWN ? <p className="t-meta">The first {fmtInt(SHOWN)} of {fmtInt(matching.length)} cards. Search to narrow the list.</p> : null}
     </main>
+  )
+}
+
+type Form = 'due' | 'position' | 'forget' | null
+
+const cardsWord = (n: number) => `${fmtInt(n)} card${n === 1 ? '' : 's'}`
+
+/** Actions on the selected cards: suspend, set due date, reposition new
+ *  cards, forget (Anki's browser actions; core `suspend`, `set_due`,
+ *  `reposition`, `forget`). */
+function Actions({ cards, onDone }: { cards: CardRow[]; onDone: () => void }) {
+  const [form, setForm] = useState<Form>(null)
+  const [error, setError] = useState<string | null>(null)
+  const [busy, setBusy] = useState(false)
+  const ids = cards.map((c) => c.card_id)
+  const allNew = cards.every((c) => c.phase === 'new')
+  const anySuspended = cards.some((c) => c.suspended)
+
+  const run = async (op: string, args: Record<string, unknown>) => {
+    setBusy(true)
+    setError(null)
+    try {
+      await core.call(op, { cards: ids, ...args })
+      setForm(null)
+      onDone()
+    } catch (e) {
+      setError(errorMessage(e))
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  return (
+    <div className="browse-actions" role="region" aria-label="Selected cards">
+      <div className="row">
+        <span className="legend legend--ink grow">{cardsWord(cards.length)} selected</span>
+        <button className="btn btn--sm" disabled={busy} onClick={() => run('suspend', { suspended: !anySuspended })}>{anySuspended ? 'Unsuspend' : 'Suspend'}</button>
+        <button className="btn btn--sm" aria-pressed={form === 'due'} onClick={() => setForm(form === 'due' ? null : 'due')}>Set due date</button>
+        <button className="btn btn--sm" aria-pressed={form === 'position'} disabled={!allNew} title={allNew ? undefined : 'Only new cards have a position'}
+          onClick={() => setForm(form === 'position' ? null : 'position')}>Reposition</button>
+        <button className="btn btn--sm" aria-pressed={form === 'forget'} onClick={() => setForm(form === 'forget' ? null : 'forget')}>Forget</button>
+        <button className="btn btn--ghost btn--sm" onClick={onDone}>Clear</button>
+      </div>
+      {form === 'due' ? <DueForm busy={busy} onApply={(spec) => run('set_due', { spec })} /> : null}
+      {form === 'position' ? <PositionForm busy={busy} onApply={(spec) => run('reposition', { spec })} /> : null}
+      {form === 'forget' ? <ForgetForm busy={busy} n={cards.length} onApply={(reset) => run('forget', { reset_counts: reset })} /> : null}
+      {error ? <p className="error-text">{error}</p> : null}
+    </div>
+  )
+}
+
+function Num({ id, label, value, onChange, min = 0, max = 36500 }: { id: string; label: string; value: number; onChange: (v: number) => void; min?: number; max?: number }) {
+  return (
+    <span className="numfield">
+      <input id={id} aria-label={label} type="text" inputMode="numeric" value={String(value)}
+        onChange={(e) => {
+          const n = Number(e.target.value.replace(/[^\d]/g, '') || 0)
+          onChange(Math.max(min, Math.min(max, n)))
+        }} />
+    </span>
+  )
+}
+
+function Check({ label, checked, onChange }: { label: string; checked: boolean; onChange: (v: boolean) => void }) {
+  return (
+    <label className="row t-small c-ink">
+      <input type="checkbox" checked={checked} onChange={(e) => onChange(e.target.checked)} />
+      {label}
+    </label>
+  )
+}
+
+function FormRow({ children, onApply, busy, apply }: { children: ReactNode; onApply: () => void; busy: boolean; apply: string }) {
+  return (
+    <form className="browse-form" onSubmit={(e) => { e.preventDefault(); onApply() }}>
+      {children}
+      <button className="btn btn--solid btn--sm" disabled={busy}>{apply}</button>
+    </form>
+  )
+}
+
+function DueForm({ busy, onApply }: { busy: boolean; onApply: (spec: { min_days: number; max_days: number; reset_interval: boolean }) => void }) {
+  const [min, setMin] = useState(1)
+  const [max, setMax] = useState(1)
+  const [reset, setReset] = useState(false)
+  return (
+    <FormRow busy={busy} apply="Set due date" onApply={() => onApply({ min_days: Math.min(min, max), max_days: Math.max(min, max), reset_interval: reset })}>
+      <span className="t-small c-ink">Due in</span>
+      <Num id="due-min" label="Due in at least, days" value={min} onChange={setMin} />
+      <span className="t-small c-ink">to</span>
+      <Num id="due-max" label="Due in at most, days" value={max} onChange={setMax} />
+      <span className="t-small c-ink">days (0 is today)</span>
+      <Check label="Also set the interval" checked={reset} onChange={setReset} />
+    </FormRow>
+  )
+}
+
+function PositionForm({ busy, onApply }: { busy: boolean; onApply: (spec: { start: number; step: number; randomize: boolean; seed: number; shift_existing: boolean }) => void }) {
+  const [start, setStart] = useState(1)
+  const [step, setStep] = useState(1)
+  const [random, setRandom] = useState(false)
+  const [shift, setShift] = useState(false)
+  return (
+    <FormRow busy={busy} apply="Reposition"
+      onApply={() => onApply({ start: start - 1, step, randomize: random, seed: Math.floor(Math.random() * 2 ** 32), shift_existing: shift })}>
+      <span className="t-small c-ink">Start at</span>
+      <Num id="pos-start" label="Start position" value={start} min={1} onChange={setStart} />
+      <span className="t-small c-ink">step</span>
+      <Num id="pos-step" label="Step" value={step} min={1} onChange={setStep} />
+      <Check label="Randomize order" checked={random} onChange={setRandom} />
+      <Check label="Shift other new cards" checked={shift} onChange={setShift} />
+    </FormRow>
+  )
+}
+
+function ForgetForm({ busy, n, onApply }: { busy: boolean; n: number; onApply: (resetCounts: boolean) => void }) {
+  const [reset, setReset] = useState(false)
+  return (
+    <FormRow busy={busy} apply={`Forget ${cardsWord(n)}`} onApply={() => onApply(reset)}>
+      <span className="t-small c-ink">The cards become new again. Their review history stays.</span>
+      <Check label="Also reset the review and lapse counts" checked={reset} onChange={setReset} />
+    </FormRow>
   )
 }

@@ -246,7 +246,13 @@ button { font: inherit; }
 .table { width: 100%; border-collapse: collapse; font: 400 14px/20px var(--font-ui); }
 .table th { text-align: left; padding: 8px 12px; font: 500 var(--text-label)/18px var(--font-ui); color: var(--ink-3); border-bottom: 1px solid var(--line); }
 .table td { padding: 10px 12px; border-bottom: 1px solid var(--line); color: var(--ink-2); vertical-align: middle; }
-.table td:first-child { color: var(--ink); max-width: 360px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.table .table__card { color: var(--ink); max-width: 360px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.table .table__check { width: 1px; padding-right: 0; }
+.table input[type="checkbox"], .browse-form input[type="checkbox"] { width: 16px; height: 16px; margin: 0; accent-color: var(--ink); cursor: pointer; }
+.table tbody tr[aria-selected="true"] td { background: var(--hover); }
+.browse-actions { display: flex; flex-direction: column; gap: 12px; padding: 10px 16px; border: 1px solid var(--line); border-radius: var(--r-3); background: var(--surface); }
+.browse-form { display: flex; align-items: center; flex-wrap: wrap; gap: 8px 12px; padding-top: 12px; border-top: 1px solid var(--line); }
+.browse-form .numfield input { width: 48px; }
 .table tbody tr { cursor: pointer; }
 .table tbody tr:hover td { background: var(--hover); }
 .table .t-num { font-size: 13px; }
