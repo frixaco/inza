@@ -11,21 +11,23 @@ import InzaCardView
 import UIKit
 
 @MainActor
-final class CoreMediaProvider: CardMediaProvider {
+final class CoreMediaProvider: NSObject, CardMediaProvider {
     /// Asset path → blob, from `ShownCard.media`.
     var media: [String: MediaInfo] = [:]
     weak var presenter: UIViewController?
     private var player: AVAudioPlayer?
+    private var finish: Finish?
     private var queue: [String] = []
+    /// Bumped by `stop()`: a clip still loading for an older list does not
+    /// play over the next card.
+    private var playback = 0
 
     /// Images waiting for a blob the server did not have, by src.
     private var waiting: [String: [@MainActor (UIImage?) -> Void]] = [:]
-    private var observer: NSObjectProtocol?
 
-    init() {
-        observer = NotificationCenter.default.addObserver(forName: SyncController.didFinish, object: nil, queue: .main) { [weak self] _ in
-            MainActor.assumeIsolated { self?.retryWaiting() }
-        }
+    override init() {
+        super.init()
+        NotificationCenter.default.addObserver(self, selector: #selector(retryWaiting), name: SyncController.didFinish, object: nil)
     }
 
     func loadImage(src: String, completion: @escaping @MainActor (UIImage?) -> Void) {
@@ -48,7 +50,7 @@ final class CoreMediaProvider: CardMediaProvider {
         return (try? await AppCore.shared.run { try $0.fetchMedia(http: transport, sha256: sha) }) ?? nil
     }
 
-    private func retryWaiting() {
+    @objc private func retryWaiting() {
         let pending = waiting
         waiting = [:]
         for (src, completions) in pending {
@@ -71,6 +73,7 @@ final class CoreMediaProvider: CardMediaProvider {
     }
 
     func stop() {
+        playback += 1
         queue = []
         player?.stop()
         player = nil
@@ -85,20 +88,23 @@ final class CoreMediaProvider: CardMediaProvider {
     private func playNext() {
         guard !queue.isEmpty else { return }
         let src = queue.removeFirst()
+        let mine = playback
         Task { [weak self] in
             guard let self else { return }
-            guard let data = await self.bytes(for: src) else { self.playNext(); return }
+            let data = await self.bytes(for: src)
+            guard mine == self.playback else { return }
+            guard let data, let player = try? AVAudioPlayer(data: data) else { self.playNext(); return }
             try? AVAudioSession.sharedInstance().setCategory(.playback, mode: .default)
-            let player = try? AVAudioPlayer(data: data)
+            let delegate = Finish { [weak self] in
+                guard let self, mine == self.playback else { return }
+                self.playNext()
+            }
+            player.delegate = delegate
             self.player = player
-            let delegate = Finish { [weak self] in self?.playNext() }
-            player?.delegate = delegate
             self.finish = delegate
-            player?.play()
+            player.play()
         }
     }
-
-    private var finish: Finish?
 
     private func playVideo(_ src: String) {
         guard let info = media[src], let presenter else { return }
@@ -106,7 +112,9 @@ final class CoreMediaProvider: CardMediaProvider {
             guard let data = await bytes(for: src) else { return }
             let ext = (src as NSString).pathExtension
             let url = FileManager.default.temporaryDirectory.appendingPathComponent("\(info.sha256).\(ext.isEmpty ? "mp4" : ext)")
-            if !FileManager.default.fileExists(atPath: url.path) { try? data.write(to: url) }
+            // Named by hash, so a second play reuses the file; the system
+            // clears the temporary directory.
+            if !FileManager.default.fileExists(atPath: url.path) { try? data.write(to: url, options: .atomic) }
             let controller = AVPlayerViewController()
             controller.player = AVPlayer(url: url)
             presenter.present(controller, animated: true) { controller.player?.play() }

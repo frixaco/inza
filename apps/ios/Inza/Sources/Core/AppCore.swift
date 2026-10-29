@@ -29,6 +29,13 @@ final class AppCore: @unchecked Sendable {
     /// (an import, a sync that pulled events, an undo).
     static let didChange = Notification.Name("InzaCoreDidChange")
 
+    /// After a local change: tells the screens, and syncs after the
+    /// debounce (SYNC §8.7).
+    @MainActor static func localChange() {
+        NotificationCenter.default.post(name: didChange, object: nil)
+        SyncController.shared.syncSoon()
+    }
+
     private func store() throws -> AccountStore {
         if let opened { return opened }
         if let openError { throw openError }
@@ -61,11 +68,14 @@ final class AppCore: @unchecked Sendable {
         }
     }
 
-    /// `AccountStore.call` with JSON arguments, decoded as `T`.
+    /// `AccountStore.call` with JSON arguments, decoded as `T`. Arguments
+    /// may hold `JSONValue`s (notes, presets). A `JSONValue` result keeps
+    /// the core's snake_case keys.
     func call<T: Decodable & Sendable>(_ op: String, _ args: [String: any Sendable] = [:], as type: T.Type = T.self) async throws -> T {
         let argsJSON = try Self.json(args)
         let out = try await run { try $0.call(op: op, argsJson: argsJSON) }
-        return try Card.decoder().decode(T.self, from: Data(out.utf8))
+        let decoder = T.self == JSONValue.self ? JSONDecoder() : Card.decoder()
+        return try decoder.decode(T.self, from: Data(out.utf8))
     }
 
     /// `AccountStore.call` for operations whose result the app ignores.
@@ -75,7 +85,26 @@ final class AppCore: @unchecked Sendable {
     }
 
     static func json(_ value: Any) throws -> String {
-        String(decoding: try JSONSerialization.data(withJSONObject: value, options: [.sortedKeys]), as: UTF8.self)
+        String(decoding: try JSONSerialization.data(withJSONObject: foundation(value), options: [.sortedKeys]), as: UTF8.self)
+    }
+
+    /// `value` with every `JSONValue` inside it as Foundation objects.
+    private static func foundation(_ value: Any) -> Any {
+        switch value {
+        case let v as JSONValue:
+            switch v {
+            case .null: return NSNull()
+            case let .bool(b): return b
+            case let .number(n): return n.rounded() == n && abs(n) < 1e15 ? Int64(n) as Any : n
+            case let .string(s): return s
+            case let .array(a): return a.map(foundation)
+            case let .object(o): return o.mapValues(foundation)
+            }
+        case let d as [String: Any]: return d.mapValues(foundation)
+        case let a as [Any]: return a.map(foundation)
+        case Optional<Any>.none: return NSNull()
+        default: return value
+        }
     }
 
     static func decode<T: Decodable>(_ type: T.Type, _ json: String) throws -> T {
@@ -112,6 +141,26 @@ final class AppCore: @unchecked Sendable {
         return try Self.decode(AnswerResult.self, json)
     }
 
+    /// Stats for `decks` (empty: every deck), with a forecast of `days`.
+    func stats(decks: [String], days: Int = 30) async throws -> Stats {
+        try await call("stats", ["filter": ["decks": decks], "days": days])
+    }
+
+    /// The preset a deck uses.
+    func preset(deck: String) async throws -> Preset {
+        Preset(raw: try await call("deck_preset", ["id": deck], as: JSONValue.self))
+    }
+
+    func setPreset(_ preset: Preset) async throws {
+        try await perform("set_preset", ["preset": preset.raw])
+    }
+
+    /// Trains FSRS parameters for a preset from its review history on this
+    /// device. The core keeps them only when log loss improves.
+    func optimize(preset: String) async throws -> OptimizeReport {
+        try await call("optimize", ["preset": preset])
+    }
+
     func undoLabel() async -> String? {
         try? await call("undo_label", as: String?.self)
     }
@@ -125,18 +174,13 @@ final class AppCore: @unchecked Sendable {
     }
 
     func userSettings() async throws -> UserSettings {
-        let json = try await run { try $0.call(op: "user_settings", argsJson: "{}") }
-        let raw = try JSONSerialization.jsonObject(with: Data(json.utf8)) as? [String: Any] ?? [:]
-        return UserSettings(raw: raw)
+        UserSettings(raw: try await call("user_settings", as: JSONValue.self))
     }
 
     func setUserSettings(_ settings: UserSettings) async throws {
-        let args = try Self.json(["settings": settings.raw])
-        _ = try await run { try $0.call(op: "set_user_settings", argsJson: args) }
+        try await perform("set_user_settings", ["settings": settings.raw])
     }
 }
-
-extension UserSettings: @unchecked Sendable {}
 
 /// A learner-facing message for a core error. Deck format errors list each
 /// problem with its file and fix.

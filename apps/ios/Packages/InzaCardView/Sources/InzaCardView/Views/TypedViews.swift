@@ -8,6 +8,8 @@ import UIKit
 public final class TypedInputStore {
     public private(set) var values: [UInt32: String] = [:]
     public var onChange: ((UInt32, String) -> Void)?
+    /// Return in an input: the host reveals the answer.
+    public var onSubmit: (() -> Void)?
 
     public init() {}
 
@@ -75,6 +77,7 @@ final class TypedField: UITextField, UITextFieldDelegate {
     func textFieldDidEndEditing(_ textField: UITextField) { updateBorder() }
     func textFieldShouldReturn(_ textField: UITextField) -> Bool {
         textField.resignFirstResponder()
+        store?.onSubmit?()
         return true
     }
 

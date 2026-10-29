@@ -1,10 +1,11 @@
 // Colors from design-system/tokens.css (light-dark pairs) and the content
-// color shades from crates/render/src/color.rs (`color_shades`).
+// color shades from crates/render/src/color.rs (`color_shades`). The app
+// uses these tokens too; nothing else defines a color.
 
 import UIKit
 
 extension UIColor {
-    convenience init(hex: UInt32, alpha: CGFloat = 1) {
+    public convenience init(hex: UInt32, alpha: CGFloat = 1) {
         self.init(
             red: CGFloat((hex >> 16) & 0xff) / 255,
             green: CGFloat((hex >> 8) & 0xff) / 255,
@@ -20,6 +21,7 @@ extension UIColor {
 
 /// Design tokens (design-system/tokens.css).
 public enum Palette {
+    // Neutrals.
     public static let bg = UIColor.lightDark(0xefeeea, 0x171716)
     public static let surface = UIColor.lightDark(0xfbfaf8, 0x222120)
     public static let sunk = UIColor.lightDark(0xe7e5e0, 0x121211)
@@ -29,17 +31,60 @@ public enum Palette {
     public static let ink = UIColor.lightDark(0x1c1b19, 0xeeebe4)
     public static let ink2 = UIColor.lightDark(0x45433e, 0xc2beb6)
     public static let ink3 = UIColor.lightDark(0x5f5c56, 0x9a968e)
-    public static let orange = UIColor(hex: 0xff5a00)
-    public static let orangeInk = UIColor.lightDark(0x953200, 0xff7a33)
-    public static let focus = UIColor.lightDark(0xd14800, 0xff7a33)
-    public static let again = UIColor.lightDark(0xc1272d, 0xc62f33)
-    public static let good = UIColor.lightDark(0x2c7a45, 0x2f7f49)
-    public static let againInk = UIColor.lightDark(0xa81f24, 0xff8077)
-    public static let goodInk = UIColor.lightDark(0x1d6535, 0x73d394)
-    public static let heat2 = UIColor.lightDark(0xa19d94, 0x615f59)
     /// `--shadow`: 0 1px 2px, #1c1b19 at 8% in light, black at 40% in dark.
     public static let shadow = UIColor { $0.userInterfaceStyle == .dark
         ? UIColor(white: 0, alpha: 0x66 / 255.0) : UIColor(hex: 0x1c1b19, alpha: 0x14 / 255.0) }
+    public static let scrim = UIColor { $0.userInterfaceStyle == .dark
+        ? UIColor(white: 0, alpha: 0xa6 / 255.0) : UIColor(hex: 0x1c1b19, alpha: 0x66 / 255.0) }
+
+    // Accent: brand, focus, today. Never a surface.
+    public static let orange = UIColor(hex: 0xff5a00)
+    public static let orangeInk = UIColor.lightDark(0x953200, 0xff7a33)
+    public static let focus = UIColor.lightDark(0xd14800, 0xff7a33)
+
+    // Grades: fills, pressed shades, text on the fills, and text-safe inks.
+    public static let again = UIColor.lightDark(0xc1272d, 0xc62f33)
+    public static let hard = UIColor.lightDark(0xf2b630, 0xe9ad27)
+    public static let good = UIColor.lightDark(0x2c7a45, 0x2f7f49)
+    public static let easy = UIColor.lightDark(0x1d5fc4, 0x2563c9)
+    public static let againPress = UIColor.lightDark(0xa01f24, 0xa82529)
+    public static let hardPress = UIColor.lightDark(0xdba224, 0xcf9719)
+    public static let goodPress = UIColor.lightDark(0x21613a, 0x23663a)
+    public static let easyPress = UIColor.lightDark(0x174fa6, 0x1d52ab)
+    public static let onAgain = UIColor.white
+    public static let onHard = UIColor(hex: 0x1c1b19)
+    public static let onGood = UIColor.white
+    public static let onEasy = UIColor.white
+    public static let againInk = UIColor.lightDark(0xa81f24, 0xff8077)
+    public static let hardInk = UIColor.lightDark(0x7a4f00, 0xf2c14e)
+    public static let goodInk = UIColor.lightDark(0x1d6535, 0x73d394)
+    public static let easyInk = UIColor.lightDark(0x1a55b0, 0x82b8ff)
+
+    // Queues: new = easy ink, learning = again ink, review = good ink.
+    public static let queueNew = easyInk
+    public static let queueLearn = againInk
+    public static let queueReview = goodInk
+
+    // Heat: quantity, so monochrome.
+    public static let heat0 = sunk
+    public static let heat1 = UIColor.lightDark(0xcfcbc3, 0x3a3936)
+    public static let heat2 = UIColor.lightDark(0xa19d94, 0x615f59)
+    public static let heat3 = UIColor.lightDark(0x6c6861, 0x9a968e)
+    public static let heat4 = UIColor.lightDark(0x1c1b19, 0xeeebe4)
+}
+
+/// Radii, control heights and the type scale (tokens.css).
+public enum Metrics {
+    public static let radiusKbd: CGFloat = 4
+    public static let radiusRow: CGFloat = 8
+    public static let radiusControl: CGFloat = 10
+    public static let radiusCard: CGFloat = 14
+
+    public static let heightSmall: CGFloat = 36
+    public static let heightMedium: CGFloat = 44
+    public static let heightLarge: CGFloat = 52
+    public static let heightAnswerBar: CGFloat = 60
+    public static let heightGrade: CGFloat = 56
 }
 
 /// Content color shades, mirrored from `color_shades` in

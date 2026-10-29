@@ -30,6 +30,25 @@ public final class CardView: UIView {
     /// Called when the content height changes (a hint opens, an image loads).
     public var onContentSizeChange: (() -> Void)?
 
+    /// A bar at the top of the card (`.card__bar`: 12pt above, 16pt at the
+    /// sides), such as the deck title and the queue badge. The face starts
+    /// below it.
+    public var header: UIView? {
+        didSet {
+            oldValue?.removeFromSuperview()
+            if let header { addSubview(header) }
+            contentSizeDidChange()
+        }
+    }
+
+    private let headerInsets = UIEdgeInsets(top: 12, left: 16, bottom: 0, right: 16)
+
+    private func headerHeight(width: CGFloat) -> CGFloat {
+        guard let header else { return 0 }
+        let w = max(0, width - headerInsets.left - headerInsets.right)
+        return headerInsets.top + ceil(header.sizeThatFits(CGSize(width: w, height: .greatestFiniteMagnitude)).height)
+    }
+
     private var content: ColumnView?
     private var lastWidth: CGFloat = 0
 
@@ -96,11 +115,16 @@ public final class CardView: UIView {
         onContentSizeChange?()
     }
 
-    private func contentHeight(width: CGFloat) -> CGFloat {
+    /// The face's height (padding included) without the header.
+    private func faceHeight(width: CGFloat) -> CGFloat {
         guard let content else { return 0 }
         let p = padding
         let fit = content.sizeThatFits(CGSize(width: max(0, width - p.left - p.right), height: .greatestFiniteMagnitude))
         return ceil(fit.height) + p.top + p.bottom
+    }
+
+    private func contentHeight(width: CGFloat) -> CGFloat {
+        headerHeight(width: width) + faceHeight(width: width)
     }
 
     public override func sizeThatFits(_ size: CGSize) -> CGSize {
@@ -118,13 +142,20 @@ public final class CardView: UIView {
             lastWidth = bounds.width
             invalidateIntrinsicContentSize()
         }
+        let top = headerHeight(width: bounds.width)
+        if let header {
+            header.frame = CGRect(x: headerInsets.left, y: headerInsets.top,
+                                  width: max(0, bounds.width - headerInsets.left - headerInsets.right),
+                                  height: max(0, top - headerInsets.top))
+        }
+        updateShadowPath()
         guard let content else { return }
         let p = padding
         let width = max(0, bounds.width - p.left - p.right)
-        let height = contentHeight(width: bounds.width) - p.top - p.bottom
-        let free = max(0, bounds.height - p.top - p.bottom - height)
-        content.frame = CGRect(x: p.left, y: p.top + free / 2, width: width, height: height)
-        updateShadowPath()
+        let height = faceHeight(width: bounds.width) - p.top - p.bottom
+        // The face centers in the room below the header, like `.card__face`.
+        let free = max(0, bounds.height - top - p.top - p.bottom - height)
+        content.frame = CGRect(x: p.left, y: top + p.top + free / 2, width: width, height: height)
     }
 
     // MARK: Surface

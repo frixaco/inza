@@ -46,6 +46,7 @@ struct StudyQueue: Decodable {
     var learning: [QueueEntry]
     var main: [QueueEntry]
     var counts: DueCounts
+    var learnAheadSecs: Int
 }
 
 /// `inza_core::MediaInfo`.
@@ -92,16 +93,37 @@ struct Schedule: Decodable {
     var intervalDays: Int
     var stepSecs: Int
 
-    /// The wait this schedule gives, in seconds from `now`, for the label
-    /// on a grade button.
-    func wait(now: Date = Date()) -> TimeInterval? {
-        switch due {
-        case .new: return nil
-        case let .at(ms): return max(0, TimeInterval(ms) / 1000 - now.timeIntervalSince1970)
-        case .day:
-            if phase == .review { return TimeInterval(max(1, intervalDays)) * 86_400 }
-            return TimeInterval(max(86_400, stepSecs))
-        }
+    /// The wait this schedule gives, as on a grade button: the time to a
+    /// learning step's due moment, else the review interval, else the step.
+    func nextLabel(now: Date = Date()) -> String {
+        if case let .at(ms) = due { return Interval.format(TimeInterval(ms) / 1000 - now.timeIntervalSince1970) }
+        if intervalDays > 0 { return Interval.format(TimeInterval(intervalDays) * 86_400) }
+        if stepSecs > 0 { return Interval.format(TimeInterval(stepSecs)) }
+        return "—"
+    }
+}
+
+/// Short durations: `45s`, `10m`, `3h`, `5d`, `3.2mo`, `1.4y` (the design
+/// system's interval style, the same as the web client).
+enum Interval {
+    static func format(_ seconds: TimeInterval) -> String {
+        let s = max(0, seconds.rounded())
+        if s < 60 { return "\(Int(s))s" }
+        let m = s / 60
+        if m < 60 { return "\(Int(m.rounded()))m" }
+        let h = m / 60
+        if h < 24 { return "\(Int(h.rounded()))h" }
+        let d = h / 24
+        if d < 30 { return "\(Int(d.rounded()))d" }
+        let months = d / 30.4375
+        if months < 12 { return "\(trim(months))mo" }
+        return "\(trim(d / 365.25))y"
+    }
+
+    private static func trim(_ x: Double) -> String {
+        guard x < 10 else { return String(Int(x.rounded())) }
+        let one = (x * 10).rounded() / 10
+        return one == one.rounded() ? String(Int(one)) : String(format: "%.1f", one)
     }
 }
 
@@ -151,13 +173,27 @@ struct ImportPreview: Decodable {
         var chosen: String
     }
 
+    struct TypeChange: Decodable {
+        var from: String
+        var to: String
+    }
+
     struct NoteUpdate: Decodable {
         var noteId: String
         var packageFields: [String]
         var tagsAdded: [String]
         var tagsRemoved: [String]
         var conflicts: [FieldConflict]
+        var typeChange: TypeChange?
         var restored: Bool
+        var personalFilled: Bool
+        var mergeInvalid: Bool
+
+        /// The import changes this note (an update with no change only
+        /// moves its position).
+        var changes: Bool {
+            !packageFields.isEmpty || !tagsAdded.isEmpty || !tagsRemoved.isEmpty || typeChange != nil || restored || personalFilled
+        }
     }
 
     struct MissingNote: Decodable {
@@ -227,10 +263,12 @@ struct ImportChoices: Encodable {
     var missing: [String: String] = [:]
     var allMissing: String?
     var restoreDeleted: Set<String> = []
+    /// Added note IDs whose possible rename the learner rejects.
+    var rejectedRenames: Set<String> = []
 
     enum CodingKeys: String, CodingKey {
         case target, conflicts, allConflicts = "all_conflicts", missing, allMissing = "all_missing"
-        case restoreDeleted = "restore_deleted"
+        case restoreDeleted = "restore_deleted", rejectedRenames = "rejected_renames"
     }
 
     func encode(to encoder: Encoder) throws {
@@ -245,6 +283,7 @@ struct ImportChoices: Encodable {
         try c.encode(missing, forKey: .missing)
         try c.encodeIfPresent(allMissing, forKey: .allMissing)
         try c.encode(restoreDeleted.sorted(), forKey: .restoreDeleted)
+        try c.encode(rejectedRenames.sorted(), forKey: .rejectedRenames)
     }
 
     var json: String {
@@ -291,69 +330,24 @@ struct ConflictEntry: Decodable {
     var open: Bool
 }
 
-/// `inza_core::UserSettingsView`, kept as raw JSON so a write sends back
-/// every field the app does not edit.
-struct UserSettings {
-    var raw: [String: Any]
+/// `inza_core::UserSettingsView`, kept as JSON so a write sends back every
+/// field the app does not edit.
+struct UserSettings: Sendable {
+    var raw: JSONValue
 
     var typedAnswers: Bool {
-        get { raw["typed_answers"] as? Bool ?? true }
-        set { raw["typed_answers"] = newValue }
+        get { raw["typed_answers"]?.bool ?? true }
+        set { raw["typed_answers"] = .bool(newValue) }
     }
 
     var dayStartHour: Int {
-        get { (raw["settings"] as? [String: Any])?["day_start_hour"] as? Int ?? 4 }
-        set {
-            var s = raw["settings"] as? [String: Any] ?? [:]
-            s["day_start_hour"] = newValue
-            raw["settings"] = s
-        }
+        get { raw["settings"]?["day_start_hour"]?.int ?? 4 }
+        set { raw["settings"]?["day_start_hour"] = JSONValue(newValue) }
     }
 
     var timezone: String {
-        get { (raw["settings"] as? [String: Any])?["timezone"] as? String ?? "UTC" }
-        set {
-            var s = raw["settings"] as? [String: Any] ?? [:]
-            s["timezone"] = newValue
-            raw["settings"] = s
-        }
-    }
-}
-
-/// Any JSON value, for fields whose shape depends on the note type.
-enum JSONValue: Decodable, Hashable {
-    case null
-    case bool(Bool)
-    case number(Double)
-    case string(String)
-    case array([JSONValue])
-    case object([String: JSONValue])
-
-    init(from decoder: Decoder) throws {
-        let c = try decoder.singleValueContainer()
-        if c.decodeNil() { self = .null }
-        else if let b = try? c.decode(Bool.self) { self = .bool(b) }
-        else if let n = try? c.decode(Double.self) { self = .number(n) }
-        else if let s = try? c.decode(String.self) { self = .string(s) }
-        else if let a = try? c.decode([JSONValue].self) { self = .array(a) }
-        else { self = .object(try c.decode([String: JSONValue].self)) }
-    }
-
-    /// Readable text: strings without HTML tags, lists one per line.
-    var display: String {
-        switch self {
-        case .null: return "—"
-        case let .bool(b): return b ? "yes" : "no"
-        case let .number(n): return n.rounded() == n ? String(Int(n)) : String(n)
-        case let .string(s):
-            return s.replacingOccurrences(of: "<[^>]+>", with: "", options: .regularExpression)
-                .replacingOccurrences(of: "&amp;", with: "&").replacingOccurrences(of: "&lt;", with: "<")
-                .replacingOccurrences(of: "&gt;", with: ">")
-        case let .array(a): return a.map(\.display).joined(separator: "\n")
-        case let .object(o):
-            if let html = o["html"] { return html.display }
-            return o.keys.sorted().map { "\($0): \(o[$0]!.display)" }.joined(separator: "\n")
-        }
+        get { raw["settings"]?["timezone"]?.string ?? "UTC" }
+        set { raw["settings"]?["timezone"] = .string(newValue) }
     }
 }
 
@@ -363,4 +357,71 @@ enum CoreTyped {
         let json = compareTyped(typed: typed, expected: expected)
         return try? Card.decoder().decode(TypedComparison.self, from: Data(json.utf8))
     }
+}
+
+// MARK: Stats and presets
+
+/// `inza_core::Stats`.
+struct Stats: Decodable {
+    struct ForecastDay: Decodable { var day: Int; var learning: Int; var review: Int }
+    struct Retention: Decodable {
+        var youngPassed: Int
+        var youngFailed: Int
+        var maturePassed: Int
+        var matureFailed: Int
+        var retention: Double?
+        var youngRetention: Double?
+        var matureRetention: Double?
+        var answered: Int { youngPassed + youngFailed + maturePassed + matureFailed }
+    }
+
+    var due: DueCounts
+    var totalCards: Int
+    var newCards: Int
+    var learningCards: Int
+    var reviewCards: Int
+    var suspendedCards: Int
+    var archivedCards: Int
+    var reviewsToday: Int
+    var timeTodayMs: Int64
+    var forecast: [ForecastDay]
+    var retention: Retention
+}
+
+/// `inza_core::PresetView`, kept as JSON so a save sends back every field,
+/// including the ones this app does not edit (FSRS parameters, order).
+struct Preset: Sendable {
+    var raw: JSONValue
+
+    var id: String { raw["id"]?.string ?? "" }
+    var name: String {
+        get { raw["name"]?.string ?? id }
+        set { raw["name"] = .string(newValue) }
+    }
+    var autoplay: Bool {
+        get { raw["autoplay"]?.bool ?? true }
+        set { raw["autoplay"] = .bool(newValue) }
+    }
+
+    /// A field of `preset` (`new_per_day`, `bury_new`, …).
+    subscript(field: String) -> JSONValue? {
+        get { raw["preset"]?[field] }
+        set { raw["preset"]?[field] = newValue }
+    }
+
+    /// A field of `preset.order`.
+    subscript(order field: String) -> String? {
+        get { raw["preset"]?["order"]?[field]?.string }
+        set { raw["preset"]?["order"]?[field] = JSONValue(newValue) }
+    }
+
+    var optimized: Bool { (self["fsrs_parameters"]?.array ?? []).isEmpty == false }
+}
+
+/// `inza_sched::OptimizeResult`.
+struct OptimizeReport: Decodable {
+    var improved: Bool
+    var reviewCount: Int
+    var logLossBefore: Double
+    var logLossAfter: Double
 }

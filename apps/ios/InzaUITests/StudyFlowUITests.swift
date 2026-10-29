@@ -21,10 +21,6 @@ final class StudyFlowUITests: XCTestCase {
         continueAfterFailure = false
     }
 
-    override func tearDown() {
-        XCUIDevice.shared.appearance = .light
-    }
-
     private func shot(_ app: XCUIApplication, _ name: String, _ appearance: String) {
         guard let dir = screenshotDir else { return }
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
@@ -35,13 +31,12 @@ final class StudyFlowUITests: XCTestCase {
     @MainActor
     func testImportSampleDeckAndStudy() throws {
         for appearance in screenshotDir == nil ? ["light"] : ["light", "dark"] {
-            XCUIDevice.shared.appearance = appearance == "dark" ? .dark : .light
             let app = XCUIApplication()
-            app.launchArguments = ["-resetAccount", "YES"]
+            app.launchArguments = ["-resetAccount", "YES", "-uiStyle", appearance]
             app.launch()
 
             // Empty account: the empty state offers the sample deck.
-            let sample = app.buttons["Try a sample deck"].firstMatch
+            let sample = app.buttons["Add the sample deck"].firstMatch
             XCTAssertTrue(sample.waitForExistence(timeout: 15))
             shot(app, "1-empty", appearance)
             sample.tap()
@@ -100,8 +95,63 @@ final class StudyFlowUITests: XCTestCase {
             app.navigationBars.buttons.element(boundBy: 0).tap()
             app.navigationBars["Decks"].buttons["Settings"].tap()
             XCTAssertTrue(app.buttons["Sign in"].waitForExistence(timeout: 10))
+            XCTAssertTrue(app.staticTexts["Time zone"].waitForExistence(timeout: 10))
             shot(app, "10-settings", appearance)
 
+            app.terminate()
+        }
+    }
+
+    /// The note editor from the study screen, then stats and deck options
+    /// from the deck list.
+    @MainActor
+    func testEditorStatsAndOptions() throws {
+        for appearance in screenshotDir == nil ? ["light"] : ["light", "dark"] {
+            let app = XCUIApplication()
+            app.launchArguments = ["-resetAccount", "YES", "-uiStyle", appearance]
+            app.launch()
+            let sample = app.buttons["Add the sample deck"].firstMatch
+            XCTAssertTrue(sample.waitForExistence(timeout: 15))
+            sample.tap()
+            XCTAssertTrue(app.buttons["Import deck"].waitForExistence(timeout: 30))
+            app.buttons["Import deck"].tap()
+            XCTAssertTrue(app.buttons["Show answer"].waitForExistence(timeout: 30))
+
+            // Card actions → Edit note: the prompt is in an editable field.
+            app.navigationBars.buttons["Card actions"].tap()
+            app.buttons["Edit note"].tap()
+            XCTAssertTrue(app.navigationBars["Edit note"].waitForExistence(timeout: 10))
+            XCTAssertTrue(app.textViews["Prompt"].waitForExistence(timeout: 10))
+            shot(app, "11-edit-note", appearance)
+            app.navigationBars["Edit note"].buttons["Cancel"].tap()
+
+            if app.navigationBars.buttons["Decks"].exists { app.navigationBars.buttons["Decks"].tap() }
+            let deck = app.staticTexts["Kaishi 1.5k"].firstMatch
+            XCTAssertTrue(deck.waitForExistence(timeout: 10))
+            let decks = app.navigationBars["Decks"]
+            decks.buttons["More"].tap()
+            app.buttons["Stats"].tap()
+            XCTAssertTrue(app.staticTexts["Retention · reviews of the last 30 days"].waitForExistence(timeout: 10))
+            shot(app, "12-stats", appearance)
+            app.navigationBars.buttons.element(boundBy: 0).tap()
+
+            app.cells.firstMatch.press(forDuration: 1)
+            app.buttons["Options"].tap()
+            XCTAssertTrue(app.staticTexts["New cards per day"].waitForExistence(timeout: 10))
+            shot(app, "13-options", appearance)
+
+            // Browse: suspend a card with a swipe; it moves to Suspended.
+            if !app.navigationBars["Decks"].exists { app.navigationBars.buttons.element(boundBy: 0).tap() }
+            app.navigationBars["Decks"].buttons["More"].tap()
+            app.buttons["Browse cards"].tap()
+            let table = app.staticTexts["table"]
+            XCTAssertTrue(table.waitForExistence(timeout: 10))
+            table.swipeLeft()
+            app.buttons["Suspend"].tap()
+            app.buttons["Suspended"].tap()
+            XCTAssertTrue(table.waitForExistence(timeout: 10))
+            XCTAssertFalse(app.staticTexts["Symbol for oxygen?"].exists)
+            shot(app, "14-browse-suspended", appearance)
             app.terminate()
         }
     }
@@ -121,8 +171,8 @@ final class StudyFlowUITests: XCTestCase {
         let a = XCUIApplication()
         a.launchArguments = ["-resetAccount", "YES"] + account
         a.launch()
-        XCTAssertTrue(a.buttons["Try a sample deck"].firstMatch.waitForExistence(timeout: 15))
-        a.buttons["Try a sample deck"].firstMatch.tap()
+        XCTAssertTrue(a.buttons["Add the sample deck"].firstMatch.waitForExistence(timeout: 15))
+        a.buttons["Add the sample deck"].firstMatch.tap()
         XCTAssertTrue(a.buttons["Import deck"].waitForExistence(timeout: 30))
         a.buttons["Import deck"].tap()
         XCTAssertTrue(a.buttons["Show answer"].waitForExistence(timeout: 30))
@@ -168,9 +218,8 @@ final class StudyFlowUITests: XCTestCase {
     @MainActor
     func testMathFixtureRenders() throws {
         for appearance in screenshotDir == nil ? ["light"] : ["light", "dark"] {
-            XCUIDevice.shared.appearance = appearance == "dark" ? .dark : .light
             let app = XCUIApplication()
-            app.launchArguments = ["-fixture", "15-math"]
+            app.launchArguments = ["-fixture", "15-math", "-uiStyle", appearance]
             app.launch()
             XCTAssertTrue(app.navigationBars["15-math"].waitForExistence(timeout: 15))
             // Math draws through the core's layout, not the placeholder.
@@ -179,5 +228,42 @@ final class StudyFlowUITests: XCTestCase {
             shot(app, "8-math-fixture", appearance)
             app.terminate()
         }
+    }
+
+    /// The conflicts screen with one open field conflict: pick the other
+    /// device's version, then resolve. Needs a server with the dev issuer
+    /// and an account that has one open conflict on the sample deck's
+    /// oxygen note (two CLI devices that edit its prompt):
+    /// `TEST_RUNNER_INZA_SYNC_SERVER` and `TEST_RUNNER_INZA_CONFLICT_ACCOUNT`.
+    /// Skipped otherwise. It resolves the conflict, so each run needs a new
+    /// account.
+    @MainActor
+    func testResolveConflict() throws {
+        let env = ProcessInfo.processInfo.environment
+        guard let server = env["INZA_SYNC_SERVER"], let account = env["INZA_CONFLICT_ACCOUNT"] else {
+            throw XCTSkip("set INZA_SYNC_SERVER and INZA_CONFLICT_ACCOUNT")
+        }
+        let app = XCUIApplication()
+        let appearance = env["INZA_APPEARANCE"] ?? "light"
+        app.launchArguments = ["-resetAccount", "YES", "-devSignIn", account, "-server", server, "-uiStyle", appearance]
+        app.launch()
+
+        let issues = app.buttons["1 sync issue to resolve"]
+        XCTAssertTrue(issues.waitForExistence(timeout: 30))
+        shot(app, "20-deck-list-issue", appearance)
+        issues.tap()
+
+        let resolve = app.buttons["Keep chosen versions"]
+        XCTAssertTrue(resolve.waitForExistence(timeout: 10))
+        XCTAssertFalse(resolve.isEnabled, "every field needs a choice")
+        let other = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Other device'")).firstMatch
+        XCTAssertTrue(other.exists)
+        other.tap()
+        XCTAssertTrue(resolve.isEnabled)
+        shot(app, "21-conflict-chosen", appearance)
+        resolve.tap()
+
+        XCTAssertTrue(app.staticTexts["No conflicts"].waitForExistence(timeout: 10))
+        shot(app, "22-conflicts-resolved", appearance)
     }
 }

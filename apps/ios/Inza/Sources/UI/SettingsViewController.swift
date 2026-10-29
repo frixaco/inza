@@ -1,5 +1,6 @@
-// Settings: the sync server and sign-in, sync now, study settings, and the
-// debug fixture gallery.
+// Settings: the sync server and sign-in, sync now, media, the per-user
+// study settings (typed answers, day boundary, time zone: ABOUT, one
+// setting per user on the server), and the debug fixture gallery.
 
 import InzaCardView
 import UIKit
@@ -21,9 +22,7 @@ final class SettingsViewController: ScrollingFormViewController, UITextFieldDele
 
     override func viewDidLoad() {
         super.viewDidLoad()
-        NotificationCenter.default.addObserver(forName: SyncController.didFinish, object: nil, queue: .main) { [weak self] _ in
-            MainActor.assumeIsolated { self?.reloadMedia() }
-        }
+        NotificationCenter.default.addObserver(self, selector: #selector(reloadMedia), name: SyncController.didFinish, object: nil)
         Task {
             settings = try? await AppCore.shared.userSettings()
             mediaStatus = await Self.loadMediaStatus()
@@ -36,7 +35,7 @@ final class SettingsViewController: ScrollingFormViewController, UITextFieldDele
         return try? AppCore.decode(MediaStatus.self, json)
     }
 
-    private func reloadMedia() {
+    @objc private func reloadMedia() {
         Task {
             mediaStatus = await Self.loadMediaStatus()
             render()
@@ -137,9 +136,19 @@ final class SettingsViewController: ScrollingFormViewController, UITextFieldDele
             let hourControl = UIStackView(arrangedSubviews: [hourLabel, hour])
             hourControl.spacing = 12
             hourControl.alignment = .center
+            let zone = SelectButton(title: settings.timezone, menu: Self.timezoneMenu(selected: settings.timezone) { [weak self] id in
+                self?.settings?.timezone = id
+                self?.save()
+                self?.render()
+            })
+            let device = TimeZone.current.identifier
             addSection("Study", [
                 settingRow("Typed answers", hint: "Type the answer on cards that ask for it", control: typed),
-                settingRow("Next day starts at", hint: "Time zone \(settings.timezone)", control: hourControl),
+                settingRow("Next day starts at", hint: "Cards due today and buried cards change at this hour", control: hourControl),
+                settingRow("Time zone", hint: settings.timezone == device
+                    ? "The same on every device of this account"
+                    : "This device is in \(device). Every device of this account uses one time zone.",
+                    control: zone),
             ])
         }
 
@@ -153,6 +162,28 @@ final class SettingsViewController: ScrollingFormViewController, UITextFieldDele
         let about = label("Inza \(version)", .meta)
         column.setCustomSpacing(24, after: column.arrangedSubviews.last!)
         column.addArrangedSubview(about)
+    }
+
+    /// The device's zone first, then every zone in submenus by region
+    /// (`Europe/Berlin` under Europe).
+    private static func timezoneMenu(selected: String, onPick: @escaping (String) -> Void) -> UIMenu {
+        func action(_ id: String, title: String? = nil) -> UIAction {
+            UIAction(title: title ?? id, state: id == selected ? .on : .off) { _ in onPick(id) }
+        }
+        let device = TimeZone.current.identifier
+        var regions: [String: [String]] = [:]
+        for id in TimeZone.knownTimeZoneIdentifiers {
+            regions[String(id.split(separator: "/").first ?? Substring(id)), default: []].append(id)
+        }
+        let groups = regions.keys.sorted().map { region in
+            let ids = regions[region]!
+            return ids.count == 1 ? action(ids[0]) as UIMenuElement
+                : UIMenu(title: region, children: ids.sorted().map { action($0) })
+        }
+        return UIMenu(children: [
+            UIMenu(options: .displayInline, children: [action(device, title: "This device · \(device)"), action("UTC")]),
+            UIMenu(options: .displayInline, children: groups),
+        ])
     }
 
     private func labeled(_ name: String, _ control: UIView) -> UIView {
@@ -169,7 +200,7 @@ final class SettingsViewController: ScrollingFormViewController, UITextFieldDele
         Task {
             do {
                 try await AppCore.shared.setUserSettings(settings)
-                NotificationCenter.default.post(name: AppCore.didChange, object: nil)
+                AppCore.localChange()
             } catch {
                 showError(error, title: "Could not save the setting")
             }
@@ -185,6 +216,7 @@ final class SettingsViewController: ScrollingFormViewController, UITextFieldDele
         }
         let server = serverField.text ?? SyncSettings.serverURL
         status.text = "Signing in…"
+        status.textColor = TextStyle.small.color
         Task {
             do {
                 try await SyncController.shared.signIn(subject: subject, server: server)
@@ -192,12 +224,14 @@ final class SettingsViewController: ScrollingFormViewController, UITextFieldDele
                 syncNow()
             } catch {
                 status.text = describe(error)
+                status.textColor = Palette.againInk
             }
         }
     }
 
     private func syncNow() {
         status.text = "Syncing…"
+        status.textColor = TextStyle.small.color
         Task {
             do {
                 let result = try await SyncController.shared.sync()

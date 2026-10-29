@@ -1,5 +1,7 @@
 // Browse: search every card by text, filtered by state with underline
-// tabs (`.tabs`). A card opens its front and back.
+// tabs (`.tabs`). A card opens its front and back. Each card can open its
+// note in the editor and be suspended; archived cards (notes removed by a
+// re-import, or answered cards of a deleted note) can be restored.
 
 import InzaCardView
 import UIKit
@@ -8,8 +10,9 @@ final class BrowseViewController: UITableViewController, UISearchResultsUpdating
     private let deckId: String?
     private var rows: [CardRow] = []
     private var deckTitles: [String: String] = [:]
-    private let tabs = TabsView(titles: ["All", "New", "Learning", "Review", "Suspended"])
-    private let states: [String?] = [nil, "new", "learning", "review", "suspended"]
+    private let tabs = TabsView(titles: ["All", "New", "Learning", "Review", "Suspended", "Archived"])
+    private let states: [String?] = [nil, "new", "learning", "review", "suspended", "archived"]
+    private var archived: Bool { states[tabs.selected] == "archived" }
     private var query = ""
     private var generation = 0
 
@@ -37,6 +40,7 @@ final class BrowseViewController: UITableViewController, UISearchResultsUpdating
         tabs.onSelect = { [weak self] _ in self?.reload() }
         tabs.frame = CGRect(x: 0, y: 0, width: view.bounds.width, height: 44)
         tableView.tableHeaderView = tabs
+        NotificationCenter.default.addObserver(self, selector: #selector(reload), name: AppCore.didChange, object: nil)
         reload()
     }
 
@@ -47,7 +51,7 @@ final class BrowseViewController: UITableViewController, UISearchResultsUpdating
         reload()
     }
 
-    private func reload() {
+    @objc private func reload() {
         generation += 1
         let mine = generation
         var q: [String: any Sendable] = ["limit": 500]
@@ -72,7 +76,8 @@ final class BrowseViewController: UITableViewController, UISearchResultsUpdating
     }
 
     private func emptyLabel() -> UIView {
-        let l = label(query.isEmpty ? "No cards." : "No cards match “\(query)”.", .body)
+        let text = if !query.isEmpty { "No cards match “\(query)”." } else if archived { "No archived cards." } else { "No cards." }
+        let l = label(text, .body)
         l.textAlignment = .center
         return l
     }
@@ -96,7 +101,83 @@ final class BrowseViewController: UITableViewController, UISearchResultsUpdating
 
     override func tableView(_ tableView: UITableView, didSelectRowAt indexPath: IndexPath) {
         tableView.deselectRow(at: indexPath, animated: true)
-        navigationController?.pushViewController(CardPreviewViewController(row: rows[indexPath.row]), animated: true)
+        navigationController?.pushViewController(CardPreviewViewController(row: rows[indexPath.row], archived: archived), animated: true)
+    }
+
+    override func tableView(_ tableView: UITableView, trailingSwipeActionsConfigurationForRowAt indexPath: IndexPath) -> UISwipeActionsConfiguration? {
+        let row = rows[indexPath.row]
+        let action = archived
+            ? UIContextualAction(style: .normal, title: "Restore") { [weak self] _, _, done in
+                self?.run("Could not restore the note", done) { try await CardActions.restore(row) }
+            }
+            : UIContextualAction(style: .normal, title: row.suspended ? "Unsuspend" : "Suspend") { [weak self] _, _, done in
+                self?.run("Could not change the card", done) { try await CardActions.setSuspended(row, !row.suspended) }
+            }
+        action.backgroundColor = Palette.ink2
+        return UISwipeActionsConfiguration(actions: [action])
+    }
+
+    override func tableView(_ tableView: UITableView, contextMenuConfigurationForRowAt indexPath: IndexPath, point: CGPoint) -> UIContextMenuConfiguration? {
+        let row = rows[indexPath.row]
+        let archived = archived
+        return UIContextMenuConfiguration(actionProvider: { [weak self] _ in
+            UIMenu(children: CardActions.menu(row, archived: archived, from: self))
+        })
+    }
+
+    private func run(_ failure: String, _ done: @escaping (Bool) -> Void, _ body: @escaping () async throws -> Void) {
+        Task {
+            do {
+                try await body()
+                done(true)
+            } catch {
+                done(false)
+                showError(error, title: failure)
+            }
+        }
+    }
+}
+
+/// What the browser can do to one card. Each one is a local change that
+/// syncs.
+@MainActor
+enum CardActions {
+    static func setSuspended(_ row: CardRow, _ suspended: Bool) async throws {
+        try await AppCore.shared.perform("suspend", ["cards": [row.cardId], "suspended": suspended])
+        AppCore.localChange()
+    }
+
+    static func restore(_ row: CardRow) async throws {
+        try await AppCore.shared.perform("restore_note", ["key": row.noteKey])
+        AppCore.localChange()
+    }
+
+    /// Edit note and Suspend, or Restore for an archived card.
+    /// `done` runs after a change succeeds or the editor saves.
+    static func menu(_ row: CardRow, archived: Bool, from presenter: UIViewController?, done: (() -> Void)? = nil) -> [UIMenuElement] {
+        func act(_ failure: String, _ body: @escaping () async throws -> Void) {
+            Task {
+                do {
+                    try await body()
+                    done?()
+                } catch {
+                    presenter?.showError(error, title: failure)
+                }
+            }
+        }
+        if archived {
+            return [UIAction(title: "Restore note", image: UIImage(systemName: "arrow.uturn.backward")) { _ in
+                act("Could not restore the note") { try await restore(row) }
+            }]
+        }
+        return [
+            UIAction(title: "Edit note", image: UIImage(systemName: "pencil")) { _ in
+                if let presenter { NoteEditorViewController.present(key: row.noteKey, from: presenter, onSaved: done) }
+            },
+            UIAction(title: row.suspended ? "Unsuspend" : "Suspend", image: UIImage(systemName: row.suspended ? "play" : "pause")) { _ in
+                act("Could not change the card") { try await setSuspended(row, !row.suspended) }
+            },
+        ]
     }
 }
 
@@ -138,7 +219,7 @@ private final class CardRowCell: UITableViewCell {
         var parts: [String] = []
         if let deck { parts.append(deck) }
         if !row.variant.isEmpty { parts.append(row.variant) }
-        if row.phase == .review { parts.append("every \(intervalLabel(TimeInterval(row.intervalDays) * 86_400))") }
+        if row.phase == .review { parts.append("every \(Interval.format(TimeInterval(row.intervalDays) * 86_400))") }
         if !row.tags.isEmpty { parts.append(row.tags.joined(separator: " ")) }
         sub.text = parts.joined(separator: " · ")
         if row.suspended {
@@ -153,8 +234,9 @@ private final class CardRowCell: UITableViewCell {
     }
 }
 
-/// `.tabs`: underline tabs; the selected one is underlined in ink.
-final class TabsView: UIView {
+/// `.tabs`: underline tabs; the selected one is underlined in ink. They
+/// scroll sideways when they do not fit.
+final class TabsView: UIScrollView {
     private var buttons: [UIButton] = []
     private let underline = UIView()
     private let rule = UIView()
@@ -164,6 +246,8 @@ final class TabsView: UIView {
     init(titles: [String]) {
         super.init(frame: .zero)
         backgroundColor = Palette.bg
+        showsHorizontalScrollIndicator = false
+        alwaysBounceHorizontal = false
         rule.backgroundColor = Palette.line
         addSubview(rule)
         for (i, title) in titles.enumerated() {
@@ -187,6 +271,8 @@ final class TabsView: UIView {
         selected = index
         update()
         setNeedsLayout()
+        layoutIfNeeded()
+        scrollRectToVisible(buttons[index].frame.insetBy(dx: -24, dy: 0), animated: true)
         onSelect?(index)
     }
 
@@ -206,7 +292,8 @@ final class TabsView: UIView {
             b.frame = CGRect(x: x, y: 0, width: w, height: bounds.height - 1)
             x += w
         }
-        rule.frame = CGRect(x: 0, y: bounds.height - 1, width: bounds.width, height: 1)
+        contentSize = CGSize(width: x + inset - 7, height: bounds.height)
+        rule.frame = CGRect(x: 0, y: bounds.height - 1, width: max(bounds.width, contentSize.width), height: 1)
         let s = buttons[selected].frame
         underline.frame = CGRect(x: s.minX, y: bounds.height - 2, width: s.width, height: 2)
     }
@@ -217,8 +304,11 @@ final class CardPreviewViewController: ScrollingFormViewController {
     private let row: CardRow
     private let media = CoreMediaProvider()
 
-    init(row: CardRow) {
+    private let archived: Bool
+
+    init(row: CardRow, archived: Bool) {
         self.row = row
+        self.archived = archived
         super.init(nibName: nil, bundle: nil)
         title = row.variant.isEmpty ? "Card" : "Card \(row.variant)"
         navigationItem.largeTitleDisplayMode = .never
@@ -229,6 +319,11 @@ final class CardPreviewViewController: ScrollingFormViewController {
 
     override func viewDidLoad() {
         super.viewDidLoad()
+        // After a change the list is current again and this card is not.
+        let menu = UIMenu(children: CardActions.menu(row, archived: archived, from: self) { [weak self] in
+            self?.navigationController?.popViewController(animated: true)
+        })
+        navigationItem.rightBarButtonItem = UIBarButtonItem(title: "Card actions", image: UIImage(systemName: "ellipsis"), menu: menu)
         media.presenter = self
         Task {
             do {
