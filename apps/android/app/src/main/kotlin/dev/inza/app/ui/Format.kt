@@ -19,17 +19,23 @@ import kotlin.math.roundToLong
 /** The wait a grade gives, as on the grade buttons. */
 fun intervalLabel(schedule: Schedule, nowMs: Long): String {
     val at = schedule.due.ms
-    if (schedule.due.kind == "at" && at != null) return durationLabel(((at - nowMs) / 1000).coerceAtLeast(0))
+    // Rounded, not truncated: the core set `at` a moment before [nowMs], so a 1-minute step is 59.99 s away.
+    if (schedule.due.kind == "at" && at != null) return durationLabel(((at - nowMs) / 1000.0).roundToLong().coerceAtLeast(0))
     val learning = schedule.phase == Phase.Learning || schedule.phase == Phase.Relearning
     if (learning && schedule.stepSecs > 0) return durationLabel(schedule.stepSecs.toLong())
     return daysLabel(schedule.intervalDays)
 }
 
-fun durationLabel(secs: Long): String = when {
-    secs < 60 -> "<1m"
-    secs < 3_600 -> "${(secs / 60.0).roundToInt()}m"
-    secs < 86_400 -> "${(secs / 3_600.0).roundToInt()}h"
-    else -> daysLabel((secs / 86_400.0).roundToInt())
+/** Rounded to the unit it is shown in, so 59 min 40 s is `1h`, not `60m`. */
+fun durationLabel(secs: Long): String {
+    val mins = (secs / 60.0).roundToInt()
+    val hours = (secs / 3_600.0).roundToInt()
+    return when {
+        secs < 60 -> "<1m"
+        mins < 60 -> "${mins}m"
+        hours < 24 -> "${hours}h"
+        else -> daysLabel((secs / 86_400.0).roundToInt())
+    }
 }
 
 fun daysLabel(days: Int): String = when {
@@ -52,7 +58,8 @@ fun number(n: Int): String = String.format(Locale.getDefault(), "%,d", n)
 
 fun sizeLabel(bytes: Long): String = when {
     bytes < 1_024 -> "$bytes B"
-    bytes < 1_024 * 1_024 -> String.format(Locale.getDefault(), "%.1f KB", bytes / 1_024.0)
+    // Below what rounds to 1024.0 KB.
+    bytes < 1_024 * 1_024 - 51 -> String.format(Locale.getDefault(), "%.1f KB", bytes / 1_024.0)
     else -> String.format(Locale.getDefault(), "%.1f MB", bytes / (1_024.0 * 1_024))
 }
 
