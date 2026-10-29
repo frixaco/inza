@@ -11,6 +11,8 @@ import dev.inza.app.core.toUserError
 import dev.inza.app.ui.contentHtml
 import dev.inza.app.ui.editedNote
 import dev.inza.ffi.AccountStore
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -111,6 +113,21 @@ class CoreTest {
         assertEquals(2, decks.size)
         for (d in decks) assertEquals(d.deck.title, core.queue(d.deck.id).counts, d.counts)
         assertNotEquals("one answer moved a card of the first deck only", decks[0].counts, decks[1].counts)
+    }
+
+    @Test
+    fun aWriteWhoseScreenGoesAwayStillFinishesAndIsAnnounced() = runBlocking<Unit> {
+        val deckId = importSample()
+        var announced = 0
+        core.onLocalChange = { announced++ }
+        val revision = core.changes.value
+        // The import screen of a recreated activity: its scope ends while the write runs.
+        val screen = launch(start = CoroutineStart.UNDISPATCHED) { core.deleteDeck(deckId) }
+        screen.cancel()
+        screen.join()
+        assertTrue(core.decks().none { it.id == deckId })
+        assertEquals("sync hears of it", 1, announced)
+        assertTrue("screens reload", core.changes.value > revision)
     }
 
     @Test
