@@ -4,8 +4,7 @@ import appCss from '../styles.css?url'
 import { themeBootScript } from '../lib/theme'
 import { core } from '../core/client'
 import { useSyncStatus } from '../core/hooks'
-import { session } from '../core/auth'
-import { ago, modK } from '../lib/format'
+import { ago, fmtInt, modK } from '../lib/format'
 import { Palette } from '../components/Palette'
 
 export const Route = createRootRoute({
@@ -100,6 +99,7 @@ function App() {
           </span>
         </div>
       </header>
+      <Fatal />
       <Outlet />
       {palette ? <Palette onClose={() => setPalette(false)} /> : null}
     </div>
@@ -113,12 +113,33 @@ function SyncBadge() {
     const t = setInterval(() => tick((x) => x + 1), 30_000)
     return () => clearInterval(t)
   }, [])
-  if (!session() || s.state === 'signed_out') {
-    return <Link to="/settings" className="badge badge--neutral">Local only</Link>
+  switch (s.state) {
+    case 'signed_out':
+      return <Link to="/settings" className="badge badge--neutral" title="Changes stay on this device. Sign in to sync.">Not signed in</Link>
+    case 'syncing':
+      return <span className="badge badge--neutral">Syncing…</span>
+    case 'offline':
+      return <span className="badge badge--warn" title={s.message}><i className="led" />Offline</span>
+    case 'error':
+    case 'outdated':
+    case 'blocked':
+      return <Link to="/settings" className="badge badge--learn" title={s.message}><i className="led" />Not synced</Link>
+    case 'idle':
+      if (s.unacked > 0) return <span className="badge badge--warn" title={`${fmtInt(s.unacked)} changes wait for sync`}><i className="led" />Not synced</span>
+      return <span className="badge badge--neutral" title={`Last sync ${ago(s.lastSync)}`}>Synced</span>
   }
-  if (s.state === 'syncing') return <span className="badge badge--neutral" title="Syncing">Syncing…</span>
-  if (s.state === 'offline') return <span className="badge badge--warn" title={s.message}><i className="led" />Offline</span>
-  if (s.state === 'error') return <Link to="/settings" className="badge badge--learn" title={s.message}><i className="led" />Not synced</Link>
-  if (s.unacked > 0) return <span className="badge badge--warn"><i className="led" />Not synced</span>
-  return <span className="badge badge--neutral" title={`Last sync ${ago(s.lastSync)}`}>Synced</span>
+}
+
+/** Shown on every page when the database cannot open (for example, the
+ *  browser blocks storage in a private window). */
+function Fatal() {
+  useSyncStatus()
+  if (!core.fatal) return null
+  return (
+    <div className="main" style={{ flex: 'none', paddingBottom: 0 }}>
+      <div className="notice notice--error" role="alert">
+        <span className="error-text">Inza cannot open its database in this browser: {core.fatal.message}</span>
+      </div>
+    </div>
+  )
 }

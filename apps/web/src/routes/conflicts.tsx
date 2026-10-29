@@ -7,6 +7,9 @@ import { contentText } from '../lib/format'
 
 export const Route = createFileRoute('/conflicts')({ component: Conflicts })
 
+/** `answer` → `Answer`, `masks/acl` → `Mask acl`. */
+const fieldName = (n: string) => (n.startsWith('masks/') ? `Mask ${n.slice(6)}` : n.charAt(0).toUpperCase() + n.slice(1).replace(/_/g, ' '))
+
 const KIND: Record<ConflictEntry['kind'], string> = {
   field: 'Edited on two devices',
   whole_record: 'Whole note changed on two devices',
@@ -74,14 +77,14 @@ function ConflictCard({ c }: { c: ConflictEntry }) {
       <div className="list">
         {c.fields.map((f) => (
           <div key={f.field_id} className="list__item list__item--col">
-            <span className="badge badge--neutral" style={{ alignSelf: 'flex-start' }}>{f.name}</span>
+            <span className="setting__name">{fieldName(f.name)}</span>
             <div className="versions">
               <button className="version" aria-pressed={pick[f.field_id] === 'current'} onClick={() => setPick({ ...pick, [f.field_id]: 'current' })}>
-                <span className="legend">Kept on the server</span>
+                <span className="legend">Kept · synced first</span>
                 <span className="version__value">{contentText(f.current) || '—'}</span>
               </button>
               <button className="version" aria-pressed={pick[f.field_id] === 'proposed'} onClick={() => setPick({ ...pick, [f.field_id]: 'proposed' })}>
-                <span className="legend">Other device</span>
+                <span className="legend">Not kept · synced later</span>
                 <span className="version__value">{contentText(f.proposed) || '—'}</span>
               </button>
             </div>

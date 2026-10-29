@@ -9,10 +9,11 @@ as they are; `src/styles.css` only adds app layout.
 
 | Path | What |
 |---|---|
-| `src/core/core.worker.ts` | The worker: `InzaStore.openOpfs`, every core operation, sync over synchronous XHR. Absolute `http(s)://` paths from the core are presigned media URLs: sent unchanged, without `Authorization`, `PUT` bodies without `Content-Type`. |
-| `src/core/client.ts` | One writer tab per origin (Web Lock `inza-db`); other tabs send operations to it over the `inza` BroadcastChannel (SYNC §9.4). Sync scheduling: start, focus, online, 2 s after a change, every 5 min, backoff with jitter. `navigator.storage.persist()`. After each sync, `syncMedia` uploads pending media and downloads media of cards due soon (`none` on cellular or Save-Data). The WebSocket live channel (`/v1/sync/live`) applies pushes and replaces the 5-minute poll while open. |
+| `src/core/core.worker.ts` | The worker: `InzaStore.openOpfs` and every core operation. The core's sync calls a blocking `request`, done with synchronous XHR. Absolute `http(s)://` paths are presigned media URLs: sent unchanged, without `Authorization`, `PUT` bodies without `Content-Type`. |
+| `src/core/client.ts` | One tab per origin holds the database (Web Lock `inza-db`); other tabs send operations to it over the `inza` BroadcastChannel (SYNC §9.4). |
+| `src/core/sync.ts` | When sync runs (SYNC §8.7, §8.8, §9.7): start, foreground, network back, 2 s after a change, every 5 min without a live socket, backoff with jitter or `Retry-After`. After a sync: media (`none` on cellular or Save-Data), then the WebSocket live channel `/v1/sync/live`. |
+| `src/core/auth.ts` | Sign-in as the desktop app and the CLI do it: the server's protected resource metadata names the issuer. The server's dev issuer: a token for a typed name. Any other issuer (WorkOS AuthKit or any OIDC provider): authorization code with PKCE, back to `/auth/callback`; refresh tokens renew the session. One OPFS database per account. |
 | `src/lib/media.ts` | Media for a card: local blob first, else `fetchMedia` (one presigned GET), shown when it arrives. |
-| `src/core/auth.ts` | Sign-in. `Sign in (dev)` mints a token from the server's dev issuer; `signInWorkOS()` is the AuthKit seam. One OPFS database per account. |
 | `src/components/CardView.tsx` | Draws the card tree (`crates/render/src/tree.rs`) as DOM. Math is the tree's sanitized MathML, drawn by the browser. |
 | `src/routes/` | Decks, study, import, browse, note editor, conflicts, settings, deck options and export (`deck.$id.tsx`), stats. `⌘K` palette in `src/components/Palette.tsx`. |
 
@@ -22,13 +23,15 @@ as they are; `src/styles.css` only adds app layout.
 bun install
 bun run wasm          # builds crates/wasm/pkg (needs llvm-ar; see crates/wasm/build-pkg.sh)
 bun run dev           # http://localhost:3000
+bun run test          # unit tests (bun test)
+bun run typecheck
 ```
 
-The dev server proxies `/v1` and `/dev-issuer` to `INZA_SERVER`
-(default `http://localhost:8080`). The app works without a server; sync starts
-after **Settings → Sign in (dev)**, which needs a server with `DEV_ISSUER=1`
-(binary built with `--features dev-issuer`; `docker compose up` at the repo root
-does this).
+The dev server proxies `/v1`, `/.well-known` and `/dev-issuer` to
+`INZA_SERVER` (default `http://localhost:8080`). The app works without a
+server. Sync starts after **Settings → Sign in**. With a server that runs the
+dev issuer (`DEV_ISSUER=1`, binary built with `--features dev-issuer`;
+`docker compose up` at the repo root does this), any name signs in.
 
 ## Build and serve from the Rust server
 
@@ -78,5 +81,4 @@ answers CORS for all origins by default; restrict it with
 | Variable | Default | Use |
 |---|---|---|
 | `VITE_INZA_SERVER` | same origin | Sync server origin. |
-| `VITE_AUTH_PROVIDER` | `dev` | `dev` or `workos` (AuthKit sign-in is not implemented yet). |
-| `VITE_WORKOS_CLIENT_ID` | | For AuthKit. |
+| `VITE_INZA_CLIENT_ID` | | The OAuth client ID registered with the issuer, with the redirect URI `<app origin>/auth/callback`. Not needed for the dev issuer. |

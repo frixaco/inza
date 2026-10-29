@@ -1,18 +1,12 @@
 /// <reference lib="webworker" />
 // The core worker: owns the account database (SQLite in OPFS) through the
-// Rust core compiled to WASM. Only the tab that holds the `inza-db` Web Lock
-// starts it (SYNC §9.4). Sync uses synchronous XHR, which a dedicated worker
-// may do (SYNC §8.2, crates/wasm).
+// Rust core compiled to WASM (crates/wasm). Only the tab that holds the
+// `inza-db` Web Lock starts it (SYNC §9.4). The core's sync calls a
+// blocking `request` function; a dedicated worker may use synchronous XHR
+// for it.
 
-import init, {
-  InzaStore,
-  type PreparedPackage,
-  compareTyped,
-  prepareImportFiles,
-  prepareImportZip,
-} from 'inza-wasm'
-import type { CoreError } from './types'
-import type { WorkerRequest, WorkerResponse } from './protocol'
+import init, { InzaStore, type PreparedPackage, compareTyped, prepareImportFiles, prepareImportZip } from 'inza-wasm'
+import type { CoreFailure, WorkerRequest, WorkerResponse } from './protocol'
 
 declare const self: DedicatedWorkerGlobalScope
 
@@ -20,159 +14,157 @@ let store: InzaStore | null = null
 let opening: Promise<void> | null = null
 const packages = new Map<number, PreparedPackage>()
 let nextHandle = 1
-let auth: { base: string; token: string | null } = { base: '', token: null }
-let lastStatus = 0
+let server = { base: '', token: null as string | null }
+/** The last HTTP answer, so a failed sync can report why it failed. */
+let last = { status: 0, retryAfterMs: undefined as number | undefined }
 
-class HttpError extends Error {}
+interface HttpResult {
+  status: number
+  contentType: string
+  body: Uint8Array
+  retryAfterMs?: number
+}
 
-/** One blocking HTTP request for `InzaStore.sync`. */
-function request(
-  method: string,
-  path: string,
-  contentType: string | null,
-  range: string | null,
-  body: Uint8Array,
-): { status: number; contentType: string; body: Uint8Array; retryAfterMs?: number } {
-  // An absolute URL is a presigned object-store URL (media, SYNC §10): sent
-  // as it is, never with the JWT (the URL carries its own signature).
+/** One blocking HTTP request for the core (crates/wasm, crate docs). An
+ *  absolute URL is a presigned object-store URL (SYNC §10): it is sent as it
+ *  is, without the JWT, and a PUT body has no `Content-Type`, which the
+ *  signature does not cover. */
+function request(method: string, path: string, contentType: string | null, range: string | null, body: Uint8Array): HttpResult {
   const absolute = path.startsWith('https://') || path.startsWith('http://')
   const xhr = new XMLHttpRequest()
-  xhr.open(method, absolute ? path : auth.base + path, false)
+  xhr.open(method, absolute ? path : server.base + path, false)
   xhr.responseType = 'arraybuffer'
-  if (!absolute && auth.token) xhr.setRequestHeader('Authorization', `Bearer ${auth.token}`)
-  if (contentType && !absolute) xhr.setRequestHeader('Content-Type', contentType)
+  if (!absolute && server.token) xhr.setRequestHeader('Authorization', `Bearer ${server.token}`)
+  if (!absolute && contentType) xhr.setRequestHeader('Content-Type', contentType)
   if (range) xhr.setRequestHeader('Range', range)
+  const bytes = body as Uint8Array<ArrayBuffer>
   try {
-    // A PUT body as a Blob with no type, so the browser adds no Content-Type
-    // header that the presigned signature does not cover.
-    const payload = method === 'GET' ? null : method === 'PUT' ? new Blob([body as Uint8Array<ArrayBuffer>]) : (body as Uint8Array<ArrayBuffer>)
-    xhr.send(payload)
+    xhr.send(method === 'GET' ? null : method === 'PUT' ? new Blob([bytes]) : bytes)
   } catch (e) {
-    lastStatus = 0
-    throw new HttpError(`server unreachable: ${(e as Error).message}`)
+    last = { status: 0, retryAfterMs: undefined }
+    throw new Error(`the server cannot be reached: ${(e as Error).message}`)
   }
-  lastStatus = xhr.status
   const retry = xhr.getResponseHeader('Retry-After')
+  const retryAfterMs = retry && /^\d+$/.test(retry) ? Number(retry) * 1000 : undefined
+  last = { status: xhr.status, retryAfterMs }
   return {
     status: xhr.status,
     contentType: xhr.getResponseHeader('Content-Type') ?? '',
     body: new Uint8Array(xhr.response as ArrayBuffer),
-    retryAfterMs: retry && /^\d+$/.test(retry) ? Number(retry) * 1000 : undefined,
+    retryAfterMs,
   }
 }
 
-function coreError(e: unknown): CoreError {
+/** The core throws `Error`s whose message is its error JSON. */
+function failure(e: unknown): CoreFailure {
   const message = e instanceof Error ? e.message : String(e)
   try {
     const j = JSON.parse(message)
     if (j && typeof j.kind === 'string') return j
   } catch {
-    /* not core JSON */
+    // Not the core's JSON: a bug or a browser error.
   }
   return { kind: 'internal', message }
 }
 
-function need(): InzaStore {
-  if (!store) throw new Error(JSON.stringify({ kind: 'not_open', message: 'database is not open' }))
-  return store
+function fail(kind: string, message: string): never {
+  throw new Error(JSON.stringify({ kind, message }))
+}
+
+function db(): InzaStore {
+  return store ?? fail('not_open', 'The database is not open.')
 }
 
 function pkg(handle: unknown): PreparedPackage {
-  const p = packages.get(Number(handle))
-  if (!p) throw new Error(JSON.stringify({ kind: 'invalid', message: 'the prepared package is gone; choose it again' }))
-  return p
+  return packages.get(Number(handle)) ?? fail('invalid', 'The prepared package is gone. Choose the package again.')
 }
 
-function prepared(p: PreparedPackage) {
+function keep(p: PreparedPackage) {
   const handle = nextHandle++
   packages.set(handle, p)
   return { handle, deckId: p.deckId(), title: p.title(), noteCount: p.noteCount() }
 }
 
+function drop(handle: unknown) {
+  packages.get(Number(handle))?.free()
+  packages.delete(Number(handle))
+}
+
+/** A copy of wasm bytes as a transferable ArrayBuffer. */
+const buffer = (b: Uint8Array | undefined | null) => (b ? (b.buffer as ArrayBuffer) : null)
 const json = (s: string) => JSON.parse(s)
-const str = (v: unknown) => JSON.stringify(v ?? {})
+const text = (v: unknown) => JSON.stringify(v ?? {})
 
-type Handler = (a: Record<string, any>) => unknown | Promise<unknown>
+/** Runs `f`; on failure adds the status of the last HTTP request. */
+function network<T>(f: () => T): T {
+  last = { status: 0, retryAfterMs: undefined }
+  try {
+    return f()
+  } catch (e) {
+    throw new Error(JSON.stringify({ ...failure(e), status: last.status, retryAfterMs: last.retryAfterMs }))
+  }
+}
 
-const handlers: Record<string, Handler> = {
-  async open(a) {
-    if (!opening) {
-      opening = (async () => {
-        await init()
-        store = await InzaStore.openOpfs(a.directory ?? 'inza', a.name ?? 'main.sqlite3')
-      })()
-    }
-    await opening
+type Args = Record<string, any>
+
+const handlers: Record<string, (a: Args) => unknown> = {
+  open: (a) => {
+    opening ??= init()
+      .then(async () => {
+        store = await InzaStore.openOpfs('inza', a.name)
+      })
+      .catch((e) => {
+        opening = null // the next open tries again
+        throw e
+      })
+    return opening.then(() => true)
+  },
+  setAuth: (a) => {
+    server = { base: a.base ?? '', token: a.token ?? null }
     return true
   },
-  setAuth(a) {
-    auth = { base: a.base ?? '', token: a.token ?? null }
-    return true
-  },
-  call: (a) => json(need().call(a.op, str(a.args))),
-  queue: (a) => json(need().studyQueue(str(a.filter))),
-  next: (a) => need().nextCard(str(a.filter)) ?? null,
-  render: (a) => json(need().renderCard(a.card, !!a.back)),
-  preview: (a) => json(need().previewAnswers(a.card)),
-  answer: (a) => json(need().answer(a.card, a.grade, a.durationMs ?? 0, str(a.filter))),
-  undo: () => need().undo(),
-  prepareZip: (a) => prepared(prepareImportZip(new Uint8Array(a.bytes))),
+  call: (a) => json(db().call(a.op, text(a.args))),
+  queue: (a) => json(db().studyQueue(text(a.filter))),
+  next: (a) => db().nextCard(text(a.filter)) ?? null,
+  render: (a) => json(db().renderCard(a.card, !!a.back)),
+  preview: (a) => json(db().previewAnswers(a.card)),
+  answer: (a) => json(db().answer(a.card, a.grade, a.durationMs ?? 0, text(a.filter))),
+  undo: () => db().undo(),
+  compareTyped: (a) => json(compareTyped(a.typed ?? '', a.expected ?? '')),
+  prepareZip: (a) => keep(prepareImportZip(new Uint8Array(a.bytes))),
   prepareFiles: (a) => {
     const files: Record<string, Uint8Array> = {}
-    for (const [k, v] of Object.entries(a.files as Record<string, ArrayBuffer>)) files[k] = new Uint8Array(v)
-    return prepared(prepareImportFiles(files))
+    for (const [path, bytes] of Object.entries(a.files as Record<string, ArrayBuffer>)) files[path] = new Uint8Array(bytes)
+    return keep(prepareImportFiles(files))
   },
-  previewImport: (a) => json(need().previewImport(pkg(a.handle), str(a.choices))),
+  previewImport: (a) => json(db().previewImport(pkg(a.handle), text(a.choices))),
   applyImport: (a) => {
-    const r = json(need().applyImport(pkg(a.handle), str(a.choices)))
-    packages.get(Number(a.handle))?.free()
-    packages.delete(Number(a.handle))
+    const r = json(db().applyImport(pkg(a.handle), text(a.choices)))
+    drop(a.handle)
     return r
   },
   dropPackage: (a) => {
-    packages.get(Number(a.handle))?.free()
-    packages.delete(Number(a.handle))
+    drop(a.handle)
     return true
   },
-  media: (a) => {
-    const b = need().getMedia(a.sha256)
-    return b ? b.buffer : null
-  },
-  exportZip: (a) => need().exportZip(a.deck, !!a.includePersonal).buffer,
-  compareTyped: (a) => json(compareTyped(a.typed ?? '', a.expected ?? '')),
-  sync: () => {
-    lastStatus = 0
-    try {
-      return json(need().sync(request))
-    } catch (e) {
-      const err = coreError(e)
-      throw new Error(JSON.stringify({ ...err, status: lastStatus }))
-    }
-  },
-  // Media after an event sync: upload what the server lacks, prefetch the
-  // media of cards due soon (none on cellular or Save-Data).
-  syncMedia: (a) => json(need().syncMedia(request, JSON.stringify({ download: a.download ?? 'none' }))),
-  // One blob on demand: local bytes, else a checked download; null while no
-  // device has uploaded it yet.
-  fetchMedia: (a) => {
-    const b = need().fetchMedia(request, a.sha256)
-    return b ? b.buffer : null
-  },
-  mediaStatus: () => json(need().mediaStatus()),
-  liveRequest: () => need().liveRequest().buffer,
-  liveMessage: (a) => need().liveMessage(new Uint8Array(a.bytes)),
+  exportZip: (a) => buffer(db().exportZip(a.deck, !!a.includePersonal)),
+  media: (a) => buffer(db().getMedia(a.sha256)),
+  mediaStatus: () => json(db().mediaStatus()),
+  sync: () => network(() => json(db().sync(request))),
+  syncMedia: (a) => network(() => json(db().syncMedia(request, JSON.stringify({ download: a.download ?? 'none' })))),
+  fetchMedia: (a) => network(() => buffer(db().fetchMedia(request, a.sha256))),
+  liveRequest: () => buffer(db().liveRequest()),
+  liveMessage: (a) => db().liveMessage(new Uint8Array(a.bytes)),
 }
 
 self.onmessage = async (ev: MessageEvent<WorkerRequest>) => {
   const { id, op, args } = ev.data
   let res: WorkerResponse
   try {
-    const h = handlers[op]
-    if (!h) throw new Error(JSON.stringify({ kind: 'invalid', message: `unknown worker op ${op}` }))
+    const h = handlers[op] ?? fail('invalid', `Unknown worker operation ${op}.`)
     res = { id, ok: true, value: await h(args ?? {}) }
   } catch (e) {
-    res = { id, ok: false, error: coreError(e) }
+    res = { id, ok: false, error: failure(e) }
   }
-  const transfer = res.ok && res.value instanceof ArrayBuffer ? [res.value] : []
-  self.postMessage(res, transfer)
+  self.postMessage(res, res.ok && res.value instanceof ArrayBuffer ? [res.value] : [])
 }

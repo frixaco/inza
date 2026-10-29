@@ -1,8 +1,8 @@
 import { Link, createFileRoute, useNavigate } from '@tanstack/react-router'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { core, CoreCallError } from '../core/client'
+import { core, CoreCallError, errorMessage } from '../core/client'
 import type {
-  AllAnswers, AnswerResult, DueCounts, Grade, MediaSlot, QueueEntryKind, ShownCard, StudyFilter, StudyQueue, TypedComparison,
+  AllAnswers, AnswerResult, DeckView, DueCounts, Grade, QueueEntry, MediaSlot, QueueEntryKind, ShownCard, StudyFilter, StudyQueue, TypedComparison,
 } from '../core/types'
 import { CardBack, CardFace } from '../components/CardView'
 import { fmtInt, fmtNext } from '../lib/format'
@@ -49,57 +49,56 @@ function Study() {
   const [typed, setTyped] = useState<Record<number, string>>({})
   const [results, setResults] = useState<Record<number, TypedComparison>>({})
   const [pressed, setPressed] = useState<Grade | null>(null)
-  const [tally, setTally] = useState<[number, number, number, number]>([0, 0, 0, 0])
+  /** Answers of this session, so undo can take them back one by one. */
+  const [answered, setAnswered] = useState(0)
   const [error, setError] = useState<string | null>(null)
-  const [undoable, setUndoable] = useState(false)
   const [deckTitle, setDeckTitle] = useState('')
+  const [notice, setNotice] = useState<string | null>(null)
   const busy = useRef(false)
 
-  const show = useCallback(
-    async (id: string | null, kind?: QueueEntryKind) => {
-      setRevealed(false)
-      setTyped({})
-      setResults({})
-      setPressed(null)
-      if (!id) {
-        setCur(null)
-        setDone(true)
-        return
-      }
-      const q = await core.run<StudyQueue>('queue', { filter })
-      const entry = [...q.learning, ...q.main].find((e) => e.card_id === id)
-      const front = await core.run<ShownCard>('render', { card: id, back: false })
-      setDeckTitle(front.deck_title)
-      setCounts(q.counts)
-      setCur({ id, kind: kind ?? entry?.kind ?? 'new', front, back: null, answers: null, shownAt: Date.now() })
-      setDone(false)
-    },
-    [filter],
-  )
+  /** Shows a queue entry (null: nothing left). The entry names the card's
+   *  queue, so the queue is read again only for its counts. */
+  const show = useCallback(async (entry: QueueEntry | null, next: DueCounts | null) => {
+    setRevealed(false)
+    setTyped({})
+    setResults({})
+    setPressed(null)
+    setCounts(next ?? (await core.run<StudyQueue>('queue', { filter })).counts)
+    if (!entry) {
+      setCur(null)
+      setDone(true)
+      return
+    }
+    const front = await core.run<ShownCard>('render', { card: entry.card_id, back: false })
+    setCur({ id: entry.card_id, kind: entry.kind, front, back: null, answers: null, shownAt: Date.now() })
+    setDone(false)
+  }, [filter])
 
   const loadNext = useCallback(async () => {
     try {
-      const id = await core.run<string | null>('next', { filter })
-      await show(id)
-      if (!id) setCounts((await core.run<StudyQueue>('queue', { filter })).counts)
+      await show(await core.call<QueueEntry | null>('next_card', { filter }), null)
     } catch (e) {
-      setError(e instanceof CoreCallError ? e.message : String(e))
+      setError(errorMessage(e))
     }
   }, [filter, show])
 
   useEffect(() => {
     loadNext()
-    if (deck) core.call<{ title: string }>('deck', { id: deck }).then((d) => setDeckTitle(d.title), () => {})
-  }, [loadNext, deck])
+  }, [loadNext])
 
-  // Sync can bring new cards or change the current one: refresh when idle.
+  useEffect(() => {
+    if (!deck) return
+    core.call<DeckView>('deck', { id: deck }).then((d) => setDeckTitle(d.title), () => {})
+  }, [deck])
+
+  // Sync can bring new cards or change counts: refresh unless the learner
+  // is looking at an answer.
   useEffect(
     () =>
       core.onChanged((ops) => {
-        if (ops.includes('sync') && !busy.current && (!cur || !revealed)) {
-          if (!cur) loadNext()
-          else core.run<StudyQueue>('queue', { filter }).then((q) => setCounts(q.counts), () => {})
-        }
+        if (!ops.includes('sync') || busy.current || revealed) return
+        if (!cur) loadNext()
+        else core.run<StudyQueue>('queue', { filter }).then((q) => setCounts(q.counts), () => {})
       }),
     [cur, revealed, loadNext, filter],
   )
@@ -122,7 +121,7 @@ function Study() {
       setRevealed(true)
       ;(document.activeElement as HTMLElement | null)?.blur?.()
     } catch (e) {
-      setError(e instanceof CoreCallError ? e.message : String(e))
+      setError(errorMessage(e))
     } finally {
       busy.current = false
     }
@@ -140,17 +139,12 @@ function Study() {
           durationMs: Math.min(Date.now() - cur.shownAt, 60_000),
           filter,
         })
-        setTally((t) => {
-          const n = [...t] as typeof t
-          n[g - 1]++
-          return n
-        })
-        setUndoable(true)
-        setCounts(r.counts)
+        setAnswered((n) => n + 1)
+        setNotice(r.suspended ? 'That card is a leech: it was suspended. Edit it or unsuspend it in its note.' : r.leeched ? 'That card is a leech: it was tagged leech. Rewriting it often helps.' : null)
         busy.current = false
-        await show(r.next?.card_id ?? null, r.next?.kind)
+        await show(r.next, r.counts)
       } catch (e) {
-        setError(e instanceof CoreCallError ? e.message : String(e))
+        setError(errorMessage(e))
         busy.current = false
       }
     },
@@ -158,17 +152,20 @@ function Study() {
   )
 
   const undo = useCallback(async () => {
-    if (busy.current) return
+    if (busy.current || answered === 0) return
+    busy.current = true
     try {
       await core.run('undo')
-      setUndoable(false)
+      setAnswered((n) => n - 1)
+      setNotice(null)
+      busy.current = false
       await loadNext()
     } catch (e) {
-      const ce = e instanceof CoreCallError ? e.core : null
-      if (ce?.kind === 'nothing_to_undo') setUndoable(false)
-      else setError(e instanceof Error ? e.message : String(e))
+      busy.current = false
+      if (e instanceof CoreCallError && e.core.kind === 'nothing_to_undo') setAnswered(0)
+      else setError(errorMessage(e))
     }
-  }, [loadNext])
+  }, [loadNext, answered])
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -232,7 +229,6 @@ function Study() {
   const onPlay = (m: MediaSlot) => playList([{ key: m.key, kind: m.kind, src: m.src }], urls)
 
   const left = counts ? counts.new + counts.learning + counts.review : 0
-  const answered = tally.reduce((a, b) => a + b, 0)
   const title = deckTitle || (deck ? deck : 'All decks')
 
   if (error) {
@@ -248,6 +244,7 @@ function Study() {
     return (
       <main className="main">
         <div className="page-head"><h1 className="t-title">{title}</h1></div>
+        {notice ? <Notice text={notice} onClose={() => setNotice(null)} /> : null}
         <div className="empty">
           <p className="t-heading" style={{ margin: 0 }}>Done for now.</p>
           <p className="t-body" style={{ margin: 0 }}>
@@ -256,7 +253,7 @@ function Study() {
           </p>
           <div className="row">
             <Link to="/" className="btn btn--solid">Back to decks</Link>
-            {undoable ? <button className="btn btn--ghost" onClick={undo}>Undo last answer</button> : null}
+            {answered > 0 ? <button className="btn btn--ghost" onClick={undo}>Undo last answer</button> : null}
           </div>
         </div>
       </main>
@@ -295,6 +292,8 @@ function Study() {
             {Array.from({ length: n }, (_, i) => <i key={i} className={i < on ? 'on' : undefined} />)}
           </div>
         </div>
+
+        {notice ? <Notice text={notice} onClose={() => setNotice(null)} /> : null}
 
         <article className={`card${revealed ? ' is-revealed' : ''}`} aria-label={revealed ? 'Flashcard, answer shown' : 'Flashcard, front'} aria-live="polite">
           <header className="card__bar">
@@ -352,11 +351,20 @@ function Study() {
             </span>
           ) : null}
           <span className="hint-side">
-            <button className="btn btn--ghost btn--sm" onClick={undo} disabled={!undoable}>Undo</button>
+            <button className="btn btn--ghost btn--sm" onClick={undo} disabled={answered === 0}>Undo</button>
             <kbd className="kbd" aria-hidden="true">Z</kbd>
           </span>
         </div>
       </div>
     </main>
+  )
+}
+
+function Notice({ text, onClose }: { text: string; onClose: () => void }) {
+  return (
+    <div className="notice notice--warn" role="status">
+      <span className="t-small c-ink grow">{text}</span>
+      <button className="btn btn--ghost btn--sm" onClick={onClose}>Dismiss</button>
+    </div>
   )
 }

@@ -27,12 +27,25 @@ function Row({ name, hint, htmlFor, children }: { name: string; hint?: string; h
   )
 }
 
-function Num({ id, value, onChange, unit, min = 0, max = 99999, step = 1 }: { id: string; value: number; onChange: (v: number) => void; unit?: string; min?: number; max?: number; step?: number }) {
+/** A number field that keeps what the learner types and clamps it to
+ *  `min`–`max` when the field loses focus. */
+function Num({ id, value, onChange, unit, min = 0, max = 99999 }: { id: string; value: number; onChange: (v: number) => void; unit?: string; min?: number; max?: number }) {
+  const [draft, setDraft] = useState<string | null>(null)
+  const commit = () => {
+    if (draft == null) return
+    const n = Math.round(Number(draft))
+    onChange(Number.isFinite(n) && draft.trim() !== '' ? Math.max(min, Math.min(max, n)) : value)
+    setDraft(null)
+  }
   return (
     <span className="numfield">
-      <input id={id} type="number" inputMode="decimal" min={min} max={max} step={step} value={value}
-        onKeyDown={(e) => e.stopPropagation()}
-        onChange={(e) => onChange(Math.max(min, Math.min(max, Number(e.target.value) || 0)))} />
+      <input id={id} type="text" inputMode="numeric" value={draft ?? String(value)}
+        onKeyDown={(e) => {
+          e.stopPropagation()
+          if (e.key === 'Enter') commit()
+        }}
+        onChange={(e) => setDraft(e.target.value.replace(/[^\d]/g, ''))}
+        onBlur={commit} />
       {unit ? <span>{unit}</span> : null}
     </span>
   )
@@ -173,8 +186,8 @@ function DeckOptions() {
           <Row name="Relearning steps" hint="Minutes, separated by spaces" htmlFor="o-rs">
             <label className="field" style={{ width: 160 }}><input id="o-rs" value={relearn} onKeyDown={(e) => e.stopPropagation()} onChange={(e) => { setRelearn(e.target.value); setSaved(false) }} /></label>
           </Row>
-          <Row name="Desired retention" hint="0.70 to 0.99. Higher means more reviews" htmlFor="o-ret">
-            <Num id="o-ret" value={Math.round(s.desired_retention * 100) / 100} min={0.7} max={0.99} step={0.01} onChange={(v) => set({ desired_retention: Math.round(v * 100) / 100 })} />
+          <Row name="Desired retention" hint="The chance to remember a card when it is due, 70 to 99%. Higher means more reviews" htmlFor="o-ret">
+            <Num id="o-ret" value={Math.round(s.desired_retention * 100)} min={70} max={99} onChange={(v) => set({ desired_retention: v / 100 })} unit="%" />
           </Row>
           <Row name="Maximum interval" htmlFor="o-max"><Num id="o-max" value={s.maximum_interval_days} min={1} max={36500} onChange={(v) => set({ maximum_interval_days: v })} unit="days" /></Row>
           <Row name="Leech threshold" hint="Lapses; 0 turns leech detection off" htmlFor="o-leech"><Num id="o-leech" value={s.leech_threshold} max={99} onChange={(v) => set({ leech_threshold: v })} unit="lapses" /></Row>

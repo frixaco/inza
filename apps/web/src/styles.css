@@ -53,6 +53,9 @@ button { font: inherit; }
 .notice--warn { border-color: color-mix(in oklab, var(--hard) 50%, var(--line)); }
 .notice--error { border-color: color-mix(in oklab, var(--again) 50%, var(--line)); }
 .error-text { color: var(--again-ink); font: 400 14px/20px var(--font-ui); }
+/* An action inside a line of text. */
+.link-button { padding: 0; border: 0; background: none; color: var(--ink); font: inherit; text-decoration: underline; text-underline-offset: 2px; cursor: pointer; }
+.link-button:hover { text-decoration-thickness: 2px; }
 .mono { font-family: var(--font-mono); font-size: 13px; }
 
 /* ── Text field and select (same shape as NumberField) ─────── */
@@ -93,7 +96,6 @@ button { font: inherit; }
 .decks__head { display: flex; justify-content: flex-end; padding: 0 16px; }
 .decks__head .counts__row { gap: 2px; }
 .decks__head .counts__row > * { width: 44px; }
-.deck-row__main .btn { margin-left: 8px; }
 
 /* ── Study ─────────────────────────────────────────────────── */
 .study { display: flex; flex-direction: column; gap: 16px; }
@@ -159,9 +161,6 @@ button { font: inherit; }
 .card__back { width: 100%; max-width: 560px; }
 /* The front stays where it is on the reveal; the answer appears below it. */
 .study .card__face { justify-content: flex-start; padding-top: 56px; }
-a.badge { text-decoration: none; }
-.card:not(.is-revealed) .card__back { visibility: hidden; }
-.card__back[aria-hidden="true"] * { visibility: hidden; }
 
 /* Content colors: seven names (DECK §6), readable on both themes */
 .cc-red { color: var(--again-ink); } .cc-green { color: var(--good-ink); } .cc-blue { color: var(--easy-ink); }
@@ -251,14 +250,20 @@ a.badge { text-decoration: none; }
 
 /* ── Editor ────────────────────────────────────────────────── */
 .editor-field { display: flex; flex-direction: column; gap: 6px; }
-.editor-field > label { display: flex; gap: 8px; align-items: baseline; }
+.editor-field__head { display: flex; align-items: center; gap: 8px; min-height: 36px; }
+.editor-field__head .setting__name { flex: 0 1 auto; }
+.editor-field__tool { margin-left: auto; }
+.editor-field .textarea { margin-top: 2px; }
 
 /* ── Palette modal ─────────────────────────────────────────── */
 .palette__item .t-meta { margin-left: auto; }
 
 @media (max-width: 640px) {
-  .topbar { padding: 0 12px; gap: 4px; }
-  .brand { margin-right: 4px; }
+  /* The nav gets its own row, so every page stays one tap away. */
+  .topbar { flex-wrap: wrap; height: auto; padding: 8px 12px 4px; row-gap: 4px; }
+  .topbar__end { margin-left: auto; }
+  .topbar nav { order: 3; flex-basis: 100%; gap: 0; margin: 0 -8px; justify-content: space-between; }
+  .topbar nav .btn { padding: 0 6px; font-size: 13px; }
   .main { padding: 20px 16px 48px; }
   .sum { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .versions { grid-template-columns: 1fr; }
@@ -269,10 +274,21 @@ a.badge { text-decoration: none; }
   .hide-sm { display: none; }
 }
 
-/* ── Deck row options link (a sibling of the row link, no nested anchors) ── */
-.deck-item { position: relative; }
-.deck-item .deck-row__text { padding-right: 76px; }
-.deck-item__opts { position: absolute; top: 32px; right: 164px; transform: translateY(-50%); }
+/* ── Deck row with an options button: the title link covers the row
+   (no nested links), the button sits above it. ── */
+.deck-row--link { position: relative; }
+.deck-row--link:focus-within { outline: 2px solid var(--focus); outline-offset: 2px; }
+.deck-row__stretch { text-decoration: none; outline: none; }
+.deck-row__stretch::after { content: ""; position: absolute; inset: 0; border-radius: inherit; }
+.deck-row__opts { position: relative; z-index: 1; }
+.deck-row__sub > * { white-space: nowrap; }
+/* Phones: title on its own line; Options and the counts below it. */
+@media (max-width: 640px) {
+  .deck-row--link .deck-row__main { flex-wrap: wrap; row-gap: 4px; }
+  .deck-row--link .deck-row__text { flex-basis: 100%; }
+  .deck-row--link .deck-row__opts { margin-right: auto; margin-left: -12px; }
+  .decks__head { display: none; }
+}
 
 /* ── Stats forecast ────────────────────────────────────────── */
 .forecast { display: flex; align-items: flex-end; gap: 3px; height: 120px; }

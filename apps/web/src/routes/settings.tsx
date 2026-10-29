@@ -1,11 +1,11 @@
 import { createFileRoute } from '@tanstack/react-router'
 import { useEffect, useState } from 'react'
-import { core, CoreCallError } from '../core/client'
+import { core, CoreCallError, errorMessage } from '../core/client'
 import { useCore, useSyncStatus } from '../core/hooks'
-import { authConfig, databaseName, session, signInDev, signInWorkOS, signOut } from '../core/auth'
+import { type Issuer, beginSignIn, databaseName, discover, session, signInDev, signOut } from '../core/auth'
 import type { UserSettingsView } from '../core/types'
 import { type Theme, getTheme, setTheme } from '../lib/theme'
-import { ago } from '../lib/format'
+import { ago, fmtInt } from '../lib/format'
 
 export const Route = createFileRoute('/settings')({ component: Settings })
 
@@ -38,6 +38,7 @@ function Settings() {
   }
 
   const s = user.data?.settings
+  const here = Intl.DateTimeFormat().resolvedOptions().timeZone
   return (
     <main className="main">
       <div className="page-head"><h1 className="t-title">Settings</h1></div>
@@ -86,7 +87,14 @@ function Settings() {
               <div className="setting__main">
                 <div className="setting__text">
                   <label className="setting__name" htmlFor="tz">Time zone</label>
-                  <span className="setting__hint">This browser: {Intl.DateTimeFormat().resolvedOptions().timeZone}</span>
+                  {s.timezone === here ? (
+                    <span className="setting__hint">The time zone of this browser</span>
+                  ) : (
+                    <span className="setting__hint">
+                      This browser is in {here}.{' '}
+                      <button type="button" className="link-button" onClick={() => save({ timezone: here })}>Use {here}</button>
+                    </span>
+                  )}
                 </div>
                 <label className="field field--select" style={{ width: 240 }}>
                   <select id="tz" value={s.timezone} onChange={(e) => save({ timezone: e.target.value })}>
@@ -124,19 +132,26 @@ function Settings() {
 function Account() {
   const st = useSyncStatus()
   const s = session()
-  const [sub, setSub] = useState('dev-user')
+  const [issuer, setIssuer] = useState<Issuer | null>(null)
+  const [name, setName] = useState('')
   const [error, setError] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
 
+  useEffect(() => {
+    if (s) return
+    discover().then(setIssuer, (e) => setError(`Sign-in is not available: ${errorMessage(e)}`))
+  }, [s])
+
   const signIn = async () => {
+    if (!issuer) return
     setBusy(true)
     setError(null)
     try {
-      if (authConfig.provider === 'workos') await signInWorkOS()
-      await signInDev(sub.trim() || 'dev-user')
+      if (!issuer.dev) await beginSignIn(issuer)
+      await signInDev(name.trim())
       core.reloadAll()
     } catch (e) {
-      setError((e as Error).message)
+      setError(errorMessage(e))
       setBusy(false)
     }
   }
@@ -148,14 +163,14 @@ function Account() {
         <div className="settings">
           <div className="setting setting--switch">
             <div className="setting__text">
-              <span className="setting__name">{s.sub}</span>
+              <span className="setting__name">{s.name}</span>
               <span className="setting__hint">
-                {s.provider === 'dev' ? 'Dev sign-in' : 'Signed in'} · {st.state === 'syncing' ? 'syncing' : `last sync ${ago(st.lastSync)}`}
-                {st.unacked ? ` · ${st.unacked} changes not synced` : ''}
+                {s.dev ? 'Development sign-in' : 'Signed in'} · {st.state === 'syncing' ? 'syncing' : `last sync ${ago(st.lastSync)}`}
+                {st.unacked ? ` · ${fmtInt(st.unacked)} changes not synced` : ''}
               </span>
-              {st.message && st.state !== 'idle' ? <span className="error-text">{st.message}</span> : null}
+              {st.message ? <span className="error-text">{st.message}</span> : null}
             </div>
-            <button className="btn btn--sm" onClick={() => core.syncSoon(0)}>Sync now</button>
+            <button className="btn btn--sm" onClick={() => core.syncNow()}>Sync now</button>
             <button className="btn btn--ghost btn--sm" onClick={() => { signOut(); core.reloadAll() }}>Sign out</button>
           </div>
         </div>
@@ -168,16 +183,17 @@ function Account() {
                 <span className="setting__hint">Everything works offline on this device. Sign in to sync with your other devices.</span>
               </div>
             </div>
-            {authConfig.provider === 'workos' ? (
-              <div className="row"><button className="btn btn--solid" onClick={signIn} disabled={busy}>Sign in</button></div>
-            ) : (
-              <div className="row">
+            {issuer?.dev ? (
+              <form className="row" onSubmit={(e) => { e.preventDefault(); signIn() }}>
                 <label className="field" style={{ width: 220 }}>
-                  <input aria-label="Dev account" value={sub} onChange={(e) => setSub(e.target.value)} onKeyDown={(e) => e.key === 'Enter' && signIn()} />
+                  <input aria-label="Account name" placeholder="Account name" required value={name} onChange={(e) => setName(e.target.value)} />
                 </label>
-                <button className="btn btn--solid" onClick={signIn} disabled={busy}>Sign in (dev)</button>
-              </div>
-            )}
+                <button className="btn btn--solid" disabled={busy || !name.trim()}>Sign in</button>
+                <span className="t-meta">Development server: any name signs in.</span>
+              </form>
+            ) : issuer ? (
+              <div className="row"><button className="btn btn--solid" onClick={signIn} disabled={busy}>Sign in</button></div>
+            ) : null}
             {error ? <span className="error-text">{error}</span> : null}
           </div>
         </div>

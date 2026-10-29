@@ -2,7 +2,7 @@ import { createFileRoute, useNavigate } from '@tanstack/react-router'
 import { useEffect, useState } from 'react'
 import { core } from '../core/client'
 import { useCore } from '../core/hooks'
-import type { CardRow, DeckView, StateFilter } from '../core/types'
+import type { CardRow, DeckView } from '../core/types'
 import { fmtInt, fmtSecs } from '../lib/format'
 
 export const Route = createFileRoute('/browse')({
@@ -13,13 +13,18 @@ export const Route = createFileRoute('/browse')({
   component: Browse,
 })
 
-const TABS: { state: StateFilter | null; label: string; cls: string }[] = [
-  { state: null, label: 'All', cls: 'c-ink-2' },
-  { state: 'new', label: 'New', cls: 'c-easy' },
-  { state: 'learning', label: 'Learning', cls: 'c-again' },
-  { state: 'review', label: 'Review', cls: 'c-good' },
-  { state: 'suspended', label: 'Suspended', cls: 'c-ink-3' },
+type Tab = 'all' | 'new' | 'learning' | 'review' | 'suspended'
+
+const TABS: { tab: Tab; label: string; cls: string; has: (r: CardRow) => boolean }[] = [
+  { tab: 'all', label: 'All', cls: 'c-ink-2', has: () => true },
+  { tab: 'new', label: 'New', cls: 'c-easy', has: (r) => r.phase === 'new' },
+  { tab: 'learning', label: 'Learning', cls: 'c-again', has: (r) => r.phase === 'learning' || r.phase === 'relearning' },
+  { tab: 'review', label: 'Review', cls: 'c-good', has: (r) => r.phase === 'review' },
+  { tab: 'suspended', label: 'Suspended', cls: 'c-ink-3', has: (r) => r.suspended },
 ]
+
+/** Rows drawn at once; the search narrows the rest. */
+const SHOWN = 500
 
 function dueText(r: CardRow): string {
   if (r.due.kind === 'new') return `#${r.due.position + 1}`
@@ -31,7 +36,7 @@ function Browse() {
   const search = Route.useSearch()
   const nav = useNavigate({ from: '/browse' })
   const [text, setText] = useState(search.q ?? '')
-  const [state, setState] = useState<StateFilter | null>(null)
+  const [tab, setTab] = useState<Tab>('all')
   const deck = search.deck ?? ''
   const [q, setQ] = useState(text)
 
@@ -41,21 +46,11 @@ function Browse() {
   }, [text])
 
   const decks = useCore(() => core.call<DeckView[]>('decks'), [])
-  const counts = useCore(
-    async () => {
-      const out: Record<string, number> = {}
-      for (const t of TABS) {
-        const rows = await core.call<CardRow[]>('search', { query: { deck: deck || null, text: q || null, state: t.state } })
-        out[t.state ?? 'all'] = rows.length
-      }
-      return out
-    },
-    [q, deck],
-  )
-  const rows = useCore(
-    () => core.call<CardRow[]>('search', { query: { deck: deck || null, text: q || null, state, limit: 500 } }),
-    [q, deck, state],
-  )
+  // One search; the tabs count and filter its rows.
+  const all = useCore(() => core.call<CardRow[]>('search', { query: { deck: deck || null, text: q || null } }), [q, deck])
+  const counts = Object.fromEntries(TABS.map((t) => [t.tab, all.data?.filter(t.has).length ?? 0])) as Record<Tab, number>
+  const matching = all.data?.filter(TABS.find((t) => t.tab === tab)!.has)
+  const rows = matching?.slice(0, SHOWN)
   const title = (id: string) => decks.data?.find((d) => d.id === id)?.title ?? id
 
   return (
@@ -73,22 +68,29 @@ function Browse() {
         </label>
       </div>
       <div className="tabs" role="tablist" aria-label="Card filter">
-        {TABS.map((t) => (
+        {TABS.map((t, i) => (
           <button
-            key={t.label}
+            key={t.tab}
             className="tab"
             role="tab"
-            aria-selected={state === t.state}
-            tabIndex={state === t.state ? 0 : -1}
-            onClick={() => setState(t.state)}
+            aria-selected={tab === t.tab}
+            tabIndex={tab === t.tab ? 0 : -1}
+            onClick={() => setTab(t.tab)}
+            onKeyDown={(e) => {
+              const d = e.key === 'ArrowRight' ? 1 : e.key === 'ArrowLeft' ? -1 : 0
+              if (!d) return
+              const next = TABS[(i + d + TABS.length) % TABS.length]
+              setTab(next.tab)
+              ;(e.currentTarget.parentElement?.children[TABS.indexOf(next)] as HTMLElement | undefined)?.focus()
+            }}
           >
-            {t.label} <small className={t.cls}>{counts.data ? fmtInt(counts.data[t.state ?? 'all'] ?? 0) : ''}</small>
+            {t.label} <small className={t.cls}>{all.data ? fmtInt(counts[t.tab]) : ''}</small>
           </button>
         ))}
       </div>
-      {rows.error ? <p className="error-text">{rows.error.message}</p> : null}
-      {rows.data && rows.data.length === 0 ? <p className="t-body">No cards match.</p> : null}
-      {rows.data && rows.data.length > 0 ? (
+      {all.error ? <p className="error-text">{all.error.message}</p> : null}
+      {rows && rows.length === 0 ? <p className="t-body">No cards match.</p> : null}
+      {rows && rows.length > 0 ? (
         <table className="table">
           <thead>
             <tr>
@@ -101,7 +103,7 @@ function Browse() {
             </tr>
           </thead>
           <tbody>
-            {rows.data.map((r) => (
+            {rows.map((r) => (
               <tr key={r.card_id} onClick={() => nav({ to: '/edit/$key', params: { key: r.note_key } })} tabIndex={0}
                 onKeyDown={(e) => e.key === 'Enter' && nav({ to: '/edit/$key', params: { key: r.note_key } })}>
                 <td title={r.sort_field}>
@@ -123,6 +125,7 @@ function Browse() {
           </tbody>
         </table>
       ) : null}
+      {matching && matching.length > SHOWN ? <p className="t-meta">The first {fmtInt(SHOWN)} of {fmtInt(matching.length)} cards. Search to narrow the list.</p> : null}
     </main>
   )
 }

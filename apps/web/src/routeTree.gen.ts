@@ -16,6 +16,7 @@ import { Route as ImportRouteImport } from './routes/import'
 import { Route as SettingsRouteImport } from './routes/settings'
 import { Route as StatsRouteImport } from './routes/stats'
 import { Route as StudyRouteImport } from './routes/study'
+import { Route as AuthCallbackRouteImport } from './routes/auth.callback'
 import { Route as DeckIdRouteImport } from './routes/deck.$id'
 import { Route as EditKeyRouteImport } from './routes/edit.$key'
 
@@ -54,6 +55,11 @@ const StudyRoute = StudyRouteImport.update({
   path: '/study',
   getParentRoute: () => rootRouteImport,
 } as any)
+const AuthCallbackRoute = AuthCallbackRouteImport.update({
+  id: '/auth/callback',
+  path: '/auth/callback',
+  getParentRoute: () => rootRouteImport,
+} as any)
 const DeckIdRoute = DeckIdRouteImport.update({
   id: '/deck/$id',
   path: '/deck/$id',
@@ -73,6 +79,7 @@ export interface FileRoutesByFullPath {
   '/settings': typeof SettingsRoute
   '/stats': typeof StatsRoute
   '/study': typeof StudyRoute
+  '/auth/callback': typeof AuthCallbackRoute
   '/deck/$id': typeof DeckIdRoute
   '/edit/$key': typeof EditKeyRoute
 }
@@ -84,6 +91,7 @@ export interface FileRoutesByTo {
   '/settings': typeof SettingsRoute
   '/stats': typeof StatsRoute
   '/study': typeof StudyRoute
+  '/auth/callback': typeof AuthCallbackRoute
   '/deck/$id': typeof DeckIdRoute
   '/edit/$key': typeof EditKeyRoute
 }
@@ -96,6 +104,7 @@ export interface FileRoutesById {
   '/settings': typeof SettingsRoute
   '/stats': typeof StatsRoute
   '/study': typeof StudyRoute
+  '/auth/callback': typeof AuthCallbackRoute
   '/deck/$id': typeof DeckIdRoute
   '/edit/$key': typeof EditKeyRoute
 }
@@ -109,6 +118,7 @@ export interface FileRouteTypes {
     | '/settings'
     | '/stats'
     | '/study'
+    | '/auth/callback'
     | '/deck/$id'
     | '/edit/$key'
   fileRoutesByTo: FileRoutesByTo
@@ -120,6 +130,7 @@ export interface FileRouteTypes {
     | '/settings'
     | '/stats'
     | '/study'
+    | '/auth/callback'
     | '/deck/$id'
     | '/edit/$key'
   id:
@@ -131,6 +142,7 @@ export interface FileRouteTypes {
     | '/settings'
     | '/stats'
     | '/study'
+    | '/auth/callback'
     | '/deck/$id'
     | '/edit/$key'
   fileRoutesById: FileRoutesById
@@ -143,6 +155,7 @@ export interface RootRouteChildren {
   SettingsRoute: typeof SettingsRoute
   StatsRoute: typeof StatsRoute
   StudyRoute: typeof StudyRoute
+  AuthCallbackRoute: typeof AuthCallbackRoute
   DeckIdRoute: typeof DeckIdRoute
   EditKeyRoute: typeof EditKeyRoute
 }
@@ -198,6 +211,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof StudyRouteImport
       parentRoute: typeof rootRouteImport
     }
+    '/auth/callback': {
+      id: '/auth/callback'
+      path: '/auth/callback'
+      fullPath: '/auth/callback'
+      preLoaderRoute: typeof AuthCallbackRouteImport
+      parentRoute: typeof rootRouteImport
+    }
     '/deck/$id': {
       id: '/deck/$id'
       path: '/deck/$id'
@@ -223,6 +243,7 @@ const rootRouteChildren: RootRouteChildren = {
   SettingsRoute: SettingsRoute,
   StatsRoute: StatsRoute,
   StudyRoute: StudyRoute,
+  AuthCallbackRoute: AuthCallbackRoute,
   DeckIdRoute: DeckIdRoute,
   EditKeyRoute: EditKeyRoute,
 }

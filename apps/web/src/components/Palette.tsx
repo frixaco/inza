@@ -54,7 +54,7 @@ export function Palette({ onClose }: { onClose: () => void }) {
       { verb: 'Import', deck: 'deck package…', meta: '', run: go(() => nav({ to: '/import' })) },
       { verb: 'Open', deck: 'conflicts', meta: '', run: go(() => nav({ to: '/conflicts' })) },
       { verb: 'Open', deck: 'settings', meta: '', run: go(() => nav({ to: '/settings' })) },
-      { verb: 'Sync', deck: 'now', meta: '', run: go(() => core.syncSoon(0)) },
+      { verb: 'Sync', deck: 'now', meta: '', run: go(() => core.syncNow()) },
       { verb: 'Switch', deck: getTheme() === 'dark' ? 'to light theme' : 'to dark theme', meta: '', run: go(() => setTheme(getTheme() === 'dark' ? 'light' : 'dark')) },
     ],
     // eslint-disable-next-line react-hooks/exhaustive-deps
