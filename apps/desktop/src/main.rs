@@ -223,9 +223,11 @@ fn main() {
         menus(cx);
         let options = WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(Bounds::centered(None, size(px(1180.0), px(880.0)), cx))),
+            // The app's top bar draws the title bar area in the page colour.
             titlebar: Some(TitlebarOptions {
                 title: Some("Inza".into()),
-                ..Default::default()
+                appears_transparent: true,
+                traffic_light_position: Some(point(px(20.0), px(23.0))),
             }),
             window_min_size: Some(size(px(720.0), px(560.0))),
             ..Default::default()

@@ -99,6 +99,8 @@ pub struct InzaApp {
     pub edit: Option<EditState>,
     pub palette: Option<PaletteState>,
     pub error: Option<String>,
+    /// A mouse press on the top bar that may become a window drag.
+    drag_window: bool,
     _subs: Vec<Subscription>,
     _tasks: Vec<Task<()>>,
 }
@@ -205,6 +207,7 @@ impl InzaApp {
             edit: None,
             palette: None,
             error: None,
+            drag_window: false,
             _subs: subs,
             _tasks: tasks,
         };
@@ -585,7 +588,7 @@ impl InzaApp {
 
     // ---- top bar ----
 
-    fn topbar(&self, p: &Palette, cx: &mut Context<Self>) -> impl IntoElement {
+    fn topbar(&self, p: &Palette, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
         let nav: [(&str, Screen); 5] = [
             ("Decks", Screen::Decks),
             ("Browse", Screen::Browse),
@@ -604,21 +607,41 @@ impl InzaApp {
                 label.into()
             };
             let mut b = ui::button(SharedString::from(format!("nav-{screen:?}")), label, Btn::Ghost, Size::Sm, p)
-                .on_click(cx.listener(move |this, _, window, cx| this.go(screen, window, cx)));
+                .on_click(cx.listener(move |this, _, window, cx| this.go(screen, window, cx)))
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation());
             if on {
                 b = b.bg(p.hover).text_color(p.ink);
             }
             row = row.child(b);
         }
+        // The window title bar is transparent, so this bar is the title
+        // bar: it moves the window and leaves room for the traffic lights.
+        let left = if cfg!(target_os = "macos") && !window.is_fullscreen() { 104.0 } else { 24.0 };
         div()
+            .id("topbar")
             .flex()
             .flex_none()
             .items_center()
             .gap(px(8.0))
             .h(px(60.0))
-            .px(px(24.0))
+            .pl(px(left))
+            .pr(px(24.0))
             .border_b_1()
             .border_color(p.line)
+            .on_mouse_down(MouseButton::Left, cx.listener(|this, e: &MouseDownEvent, window, _| {
+                if e.click_count == 2 {
+                    window.titlebar_double_click();
+                } else {
+                    this.drag_window = true;
+                }
+            }))
+            .on_mouse_up(MouseButton::Left, cx.listener(|this, _, _, _| this.drag_window = false))
+            .on_mouse_move(cx.listener(|this, _, window, _| {
+                if this.drag_window {
+                    this.drag_window = false;
+                    window.start_window_move();
+                }
+            }))
             .child(
                 div()
                     .id("brand")
@@ -629,11 +652,14 @@ impl InzaApp {
                     .cursor_pointer()
                     .child(div().size(px(10.0)).rounded(px(3.0)).bg(p.orange))
                     .child(ui::text("Inza", 16.0, 16.0, FontWeight::SEMIBOLD, p.ink))
-                    .on_click(cx.listener(|this, _, window, cx| this.go(Screen::Decks, window, cx))),
+                    .on_click(cx.listener(|this, _, window, cx| this.go(Screen::Decks, window, cx)))
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation()),
             )
             .child(row)
             .child(
                 div()
+                    .id("topbar-end")
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                     .flex()
                     .items_center()
                     .gap(px(8.0))
@@ -890,7 +916,7 @@ impl Render for InzaApp {
             .bg(p.bg)
             .text_color(p.ink)
             .font_family(FONT_UI)
-            .child(self.topbar(&p, cx))
+            .child(self.topbar(&p, window, cx))
             .child(content);
         if let Some(pal) = self.palette_view(&p, cx) {
             root = root.child(pal);
