@@ -147,10 +147,12 @@ test.afterAll(async () => {
 test('first load: bytes, wasm, time to the deck list (empty account, no cache)', async () => {
   const bytes: Record<string, number> = {}
   let requests = 0
+  let wasmRequests = 0
   const onDone = async (req: import('@playwright/test').Request) => {
     const s = await req.sizes().catch(() => null)
     if (!s) return
     requests++
+    if (new URL(req.url()).pathname.endsWith('.wasm')) wasmRequests++
     const path = new URL(req.url()).pathname
     const kind = path.endsWith('.wasm') ? 'wasm' : path.endsWith('.js') ? 'js' : path.endsWith('.css') ? 'css' : /\.woff2?$/.test(path) ? 'font' : 'other'
     bytes[kind] = (bytes[kind] ?? 0) + s.responseBodySize + s.responseHeadersSize
@@ -158,6 +160,8 @@ test('first load: bytes, wasm, time to the deck list (empty account, no cache)',
   ctx.on('requestfinished', onDone)
   await page.goto('/')
   const decks = await afterNav(page, `document.querySelector('.empty') || document.querySelector('.deck-row')`)
+  // Until the service worker has its precache: its downloads count too.
+  await expect.poll(() => page.evaluate(() => navigator.serviceWorker.controller !== null), { timeout: 30_000 }).toBe(true)
   await page.waitForLoadState('networkidle')
   ctx.off('requestfinished', onDone)
   const nav = await page.evaluate(() => {
@@ -173,6 +177,7 @@ test('first load: bytes, wasm, time to the deck list (empty account, no cache)',
   record('cold: deck list shown', decks, 'ms')
   for (const [k, v] of Object.entries(bytes)) record(`cold: bytes over the network, ${k}`, v / 1024, 'KiB')
   record('cold: requests', requests, '')
+  record('cold: wasm downloads (page, worker and service worker)', wasmRequests, '')
   expect(decks).toBeLessThan(30_000)
 })
 
@@ -199,11 +204,13 @@ test(`a deck of ${NOTES} notes: deck list, first card, browse`, async () => {
 
   // A page load straight onto the deck list and onto the study screen.
   await page.goto('/')
-  record(`warm load, ${NOTES} notes: deck list shown`, await afterNav(page, `document.querySelector('.deck-row__sub')?.textContent.includes('cards')`), 'ms')
+  record(`warm load, ${NOTES} notes: deck rows with due counts shown`, await afterNav(page, `document.querySelector('.deck-row .counts__row')`), 'ms')
+  record(`warm load, ${NOTES} notes: deck list complete (answers today, card count)`, await afterNav(page, `document.querySelector('.deck-row__sub')?.textContent.includes('cards')`), 'ms')
   await page.goto('/study?deck=stress%2Fbig')
   record(`warm load, ${NOTES} notes: first card shown`, await afterNav(page, `document.querySelector('.card .cf-front')`), 'ms')
 
   // In the app: deck list → study.
+  const rows: number[] = []
   const lists: number[] = []
   const firsts: number[] = []
   for (let i = 0; i < 3; i++) {
@@ -212,6 +219,8 @@ test(`a deck of ${NOTES} notes: deck list, first card, browse`, async () => {
     await expect(page.getByRole('heading', { name: 'Stats' })).toBeVisible({ timeout: 60_000 })
     await go(page, 'Decks')
     const t = Date.now()
+    await expect(page.locator('.deck-row .counts__row')).toBeVisible({ timeout: 60_000 })
+    rows.push(Date.now() - t)
     await expect(page.locator('.deck-row__sub')).toContainText('cards', { timeout: 60_000 })
     lists.push(Date.now() - t)
     const t2 = Date.now()
@@ -220,7 +229,8 @@ test(`a deck of ${NOTES} notes: deck list, first card, browse`, async () => {
     firsts.push(Date.now() - t2)
     if (i === 0) results['deck list + first card: worker operations'] = summarize((await ops(page)).slice(n0))
   }
-  record('in app: deck list shown (median of 3)', pct(lists, 50), 'ms')
+  record('in app: deck rows with due counts shown (median of 3)', pct(rows, 50), 'ms')
+  record('in app: deck list complete (median of 3)', pct(lists, 50), 'ms')
   record('in app: click Study → first card (median of 3)', pct(firsts, 50), 'ms')
 
   const n0 = (await ops(page)).length
@@ -232,6 +242,13 @@ test(`a deck of ${NOTES} notes: deck list, first card, browse`, async () => {
 })
 
 test(`a study session of ${ANSWERS} answers: latency, long tasks, traffic, renders, memory, OPFS writes`, async () => {
+  // Enough new cards for the whole session.
+  await go(page, 'Decks')
+  await page.getByRole('link', { name: 'Big deck options' }).click()
+  await page.getByLabel('New cards per day').fill('9999')
+  await page.getByLabel('New cards per day').press('Enter')
+  await page.getByRole('button', { name: 'Save options' }).click()
+  await expect(page.getByText('Saved', { exact: true })).toBeVisible()
   await go(page, 'Decks')
   await page.getByRole('link', { name: /^Study Big deck/ }).click()
   await expect(front(page)).toBeVisible({ timeout: 60_000 })
@@ -251,12 +268,11 @@ test(`a study session of ${ANSWERS} answers: latency, long tasks, traffic, rende
   const answer: number[] = []
   const memory: { answers: number; heapMiB: number; wasmMiB: number }[] = []
   for (let i = 0; i < ANSWERS; i++) {
-    const before = await front(page).innerText()
     await page.keyboard.press('Space')
     reveal.push(await afterKey(page, `document.querySelector('[role=group][aria-label=Grade]')`))
     // Grades in a mix, mostly Good, so learning cards come back.
     await page.keyboard.press(String([3, 3, 3, 1, 3, 4, 2, 3][i % 8]))
-    answer.push(await afterKey(page, `!document.querySelector('[role=group][aria-label=Grade]') && (document.querySelector('.card .cf-front')?.innerText !== a || document.querySelector('.empty'))`, before))
+    answer.push(await afterKey(page, `!document.querySelector('[role=group][aria-label=Grade]') && (document.querySelector('.btn--answer') || document.querySelector('.empty'))`))
     if (await page.getByText('Done for now.').isVisible()) break
     if ((i + 1) % 50 === 0) {
       const w = await workerPerf(page)
