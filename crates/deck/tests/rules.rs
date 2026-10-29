@@ -86,7 +86,18 @@ fn yaml_duplicate_key() {
         ErrorCode::YamlDuplicateKey,
     );
     assert_eq!((p.line, p.column), (Some(6), Some(5)));
+    assert_eq!(p.note_id.as_deref(), Some("n1"));
+    assert_eq!(p.note_index, Some(0));
+    assert_eq!(p.field.as_deref(), Some("answer"));
     assert_ok(&pr("prompt: a\nanswer: b\nhint: c"));
+    // In the second note, inside a part.
+    let p = assert_one(
+        "notes:\n  - id: n1\n    type: prompt_response\n    prompt: a\n    answer: b\n  - id: n2\n    type: prompt_response\n    prompt: a\n    answer:\n      - html: b\n        html: c\n",
+        ErrorCode::YamlDuplicateKey,
+    );
+    assert_eq!(p.note_id.as_deref(), Some("n2"));
+    assert_eq!(p.note_index, Some(1));
+    assert_eq!(p.field.as_deref(), Some("answer[0].html"));
 }
 
 #[test]
@@ -94,6 +105,14 @@ fn yaml_anchor_alias_merge_tag() {
     let ps = problems(&pr("prompt: &x a\nanswer: *x"));
     let codes: Vec<ErrorCode> = ps.iter().map(|p| p.code).collect();
     assert_eq!(codes, [ErrorCode::YamlAnchor, ErrorCode::YamlAlias]);
+    let fields: Vec<_> = ps
+        .iter()
+        .map(|p| (p.note_index, p.field.as_deref()))
+        .collect();
+    assert_eq!(
+        fields,
+        [(Some(0), Some("prompt")), (Some(0), Some("answer"))]
+    );
     assert_one(&pr("prompt: a\nanswer: !!str 19"), ErrorCode::YamlTag);
     assert_has(
         "notes:\n  - <<: {id: n1}\n    type: prompt_response\n    prompt: a\n    answer: b\n",

@@ -221,6 +221,29 @@ pub fn parse_manifest(text: &str) -> Result<Manifest, Vec<Problem>> {
     }
 }
 
+/// `notes[2].answer` → note 2, field `answer`.
+fn note_path(field: &str) -> Option<(usize, Option<String>)> {
+    let rest = field.strip_prefix("notes[")?;
+    let (index, rest) = rest.split_once(']')?;
+    let field = rest.strip_prefix('.').unwrap_or(rest);
+    Some((
+        index.parse().ok()?,
+        Some(field.to_string()).filter(|f| !f.is_empty()),
+    ))
+}
+
+/// The `id` of a note as written, before decoding.
+fn raw_note_id(item: &yaml::Node) -> Option<String> {
+    let NodeKind::Map(entries) = &item.kind else {
+        return None;
+    };
+    let (_, v) = entries.iter().find(|(k, _)| k.name == "id")?;
+    match &v.kind {
+        NodeKind::Scalar(yaml::Scalar::Str(s)) => Some(s.clone()),
+        _ => v.raw.clone(),
+    }
+}
+
 struct ParsedNote {
     note: Option<Note>,
     id_pos: Option<yaml::Pos>,
@@ -232,9 +255,9 @@ fn note_file(
     assets: Option<&BTreeMap<String, Vec<u8>>>,
     problems: &mut Vec<Problem>,
 ) -> Vec<ParsedNote> {
-    let (root, yaml_problems) = yaml::parse(path, text);
-    problems.extend(yaml_problems);
+    let (root, mut yaml_problems) = yaml::parse(path, text);
     let Some(root) = root else {
+        problems.extend(yaml_problems);
         if !problems.iter().any(|p| p.file.as_deref() == Some(path)) {
             problems.push(
                 Problem::new(
@@ -258,6 +281,19 @@ fn note_file(
         n
     });
     let items = notes_node.and_then(|n| d.list(n, "notes", "a list of notes"));
+    // A YAML problem inside a note belongs to that note.
+    for p in &mut yaml_problems {
+        let Some((i, field)) = p.field.as_deref().and_then(note_path) else {
+            continue;
+        };
+        p.note_id = items
+            .and_then(|items| items.get(i))
+            .and_then(raw_note_id)
+            .filter(|id| !id.is_empty());
+        p.note_index = Some(i);
+        p.field = field;
+    }
+    problems.extend(yaml_problems);
     let file_problems = std::mem::take(&mut d.problems);
     problems.extend(finish(path, None, &file_loc, file_problems, Vec::new()));
     let Some(items) = items else { return out };
@@ -266,16 +302,7 @@ fn note_file(
         let mut d = Decoder::new(&mut loc);
         let note = d.note(item);
         let decode = std::mem::take(&mut d.problems);
-        let raw_id = match &item.kind {
-            NodeKind::Map(e) => e
-                .iter()
-                .find(|(k, _)| k.name == "id")
-                .and_then(|(_, v)| match &v.kind {
-                    NodeKind::Scalar(yaml::Scalar::Str(s)) => Some(s.clone()),
-                    _ => v.raw.clone(),
-                }),
-            _ => None,
-        };
+        let raw_id = raw_note_id(item);
         let semantic = note
             .as_ref()
             .map(|n| validate::validate_note(n, assets))

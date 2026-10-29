@@ -207,11 +207,38 @@ enum Frame {
     },
 }
 
+/// The field path of the node being built, such as `notes[1].answer`;
+/// `key` is the key being read, if any.
+fn path(stack: &[Frame], key: Option<&str>) -> String {
+    let mut out = String::new();
+    let name = |out: &mut String, n: &str| {
+        if !out.is_empty() {
+            out.push('.');
+        }
+        out.push_str(n);
+    };
+    for frame in stack {
+        match frame {
+            Frame::Seq { items, .. } => out.push_str(&format!("[{}]", items.len())),
+            Frame::Map {
+                pending_key: Some(Some(k)),
+                ..
+            } => name(&mut out, &k.name),
+            // A key is being read, or the value of a bad key is skipped.
+            Frame::Map { .. } => break,
+        }
+    }
+    if let Some(key) = key {
+        name(&mut out, key);
+    }
+    out
+}
+
 impl<'s> Builder<'s> {
-    fn problem(&mut self, code: ErrorCode, pos: Pos, message: String, fix: Option<String>) {
+    fn problem(&mut self, code: ErrorCode, pos: Pos, field: String, message: String) {
         let mut p = Problem::new(code, message).file(self.file).at(pos);
-        if let Some(fix) = fix {
-            p = p.fix(fix);
+        if !field.is_empty() {
+            p = p.field(field);
         }
         self.problems.push(p);
     }
@@ -278,69 +305,74 @@ impl<'s> Builder<'s> {
     }
 
     fn attach(&mut self, stack: &mut [Frame], root: &mut Option<Node>, node: Node) {
-        match stack.last_mut() {
-            None => *root = Some(node),
-            Some(Frame::Seq { items, .. }) => items.push(node),
+        let pos = node.pos;
+        let problem = match stack.last_mut() {
+            None => {
+                *root = Some(node);
+                None
+            }
+            Some(Frame::Seq { items, .. }) => {
+                items.push(node);
+                None
+            }
             Some(Frame::Map {
                 entries,
                 pending_key,
                 ..
             }) => match pending_key.take() {
+                // This node is a key.
                 None => {
-                    // This node is a key.
+                    *pending_key = Some(None);
                     match &node.kind {
                         NodeKind::Scalar(s) => {
                             let name = match s {
                                 Scalar::Str(s) => s.clone(),
                                 _ => node.raw.clone().unwrap_or_default(),
                             };
-                            let pos = node.pos;
                             if name == "<<" && node.raw.as_deref() == Some("<<") {
-                                *pending_key = Some(None);
-                                self.problem(
+                                Some((
                                     ErrorCode::YamlMergeKey,
-                                    pos,
+                                    None,
                                     "Merge keys (`<<`) are not allowed. Write every field out in full."
-                                        .into(),
-                                    None,
+                                        .to_string(),
+                                ))
+                            } else if let Some((first, _)) =
+                                entries.iter().find(|(k, _)| k.name == name)
+                            {
+                                let message = format!(
+                                    "The key `{name}` appears twice in this mapping (first on line {}). Keep only one.",
+                                    first.pos.line
                                 );
-                                return;
+                                Some((ErrorCode::YamlDuplicateKey, Some(name), message))
+                            } else {
+                                *pending_key = Some(Some(Key { name, pos }));
+                                None
                             }
-                            if entries.iter().any(|(k, _)| k.name == name) {
-                                let first = entries
-                                    .iter()
-                                    .find(|(k, _)| k.name == name)
-                                    .map(|(k, _)| k.pos.line)
-                                    .unwrap_or(0);
-                                *pending_key = Some(None);
-                                self.problem(
-                                    ErrorCode::YamlDuplicateKey,
-                                    pos,
-                                    format!(
-                                        "The key `{name}` appears twice in this mapping (first on line {first}). Keep only one."
-                                    ),
-                                    None,
-                                );
-                                return;
-                            }
-                            *pending_key = Some(Some(Key { name, pos }));
                         }
-                        NodeKind::Invalid => *pending_key = Some(None),
-                        _ => {
-                            *pending_key = Some(None);
-                            self.problem(
-                                ErrorCode::YamlComplexKey,
-                                node.pos,
-                                "Mapping keys must be plain field names, not lists or mappings."
-                                    .into(),
-                                None,
-                            );
-                        }
+                        NodeKind::Invalid => None,
+                        _ => Some((
+                            ErrorCode::YamlComplexKey,
+                            None,
+                            "Mapping keys must be plain field names, not lists or mappings."
+                                .to_string(),
+                        )),
                     }
                 }
-                Some(Some(key)) => entries.push((key, node)),
-                Some(None) => {}
+                Some(Some(key)) => {
+                    entries.push((key, node));
+                    None
+                }
+                Some(None) => None,
             },
+        };
+        if let Some((code, key, message)) = problem {
+            let field = path(&stack[..stack.len() - 1], None);
+            let field = match key {
+                Some(key) if field.is_empty() => key,
+                Some(key) => format!("{field}.{key}"),
+                None => field,
+            };
+            self.problem(code, pos, field, message);
         }
     }
 }
@@ -373,8 +405,8 @@ pub(crate) fn parse(file: &str, src: &str) -> (Option<Node>, Vec<Problem>) {
                         line: m.line() as u32,
                         col: m.col() as u32 + 1,
                     },
+                    path(&stack, None),
                     format!("YAML syntax error: {}.", e.info()),
-                    None,
                 );
                 return (None, b.problems);
             }
@@ -388,9 +420,9 @@ pub(crate) fn parse(file: &str, src: &str) -> (Option<Node>, Vec<Problem>) {
                     b.problem(
                         ErrorCode::YamlMultipleDocuments,
                         pos,
+                        path(&stack, None),
                         "A file holds one YAML document. Remove the `---` separator and the second document, or move it to its own file."
                             .into(),
-                        None,
                     );
                 }
             }
@@ -398,8 +430,8 @@ pub(crate) fn parse(file: &str, src: &str) -> (Option<Node>, Vec<Problem>) {
                 b.problem(
                     ErrorCode::YamlAlias,
                     pos,
+                    path(&stack, None),
                     "Aliases (`*name`) are not allowed. Write the value out in full.".into(),
-                    None,
                 );
                 let node = Node {
                     kind: NodeKind::Invalid,
@@ -418,8 +450,8 @@ pub(crate) fn parse(file: &str, src: &str) -> (Option<Node>, Vec<Problem>) {
                     b.problem(
                         ErrorCode::YamlAnchor,
                         pos,
+                        path(&stack, None),
                         "Anchors (`&name`) are not allowed. Write each value out in full.".into(),
-                        None,
                     );
                 }
                 if let Some(tag) = tag {
@@ -427,12 +459,12 @@ pub(crate) fn parse(file: &str, src: &str) -> (Option<Node>, Vec<Problem>) {
                     b.problem(
                         ErrorCode::YamlTag,
                         pos,
+                        path(&stack, None),
                         format!(
                             "Tags such as `{}{}` are not allowed. Remove the tag; quote the value if it is text.",
                             tag.handle.replace("tag:yaml.org,2002:", "!!"),
                             tag.suffix
                         ),
-                        None,
                     );
                 }
                 let scalar = match style {
@@ -460,16 +492,16 @@ pub(crate) fn parse(file: &str, src: &str) -> (Option<Node>, Vec<Problem>) {
                     b.problem(
                         ErrorCode::YamlAnchor,
                         pos,
+                        path(&stack, None),
                         "Anchors (`&name`) are not allowed. Write each value out in full.".into(),
-                        None,
                     );
                 }
                 if tag.is_some() {
                     b.problem(
                         ErrorCode::YamlTag,
                         pos,
+                        path(&stack, None),
                         "Tags (`!name`) are not allowed. Remove the tag.".into(),
-                        None,
                     );
                 }
                 if matches!(event, Event::SequenceStart(..)) {
