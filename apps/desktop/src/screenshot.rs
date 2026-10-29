@@ -420,12 +420,115 @@ pub fn run_app(dir: &Path) -> Result<()> {
         })?;
         close(&mut cx, handle);
     }
+
+    // Stress: odd text and a huge card, in the smallest window, the
+    // default one, and a very large one.
+    let stress = stress_decks(&tmp.join("stress"))?;
+    cx.update(|cx| {
+        state.update(cx, |s, cx| {
+            for path in &stress {
+                let prepared = inza_core::import::prepare_path(path).map_err(|e| e.to_string())?;
+                s.store()
+                    .apply_import(&prepared, &Default::default())
+                    .map_err(|e| e.to_string())?;
+            }
+            s.reload(cx);
+            Ok::<_, String>(())
+        })
+    })
+    .map_err(anyhow::Error::msg)?;
+    for dark in [false, true] {
+        let scheme = if dark { "dark" } else { "light" };
+        let theme = if dark {
+            ThemeChoice::Dark
+        } else {
+            ThemeChoice::Light
+        };
+        cx.update(|cx| {
+            state.update(cx, |s, cx| s.set_theme(theme, cx)).ok();
+            AppTheme::set(dark, cx);
+        });
+        for (w, h) in [(720.0, 560.0), (1180.0, 880.0), (2560.0, 1600.0)] {
+            for deck in ["stress/text", "stress/huge"] {
+                let slot: Rc<std::cell::RefCell<Option<Entity<InzaApp>>>> = Default::default();
+                let (state2, slot2) = (state.clone(), slot.clone());
+                let handle = open(&mut cx, w, h, move |window, cx| {
+                    let e = cx.new(|cx| InzaApp::new(state2, window, cx));
+                    *slot2.borrow_mut() = Some(e.clone());
+                    e
+                })?;
+                let app = slot.borrow().clone().context("no app view")?;
+                cx.update_window(handle, |_, window, cx| {
+                    app.update(cx, |a, cx| {
+                        a.navigate(Route::Study(Some(deck.into())), window, cx);
+                        if let Some(s) = a.study().cloned() {
+                            s.update(cx, |s, cx| s.reveal(window, cx));
+                        }
+                    })
+                })?;
+                settle(&mut cx, handle)?;
+                let image = cx.capture_screenshot(handle)?;
+                let name = deck.replace('/', "-");
+                image.save(out.join(format!("{name}-{w}x{h}__{scheme}.png")))?;
+                count += 1;
+                close(&mut cx, handle);
+            }
+        }
+    }
     let _ = std::fs::remove_dir_all(&tmp);
     println!(
         "inza-desktop: wrote {count} app screenshots to {}",
         out.display()
     );
     Ok(())
+}
+
+/// Two one-note decks for the stress shots: odd Unicode and right-to-left
+/// text, and a huge answer (long text, deep nesting, a big matrix).
+fn stress_decks(dir: &Path) -> Result<Vec<std::path::PathBuf>> {
+    let text = r#"  - id: odd
+    type: prompt_response
+    prompt: "Z̷̢̛͓a̸͈͠l̶̰̓g̵̱̈o̴̬͝ 👨‍👩‍👧‍👦 🇯🇵🇺🇦 क्षत्रिय ภาษาไทย 한국어"
+    answer: >-
+      <p>العربية 123 مع English في الوسط</p>
+      <p>עברית (בסוגריים) 2026 ועוד</p>
+      <p>DonaudampfschifffahrtselektrotechnikerunterbeamtengesellschaftDonaudampfschifffahrtselektrotechnikerunterbeamtengesellschaft</p>
+      <p>&#x202E;override&#x202C; می‌خواهم e&#x301; ﬃ ℵ₀ 𝔘𝔫𝔦𝔠𝔬𝔡𝔢 &#xFEFF;&#x200B;</p>
+"#;
+    let paras: String = (0..400)
+        .map(|i| format!("<p>Paragraph {i} with <b>bold</b> and <i>italic</i> words.</p>"))
+        .collect();
+    let quotes = format!(
+        "{}deep{}",
+        "<blockquote>".repeat(60),
+        "</blockquote>".repeat(60)
+    );
+    let rows: String = (0..20)
+        .map(|r| {
+            let cells: String = (0..20)
+                .map(|c| format!("<mtd><mn>{}</mn></mtd>", r * 20 + c))
+                .collect();
+            format!("<mtr>{cells}</mtr>")
+        })
+        .collect();
+    let huge = format!(
+        "  - id: huge\n    type: prompt_response\n    prompt: A huge answer\n    answer: '{quotes}<math display=\"block\"><mtable>{rows}</mtable></math>{paras}'\n"
+    );
+    let mut out = Vec::new();
+    for (id, title, notes) in [
+        ("stress/text", "Odd text", text.to_string()),
+        ("stress/huge", "Huge card", huge),
+    ] {
+        let root = dir.join(id.replace('/', "-"));
+        std::fs::create_dir_all(root.join("notes"))?;
+        std::fs::write(
+            root.join("deck.yaml"),
+            format!("format: open-deck\nid: {id}\ntitle: {title}\n"),
+        )?;
+        std::fs::write(root.join("notes/a.yaml"), format!("notes:\n{notes}"))?;
+        out.push(root);
+    }
+    Ok(out)
 }
 
 /// A 480×320 lossless WebP: sky, sun, and hills.
