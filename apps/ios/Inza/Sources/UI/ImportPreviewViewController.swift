@@ -186,6 +186,8 @@ final class ImportPreviewViewController: ScrollingFormViewController {
     private func segmented(_ options: [String], selected: Int?, onChange: @escaping (Int) -> Void) -> UISegmentedControl {
         let control = UISegmentedControl(items: options)
         control.selectedSegmentIndex = selected ?? UISegmentedControl.noSegment
+        // Equal segments cut "Import as a separate deck" on a phone.
+        control.apportionsSegmentWidthsByContent = true
         control.addAction(UIAction { [weak self, weak control] _ in
             guard let control else { return }
             onChange(control.selectedSegmentIndex)
