@@ -301,6 +301,16 @@ fn rate_limit() {
     assert_eq!(statuses[1].0, 200);
     assert_eq!(statuses[2].0, 429);
     assert!(statuses[2].1.as_deref().unwrap().parse::<u64>().unwrap() >= 1);
+    // The live socket has the same limit: the request fails and the socket
+    // closes with 1011, so the client falls back to POST and backs off.
+    let mut ws = open_ws(&ts, &tok);
+    ts.rt
+        .block_on(ws.send(Ws::Binary(wire::encode(&req).bytes.into())))
+        .unwrap();
+    assert_eq!(close_code(&ts, &mut ws), 1011);
+    // Accounts have their own buckets.
+    let other = ts.token("calm");
+    assert!(ts.call::<_, SyncResponse>(&other, "/v1/sync", &req).is_ok());
 }
 
 fn decode_ws(b: &[u8]) -> Vec<u8> {
@@ -1593,4 +1603,178 @@ fn multipart_upload_continues_after_a_failure() {
             )
             .unwrap()
     );
+}
+
+type WsStream =
+    tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>;
+
+fn open_ws(ts: &TestServer, tok: &str) -> WsStream {
+    let mut req = (ts.url.replace("http://", "ws://") + "/v1/sync/live")
+        .into_client_request()
+        .unwrap();
+    req.headers_mut()
+        .insert("authorization", format!("Bearer {tok}").parse().unwrap());
+    ts.rt
+        .block_on(tokio_tungstenite::connect_async(req))
+        .unwrap()
+        .0
+}
+
+/// One request of a device over its socket; applies the reply.
+fn ws_sync(ts: &TestServer, ws: &mut WsStream, d: &mut Device) {
+    let r = d.build_request().unwrap();
+    ts.rt
+        .block_on(ws.send(Ws::Binary(wire::encode(&r).bytes.into())))
+        .unwrap();
+    let resp =
+        SyncResponse::from_cbor(&ts.rt.block_on(next_binary(ws, Duration::from_secs(5)))).unwrap();
+    assert_eq!(d.handle_response(resp).unwrap(), Next::Done);
+}
+
+/// Asserts that the socket sends nothing for a while.
+fn assert_quiet(ts: &TestServer, ws: &mut WsStream, what: &str) {
+    let r = ts
+        .rt
+        .block_on(async { tokio::time::timeout(Duration::from_millis(800), ws.next()).await });
+    assert!(r.is_err(), "{what}: unexpected message {r:?}");
+}
+
+/// The close code of the next frame.
+fn close_code(ts: &TestServer, ws: &mut WsStream) -> u16 {
+    match ts
+        .rt
+        .block_on(async { tokio::time::timeout(Duration::from_secs(5), ws.next()).await })
+        .expect("closed in time")
+    {
+        Some(Ok(Ws::Close(Some(f)))) => f.code.into(),
+        other => panic!("expected a close frame, got {other:?}"),
+    }
+}
+
+#[test]
+fn live_channel_keeps_accounts_apart_and_follows_the_device_cursor() {
+    let ts = TestServer::start();
+    let (alice, bob) = (ts.token("live-alice"), ts.token("live-bob"));
+    let (mut a1, mut a2, mut b1, mut b2) = (
+        device(hooks(), 30),
+        device(hooks(), 31),
+        device(hooks(), 32),
+        device(hooks(), 33),
+    );
+    let mut wa = open_ws(&ts, &alice);
+    ws_sync(&ts, &mut wa, &mut a2);
+    let mut wb = open_ws(&ts, &bob);
+    ws_sync(&ts, &mut wb, &mut b2);
+
+    // A change of alice reaches alice's socket and never bob's.
+    create(&mut a1, "secret", "alice only");
+    sync_done(&mut a1, &mut ts.transport(&alice));
+    let ok =
+        SyncOk::from_cbor(&ts.rt.block_on(next_binary(&mut wa, Duration::from_secs(2)))).unwrap();
+    assert_eq!(a2.handle_live(ok).unwrap(), Next::Done);
+    assert!(
+        a2.record(&RecordKey::new(NOTE, "secret"))
+            .unwrap()
+            .is_some()
+    );
+    assert_quiet(&ts, &mut wb, "bob's socket after alice's change");
+    // And the other way round.
+    create(&mut b1, "bobs", "bob only");
+    sync_done(&mut b1, &mut ts.transport(&bob));
+    let ok =
+        SyncOk::from_cbor(&ts.rt.block_on(next_binary(&mut wb, Duration::from_secs(2)))).unwrap();
+    assert_eq!(b2.handle_live(ok).unwrap(), Next::Done);
+    assert_quiet(&ts, &mut wa, "alice's socket after bob's change");
+
+    // A POST of the socket's device moves the socket cursor: the socket
+    // does not send the device's own new event back, and the next push
+    // starts where the device stands (§8.5: else the device drops it).
+    create(&mut a2, "from-post", "x");
+    sync_done(&mut a2, &mut ts.transport(&alice));
+    assert_quiet(&ts, &mut wa, "alice's socket after its own POST");
+    let cursor = a2.build_request().unwrap().cursor;
+    create(&mut a1, "later", "y");
+    sync_done(&mut a1, &mut ts.transport(&alice));
+    let ok =
+        SyncOk::from_cbor(&ts.rt.block_on(next_binary(&mut wa, Duration::from_secs(2)))).unwrap();
+    assert_eq!(ok.from_cursor, cursor);
+    assert_eq!(a2.handle_live(ok).unwrap(), Next::Done);
+    assert!(a2.record(&RecordKey::new(NOTE, "later")).unwrap().is_some());
+    assert_eq!(
+        a1.confirmed_digest().unwrap(),
+        a2.confirmed_digest().unwrap()
+    );
+
+    // Bad input closes the socket with the code that names it.
+    let mut ws = open_ws(&ts, &alice);
+    ts.rt.block_on(ws.send(Ws::Text("hello".into()))).unwrap();
+    assert_eq!(close_code(&ts, &mut ws), 1003);
+    let mut ws = open_ws(&ts, &alice);
+    ts.rt
+        .block_on(ws.send(Ws::Binary(b"\xff\x00garbage".to_vec().into())))
+        .unwrap();
+    assert_eq!(close_code(&ts, &mut ws), 1007);
+    // One device per socket.
+    let mut ws = open_ws(&ts, &alice);
+    ws_sync(&ts, &mut ws, &mut a1);
+    let r = a2.build_request().unwrap();
+    ts.rt
+        .block_on(ws.send(Ws::Binary(wire::encode(&r).bytes.into())))
+        .unwrap();
+    assert_eq!(close_code(&ts, &mut ws), 1008);
+}
+
+#[derive(Clone, Default)]
+struct Gone(Arc<Mutex<Vec<PushMessage>>>);
+
+impl PushSender for Gone {
+    fn send<'a>(&'a self, msg: &'a PushMessage) -> PushFuture<'a> {
+        self.0.lock().unwrap().push(msg.clone());
+        Box::pin(async { Err(inza_server::push::PushError::Unregistered) })
+    }
+}
+
+#[test]
+fn push_token_is_removed_when_the_platform_says_unregistered() {
+    let gone = Gone::default();
+    let ts = TestServer::start_with(Options {
+        push: Arc::new(gone.clone()),
+        ..Options::default()
+    });
+    let tok = ts.token("gone");
+    let (mut a, b) = (device(hooks(), 34), device(hooks(), 35));
+    let r = ts
+        .http
+        .post(format!("{}/v1/push/register", ts.url))
+        .bearer_auth(&tok)
+        .json(&serde_json::json!({"device_id": b.device_id().unwrap().to_string(), "platform": "apns", "token": "old"}))
+        .send()
+        .unwrap();
+    assert_eq!(r.status(), 204);
+    // An API write (the server device) wakes the devices too.
+    let r = ts
+        .http
+        .post(format!("{}/v1/api/tools/create_deck", ts.url))
+        .bearer_auth(&tok)
+        .json(&serde_json::json!({"id": "me/x", "title": "X", "idempotency_key": "k"}))
+        .send()
+        .unwrap();
+    assert_eq!(r.status(), 200, "{}", r.text().unwrap());
+    let t0 = Instant::now();
+    while ts
+        .psql("SELECT count(*) FROM devices WHERE account_id = 'gone' AND push_token IS NOT NULL")
+        != "0"
+    {
+        assert!(
+            t0.elapsed() < Duration::from_secs(5),
+            "the token was not removed"
+        );
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    assert_eq!(gone.0.lock().unwrap().len(), 1);
+    // No more pushes to it.
+    create(&mut a, "n", "v");
+    sync_done(&mut a, &mut ts.transport(&tok));
+    std::thread::sleep(Duration::from_millis(300));
+    assert_eq!(gone.0.lock().unwrap().len(), 1);
 }
