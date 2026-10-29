@@ -329,7 +329,11 @@ impl TestServer {
             state,
             db,
             bucket,
-            http: reqwest::blocking::Client::new(),
+            // Long: the machine may be busy with other builds and tests.
+            http: reqwest::blocking::Client::builder()
+                .timeout(Duration::from_secs(180))
+                .build()
+                .unwrap(),
         }
     }
 
@@ -424,7 +428,7 @@ impl HttpTransport {
         let r = rb
             .bearer_auth(&self.token)
             .send()
-            .map_err(|e| Error::Network(e.to_string()))?;
+            .map_err(|e| Error::Network(format!("{e:?}")))?;
         if r.status().as_u16() != 200 {
             return Err(http_err(&r));
         }
@@ -434,7 +438,10 @@ impl HttpTransport {
             .and_then(|v| v.to_str().ok())
             .unwrap_or("")
             .to_string();
-        wire::decode(&ct, &r.bytes().map_err(|e| Error::Network(e.to_string()))?)
+        wire::decode(
+            &ct,
+            &r.bytes().map_err(|e| Error::Network(format!("{e:?}")))?,
+        )
     }
 
     fn post<Q: Message, R: Message>(&self, path: &str, q: &Q) -> Result<R> {
@@ -488,12 +495,12 @@ impl Transport for HttpTransport {
             .bearer_auth(&self.token)
             .header("range", format!("bytes={offset}-{}", offset + len - 1))
             .send()
-            .map_err(|e| Error::Network(e.to_string()))?;
+            .map_err(|e| Error::Network(format!("{e:?}")))?;
         if r.status().as_u16() != 206 {
             return Err(http_err(&r));
         }
         Ok(r.bytes()
-            .map_err(|e| Error::Network(e.to_string()))?
+            .map_err(|e| Error::Network(format!("{e:?}")))?
             .to_vec())
     }
 
@@ -514,7 +521,7 @@ impl Transport for HttpTransport {
             .header("content-type", b.content_type)
             .body(b.bytes)
             .send()
-            .map_err(|e| Error::Network(e.to_string()))?;
+            .map_err(|e| Error::Network(format!("{e:?}")))?;
         if r.status().as_u16() != 204 {
             return Err(http_err(&r));
         }

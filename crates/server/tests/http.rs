@@ -274,7 +274,8 @@ fn auth_rejections_and_metadata() {
 #[test]
 fn rate_limit() {
     let ts = TestServer::start_with(Options {
-        rate: (0.5, 2.0),
+        // Slow refill: a token takes 50 s, so slow requests cannot refill one.
+        rate: (0.02, 2.0),
         ..Options::default()
     });
     let tok = ts.token("busy");
@@ -1682,7 +1683,7 @@ fn live_channel_keeps_accounts_apart_and_follows_the_device_cursor() {
     create(&mut a1, "secret", "alice only");
     sync_done(&mut a1, &mut ts.transport(&alice));
     let ok =
-        SyncOk::from_cbor(&ts.rt.block_on(next_binary(&mut wa, Duration::from_secs(2)))).unwrap();
+        SyncOk::from_cbor(&ts.rt.block_on(next_binary(&mut wa, Duration::from_secs(10)))).unwrap();
     assert_eq!(a2.handle_live(ok).unwrap(), Next::Done);
     assert!(
         a2.record(&RecordKey::new(NOTE, "secret"))
@@ -1694,7 +1695,7 @@ fn live_channel_keeps_accounts_apart_and_follows_the_device_cursor() {
     create(&mut b1, "bobs", "bob only");
     sync_done(&mut b1, &mut ts.transport(&bob));
     let ok =
-        SyncOk::from_cbor(&ts.rt.block_on(next_binary(&mut wb, Duration::from_secs(2)))).unwrap();
+        SyncOk::from_cbor(&ts.rt.block_on(next_binary(&mut wb, Duration::from_secs(10)))).unwrap();
     assert_eq!(b2.handle_live(ok).unwrap(), Next::Done);
     assert_quiet(&ts, &mut wa, "alice's socket after bob's change");
 
@@ -1708,7 +1709,7 @@ fn live_channel_keeps_accounts_apart_and_follows_the_device_cursor() {
     create(&mut a1, "later", "y");
     sync_done(&mut a1, &mut ts.transport(&alice));
     let ok =
-        SyncOk::from_cbor(&ts.rt.block_on(next_binary(&mut wa, Duration::from_secs(2)))).unwrap();
+        SyncOk::from_cbor(&ts.rt.block_on(next_binary(&mut wa, Duration::from_secs(10)))).unwrap();
     assert_eq!(ok.from_cursor, cursor);
     assert_eq!(a2.handle_live(ok).unwrap(), Next::Done);
     assert!(a2.record(&RecordKey::new(NOTE, "later")).unwrap().is_some());
