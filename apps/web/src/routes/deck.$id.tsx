@@ -136,7 +136,7 @@ function DeckOptions() {
   const separate = async () => {
     setError(null)
     try {
-      const pid = `deck:${deck.id}`
+      const pid = `deck-${deck.id}`
       await core.call('set_preset', { preset: { ...p, id: pid, name: deck.title } })
       await core.call('edit_deck', { id: deck.id, edit: { preset: pid } })
     } catch (e) {
