@@ -158,6 +158,12 @@ impl Store {
             .collect())
     }
 
+    /// Live notes per deck ID, of every deck (also archived ones); a deck
+    /// with no live note is left out.
+    pub fn deck_note_counts(&self) -> Result<BTreeMap<String, u32>> {
+        Ok(self.index()?.live_notes_per_deck())
+    }
+
     /// The next card of a queue.
     pub fn next_card(&mut self, filter: &StudyFilter) -> Result<Option<sched::QueueEntry>> {
         let q = self.queue(filter)?;

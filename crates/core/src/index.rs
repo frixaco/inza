@@ -100,6 +100,19 @@ impl StudyIndex {
         self.notes.get(key).and_then(|n| n.status)
     }
 
+    /// Live notes per deck ID.
+    pub fn live_notes_per_deck(&self) -> BTreeMap<String, u32> {
+        let mut out = BTreeMap::new();
+        for (key, n) in &self.notes {
+            if n.status == Some(Status::Live)
+                && let Some((deck, _)) = key.split_once(':')
+            {
+                *out.entry(deck.to_string()).or_default() += 1;
+            }
+        }
+        out
+    }
+
     /// True when the card is live and its note is live: it can be studied.
     pub fn studyable(&self, c: &IndexedCard) -> bool {
         c.status == Status::Live && self.note_status(&c.queue.note_id) == Some(Status::Live)
@@ -159,7 +172,8 @@ impl StudyIndex {
             ..StudyIndex::default()
         };
         if c.is_autocommit() {
-            c.prepare_cached("DELETE FROM temp.core_dirty")?.execute([])?;
+            c.prepare_cached("DELETE FROM temp.core_dirty")?
+                .execute([])?;
         }
         {
             let mut st = c.prepare("SELECT id, status FROM l_records WHERE rtype=?1")?;
@@ -186,7 +200,8 @@ impl StudyIndex {
             let mut st = c.prepare(
                 "SELECT id, field, value FROM l_fields WHERE rtype=?1 AND field IN (?2, ?3, ?4)",
             )?;
-            let mut rows = st.query(params![CARD, cf::SUSPENDED, cf::BURIED_UNTIL, cf::POSITION])?;
+            let mut rows =
+                st.query(params![CARD, cf::SUSPENDED, cf::BURIED_UNTIL, cf::POSITION])?;
             while let Some(r) = rows.next()? {
                 let id = id_string(blob(r, 0)?);
                 if let Some(p) = cards.get_mut(&id) {
@@ -225,7 +240,8 @@ impl StudyIndex {
         };
         if c.is_autocommit() {
             if !dirty.is_empty() {
-                c.prepare_cached("DELETE FROM temp.core_dirty")?.execute([])?;
+                c.prepare_cached("DELETE FROM temp.core_dirty")?
+                    .execute([])?;
             }
             dirty.append(&mut self.in_transaction);
         } else {
@@ -377,7 +393,9 @@ impl Partial {
                 self.buried_until = small_int(v).and_then(|i| i32::try_from(i).ok());
             }
             cf::POSITION => {
-                self.position = small_int(v).and_then(|i| u32::try_from(i).ok()).unwrap_or(0);
+                self.position = small_int(v)
+                    .and_then(|i| u32::try_from(i).ok())
+                    .unwrap_or(0);
             }
             _ => {}
         }
@@ -427,7 +445,20 @@ mod tests {
 
     #[test]
     fn small_values_decode_like_cbor() {
-        for v in [0i64, 23, 24, 255, 256, 65_535, 65_536, 1 << 40, -1, -24, -25, -1_000_000] {
+        for v in [
+            0i64,
+            23,
+            24,
+            255,
+            256,
+            65_535,
+            65_536,
+            1 << 40,
+            -1,
+            -24,
+            -25,
+            -1_000_000,
+        ] {
             assert_eq!(small_int(&enc(&v)), Some(v), "{v}");
         }
         assert_eq!(small_int(&codec::NULL), None);
