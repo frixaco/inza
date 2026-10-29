@@ -469,11 +469,26 @@ fn a_matching_deck_id_with_another_title_imports_as_a_separate_deck() {
     // The learner can still pick the deck to update.
     let pick = ImportChoices {
         target: DeckTarget::Update {
-            deck_id: "t/match".into(),
+            deck_id: Some("t/match".into()),
         },
         ..Default::default()
     };
     let pv = s.preview_import(&v2, &pick).unwrap();
     assert_eq!(pv.target.deck_id, "t/match");
     assert_eq!(pv.added, ["p1", "p2"]);
+
+    // Update without a deck ID updates the deck that matches the package
+    // best (here the separate deck with the package's title), also in JSON
+    // (`{"mode": "update"}`).
+    let pick: ImportChoices = serde_json::from_str(r#"{"target": {"mode": "update"}}"#).unwrap();
+    let pv = s.preview_import(&v2, &pick).unwrap();
+    assert_eq!(pv.target.mode, TargetMode::Update);
+    assert_eq!(pv.target.deck_id, "t/match~2");
+    // A package that matches no deck has nothing to update.
+    let other = prepare(&package(
+        "t/other",
+        "Other",
+        "  - {id: o1, type: prompt_response, prompt: a, answer: b}\n",
+    ));
+    assert!(s.preview_import(&other, &pick).is_err());
 }

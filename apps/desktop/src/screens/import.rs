@@ -294,7 +294,7 @@ impl ImportView {
                                     update,
                                     self.on(cx, move |this, cx| {
                                         let id = first.clone();
-                                        this.set_choices(|c| c.target = DeckTarget::Update { deck_id: id }, cx)
+                                        this.set_choices(|c| c.target = DeckTarget::Update { deck_id: Some(id) }, cx)
                                     }),
                                 ),
                                 (

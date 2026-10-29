@@ -20,7 +20,7 @@ use inza_sync::types::{FieldId, RecordId, RecordKey, Status};
 use serde::{Deserialize, Serialize};
 
 use crate::codec::{self, NULL, dec_opt, enc};
-use crate::error::{Error, Result, invalid};
+use crate::error::{Error, Result, invalid, not_found};
 use crate::model::{self, AssetRef, Assets, DeckView};
 use crate::ops::{CardChanges, CardPlan, note_media_srcs};
 use crate::schema::{self, CARD, DECK, NOTE, deck as df, note as nf};
@@ -119,8 +119,13 @@ pub enum DeckTarget {
     /// The preview's default.
     #[default]
     Auto,
-    /// Update this stored deck.
-    Update { deck_id: String },
+    /// Update this stored deck; without an ID, the deck that matches the
+    /// package (the preview's first candidate, or a deleted deck with the
+    /// package's ID).
+    Update {
+        #[serde(default)]
+        deck_id: Option<String>,
+    },
     /// Import as a separate deck (with this ID, or a generated one).
     Separate {
         #[serde(default)]
@@ -489,9 +494,20 @@ impl Store {
             unreachable!()
         };
         let (deck_id, mode) = match (&choices.target, &first) {
-            (DeckTarget::Update { deck_id }, _) => {
-                self.deck(deck_id)?;
-                (deck_id.clone(), TargetMode::Update)
+            (DeckTarget::Update { deck_id: Some(id) }, _) => {
+                self.deck(id)?;
+                (id.clone(), TargetMode::Update)
+            }
+            (DeckTarget::Update { deck_id: None }, Some(d)) => (d.id.clone(), TargetMode::Update),
+            (DeckTarget::Update { deck_id: None }, None) => {
+                match decks.get(&RecordId::from(pkg.as_str())) {
+                    Some(r) if r.status == Status::Deleted => (pkg.clone(), TargetMode::Update),
+                    _ => {
+                        return Err(not_found(format!(
+                            "a deck to update with the package ID `{pkg}`"
+                        )));
+                    }
+                }
             }
             (DeckTarget::Separate { deck_id }, _) => {
                 (separate_id(self, deck_id.as_ref())?, TargetMode::Separate)
