@@ -10,8 +10,8 @@
 //! Each thread runs seeds `first + thread, first + thread + threads, …`.
 //! The first failure prints its seed and stops the run with exit code 1.
 
-use std::sync::{Arc, Mutex};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use inza_sync::sim::{SimConfig, SimStats, run};
@@ -22,10 +22,17 @@ fn env_u64(name: &str) -> Option<u64> {
 
 fn main() {
     let secs = env_u64("INZA_SIM_SECONDS").unwrap_or(60);
-    let threads = env_u64("INZA_SIM_THREADS")
-        .unwrap_or_else(|| std::thread::available_parallelism().map(|n| n.get() as u64).unwrap_or(4));
+    let threads = env_u64("INZA_SIM_THREADS").unwrap_or_else(|| {
+        std::thread::available_parallelism()
+            .map(|n| n.get() as u64)
+            .unwrap_or(4)
+    });
     let first = env_u64("INZA_SIM_FIRST_SEED").unwrap_or_else(|| {
-        std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs() << 20
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_secs()
+            << 20
     });
     println!("simulating for {secs} s on {threads} threads, seeds from {first}");
     let deadline = Instant::now() + Duration::from_secs(secs);
@@ -35,7 +42,12 @@ fn main() {
     let totals = Arc::new(Mutex::new(SimStats::default()));
     let mut handles = Vec::new();
     for t in 0..threads {
-        let (failed, seeds, events, totals) = (failed.clone(), seeds.clone(), events.clone(), totals.clone());
+        let (failed, seeds, events, totals) = (
+            failed.clone(),
+            seeds.clone(),
+            events.clone(),
+            totals.clone(),
+        );
         handles.push(std::thread::spawn(move || {
             let mut seed = first + t;
             while Instant::now() < deadline && !failed.load(Ordering::Relaxed) {
@@ -76,7 +88,11 @@ fn main() {
         "done: {} seeds, {} server events, {}",
         seeds.load(Ordering::Relaxed),
         events.load(Ordering::Relaxed),
-        if failed.load(Ordering::Relaxed) { "FAILED" } else { "no failure" }
+        if failed.load(Ordering::Relaxed) {
+            "FAILED"
+        } else {
+            "no failure"
+        }
     );
     println!("totals: {:?}", totals.lock().unwrap());
     if failed.load(Ordering::Relaxed) {

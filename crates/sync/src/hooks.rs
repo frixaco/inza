@@ -24,7 +24,10 @@ pub struct Schema {
 
 impl Schema {
     pub fn new(card_type: RecordType) -> Schema {
-        Schema { card_type, type_fields: BTreeMap::new() }
+        Schema {
+            card_type,
+            type_fields: BTreeMap::new(),
+        }
     }
 
     /// Marks `field` as the type field of `rtype`.
@@ -80,7 +83,11 @@ pub struct RejectValues {
 impl Validator for RejectValues {
     fn validate(&self, event: &Event, _: &mut dyn StateRead) -> Result<(), String> {
         let check = |v: &[u8]| {
-            if self.bad.iter().any(|b| b == v) { Err("value not allowed".to_string()) } else { Ok(()) }
+            if self.bad.iter().any(|b| b == v) {
+                Err("value not allowed".to_string())
+            } else {
+                Ok(())
+            }
         };
         match &event.body {
             Body::RecordCreate { fields, .. } => fields.iter().try_for_each(|(_, v)| check(v)),

@@ -40,9 +40,15 @@ pub struct Body {
 pub fn encode_bytes(cbor: Vec<u8>) -> Body {
     if cbor.len() >= COMPRESS_MIN_BYTES {
         let z = zstd::bulk::compress(&cbor, ZSTD_LEVEL).expect("zstd compression of a buffer");
-        Body { content_type: CONTENT_TYPE_CBOR_ZSTD, bytes: z }
+        Body {
+            content_type: CONTENT_TYPE_CBOR_ZSTD,
+            bytes: z,
+        }
     } else {
-        Body { content_type: CONTENT_TYPE_CBOR, bytes: cbor }
+        Body {
+            content_type: CONTENT_TYPE_CBOR,
+            bytes: cbor,
+        }
     }
 }
 
@@ -96,7 +102,9 @@ impl Backoff {
     /// The delay before the next attempt. `random` is a uniform random
     /// number. A `Retry-After` from the server raises the delay.
     pub fn next_delay(&mut self, random: u64, retry_after_ms: Option<u64>) -> u64 {
-        let ceiling = Self::BASE_MS.saturating_mul(1u64 << self.attempt.min(30)).min(Self::CAP_MS);
+        let ceiling = Self::BASE_MS
+            .saturating_mul(1u64 << self.attempt.min(30))
+            .min(Self::CAP_MS);
         self.attempt = self.attempt.saturating_add(1);
         let d = random % (ceiling + 1);
         d.max(retry_after_ms.unwrap_or(0))
@@ -122,7 +130,10 @@ mod tests {
         let b = encode_bytes(vec![1; 256]);
         assert_eq!(b.content_type, CONTENT_TYPE_CBOR_ZSTD);
         assert!(b.bytes.len() < 256);
-        assert_eq!(decode_bytes(b.content_type, &b.bytes).unwrap(), vec![1; 256]);
+        assert_eq!(
+            decode_bytes(b.content_type, &b.bytes).unwrap(),
+            vec![1; 256]
+        );
     }
 
     #[test]

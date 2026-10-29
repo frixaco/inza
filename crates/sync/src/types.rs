@@ -144,7 +144,10 @@ pub struct RecordKey {
 
 impl RecordKey {
     pub fn new(rtype: RecordType, id: impl Into<RecordId>) -> RecordKey {
-        RecordKey { rtype, id: id.into() }
+        RecordKey {
+            rtype,
+            id: id.into(),
+        }
     }
 
     /// The digest bucket of this record: the first byte of the record ID

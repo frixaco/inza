@@ -52,7 +52,8 @@ pub trait ObjectStore {
     fn presign_put(&mut self, key: &str, ttl_s: u64) -> Result<String>;
     fn presign_get(&mut self, key: &str, ttl_s: u64) -> Result<String>;
     fn create_multipart(&mut self, key: &str) -> Result<String>;
-    fn presign_part(&mut self, key: &str, upload_id: &str, part: u32, ttl_s: u64) -> Result<String>;
+    fn presign_part(&mut self, key: &str, upload_id: &str, part: u32, ttl_s: u64)
+    -> Result<String>;
     /// Keys under a prefix.
     fn list(&mut self, prefix: &str) -> Result<Vec<String>>;
 }
@@ -95,10 +96,18 @@ pub trait MediaIndex {
     /// ref_count = ref_count + $1, zero_since = CASE …` in the sync
     /// transaction.
     fn adjust_ref(&mut self, sha: &Hash, delta: i64, now: i64) -> Result<()> {
-        let mut row = self.blob(sha)?.unwrap_or(BlobRow { sha256: *sha, size: None, ref_count: 0, zero_since: Some(now) });
+        let mut row = self.blob(sha)?.unwrap_or(BlobRow {
+            sha256: *sha,
+            size: None,
+            ref_count: 0,
+            zero_since: Some(now),
+        });
         row.ref_count += delta;
         if row.ref_count < 0 {
-            return Err(Error::Storage(format!("negative ref count for {}", hex(sha))));
+            return Err(Error::Storage(format!(
+                "negative ref count for {}",
+                hex(sha)
+            )));
         }
         if row.ref_count > 0 {
             row.zero_since = None;
@@ -141,12 +150,16 @@ impl MediaIndex for MemMediaIndex {
     }
 
     fn put_upload(&mut self, row: &UploadRow) -> Result<()> {
-        self.uploads.insert((row.account.clone(), row.staging_key.clone()), row.clone());
+        self.uploads
+            .insert((row.account.clone(), row.staging_key.clone()), row.clone());
         Ok(())
     }
 
     fn upload(&mut self, account: &AccountId, key: &str) -> Result<Option<UploadRow>> {
-        Ok(self.uploads.get(&(account.clone(), key.to_string())).cloned())
+        Ok(self
+            .uploads
+            .get(&(account.clone(), key.to_string()))
+            .cloned())
     }
 
     fn delete_upload(&mut self, account: &AccountId, key: &str) -> Result<()> {
@@ -155,7 +168,12 @@ impl MediaIndex for MemMediaIndex {
     }
 
     fn uploads_before(&mut self, before: i64) -> Result<Vec<UploadRow>> {
-        Ok(self.uploads.values().filter(|u| u.created_at < before).cloned().collect())
+        Ok(self
+            .uploads
+            .values()
+            .filter(|u| u.created_at < before)
+            .cloned()
+            .collect())
     }
 }
 
@@ -183,7 +201,9 @@ impl MemObjectStore {
             let (Some(id), Some(part), Some(key)) = (it.next(), it.next(), it.next()) else {
                 return Err(Error::Storage("bad part URL".into()));
             };
-            let part: u32 = part.parse().map_err(|_| Error::Storage("bad part".into()))?;
+            let part: u32 = part
+                .parse()
+                .map_err(|_| Error::Storage("bad part".into()))?;
             self.parts
                 .get_mut(&(key.to_string(), id.to_string()))
                 .ok_or_else(|| Error::Storage("no such multipart upload".into()))?
@@ -231,7 +251,11 @@ impl ObjectStore for MemObjectStore {
         if self.objects.contains_key(to) {
             return Ok(false);
         }
-        let b = self.objects.get(from).cloned().ok_or_else(|| Error::Storage("no source".into()))?;
+        let b = self
+            .objects
+            .get(from)
+            .cloned()
+            .ok_or_else(|| Error::Storage("no source".into()))?;
         self.objects.insert(to.to_string(), b);
         Ok(true)
     }
@@ -247,7 +271,8 @@ impl ObjectStore for MemObjectStore {
     fn create_multipart(&mut self, key: &str) -> Result<String> {
         self.next_upload += 1;
         let id = format!("mp{}", self.next_upload);
-        self.parts.insert((key.to_string(), id.clone()), BTreeMap::new());
+        self.parts
+            .insert((key.to_string(), id.clone()), BTreeMap::new());
         Ok(id)
     }
 
@@ -256,22 +281,36 @@ impl ObjectStore for MemObjectStore {
     }
 
     fn list(&mut self, prefix: &str) -> Result<Vec<String>> {
-        Ok(self.objects.keys().filter(|k| k.starts_with(prefix)).cloned().collect())
+        Ok(self
+            .objects
+            .keys()
+            .filter(|k| k.starts_with(prefix))
+            .cloned()
+            .collect())
     }
 }
 
 /// How a device uploads one file.
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub enum UploadPlan {
-    Single { url: String },
-    Multipart { upload_id: String, part_bytes: u64, part_urls: Vec<String> },
+    Single {
+        url: String,
+    },
+    Multipart {
+        upload_id: String,
+        part_bytes: u64,
+        part_urls: Vec<String>,
+    },
 }
 
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub enum MissingItem {
     /// The blob exists; nothing to upload.
     Present,
-    Upload { staging_key: String, plan: UploadPlan },
+    Upload {
+        staging_key: String,
+        plan: UploadPlan,
+    },
     TooLarge,
 }
 
@@ -340,9 +379,21 @@ pub fn missing(
             let urls = (1..=parts)
                 .map(|p| obj.presign_part(&key, &id, p, URL_TTL_S))
                 .collect::<Result<Vec<_>>>()?;
-            (UploadPlan::Multipart { upload_id: id.clone(), part_bytes: PART_BYTES, part_urls: urls }, Some(id))
+            (
+                UploadPlan::Multipart {
+                    upload_id: id.clone(),
+                    part_bytes: PART_BYTES,
+                    part_urls: urls,
+                },
+                Some(id),
+            )
         } else {
-            (UploadPlan::Single { url: obj.presign_put(&key, URL_TTL_S)? }, None)
+            (
+                UploadPlan::Single {
+                    url: obj.presign_put(&key, URL_TTL_S)?,
+                },
+                None,
+            )
         };
         idx.put_upload(&UploadRow {
             account: account.clone(),
@@ -352,7 +403,13 @@ pub fn missing(
             created_at: now,
             multipart_id,
         })?;
-        items.push((*sha, MissingItem::Upload { staging_key: key, plan }));
+        items.push((
+            *sha,
+            MissingItem::Upload {
+                staging_key: key,
+                plan,
+            },
+        ));
     }
     Ok(MissingResponse { items })
 }
@@ -384,9 +441,12 @@ pub fn commit(
             continue;
         }
         obj.copy_if_absent(key, &blob_key(&up.sha256))?;
-        let mut row = idx
-            .blob(&up.sha256)?
-            .unwrap_or(BlobRow { sha256: up.sha256, size: None, ref_count: 0, zero_since: Some(now) });
+        let mut row = idx.blob(&up.sha256)?.unwrap_or(BlobRow {
+            sha256: up.sha256,
+            size: None,
+            ref_count: 0,
+            zero_since: Some(now),
+        });
         row.size = Some(bytes.len() as u64);
         if row.ref_count == 0 && row.zero_since.is_none() {
             row.zero_since = Some(now);
@@ -400,7 +460,11 @@ pub fn commit(
 }
 
 /// A presigned GET URL for a stored blob.
-pub fn download_url(idx: &mut dyn MediaIndex, obj: &mut dyn ObjectStore, sha: &Hash) -> Result<Option<String>> {
+pub fn download_url(
+    idx: &mut dyn MediaIndex,
+    obj: &mut dyn ObjectStore,
+    sha: &Hash,
+) -> Result<Option<String>> {
     if !idx.blob(sha)?.is_some_and(|b| b.size.is_some()) {
         return Ok(None);
     }
@@ -434,7 +498,15 @@ pub fn gc(idx: &mut dyn MediaIndex, obj: &mut dyn ObjectStore, now: i64) -> Resu
 impl Message for MissingRequest {
     fn to_value(&self) -> Value {
         MapW::new()
-            .v(0, Value::Array(self.items.iter().map(|(h, s)| Value::Array(vec![Value::Bytes(h.to_vec()), uint(*s)])).collect()))
+            .v(
+                0,
+                Value::Array(
+                    self.items
+                        .iter()
+                        .map(|(h, s)| Value::Array(vec![Value::Bytes(h.to_vec()), uint(*s)]))
+                        .collect(),
+                ),
+            )
             .build()
     }
 
@@ -465,13 +537,17 @@ impl Message for MissingResponse {
                         a.push(Value::Text(staging_key.clone()));
                         match plan {
                             UploadPlan::Single { url } => a.push(Value::Text(url.clone())),
-                            UploadPlan::Multipart { upload_id, part_bytes, part_urls } => {
-                                a.push(Value::Array(vec![
-                                    Value::Text(upload_id.clone()),
-                                    uint(*part_bytes),
-                                    Value::Array(part_urls.iter().map(|u| Value::Text(u.clone())).collect()),
-                                ]))
-                            }
+                            UploadPlan::Multipart {
+                                upload_id,
+                                part_bytes,
+                                part_urls,
+                            } => a.push(Value::Array(vec![
+                                Value::Text(upload_id.clone()),
+                                uint(*part_bytes),
+                                Value::Array(
+                                    part_urls.iter().map(|u| Value::Text(u.clone())).collect(),
+                                ),
+                            ])),
                         }
                     }
                 }
@@ -496,15 +572,22 @@ impl Message for MissingResponse {
                         Value::Text(url) => UploadPlan::Single { url },
                         v => {
                             let a = as_array(v)?;
-                            let [id, pb, urls]: [Value; 3] = a.try_into().map_err(|_| decode_err("multipart"))?;
+                            let [id, pb, urls]: [Value; 3] =
+                                a.try_into().map_err(|_| decode_err("multipart"))?;
                             UploadPlan::Multipart {
                                 upload_id: cbor::as_text(id)?,
                                 part_bytes: cbor::as_u64(&pb)?,
-                                part_urls: as_array(urls)?.into_iter().map(cbor::as_text).collect::<Result<_>>()?,
+                                part_urls: as_array(urls)?
+                                    .into_iter()
+                                    .map(cbor::as_text)
+                                    .collect::<Result<_>>()?,
                             }
                         }
                     };
-                    MissingItem::Upload { staging_key: key, plan }
+                    MissingItem::Upload {
+                        staging_key: key,
+                        plan,
+                    }
                 }
                 x => return Err(decode_err(format!("missing item kind {x}"))),
             };
@@ -516,19 +599,42 @@ impl Message for MissingResponse {
 
 impl Message for CommitRequest {
     fn to_value(&self) -> Value {
-        MapW::new().v(0, Value::Array(self.staging_keys.iter().map(|k| Value::Text(k.clone())).collect())).build()
+        MapW::new()
+            .v(
+                0,
+                Value::Array(
+                    self.staging_keys
+                        .iter()
+                        .map(|k| Value::Text(k.clone()))
+                        .collect(),
+                ),
+            )
+            .build()
     }
 
     fn from_value(v: Value) -> Result<Self> {
         let mut m = MapR::new(v)?;
-        Ok(CommitRequest { staging_keys: as_array(m.req(0)?)?.into_iter().map(cbor::as_text).collect::<Result<_>>()? })
+        Ok(CommitRequest {
+            staging_keys: as_array(m.req(0)?)?
+                .into_iter()
+                .map(cbor::as_text)
+                .collect::<Result<_>>()?,
+        })
     }
 }
 
 impl Message for CommitResponse {
     fn to_value(&self) -> Value {
         MapW::new()
-            .v(0, Value::Array(self.results.iter().map(|(k, r)| Value::Array(vec![Value::Text(k.clone()), uint(*r as u64)])).collect()))
+            .v(
+                0,
+                Value::Array(
+                    self.results
+                        .iter()
+                        .map(|(k, r)| Value::Array(vec![Value::Text(k.clone()), uint(*r as u64)]))
+                        .collect(),
+                ),
+            )
             .build()
     }
 
@@ -570,18 +676,56 @@ mod tests {
         let data = b"hello image".to_vec();
         let sha = sha256(&data);
         let mut u = uuids();
-        let r = missing(&mut idx, &mut obj, &acc, &MissingRequest { items: vec![(sha, data.len() as u64)] }, 0, &mut u).unwrap();
-        let MissingItem::Upload { staging_key, plan: UploadPlan::Single { url } } = &r.items[0].1 else { panic!() };
+        let r = missing(
+            &mut idx,
+            &mut obj,
+            &acc,
+            &MissingRequest {
+                items: vec![(sha, data.len() as u64)],
+            },
+            0,
+            &mut u,
+        )
+        .unwrap();
+        let MissingItem::Upload {
+            staging_key,
+            plan: UploadPlan::Single { url },
+        } = &r.items[0].1
+        else {
+            panic!()
+        };
         assert!(staging_key.starts_with("uploads/a/"));
         // A URL can never write to blobs/.
-        assert!(obj.put_url(&format!("mem://put/{}", blob_key(&sha)), b"evil").is_err());
+        assert!(
+            obj.put_url(&format!("mem://put/{}", blob_key(&sha)), b"evil")
+                .is_err()
+        );
         obj.put_url(url, &data).unwrap();
-        let c = commit(&mut idx, &mut obj, &acc, &CommitRequest { staging_keys: vec![staging_key.clone()] }, 1).unwrap();
+        let c = commit(
+            &mut idx,
+            &mut obj,
+            &acc,
+            &CommitRequest {
+                staging_keys: vec![staging_key.clone()],
+            },
+            1,
+        )
+        .unwrap();
         assert_eq!(c.results[0].1, CommitResult::Stored);
         assert_eq!(obj.objects.get(&blob_key(&sha)), Some(&data));
         assert!(!obj.objects.contains_key(staging_key));
         // Second ask: present.
-        let r = missing(&mut idx, &mut obj, &acc, &MissingRequest { items: vec![(sha, data.len() as u64)] }, 2, &mut u).unwrap();
+        let r = missing(
+            &mut idx,
+            &mut obj,
+            &acc,
+            &MissingRequest {
+                items: vec![(sha, data.len() as u64)],
+            },
+            2,
+            &mut u,
+        )
+        .unwrap();
         assert_eq!(r.items[0].1, MissingItem::Present);
         let url = download_url(&mut idx, &mut obj, &sha).unwrap().unwrap();
         assert!(verify_download(&sha, &obj.get_url(&url).unwrap()));
@@ -593,10 +737,35 @@ mod tests {
         let mut obj = MemObjectStore::default();
         let acc = AccountId("a".into());
         let sha = sha256(b"right");
-        let r = missing(&mut idx, &mut obj, &acc, &MissingRequest { items: vec![(sha, 5)] }, 0, &mut uuids()).unwrap();
-        let MissingItem::Upload { staging_key, plan: UploadPlan::Single { url } } = &r.items[0].1 else { panic!() };
+        let r = missing(
+            &mut idx,
+            &mut obj,
+            &acc,
+            &MissingRequest {
+                items: vec![(sha, 5)],
+            },
+            0,
+            &mut uuids(),
+        )
+        .unwrap();
+        let MissingItem::Upload {
+            staging_key,
+            plan: UploadPlan::Single { url },
+        } = &r.items[0].1
+        else {
+            panic!()
+        };
         obj.put_url(url, b"wrong").unwrap();
-        let c = commit(&mut idx, &mut obj, &acc, &CommitRequest { staging_keys: vec![staging_key.clone()] }, 1).unwrap();
+        let c = commit(
+            &mut idx,
+            &mut obj,
+            &acc,
+            &CommitRequest {
+                staging_keys: vec![staging_key.clone()],
+            },
+            1,
+        )
+        .unwrap();
         assert_eq!(c.results[0].1, CommitResult::HashMismatch);
         assert!(!obj.objects.contains_key(&blob_key(&sha)));
         assert!(obj.objects.is_empty());
@@ -613,13 +782,24 @@ mod tests {
             &mut idx,
             &mut obj,
             &acc,
-            &MissingRequest { items: vec![(sha, big.len() as u64), ([1; 32], MAX_BLOB_BYTES + 1)] },
+            &MissingRequest {
+                items: vec![(sha, big.len() as u64), ([1; 32], MAX_BLOB_BYTES + 1)],
+            },
             0,
             &mut uuids(),
         )
         .unwrap();
         assert_eq!(r.items[1].1, MissingItem::TooLarge);
-        let MissingItem::Upload { staging_key, plan: UploadPlan::Multipart { upload_id, part_bytes, part_urls } } = &r.items[0].1 else {
+        let MissingItem::Upload {
+            staging_key,
+            plan:
+                UploadPlan::Multipart {
+                    upload_id,
+                    part_bytes,
+                    part_urls,
+                },
+        } = &r.items[0].1
+        else {
             panic!()
         };
         assert_eq!(part_urls.len(), 3);
@@ -629,7 +809,16 @@ mod tests {
             obj.put_url(url, &big[lo..hi]).unwrap();
         }
         obj.complete_multipart(staging_key, upload_id).unwrap();
-        let c = commit(&mut idx, &mut obj, &acc, &CommitRequest { staging_keys: vec![staging_key.clone()] }, 1).unwrap();
+        let c = commit(
+            &mut idx,
+            &mut obj,
+            &acc,
+            &CommitRequest {
+                staging_keys: vec![staging_key.clone()],
+            },
+            1,
+        )
+        .unwrap();
         assert_eq!(c.results[0].1, CommitResult::Stored);
     }
 
@@ -639,12 +828,23 @@ mod tests {
         let mut obj = MemObjectStore::default();
         let sha = [9u8; 32];
         obj.objects.insert(blob_key(&sha), b"x".to_vec());
-        idx.put_blob(&BlobRow { sha256: sha, size: Some(1), ref_count: 0, zero_since: Some(0) }).unwrap();
+        idx.put_blob(&BlobRow {
+            sha256: sha,
+            size: Some(1),
+            ref_count: 0,
+            zero_since: Some(0),
+        })
+        .unwrap();
         idx.adjust_ref(&sha, 1, 10).unwrap();
         assert_eq!(idx.blob(&sha).unwrap().unwrap().zero_since, None);
         idx.adjust_ref(&sha, -1, 1000).unwrap();
         assert_eq!(idx.blob(&sha).unwrap().unwrap().zero_since, Some(1000));
-        assert!(gc(&mut idx, &mut obj, 1000 + DELETE_DELAY_MS - 1).unwrap().blobs_deleted.is_empty());
+        assert!(
+            gc(&mut idx, &mut obj, 1000 + DELETE_DELAY_MS - 1)
+                .unwrap()
+                .blobs_deleted
+                .is_empty()
+        );
         let rep = gc(&mut idx, &mut obj, 1000 + DELETE_DELAY_MS).unwrap();
         assert_eq!(rep.blobs_deleted, vec![sha]);
         assert!(obj.objects.is_empty());
@@ -656,8 +856,24 @@ mod tests {
         let mut idx = MemMediaIndex::default();
         let mut obj = MemObjectStore::default();
         let acc = AccountId("a".into());
-        let r = missing(&mut idx, &mut obj, &acc, &MissingRequest { items: vec![([3; 32], 4)] }, 0, &mut uuids()).unwrap();
-        let MissingItem::Upload { staging_key, plan: UploadPlan::Single { url } } = &r.items[0].1 else { panic!() };
+        let r = missing(
+            &mut idx,
+            &mut obj,
+            &acc,
+            &MissingRequest {
+                items: vec![([3; 32], 4)],
+            },
+            0,
+            &mut uuids(),
+        )
+        .unwrap();
+        let MissingItem::Upload {
+            staging_key,
+            plan: UploadPlan::Single { url },
+        } = &r.items[0].1
+        else {
+            panic!()
+        };
         obj.put_url(url, b"abcd").unwrap();
         let rep = gc(&mut idx, &mut obj, STAGING_TTL_MS + 1).unwrap();
         assert_eq!(rep.uploads_deleted, vec![staging_key.clone()]);
@@ -669,19 +885,31 @@ mod tests {
         let r = MissingResponse {
             items: vec![
                 ([1; 32], MissingItem::Present),
-                ([2; 32], MissingItem::Upload { staging_key: "k".into(), plan: UploadPlan::Single { url: "u".into() } }),
+                (
+                    [2; 32],
+                    MissingItem::Upload {
+                        staging_key: "k".into(),
+                        plan: UploadPlan::Single { url: "u".into() },
+                    },
+                ),
                 (
                     [3; 32],
                     MissingItem::Upload {
                         staging_key: "k2".into(),
-                        plan: UploadPlan::Multipart { upload_id: "i".into(), part_bytes: 5, part_urls: vec!["a".into()] },
+                        plan: UploadPlan::Multipart {
+                            upload_id: "i".into(),
+                            part_bytes: 5,
+                            part_urls: vec!["a".into()],
+                        },
                     },
                 ),
                 ([4; 32], MissingItem::TooLarge),
             ],
         };
         assert_eq!(MissingResponse::from_cbor(&r.to_cbor()).unwrap(), r);
-        let c = CommitResponse { results: vec![("k".into(), CommitResult::HashMismatch)] };
+        let c = CommitResponse {
+            results: vec![("k".into(), CommitResult::HashMismatch)],
+        };
         assert_eq!(CommitResponse::from_cbor(&c.to_cbor()).unwrap(), c);
     }
 }

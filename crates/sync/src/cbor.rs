@@ -80,7 +80,11 @@ impl MapW {
 
     /// Writes the array only when it is not empty.
     pub fn arr(self, k: u64, v: Vec<Value>) -> MapW {
-        if v.is_empty() { self } else { self.v(k, Value::Array(v)) }
+        if v.is_empty() {
+            self
+        } else {
+            self.v(k, Value::Array(v))
+        }
     }
 
     pub fn build(self) -> Value {
@@ -123,7 +127,8 @@ impl MapR {
     }
 
     pub fn req(&mut self, k: u64) -> Result<Value> {
-        self.take(k).ok_or_else(|| decode_err(format!("missing key {k}")))
+        self.take(k)
+            .ok_or_else(|| decode_err(format!("missing key {k}")))
     }
 
     pub fn u64(&mut self, k: u64) -> Result<u64> {
@@ -221,7 +226,8 @@ pub fn as_array(v: Value) -> Result<Vec<Value>> {
 
 pub fn as_hash(v: Value) -> Result<Hash> {
     let b = as_bytes(v)?;
-    b.try_into().map_err(|_| decode_err("expected 32-byte hash"))
+    b.try_into()
+        .map_err(|_| decode_err("expected 32-byte hash"))
 }
 
 pub fn uint(v: u64) -> Value {
@@ -248,8 +254,13 @@ pub fn event_id_value(id: &EventId) -> Value {
 
 pub fn event_id(v: Value) -> Result<EventId> {
     let a = as_array(v)?;
-    let [d, s]: [Value; 2] = a.try_into().map_err(|_| decode_err("event id: expected 2 items"))?;
-    Ok(EventId { device: device_id(d)?, seq: as_u64(&s)? })
+    let [d, s]: [Value; 2] = a
+        .try_into()
+        .map_err(|_| decode_err("event id: expected 2 items"))?;
+    Ok(EventId {
+        device: device_id(d)?,
+        seq: as_u64(&s)?,
+    })
 }
 
 /// A version as an integer `seq`, or as an event ID array.
@@ -278,9 +289,14 @@ pub fn key_value(k: &RecordKey) -> Value {
 
 pub fn key(v: Value) -> Result<RecordKey> {
     let a = as_array(v)?;
-    let [t, i]: [Value; 2] = a.try_into().map_err(|_| decode_err("record key: expected 2 items"))?;
+    let [t, i]: [Value; 2] = a
+        .try_into()
+        .map_err(|_| decode_err("record key: expected 2 items"))?;
     let rtype = u16::try_from(as_u64(&t)?).map_err(|_| decode_err("record type out of range"))?;
-    Ok(RecordKey { rtype, id: record_id(i)? })
+    Ok(RecordKey {
+        rtype,
+        id: record_id(i)?,
+    })
 }
 
 pub fn u16v(v: &Value) -> Result<u16> {

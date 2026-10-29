@@ -16,7 +16,10 @@ pub const VFS_NAME: &str = "inza-opfs";
 /// Installs the OPFS pool VFS. Call it once per worker before
 /// [`open_opfs`].
 pub async fn install_opfs(directory: &str) -> Result<()> {
-    let cfg = OpfsSAHPoolCfgBuilder::new().vfs_name(VFS_NAME).directory(directory).build();
+    let cfg = OpfsSAHPoolCfgBuilder::new()
+        .vfs_name(VFS_NAME)
+        .directory(directory)
+        .build();
     install::<sqlite_wasm_rs::WasmOsCallback>(&cfg, false)
         .await
         .map(|_| ())

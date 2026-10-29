@@ -22,8 +22,8 @@ use crate::fault::Faults;
 use crate::hooks::Hooks;
 use crate::outcome::Outcome;
 use crate::protocol::{
-    BucketDigests, BucketItems, EventResult, PROTOCOL_VERSION, PulledEvent, RepairReport, ResetInfo, ResetReason,
-    SnapshotInfo, SyncOk, SyncRequest, SyncResponse,
+    BucketDigests, BucketItems, EventResult, PROTOCOL_VERSION, PulledEvent, RepairReport,
+    ResetInfo, ResetReason, SnapshotInfo, SyncOk, SyncRequest, SyncResponse,
 };
 use crate::record::Rejection;
 use crate::replica::apply_bytes;
@@ -62,7 +62,10 @@ pub struct ServerConfig {
 impl Default for ServerConfig {
     fn default() -> Self {
         ServerConfig {
-            supported: Kind::ALL.iter().map(|k| (*k as u16, k.current_version())).collect(),
+            supported: Kind::ALL
+                .iter()
+                .map(|k| (*k as u16, k.current_version()))
+                .collect(),
             snapshot_min_events: 1000,
             snapshot_reuse_events: 1000,
             log_retention_ms: LOG_RETENTION_MS,
@@ -142,7 +145,11 @@ fn point_hash(tx: &mut impl ServerTx, row: &AccountRow, seq: Seq) -> SResult<Opt
     if let Some(e) = tx.event_at(seq)? {
         return Ok(Some(e.body_hash));
     }
-    Ok(row.jumps.iter().find(|(s, _)| *s == seq).map(|(s, e)| jump_hash(e, *s)))
+    Ok(row
+        .jumps
+        .iter()
+        .find(|(s, _)| *s == seq)
+        .map(|(s, e)| jump_hash(e, *s)))
 }
 
 /// Moves the head up by 2^40 at the first write on a new epoch (§9.2).
@@ -159,7 +166,12 @@ fn ensure_epoch(tx: &mut impl ServerTx, epoch: Epoch) -> SResult<AccountRow> {
     Ok(row)
 }
 
-fn apply_tracked(hooks: &Hooks, tx: &mut impl ServerTx, now: i64, f: impl FnOnce(&mut Tracked<'_>) -> crate::Result<()>) -> SResult<()> {
+fn apply_tracked(
+    hooks: &Hooks,
+    tx: &mut impl ServerTx,
+    now: i64,
+    f: impl FnOnce(&mut Tracked<'_>) -> crate::Result<()>,
+) -> SResult<()> {
     let media = {
         let mut t = Tracked::new(tx, hooks, true, true);
         f(&mut t)?;
@@ -185,7 +197,9 @@ fn complete_group(
     let members = tx.group_members(&env.id.device, group)?;
     let mut all: Vec<(Seq, Arc<[u8]>)> = Vec::new();
     for m in &members {
-        let b = m.bytes.clone().ok_or_else(|| ServerError::Internal(Error::Storage("pending member without body".into())))?;
+        let b = m.bytes.clone().ok_or_else(|| {
+            ServerError::Internal(Error::Storage("pending member without body".into()))
+        })?;
         all.push((m.seq, b));
     }
     all.push((seq, Arc::from(bytes)));
@@ -205,7 +219,9 @@ fn complete_group(
             failure = Some(format!("group member {} rejected: {r}", ev.id.seq));
             break;
         }
-        apply_tracked(hooks, tx, now, |t| crate::state::apply_event(t, &ev, &out, Version::Seq(seq), *mseq))?;
+        apply_tracked(hooks, tx, now, |t| {
+            crate::state::apply_event(t, &ev, &out, Version::Seq(seq), *mseq)
+        })?;
         outs.push((ev.id.seq, out));
     }
     let mut end = match failure {
@@ -215,7 +231,12 @@ fn complete_group(
             apply_tracked(hooks, tx, now, |t| {
                 for (mseq, b) in &all {
                     let env = Event::decode_envelope(b)?;
-                    t.add_rejection(&Rejection { event: env.id, seq: *mseq, kind: env.kind, reason: reason.clone() })?;
+                    t.add_rejection(&Rejection {
+                        event: env.id,
+                        seq: *mseq,
+                        kind: env.kind,
+                        reason: reason.clone(),
+                    })?;
                     outs.push((env.id.seq, Outcome::rejected(reason.clone())));
                 }
                 Ok(())
@@ -235,7 +256,15 @@ fn complete_group(
 }
 
 /// Processes one new event with the next `seq` (§8.3 step 4, last case).
-fn process_one(hooks: &Hooks, tx: &mut impl ServerTx, env: &Envelope, bytes: &[u8], hash: Hash, seq: Seq, now: i64) -> SResult<Outcome> {
+fn process_one(
+    hooks: &Hooks,
+    tx: &mut impl ServerTx,
+    env: &Envelope,
+    bytes: &[u8],
+    hash: Hash,
+    seq: Seq,
+    now: i64,
+) -> SResult<Outcome> {
     let outcome = match (env.group_id, env.group_end) {
         (Some(_), false) => Outcome::pending(),
         (Some(g), true) => complete_group(hooks, tx, env, &g, bytes, seq, now)?,
@@ -244,7 +273,9 @@ fn process_one(hooks: &Hooks, tx: &mut impl ServerTx, env: &Envelope, bytes: &[u
                 Err(e) => Outcome::rejected(format!("malformed event: {e}")),
                 Ok(ev) => decide(tx, hooks, &ev, bytes.len(), now)?,
             };
-            apply_tracked(hooks, tx, now, |t| apply_bytes(t, bytes, &out, Version::Seq(seq), seq))?;
+            apply_tracked(hooks, tx, now, |t| {
+                apply_bytes(t, bytes, &out, Version::Seq(seq), seq)
+            })?;
             out
         }
     };
@@ -275,14 +306,23 @@ fn process_batch(
 ) -> SResult<Vec<(EventId, EventResult)>> {
     let envs: Vec<Envelope> = batch
         .iter()
-        .map(|b| Event::decode_envelope(b).map_err(|e| ServerError::BadRequest(format!("event envelope: {e}"))))
+        .map(|b| {
+            Event::decode_envelope(b)
+                .map_err(|e| ServerError::BadRequest(format!("event envelope: {e}")))
+        })
         .collect::<SResult<_>>()?;
     let mut results = Vec::with_capacity(batch.len());
     for (env, bytes) in envs.iter().zip(batch) {
         let hash = body_hash(bytes);
         if let Some(e) = tx.event_by_id(&env.id)? {
             if e.body_hash == hash {
-                results.push((env.id, EventResult::Stored { seq: e.seq, outcome: e.outcome }));
+                results.push((
+                    env.id,
+                    EventResult::Stored {
+                        seq: e.seq,
+                        outcome: e.outcome,
+                    },
+                ));
                 continue;
             }
             results.push((env.id, EventResult::DeviceIdClash));
@@ -347,31 +387,48 @@ impl<S: ServerStore> Server<S> {
     }
 
     fn check_rate(&mut self, account: &AccountId, now: i64) -> SResult<()> {
-        let Some(rl) = self.cfg.rate_limit else { return Ok(()) };
-        let (tokens, last) = self.limiter.entry(account.clone()).or_insert((rl.burst, now));
+        let Some(rl) = self.cfg.rate_limit else {
+            return Ok(());
+        };
+        let (tokens, last) = self
+            .limiter
+            .entry(account.clone())
+            .or_insert((rl.burst, now));
         *tokens = (*tokens + (now - *last).max(0) as f64 / 1000.0 * rl.per_second).min(rl.burst);
         *last = now;
         if *tokens < 1.0 {
             let wait = ((1.0 - *tokens) / rl.per_second * 1000.0).ceil() as u64;
-            return Err(ServerError::TooManyRequests { retry_after_ms: wait });
+            return Err(ServerError::TooManyRequests {
+                retry_after_ms: wait,
+            });
         }
         *tokens -= 1.0;
         Ok(())
     }
 
     /// `POST /v1/sync` and WebSocket messages (§8.3).
-    pub fn handle_sync(&mut self, account: &AccountId, req: &SyncRequest, now: i64) -> SResult<SyncResponse> {
+    pub fn handle_sync(
+        &mut self,
+        account: &AccountId,
+        req: &SyncRequest,
+        now: i64,
+    ) -> SResult<SyncResponse> {
         if req.protocol + 1 < PROTOCOL_VERSION {
             return Err(ServerError::UpgradeRequired);
         }
         if req.protocol > PROTOCOL_VERSION {
-            return Err(ServerError::BadRequest(format!("unknown protocol {}", req.protocol)));
+            return Err(ServerError::BadRequest(format!(
+                "unknown protocol {}",
+                req.protocol
+            )));
         }
         if req.batch.len() > MAX_BATCH_EVENTS {
             return Err(ServerError::PayloadTooLarge);
         }
         let size: usize = req.batch.iter().map(|b| b.len()).sum();
-        if size > MAX_BATCH_BYTES && req.batch.len() > 1 || req.batch.iter().any(|b| b.len() > MAX_BATCH_BYTES) {
+        if size > MAX_BATCH_BYTES && req.batch.len() > 1
+            || req.batch.iter().any(|b| b.len() > MAX_BATCH_BYTES)
+        {
             return Err(ServerError::PayloadTooLarge);
         }
         self.check_rate(account, now)?;
@@ -380,7 +437,14 @@ impl<S: ServerStore> Server<S> {
         let mut tx = self.store.begin(account, true)?;
         let mut row = ensure_epoch(&mut tx, epoch)?;
         let high = tx.device(&req.device_id)?.map_or(0, |d| d.high_seq);
-        let reset = |reason| SyncResponse::Reset(ResetInfo { epoch, device_high_seq: high, head: row.head_seq, reason });
+        let reset = |reason| {
+            SyncResponse::Reset(ResetInfo {
+                epoch,
+                device_high_seq: high,
+                head: row.head_seq,
+                reason,
+            })
+        };
         let early = if req.epoch.is_some_and(|e| e != epoch) {
             Some(reset(ResetReason::Epoch))
         } else if req.cursor > row.head_seq {
@@ -388,9 +452,14 @@ impl<S: ServerStore> Server<S> {
         } else if point_hash(&mut tx, &row, req.cursor)? != Some(req.cursor_hash) {
             Some(reset(ResetReason::CursorHash))
         } else if req.cursor < row.log_horizon
-            || (req.cursor == 0 && self.cfg.snapshot_min_events > 0 && row.event_count >= self.cfg.snapshot_min_events)
+            || (req.cursor == 0
+                && self.cfg.snapshot_min_events > 0
+                && row.event_count >= self.cfg.snapshot_min_events)
         {
-            Some(SyncResponse::SnapshotRequired { epoch, head: row.head_seq })
+            Some(SyncResponse::SnapshotRequired {
+                epoch,
+                head: row.head_seq,
+            })
         } else {
             None
         };
@@ -411,12 +480,22 @@ impl<S: ServerStore> Server<S> {
         self.faults.check("server.before_commit")?;
         tx.commit()?;
         self.faults.check("server.after_commit")?;
-        match self.read_events(account, epoch, req.device_id, req.cursor, req.full_bodies, results)? {
+        match self.read_events(
+            account,
+            epoch,
+            req.device_id,
+            req.cursor,
+            req.full_bodies,
+            results,
+        )? {
             Some(ok) => Ok(SyncResponse::Ok(ok)),
             // A prune moved the horizon past the cursor after the check above
             // (another connection). The batch is stored; a retry gets the
             // same results after the snapshot.
-            None => Ok(SyncResponse::SnapshotRequired { epoch, head: self.head(account)? }),
+            None => Ok(SyncResponse::SnapshotRequired {
+                epoch,
+                head: self.head(account)?,
+            }),
         }
     }
 
@@ -449,11 +528,28 @@ impl<S: ServerStore> Server<S> {
             let bytes = if own {
                 None
             } else {
-                Some(e.bytes.as_ref().ok_or_else(|| ServerError::Internal(Error::Storage("pulled a pruned event".into())))?.to_vec())
+                Some(
+                    e.bytes
+                        .as_ref()
+                        .ok_or_else(|| {
+                            ServerError::Internal(Error::Storage("pulled a pruned event".into()))
+                        })?
+                        .to_vec(),
+                )
             };
-            events.push(PulledEvent { seq: e.seq, id: e.id, body_hash: e.body_hash, bytes, outcome: e.outcome });
+            events.push(PulledEvent {
+                seq: e.seq,
+                id: e.id,
+                body_hash: e.body_hash,
+                bytes,
+                outcome: e.outcome,
+            });
         }
-        let digest = if more { None } else { Some(state_digest(&mut tx)?) };
+        let digest = if more {
+            None
+        } else {
+            Some(state_digest(&mut tx)?)
+        };
         let device_high_seq = tx.device(&device)?.map_or(0, |d| d.high_seq);
         Ok(Some(SyncOk {
             epoch: row.epoch.unwrap_or(epoch),
@@ -475,7 +571,12 @@ impl<S: ServerStore> Server<S> {
     /// gets `snapshot_required`.
     ///
     /// [`Next::Again`]: crate::device::Next::Again
-    pub fn live_message(&mut self, account: &AccountId, device: DeviceId, from: Seq) -> SResult<Option<SyncOk>> {
+    pub fn live_message(
+        &mut self,
+        account: &AccountId,
+        device: DeviceId,
+        from: Seq,
+    ) -> SResult<Option<SyncOk>> {
         let epoch = self.store.current_epoch()?;
         match self.read_events(account, epoch, device, from, false, Vec::new())? {
             Some(ok) => Ok(if ok.events.is_empty() { None } else { Some(ok) }),
@@ -498,11 +599,23 @@ impl<S: ServerStore> Server<S> {
 
     /// Writes events as the server device (MCP, CLI, API) and returns their
     /// outcomes. `group` puts all bodies in one group.
-    pub fn write(&mut self, account: &AccountId, bodies: Vec<Body>, group: bool, now: i64) -> SResult<Vec<(EventId, Outcome)>> {
+    pub fn write(
+        &mut self,
+        account: &AccountId,
+        bodies: Vec<Body>,
+        group: bool,
+        now: i64,
+    ) -> SResult<Vec<(EventId, Outcome)>> {
         for b in &bodies {
             let k = b.kind();
-            if !self.cfg.supported.contains(&(k as u16, k.current_version())) {
-                return Err(ServerError::BadRequest(format!("this server cannot write {k:?}")));
+            if !self
+                .cfg
+                .supported
+                .contains(&(k as u16, k.current_version()))
+            {
+                return Err(ServerError::BadRequest(format!(
+                    "this server cannot write {k:?}"
+                )));
             }
         }
         let epoch = self.store.current_epoch()?;
@@ -541,7 +654,11 @@ impl<S: ServerStore> Server<S> {
         for (id, r) in results {
             match r {
                 EventResult::Stored { outcome, .. } => out.push((id, outcome)),
-                other => return Err(ServerError::Internal(Error::Invalid(format!("server write: {other:?}")))),
+                other => {
+                    return Err(ServerError::Internal(Error::Invalid(format!(
+                        "server write: {other:?}"
+                    ))));
+                }
             }
         }
         Ok(out)
@@ -590,12 +707,29 @@ impl<S: ServerStore> Server<S> {
                         seq: e.seq,
                         id: e.id,
                         body_hash: e.body_hash,
-                        bytes: e.bytes.ok_or_else(|| ServerError::Internal(Error::Storage("pending member without body".into())))?.to_vec(),
+                        bytes: e
+                            .bytes
+                            .ok_or_else(|| {
+                                ServerError::Internal(Error::Storage(
+                                    "pending member without body".into(),
+                                ))
+                            })?
+                            .to_vec(),
                         outcome: e.outcome,
                     })
                 })
                 .collect::<SResult<Vec<_>>>()?;
-            (SnapshotData { epoch, seq, cursor_hash, digest, buckets, pending }, refs)
+            (
+                SnapshotData {
+                    epoch,
+                    seq,
+                    cursor_hash,
+                    digest,
+                    buckets,
+                    pending,
+                },
+                refs,
+            )
         };
         let bytes = snapshot::build(&data, ct)?;
         let info = SnapshotInfo {
@@ -607,7 +741,11 @@ impl<S: ServerStore> Server<S> {
             digest: data.digest,
         };
         // Retained snapshots count as media references (§10).
-        let old = self.snapshots.remove(account).map(|c| c.refs).unwrap_or_default();
+        let old = self
+            .snapshots
+            .remove(account)
+            .map(|c| c.refs)
+            .unwrap_or_default();
         if old != refs {
             let mut tx = self.store.begin(account, true)?;
             for h in refs.difference(&old) {
@@ -618,13 +756,30 @@ impl<S: ServerStore> Server<S> {
             }
             tx.commit()?;
         }
-        self.snapshots.insert(account.clone(), CachedSnapshot { info: info.clone(), bytes: Arc::new(bytes), refs });
+        self.snapshots.insert(
+            account.clone(),
+            CachedSnapshot {
+                info: info.clone(),
+                bytes: Arc::new(bytes),
+                refs,
+            },
+        );
         Ok(info)
     }
 
     /// One range of a snapshot file (downloads resume, §11).
-    pub fn snapshot_range(&mut self, account: &AccountId, hash: &Hash, offset: u64, len: u64) -> SResult<Vec<u8>> {
-        let c = self.snapshots.get(account).filter(|c| c.info.hash == *hash).ok_or(ServerError::NotFound)?;
+    pub fn snapshot_range(
+        &mut self,
+        account: &AccountId,
+        hash: &Hash,
+        offset: u64,
+        len: u64,
+    ) -> SResult<Vec<u8>> {
+        let c = self
+            .snapshots
+            .get(account)
+            .filter(|c| c.info.hash == *hash)
+            .ok_or(ServerError::NotFound)?;
         let lo = (offset as usize).min(c.bytes.len());
         let hi = (offset.saturating_add(len) as usize).min(c.bytes.len());
         Ok(c.bytes[lo..hi].to_vec())
@@ -635,8 +790,14 @@ impl<S: ServerStore> Server<S> {
         let epoch = self.store.current_epoch()?;
         let mut tx = self.store.begin(account, false)?;
         let row = tx.account()?;
-        let digests = (0..=255u8).map(|b| tx.bucket_digest(b)).collect::<crate::Result<Vec<_>>>()?;
-        Ok(BucketDigests { epoch: row.epoch.unwrap_or(epoch), head: row.head_seq, digests })
+        let digests = (0..=255u8)
+            .map(|b| tx.bucket_digest(b))
+            .collect::<crate::Result<Vec<_>>>()?;
+        Ok(BucketDigests {
+            epoch: row.epoch.unwrap_or(epoch),
+            head: row.head_seq,
+            digests,
+        })
     }
 
     /// All items of the given buckets at head (§9.1).
@@ -644,8 +805,15 @@ impl<S: ServerStore> Server<S> {
         let epoch = self.store.current_epoch()?;
         let mut tx = self.store.begin(account, false)?;
         let row = tx.account()?;
-        let buckets = buckets.iter().map(|b| tx.bucket_contents(*b)).collect::<crate::Result<Vec<_>>>()?;
-        Ok(BucketItems { epoch: row.epoch.unwrap_or(epoch), head: row.head_seq, buckets })
+        let buckets = buckets
+            .iter()
+            .map(|b| tx.bucket_contents(*b))
+            .collect::<crate::Result<Vec<_>>>()?;
+        Ok(BucketItems {
+            epoch: row.epoch.unwrap_or(epoch),
+            head: row.head_seq,
+            buckets,
+        })
     }
 
     /// Drops cached snapshots (after the store was replaced by a backup).
@@ -673,11 +841,16 @@ impl<S: ServerStore> Server<S> {
                     break 'outer;
                 }
                 after = e.seq;
-                let keep = matches!(Kind::from_u16(e.kind), Some(Kind::Review | Kind::ReviewUndo | Kind::RecordDelete))
-                    || e.outcome.rejection().is_some()
+                let keep = matches!(
+                    Kind::from_u16(e.kind),
+                    Some(Kind::Review | Kind::ReviewUndo | Kind::RecordDelete)
+                ) || e.outcome.rejection().is_some()
                     || e.outcome.is_pending()
                     || !e.outcome.conflicts.is_empty()
-                    || e.outcome.group.iter().any(|(_, o)| !o.conflicts.is_empty() || o.rejection().is_some());
+                    || e.outcome
+                        .group
+                        .iter()
+                        .any(|(_, o)| !o.conflicts.is_empty() || o.rejection().is_some());
                 if !keep && e.bytes.is_some() {
                     tx.drop_body(e.seq)?;
                     row.log_horizon = e.seq;
@@ -689,7 +862,11 @@ impl<S: ServerStore> Server<S> {
         }
         tx.put_account(&row)?;
         tx.commit()?;
-        if self.snapshots.get(account).is_some_and(|c| c.info.seq < row.log_horizon) {
+        if self
+            .snapshots
+            .get(account)
+            .is_some_and(|c| c.info.seq < row.log_horizon)
+        {
             self.snapshots.remove(account);
         }
         Ok(row.log_horizon)

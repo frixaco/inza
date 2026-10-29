@@ -18,12 +18,21 @@ use crate::types::{RecordKey, Status};
 const T0: i64 = 1_800_000_000_000;
 
 fn hooks() -> Hooks {
-    Hooks::new(Schema::new(CARD).with_type_field(NOTE, 0)).with_validator(RejectValues { bad: vec![b"bad".to_vec()] })
+    Hooks::new(Schema::new(CARD).with_type_field(NOTE, 0)).with_validator(RejectValues {
+        bad: vec![b"bad".to_vec()],
+    })
 }
 
 fn server() -> Server<MemServerStore> {
-    let cfg = ServerConfig { snapshot_min_events: 0, ..ServerConfig::default() };
-    Server::new(MemServerStore::new(CARD, Epoch::from_postgres(1, 1)), hooks(), cfg)
+    let cfg = ServerConfig {
+        snapshot_min_events: 0,
+        ..ServerConfig::default()
+    };
+    Server::new(
+        MemServerStore::new(CARD, Epoch::from_postgres(1, 1)),
+        hooks(),
+        cfg,
+    )
 }
 
 fn acct() -> AccountId {
@@ -32,11 +41,21 @@ fn acct() -> AccountId {
 
 fn device(seed: u64) -> Device {
     let clock = Arc::new(AtomicI64::new(T0));
-    Device::open(Connection::open_in_memory().unwrap(), hooks(), DeviceConfig::default(), TestEnv::new(clock, seed)).unwrap()
+    Device::open(
+        Connection::open_in_memory().unwrap(),
+        hooks(),
+        DeviceConfig::default(),
+        TestEnv::new(clock, seed),
+    )
+    .unwrap()
 }
 
 fn sync(d: &mut Device, s: &mut Server<MemServerStore>) {
-    let mut t = DirectTransport { server: s, account: acct(), now: T0 };
+    let mut t = DirectTransport {
+        server: s,
+        account: acct(),
+        now: T0,
+    };
     let r = d.sync(&mut t).unwrap();
     assert!(r.done, "{r:?}");
     assert_eq!(r.repairs, 0);
@@ -48,7 +67,15 @@ fn note() -> RecordKey {
 
 fn create(d: &mut Device) {
     d.commit(
-        vec![Body::RecordCreate { key: note(), fields: vec![(0, b"basic".to_vec()), (1, b"front".to_vec()), (2, b"back".to_vec())], tags: vec![] }],
+        vec![Body::RecordCreate {
+            key: note(),
+            fields: vec![
+                (0, b"basic".to_vec()),
+                (1, b"front".to_vec()),
+                (2, b"back".to_vec()),
+            ],
+            tags: vec![],
+        }],
         false,
     )
     .unwrap();
@@ -83,7 +110,10 @@ fn different_fields_merge_same_field_conflicts() {
     sync(&mut b, &mut s);
     sync(&mut a, &mut s);
     for d in [&a, &b] {
-        assert_eq!(d.record(&note()).unwrap().unwrap().value(1), Some(&b"A"[..]));
+        assert_eq!(
+            d.record(&note()).unwrap().unwrap().value(1),
+            Some(&b"A"[..])
+        );
         let c = d.conflicts(true).unwrap();
         assert_eq!(c.len(), 1);
         assert_eq!(c[0].kind, ConflictKind::Field);
@@ -98,12 +128,17 @@ fn different_fields_merge_same_field_conflicts() {
 
     // Resolve on B with B's value; A sees it closed.
     let cid = b.conflicts(true).unwrap()[0].id.clone();
-    let body = b.resolve_body(&cid, vec![(1, b"B".to_vec())], false).unwrap();
+    let body = b
+        .resolve_body(&cid, vec![(1, b"B".to_vec())], false)
+        .unwrap();
     b.commit(vec![body], false).unwrap();
     sync(&mut b, &mut s);
     sync(&mut a, &mut s);
     assert!(a.conflicts(true).unwrap().is_empty());
-    assert_eq!(a.record(&note()).unwrap().unwrap().value(1), Some(&b"B"[..]));
+    assert_eq!(
+        a.record(&note()).unwrap().unwrap().value(1),
+        Some(&b"B"[..])
+    );
     assert_eq!(a.confirmed_digest().unwrap(), b.confirmed_digest().unwrap());
 }
 
@@ -121,7 +156,10 @@ fn note_type_change_makes_one_conflict() {
     let c = b.conflicts(true).unwrap();
     assert_eq!(c.len(), 1);
     assert_eq!(c[0].kind, ConflictKind::WholeRecord);
-    assert_eq!(b.record(&note()).unwrap().unwrap().value(2), Some(&b"back"[..]));
+    assert_eq!(
+        b.record(&note()).unwrap().unwrap().value(2),
+        Some(&b"back"[..])
+    );
 }
 
 #[test]
@@ -138,10 +176,16 @@ fn delete_vs_edit_and_restore() {
     sync(&mut b, &mut s);
     let r = b.record(&note()).unwrap().unwrap();
     assert_eq!(r.status, Status::Deleted);
-    assert_eq!(r.value(1), Some(&b"front"[..]), "tombstone keeps the last contents");
+    assert_eq!(
+        r.value(1),
+        Some(&b"front"[..]),
+        "tombstone keeps the last contents"
+    );
     let c = b.conflicts(true).unwrap();
     assert_eq!(c[0].kind, ConflictKind::EditOnDeleted);
-    let body = b.resolve_body(&c[0].id, vec![(1, b"edited".to_vec())], true).unwrap();
+    let body = b
+        .resolve_body(&c[0].id, vec![(1, b"edited".to_vec())], true)
+        .unwrap();
     b.commit(vec![body], false).unwrap();
     sync(&mut b, &mut s);
     sync(&mut a, &mut s);
@@ -156,7 +200,12 @@ fn delete_vs_edit_and_restore() {
     sync(&mut a, &mut s);
     sync(&mut b, &mut s);
     assert_eq!(b.record(&note()).unwrap().unwrap().status, Status::Live);
-    assert!(b.conflicts(true).unwrap().iter().any(|c| c.kind == ConflictKind::StaleDelete));
+    assert!(
+        b.conflicts(true)
+            .unwrap()
+            .iter()
+            .any(|c| c.kind == ConflictKind::StaleDelete)
+    );
 }
 
 #[test]
@@ -168,11 +217,21 @@ fn rejected_event_is_stored_and_visible_and_does_not_block() {
     edit(&mut a, 2, b"good");
     sync(&mut a, &mut s);
     let r = a.record(&note()).unwrap().unwrap();
-    assert_eq!(r.value(1), Some(&b"front"[..]), "local view has the server's value");
+    assert_eq!(
+        r.value(1),
+        Some(&b"front"[..]),
+        "local view has the server's value"
+    );
     assert_eq!(r.value(2), Some(&b"good"[..]));
     let rej = a.rejections().unwrap();
     assert_eq!(rej.len(), 1);
-    assert!(matches!(&a.issues().unwrap()[0], crate::device::Issue::Rejected { own_event: Some(_), .. }));
+    assert!(matches!(
+        &a.issues().unwrap()[0],
+        crate::device::Issue::Rejected {
+            own_event: Some(_),
+            ..
+        }
+    ));
 }
 
 #[test]
@@ -184,9 +243,13 @@ fn retry_returns_original_outcome_and_clash_and_gap() {
     let req = a.build_request().unwrap();
     let r1 = s.handle_sync(&acct(), &req, T0).unwrap();
     let r2 = s.handle_sync(&acct(), &req, T0).unwrap();
-    let (SyncResponse::Ok(o1), SyncResponse::Ok(o2)) = (&r1, &r2) else { panic!() };
+    let (SyncResponse::Ok(o1), SyncResponse::Ok(o2)) = (&r1, &r2) else {
+        panic!()
+    };
     assert_eq!(o1.results, o2.results);
-    assert!(matches!(&o2.results[1].1, EventResult::Stored { outcome, .. } if outcome.rejection().is_some()));
+    assert!(
+        matches!(&o2.results[1].1, EventResult::Stored { outcome, .. } if outcome.rejection().is_some())
+    );
     assert_eq!(s.store.events(&acct()).len(), 2);
 
     // Same ID, other bytes: device_id_clash.
@@ -194,14 +257,18 @@ fn retry_returns_original_outcome_and_clash_and_gap() {
     let mut ev = Event::decode(&clash.batch[1]).unwrap();
     ev.device_time += 1;
     clash.batch = vec![clash.batch[0].clone(), ev.encode()];
-    let SyncResponse::Ok(o) = s.handle_sync(&acct(), &clash, T0).unwrap() else { panic!() };
+    let SyncResponse::Ok(o) = s.handle_sync(&acct(), &clash, T0).unwrap() else {
+        panic!()
+    };
     assert_eq!(o.results[1].1, EventResult::DeviceIdClash);
 
     // A gap stops the batch.
     let mut gap = req.clone();
     ev.id.seq = 9;
     gap.batch = vec![ev.encode()];
-    let SyncResponse::Ok(o) = s.handle_sync(&acct(), &gap, T0).unwrap() else { panic!() };
+    let SyncResponse::Ok(o) = s.handle_sync(&acct(), &gap, T0).unwrap() else {
+        panic!()
+    };
     assert_eq!(o.results, vec![(ev.id, EventResult::Gap)]);
 }
 
@@ -211,13 +278,28 @@ fn unknown_kind_is_unsupported_and_kept() {
     s.cfg.supported.remove(&(Kind::TagsChange as u16, 1));
     let mut a = device(1);
     create(&mut a);
-    a.commit(vec![Body::TagsChange { key: note(), add: vec!["x".into()], remove: vec![] }], false).unwrap();
-    let mut t = DirectTransport { server: &mut s, account: acct(), now: T0 };
+    a.commit(
+        vec![Body::TagsChange {
+            key: note(),
+            add: vec!["x".into()],
+            remove: vec![],
+        }],
+        false,
+    )
+    .unwrap();
+    let mut t = DirectTransport {
+        server: &mut s,
+        account: acct(),
+        now: T0,
+    };
     let r = a.sync(&mut t).unwrap();
     assert!(r.backoff);
     assert_eq!(a.unacked().unwrap(), 1);
     assert!(a.record(&note()).unwrap().unwrap().tags.contains("x"));
-    s.cfg = ServerConfig { snapshot_min_events: 0, ..ServerConfig::default() };
+    s.cfg = ServerConfig {
+        snapshot_min_events: 0,
+        ..ServerConfig::default()
+    };
     sync(&mut a, &mut s);
     assert_eq!(a.unacked().unwrap(), 0);
 }
@@ -227,7 +309,15 @@ fn reviews_schedule_undo_and_deleted_card() {
     let mut s = server();
     let (mut a, mut b) = (device(1), device(2));
     let card = RecordKey::new(CARD, "c1");
-    a.commit(vec![Body::RecordCreate { key: card.clone(), fields: vec![(0, b"x".to_vec())], tags: vec![] }], false).unwrap();
+    a.commit(
+        vec![Body::RecordCreate {
+            key: card.clone(),
+            fields: vec![(0, b"x".to_vec())],
+            tags: vec![],
+        }],
+        false,
+    )
+    .unwrap();
     sync(&mut a, &mut s);
     sync(&mut b, &mut s);
     let del = b.delete_body(&card).unwrap();
@@ -244,33 +334,88 @@ fn reviews_schedule_undo_and_deleted_card() {
     sync(&mut a, &mut s);
     sync(&mut b, &mut s);
     let r = b.record(&card).unwrap().unwrap();
-    assert_eq!(r.status, Status::Archived, "a review restores a deleted card as archived");
-    assert_eq!(b.card_state(&card.id).unwrap().unwrap().schedule, Some(b"s1".to_vec()));
+    assert_eq!(
+        r.status,
+        Status::Archived,
+        "a review restores a deleted card as archived"
+    );
+    assert_eq!(
+        b.card_state(&card.id).unwrap().unwrap().schedule,
+        Some(b"s1".to_vec())
+    );
     // Another device cannot undo A's review.
-    b.commit(vec![Body::ReviewUndo { review: ids[0] }], false).unwrap();
+    b.commit(vec![Body::ReviewUndo { review: ids[0] }], false)
+        .unwrap();
     sync(&mut b, &mut s);
     assert_eq!(b.rejections().unwrap().len(), 1);
-    a.commit(vec![Body::ReviewUndo { review: ids[0] }], false).unwrap();
+    a.commit(vec![Body::ReviewUndo { review: ids[0] }], false)
+        .unwrap();
     sync(&mut a, &mut s);
-    assert_eq!(a.card_state(&card.id).unwrap(), None, "no live event: the card is new again");
-    a.commit(vec![Body::ScheduleSet { card: card.id.clone(), op: ScheduleOp::SetDueDate, state: b"due".to_vec() }], false).unwrap();
+    assert_eq!(
+        a.card_state(&card.id).unwrap(),
+        None,
+        "no live event: the card is new again"
+    );
+    a.commit(
+        vec![Body::ScheduleSet {
+            card: card.id.clone(),
+            op: ScheduleOp::SetDueDate,
+            state: b"due".to_vec(),
+        }],
+        false,
+    )
+    .unwrap();
     sync(&mut a, &mut s);
-    assert_eq!(a.card_state(&card.id).unwrap().unwrap().schedule, Some(b"due".to_vec()));
+    assert_eq!(
+        a.card_state(&card.id).unwrap().unwrap().schedule,
+        Some(b"due".to_vec())
+    );
 }
 
 #[test]
 fn clock_guard() {
     let mut s = server();
     let out = s
-        .write(&acct(), vec![Body::Review { card: "c".into(), grade: 1, duration_ms: 0, state_before: vec![], state_after: vec![] }], false, T0)
+        .write(
+            &acct(),
+            vec![Body::Review {
+                card: "c".into(),
+                grade: 1,
+                duration_ms: 0,
+                state_before: vec![],
+                state_after: vec![],
+            }],
+            false,
+            T0,
+        )
         .unwrap();
     assert_eq!(out[0].1.device_time, None);
     let clock = Arc::new(AtomicI64::new(T0 + CLOCK_GUARD_MS + 1));
-    let mut a2 = Device::open(Connection::open_in_memory().unwrap(), hooks(), DeviceConfig::default(), TestEnv::new(clock, 9)).unwrap();
-    a2.commit(vec![Body::Review { card: "c".into(), grade: 1, duration_ms: 0, state_before: vec![], state_after: vec![] }], false).unwrap();
+    let mut a2 = Device::open(
+        Connection::open_in_memory().unwrap(),
+        hooks(),
+        DeviceConfig::default(),
+        TestEnv::new(clock, 9),
+    )
+    .unwrap();
+    a2.commit(
+        vec![Body::Review {
+            card: "c".into(),
+            grade: 1,
+            duration_ms: 0,
+            state_before: vec![],
+            state_after: vec![],
+        }],
+        false,
+    )
+    .unwrap();
     let req = a2.build_request().unwrap();
-    let SyncResponse::Ok(o) = s.handle_sync(&acct(), &req, T0).unwrap() else { panic!() };
-    let EventResult::Stored { outcome, .. } = &o.results[0].1 else { panic!() };
+    let SyncResponse::Ok(o) = s.handle_sync(&acct(), &req, T0).unwrap() else {
+        panic!()
+    };
+    let EventResult::Stored { outcome, .. } = &o.results[0].1 else {
+        panic!()
+    };
     assert_eq!(outcome.device_time, Some(T0));
 }
 
@@ -281,8 +426,16 @@ fn groups_apply_together_and_reject_together() {
     let n2 = RecordKey::new(NOTE, "n2");
     a.commit(
         vec![
-            Body::RecordCreate { key: note(), fields: vec![(0, b"basic".to_vec())], tags: vec![] },
-            Body::RecordCreate { key: n2.clone(), fields: vec![(0, b"basic".to_vec())], tags: vec![] },
+            Body::RecordCreate {
+                key: note(),
+                fields: vec![(0, b"basic".to_vec())],
+                tags: vec![],
+            },
+            Body::RecordCreate {
+                key: n2.clone(),
+                fields: vec![(0, b"basic".to_vec())],
+                tags: vec![],
+            },
         ],
         true,
     )
@@ -290,11 +443,18 @@ fn groups_apply_together_and_reject_together() {
     // Send only the first member.
     let mut req = a.build_request().unwrap();
     req.batch.truncate(1);
-    let SyncResponse::Ok(o) = s.handle_sync(&acct(), &req, T0).unwrap() else { panic!() };
-    let EventResult::Stored { outcome, .. } = &o.results[0].1 else { panic!() };
+    let SyncResponse::Ok(o) = s.handle_sync(&acct(), &req, T0).unwrap() else {
+        panic!()
+    };
+    let EventResult::Stored { outcome, .. } = &o.results[0].1 else {
+        panic!()
+    };
     assert_eq!(outcome.status, OutcomeStatus::Pending);
     sync(&mut b, &mut s);
-    assert!(b.record(&note()).unwrap().is_none(), "never a half-applied group");
+    assert!(
+        b.record(&note()).unwrap().is_none(),
+        "never a half-applied group"
+    );
     assert_eq!(b.pending_ids().unwrap().len(), 1);
     sync(&mut a, &mut s);
     sync(&mut b, &mut s);
@@ -303,8 +463,16 @@ fn groups_apply_together_and_reject_together() {
     // One invalid member rejects the whole group.
     a.commit(
         vec![
-            Body::RecordCreate { key: RecordKey::new(NOTE, "n3"), fields: vec![(1, b"ok".to_vec())], tags: vec![] },
-            Body::RecordCreate { key: RecordKey::new(NOTE, "n4"), fields: vec![(1, b"bad".to_vec())], tags: vec![] },
+            Body::RecordCreate {
+                key: RecordKey::new(NOTE, "n3"),
+                fields: vec![(1, b"ok".to_vec())],
+                tags: vec![],
+            },
+            Body::RecordCreate {
+                key: RecordKey::new(NOTE, "n4"),
+                fields: vec![(1, b"bad".to_vec())],
+                tags: vec![],
+            },
         ],
         true,
     )
@@ -328,14 +496,25 @@ fn server_restore_jumps_head_and_device_resends() {
     s.store = backup;
     s.store.set_epoch(Epoch::from_postgres(1, 2));
     s.clear_caches();
-    let mut t = DirectTransport { server: &mut s, account: acct(), now: T0 };
+    let mut t = DirectTransport {
+        server: &mut s,
+        account: acct(),
+        now: T0,
+    };
     let r = a.sync(&mut t).unwrap();
     assert!(r.done && r.snapshots >= 1, "{r:?}");
     let row = s.store.account_row(&acct());
     assert!(row.head_seq > EPOCH_HEAD_JUMP && head < EPOCH_HEAD_JUMP);
     let rec = server_record(&mut s, &acct(), &note()).unwrap();
-    assert_eq!(rec.value(1), Some(&b"lost on server"[..]), "the device re-sent the lost event");
-    assert_eq!(a.confirmed_digest().unwrap(), state_digest(&mut s.store.state(&acct())).unwrap());
+    assert_eq!(
+        rec.value(1),
+        Some(&b"lost on server"[..]),
+        "the device re-sent the lost event"
+    );
+    assert_eq!(
+        a.confirmed_digest().unwrap(),
+        state_digest(&mut s.store.state(&acct())).unwrap()
+    );
 }
 
 #[test]
@@ -346,11 +525,21 @@ fn copied_device_gets_a_new_id() {
     sync(&mut a, &mut s);
     let bytes = a.export_db().unwrap();
     let clock = Arc::new(AtomicI64::new(T0));
-    let mut b = Device::open(crate::device::import_db(&bytes).unwrap(), hooks(), DeviceConfig::default(), TestEnv::new(clock, 7)).unwrap();
+    let mut b = Device::open(
+        crate::device::import_db(&bytes).unwrap(),
+        hooks(),
+        DeviceConfig::default(),
+        TestEnv::new(clock, 7),
+    )
+    .unwrap();
     edit(&mut a, 1, b"from a");
     edit(&mut b, 2, b"from b");
     sync(&mut a, &mut s);
-    let mut t = DirectTransport { server: &mut s, account: acct(), now: T0 };
+    let mut t = DirectTransport {
+        server: &mut s,
+        account: acct(),
+        now: T0,
+    };
     let r = b.sync(&mut t).unwrap();
     assert_eq!(r.reidentified, 1);
     assert!(r.done);
@@ -369,18 +558,32 @@ fn new_device_installs_snapshot() {
     sync(&mut a, &mut s);
     let mut b = device(2);
     edit_offline_create(&mut b);
-    let mut t = DirectTransport { server: &mut s, account: acct(), now: T0 };
+    let mut t = DirectTransport {
+        server: &mut s,
+        account: acct(),
+        now: T0,
+    };
     let r = b.sync(&mut t).unwrap();
     assert_eq!(r.snapshots, 1);
     assert!(r.done);
     assert!(b.record(&note()).unwrap().is_some());
-    assert!(b.record(&RecordKey::new(NOTE, "nb")).unwrap().is_some(), "outbox applied on top");
+    assert!(
+        b.record(&RecordKey::new(NOTE, "nb")).unwrap().is_some(),
+        "outbox applied on top"
+    );
     assert!(b.check_local_view().unwrap().is_none());
 }
 
 fn edit_offline_create(d: &mut Device) {
-    d.commit(vec![Body::RecordCreate { key: RecordKey::new(NOTE, "nb"), fields: vec![(1, b"b".to_vec())], tags: vec![] }], false)
-        .unwrap();
+    d.commit(
+        vec![Body::RecordCreate {
+            key: RecordKey::new(NOTE, "nb"),
+            fields: vec![(1, b"b".to_vec())],
+            tags: vec![],
+        }],
+        false,
+    )
+    .unwrap();
 }
 
 #[test]
@@ -393,7 +596,10 @@ fn stale_live_message_is_dropped() {
     let msg = s.live_message(&acct(), b.device_id().unwrap(), 5).unwrap();
     assert!(msg.is_none());
     let from = b.state().unwrap().cursor;
-    let msg = s.live_message(&acct(), b.device_id().unwrap(), from).unwrap().unwrap();
+    let msg = s
+        .live_message(&acct(), b.device_id().unwrap(), from)
+        .unwrap()
+        .unwrap();
     assert_eq!(b.handle_live(msg.clone()).unwrap(), Next::Done);
     assert!(b.record(&note()).unwrap().is_some());
     // The same message again does not apply: its from_cursor is old.
@@ -409,16 +615,32 @@ fn protocol_checks() {
     req.protocol = PROTOCOL_VERSION - 1;
     assert!(s.handle_sync(&acct(), &req, T0).is_ok());
     req.protocol = PROTOCOL_VERSION + 1;
-    assert_eq!(s.handle_sync(&acct(), &req, T0).unwrap_err().http_status(), 400);
-    s.cfg.rate_limit = Some(RateLimit { burst: 1.0, per_second: 1.0 });
+    assert_eq!(
+        s.handle_sync(&acct(), &req, T0).unwrap_err().http_status(),
+        400
+    );
+    s.cfg.rate_limit = Some(RateLimit {
+        burst: 1.0,
+        per_second: 1.0,
+    });
     let req = a.build_request().unwrap();
     s.handle_sync(&acct(), &req, T0).unwrap();
-    assert!(matches!(s.handle_sync(&acct(), &req, T0), Err(ServerError::TooManyRequests { .. })));
+    assert!(matches!(
+        s.handle_sync(&acct(), &req, T0),
+        Err(ServerError::TooManyRequests { .. })
+    ));
     let mut bad = req.clone();
     bad.cursor = 3;
     s.cfg.rate_limit = None;
-    assert!(matches!(s.handle_sync(&acct(), &bad, T0).unwrap(), SyncResponse::Reset(_)));
-    let big = Body::RecordCreate { key: note(), fields: vec![(1, vec![0; MAX_EVENT_BYTES])], tags: vec![] };
+    assert!(matches!(
+        s.handle_sync(&acct(), &bad, T0).unwrap(),
+        SyncResponse::Reset(_)
+    ));
+    let big = Body::RecordCreate {
+        key: note(),
+        fields: vec![(1, vec![0; MAX_EVENT_BYTES])],
+        tags: vec![],
+    };
     assert!(a.commit(vec![big], false).is_err());
 }
 
@@ -431,13 +653,39 @@ fn unsent_create_then_change() {
         let mut s = server();
         let mut a = device(1);
         let key = RecordKey::new(CARD, "c1");
-        let create = Body::RecordCreate { key: key.clone(), fields: vec![(0, b"x".to_vec())], tags: vec!["t".into()] };
+        let create = Body::RecordCreate {
+            key: key.clone(),
+            fields: vec![(0, b"x".to_vec())],
+            tags: vec!["t".into()],
+        };
         if group {
             // The create and the change come from two separate operations,
             // each a group (two imports).
-            a.commit(vec![create, Body::RecordCreate { key: RecordKey::new(NOTE, "n9"), fields: vec![], tags: vec![] }], true).unwrap();
+            a.commit(
+                vec![
+                    create,
+                    Body::RecordCreate {
+                        key: RecordKey::new(NOTE, "n9"),
+                        fields: vec![],
+                        tags: vec![],
+                    },
+                ],
+                true,
+            )
+            .unwrap();
             let b = change(&mut a);
-            a.commit(vec![b, Body::RecordCreate { key: RecordKey::new(NOTE, "n8"), fields: vec![], tags: vec![] }], true).unwrap();
+            a.commit(
+                vec![
+                    b,
+                    Body::RecordCreate {
+                        key: RecordKey::new(NOTE, "n8"),
+                        fields: vec![],
+                        tags: vec![],
+                    },
+                ],
+                true,
+            )
+            .unwrap();
         } else {
             a.commit(vec![create], false).unwrap();
             let b = change(&mut a);
@@ -450,7 +698,11 @@ fn unsent_create_then_change() {
             s.handle_sync(&acct(), &req, T0).unwrap();
         }
         sync(&mut a, &mut s);
-        assert!(a.conflicts(false).unwrap().is_empty(), "{case}: {:?}", a.conflicts(false).unwrap());
+        assert!(
+            a.conflicts(false).unwrap().is_empty(),
+            "{case}: {:?}",
+            a.conflicts(false).unwrap()
+        );
         assert!(a.rejections().unwrap().is_empty(), "{case}");
         assert!(a.check_local_view().unwrap().is_none(), "{case}");
     }
@@ -463,9 +715,24 @@ fn unsent_create_then_change() {
     let archive = move |d: &mut Device| d.archive_body(&k).unwrap();
     for group in [false, true] {
         for split in [false, true] {
-            run(&format!("delete group={group} split={split}"), group, split, &delete);
-            run(&format!("edit group={group} split={split}"), group, split, &edit);
-            run(&format!("archive group={group} split={split}"), group, split, &archive);
+            run(
+                &format!("delete group={group} split={split}"),
+                group,
+                split,
+                &delete,
+            );
+            run(
+                &format!("edit group={group} split={split}"),
+                group,
+                split,
+                &edit,
+            );
+            run(
+                &format!("archive group={group} split={split}"),
+                group,
+                split,
+                &archive,
+            );
         }
     }
     // A delete whose base was read before an earlier change in the same
@@ -473,18 +740,58 @@ fn unsent_create_then_change() {
     // record in one commit must take each base after the earlier ones.
     let mut s = server();
     let mut a = device(1);
-    a.commit(vec![Body::RecordCreate { key: key.clone(), fields: vec![(0, b"x".to_vec())], tags: vec![] }], false).unwrap();
+    a.commit(
+        vec![Body::RecordCreate {
+            key: key.clone(),
+            fields: vec![(0, b"x".to_vec())],
+            tags: vec![],
+        }],
+        false,
+    )
+    .unwrap();
     let del = a.delete_body(&key).unwrap();
-    a.commit(vec![Body::TagsChange { key: key.clone(), add: vec!["u".into()], remove: vec![] }, del], true).unwrap();
+    a.commit(
+        vec![
+            Body::TagsChange {
+                key: key.clone(),
+                add: vec!["u".into()],
+                remove: vec![],
+            },
+            del,
+        ],
+        true,
+    )
+    .unwrap();
     sync(&mut a, &mut s);
-    assert_eq!(a.conflicts(true).unwrap()[0].kind, ConflictKind::StaleDelete);
+    assert_eq!(
+        a.conflicts(true).unwrap()[0].kind,
+        ConflictKind::StaleDelete
+    );
     // So is a delete with base 0 of a record that exists (what a caller gets
     // from a record loaded without versions).
     let mut s = server();
     let mut a = device(1);
-    a.commit(vec![Body::RecordCreate { key: key.clone(), fields: vec![(0, b"x".to_vec())], tags: vec![] }], false).unwrap();
-    a.commit(vec![Body::RecordDelete { key: key.clone(), base: Version::ZERO }], false).unwrap();
+    a.commit(
+        vec![Body::RecordCreate {
+            key: key.clone(),
+            fields: vec![(0, b"x".to_vec())],
+            tags: vec![],
+        }],
+        false,
+    )
+    .unwrap();
+    a.commit(
+        vec![Body::RecordDelete {
+            key: key.clone(),
+            base: Version::ZERO,
+        }],
+        false,
+    )
+    .unwrap();
     sync(&mut a, &mut s);
-    assert_eq!(a.conflicts(true).unwrap()[0].kind, ConflictKind::StaleDelete);
+    assert_eq!(
+        a.conflicts(true).unwrap()[0].kind,
+        ConflictKind::StaleDelete
+    );
     assert_eq!(a.record(&key).unwrap().unwrap().status, Status::Live);
 }

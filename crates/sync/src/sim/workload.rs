@@ -68,12 +68,19 @@ fn fields_for(rng: &mut Rng, rtype: RecordType) -> Vec<(u32, Vec<u8>)> {
 }
 
 fn tags(rng: &mut Rng) -> Vec<String> {
-    ["t1", "t2", "t3", "jlpt/n5"].iter().filter(|_| rng.chance(0.3)).map(|s| s.to_string()).collect()
+    ["t1", "t2", "t3", "jlpt/n5"]
+        .iter()
+        .filter(|_| rng.chance(0.3))
+        .map(|s| s.to_string())
+        .collect()
 }
 
 fn existing(rng: &mut Rng, dev: &Device, rtype: RecordType) -> Result<Option<RecordKey>> {
     let ids = dev.record_ids(rtype)?;
-    Ok(rng.pick(&ids).map(|id| RecordKey { rtype, id: id.clone() }))
+    Ok(rng.pick(&ids).map(|id| RecordKey {
+        rtype,
+        id: id.clone(),
+    }))
 }
 
 fn edit_changes(rng: &mut Rng, rtype: RecordType) -> Vec<(u32, Vec<u8>)> {
@@ -96,12 +103,21 @@ fn edit_changes(rng: &mut Rng, rtype: RecordType) -> Vec<(u32, Vec<u8>)> {
 fn one(rng: &mut Rng, dev: &Device, now: i64) -> Result<Option<Body>> {
     let me = dev.device_id()?;
     let some_type = random_type(rng);
-    let cards: Vec<RecordId> = (0..pool(CARD).1).map(|i| RecordId::from(format!("c{i}"))).collect();
+    let cards: Vec<RecordId> = (0..pool(CARD).1)
+        .map(|i| RecordId::from(format!("c{i}")))
+        .collect();
     Ok(match rng.below(100) {
         0..=19 => {
             let rtype = random_type(rng);
-            let key = RecordKey { rtype, id: random_id(rng, rtype) };
-            Some(Body::RecordCreate { key, fields: fields_for(rng, rtype), tags: tags(rng) })
+            let key = RecordKey {
+                rtype,
+                id: random_id(rng, rtype),
+            };
+            Some(Body::RecordCreate {
+                key,
+                fields: fields_for(rng, rtype),
+                tags: tags(rng),
+            })
         }
         20..=39 => {
             let rtype = random_type(rng);
@@ -125,8 +141,13 @@ fn one(rng: &mut Rng, dev: &Device, now: i64) -> Result<Option<Body>> {
         53..=59 => match existing(rng, dev, some_type)? {
             Some(key) => {
                 let add = tags(rng);
-                let remove: Vec<String> = tags(rng).into_iter().filter(|t| !add.contains(t)).collect();
-                if add.is_empty() && remove.is_empty() { None } else { Some(Body::TagsChange { key, add, remove }) }
+                let remove: Vec<String> =
+                    tags(rng).into_iter().filter(|t| !add.contains(t)).collect();
+                if add.is_empty() && remove.is_empty() {
+                    None
+                } else {
+                    Some(Body::TagsChange { key, add, remove })
+                }
             }
             None => None,
         },
@@ -150,7 +171,11 @@ fn one(rng: &mut Rng, dev: &Device, now: i64) -> Result<Option<Body>> {
                     }
                 }
             }
-            let pick = if rng.chance(0.1) { rng.pick(&any) } else { rng.pick(&mine) };
+            let pick = if rng.chance(0.1) {
+                rng.pick(&any)
+            } else {
+                rng.pick(&mine)
+            };
             pick.map(|r| Body::ReviewUndo { review: *r })
         }
         80..=83 => Some(Body::ScheduleSet {
@@ -163,7 +188,9 @@ fn one(rng: &mut Rng, dev: &Device, now: i64) -> Result<Option<Body>> {
             let new = rng.pick(&cards).unwrap().clone();
             Some(Body::CardRemap { old, new })
         }
-        85 => Some(Body::ReviewHistoryDelete { cards: vec![rng.pick(&cards).unwrap().clone()] }),
+        85 => Some(Body::ReviewHistoryDelete {
+            cards: vec![rng.pick(&cards).unwrap().clone()],
+        }),
         86..=88 => Some(Body::FsrsParamsSet {
             preset: RecordId::from(format!("p{}", rng.below(2))),
             params: rng.bytes::<8>().to_vec(),
@@ -197,14 +224,25 @@ fn one(rng: &mut Rng, dev: &Device, now: i64) -> Result<Option<Body>> {
                 Some(Body::RecordEdit {
                     key: RecordKey::new(DECK, format!("zz{}", now % 7)),
                     type_base: None,
-                    fields: vec![FieldChange { field: 0, base: Version::ZERO, value: val(rng) }],
+                    fields: vec![FieldChange {
+                        field: 0,
+                        base: Version::ZERO,
+                        value: val(rng),
+                    }],
                 })
             } else {
                 let rtype = random_type(rng);
-                let key = RecordKey { rtype, id: random_id(rng, rtype) };
+                let key = RecordKey {
+                    rtype,
+                    id: random_id(rng, rtype),
+                };
                 let mut fields = fields_for(rng, rtype);
                 fields.last_mut().unwrap().1 = bad_value();
-                Some(Body::RecordCreate { key, fields, tags: Vec::new() })
+                Some(Body::RecordCreate {
+                    key,
+                    fields,
+                    tags: Vec::new(),
+                })
             }
         }
     })
@@ -229,16 +267,36 @@ pub fn generate(rng: &mut Rng, dev: &Device, now: i64) -> Result<(Vec<Body>, boo
 /// the server state.
 pub fn gen_server(rng: &mut Rng, st: &mut MemState, hooks: &Hooks) -> Result<Vec<Body>> {
     let rtype = random_type(rng);
-    let key = RecordKey { rtype, id: random_id(rng, rtype) };
+    let key = RecordKey {
+        rtype,
+        id: random_id(rng, rtype),
+    };
     let rec = st.record(&key)?;
     Ok(match (rec, rng.below(4)) {
-        (None, _) => vec![Body::RecordCreate { key: key.clone(), fields: fields_for(rng, rtype), tags: tags(rng) }],
+        (None, _) => vec![Body::RecordCreate {
+            key: key.clone(),
+            fields: fields_for(rng, rtype),
+            tags: tags(rng),
+        }],
         (Some(r), 0) if r.status != Status::Deleted => vec![builder::delete(&key, &r)],
         (Some(_), 1) => {
             let add = tags(rng);
-            if add.is_empty() { vec![] } else { vec![Body::TagsChange { key, add, remove: vec![] }] }
+            if add.is_empty() {
+                vec![]
+            } else {
+                vec![Body::TagsChange {
+                    key,
+                    add,
+                    remove: vec![],
+                }]
+            }
         }
-        (Some(r), _) => vec![builder::edit(&hooks.schema, &key, &r, edit_changes(rng, rtype))],
+        (Some(r), _) => vec![builder::edit(
+            &hooks.schema,
+            &key,
+            &r,
+            edit_changes(rng, rtype),
+        )],
     })
 }
 
@@ -248,14 +306,25 @@ fn good(rng: &mut Rng) -> Vec<u8> {
 
 /// The create of a private record (see [`PRIVATE`]).
 pub fn private_create(rng: &mut Rng, key: &RecordKey) -> Vec<Body> {
-    vec![Body::RecordCreate { key: key.clone(), fields: vec![(0, good(rng)), (1, good(rng))], tags: vec!["t1".into()] }]
+    vec![Body::RecordCreate {
+        key: key.clone(),
+        fields: vec![(0, good(rng)), (1, good(rng))],
+        tags: vec!["t1".into()],
+    }]
 }
 
 /// One change of a private record, with bases from the local view, as one
 /// commit (sometimes a group with a filler create). A delete only comes
 /// last, so nothing edits a deleted record.
-pub fn private_change(rng: &mut Rng, dev: &Device, key: &RecordKey, last: bool) -> Result<Option<(Vec<Body>, bool)>> {
-    let Some(rec) = dev.record(key)? else { return Ok(None) };
+pub fn private_change(
+    rng: &mut Rng,
+    dev: &Device,
+    key: &RecordKey,
+    last: bool,
+) -> Result<Option<(Vec<Body>, bool)>> {
+    let Some(rec) = dev.record(key)? else {
+        return Ok(None);
+    };
     if rec.status == Status::Deleted {
         return Ok(None);
     }
@@ -277,9 +346,17 @@ pub fn private_change(rng: &mut Rng, dev: &Device, key: &RecordKey, last: bool) 
         4 => {
             let t = rng.pick(&["t1", "t2", "t3"]).unwrap().to_string();
             if rec.tags.contains(&t) {
-                Body::TagsChange { key: key.clone(), add: vec![], remove: vec![t] }
+                Body::TagsChange {
+                    key: key.clone(),
+                    add: vec![],
+                    remove: vec![t],
+                }
             } else {
-                Body::TagsChange { key: key.clone(), add: vec![t], remove: vec![] }
+                Body::TagsChange {
+                    key: key.clone(),
+                    add: vec![t],
+                    remove: vec![],
+                }
             }
         }
         _ => builder::delete(key, &rec),
@@ -316,7 +393,11 @@ pub fn describe(bodies: &[Body]) -> String {
         .map(|b| match b {
             Body::RecordCreate { key, .. } => format!("create {:?}", key.id),
             Body::RecordEdit { key, fields, .. } => {
-                format!("edit {:?} {:?}", key.id, fields.iter().map(|f| f.field).collect::<Vec<_>>())
+                format!(
+                    "edit {:?} {:?}",
+                    key.id,
+                    fields.iter().map(|f| f.field).collect::<Vec<_>>()
+                )
             }
             Body::RecordDelete { key, .. } => format!("delete {:?}", key.id),
             Body::RecordArchive { key, .. } => format!("archive {:?}", key.id),

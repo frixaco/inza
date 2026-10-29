@@ -8,7 +8,7 @@
 
 use std::fmt;
 
-use crate::record::{CardEvent, Rejection, Remap, Record};
+use crate::record::{CardEvent, Record, Rejection, Remap};
 use crate::types::{
     EventId, Hash, RecordKey, RecordType, Status, Version, blake3_hash, bucket_of, hex,
 };
@@ -151,7 +151,13 @@ pub fn record_terms(key: &RecordKey, r: &Record) -> Vec<Hash> {
         Status::Archived => 1,
         Status::Deleted => 2,
     };
-    out.push(Term::new(0, key.rtype, &key.id.0).u64(st).version(&r.version).event(&r.last_event).finish());
+    out.push(
+        Term::new(0, key.rtype, &key.id.0)
+            .u64(st)
+            .version(&r.version)
+            .event(&r.last_event)
+            .finish(),
+    );
     for (fid, f) in &r.fields {
         out.push(
             Term::new(1, key.rtype, &key.id.0)
@@ -163,7 +169,11 @@ pub fn record_terms(key: &RecordKey, r: &Record) -> Vec<Hash> {
         );
     }
     for t in &r.tags {
-        out.push(Term::new(2, key.rtype, &key.id.0).bytes(t.as_bytes()).finish());
+        out.push(
+            Term::new(2, key.rtype, &key.id.0)
+                .bytes(t.as_bytes())
+                .finish(),
+        );
     }
     out
 }
@@ -183,7 +193,10 @@ pub fn card_event_term(card_type: RecordType, e: &CardEvent) -> Hash {
 }
 
 pub fn remap_term(card_type: RecordType, r: &Remap) -> Hash {
-    Term::new(4, card_type, &r.old.0).bytes(&r.new.0).u64(r.seq).finish()
+    Term::new(4, card_type, &r.old.0)
+        .bytes(&r.new.0)
+        .u64(r.seq)
+        .finish()
 }
 
 pub fn rejection_term(r: &Rejection) -> Hash {

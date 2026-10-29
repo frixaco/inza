@@ -47,9 +47,18 @@ impl LiveHub {
     }
 
     /// Builds the live messages for every open socket of an account.
-    pub fn poll<S: ServerStore>(&mut self, server: &mut Server<S>, account: &AccountId) -> SResult<Vec<(DeviceId, SyncOk)>> {
+    pub fn poll<S: ServerStore>(
+        &mut self,
+        server: &mut Server<S>,
+        account: &AccountId,
+    ) -> SResult<Vec<(DeviceId, SyncOk)>> {
         let mut out = Vec::new();
-        let keys: Vec<_> = self.sockets.keys().filter(|(a, _)| a == account).cloned().collect();
+        let keys: Vec<_> = self
+            .sockets
+            .keys()
+            .filter(|(a, _)| a == account)
+            .cloned()
+            .collect();
         for k in keys {
             let from = self.sockets[&k];
             if let Some(msg) = server.live_message(account, k.1, from)? {

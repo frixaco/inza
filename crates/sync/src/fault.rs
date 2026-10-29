@@ -25,7 +25,9 @@ impl Rng {
             z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
             z ^ (z >> 31)
         };
-        Rng { s: [next(), next(), next(), next()] }
+        Rng {
+            s: [next(), next(), next(), next()],
+        }
     }
 
     pub fn next_u64(&mut self) -> u64 {
@@ -55,7 +57,11 @@ impl Rng {
     }
 
     pub fn pick<'a, T>(&mut self, v: &'a [T]) -> Option<&'a T> {
-        if v.is_empty() { None } else { Some(&v[self.below(v.len() as u64) as usize]) }
+        if v.is_empty() {
+            None
+        } else {
+            Some(&v[self.below(v.len() as u64) as usize])
+        }
     }
 
     pub fn bytes<const N: usize>(&mut self) -> [u8; N] {
@@ -86,7 +92,11 @@ impl Faults {
 
     /// Crashes at each check point with probability `prob`.
     pub fn random(seed: u64, prob: f64) -> Faults {
-        Faults(Some(Arc::new(Mutex::new(Plan { rng: Rng::new(seed), prob, crashes: 0 }))))
+        Faults(Some(Arc::new(Mutex::new(Plan {
+            rng: Rng::new(seed),
+            prob,
+            crashes: 0,
+        }))))
     }
 
     pub fn set_prob(&self, prob: f64) {

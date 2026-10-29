@@ -36,7 +36,10 @@ fn epoch_v(e: &Epoch) -> Value {
 
 fn epoch(v: Value) -> Result<Epoch> {
     let b = as_bytes(v)?;
-    Ok(Epoch(b.try_into().map_err(|_| decode_err("epoch: expected 16 bytes"))?))
+    Ok(Epoch(
+        b.try_into()
+            .map_err(|_| decode_err("epoch: expected 16 bytes"))?,
+    ))
 }
 
 fn digest_v(d: &Digest) -> Value {
@@ -75,7 +78,10 @@ impl Message for SyncRequest {
             .opt(3, self.epoch.as_ref().map(epoch_v))
             .u(4, self.cursor)
             .b(5, &self.cursor_hash)
-            .v(6, Value::Array(self.batch.iter().map(|b| Value::Bytes(b.clone())).collect()))
+            .v(
+                6,
+                Value::Array(self.batch.iter().map(|b| Value::Bytes(b.clone())).collect()),
+            )
             .flag(7, self.full_bodies)
             .build()
     }
@@ -185,7 +191,10 @@ pub enum SyncResponse {
     Reset(ResetInfo),
     /// The device must install a snapshot first (§11): a new device, or a
     /// cursor older than the log retention. The batch was not processed.
-    SnapshotRequired { epoch: Epoch, head: Seq },
+    SnapshotRequired {
+        epoch: Epoch,
+        head: Seq,
+    },
 }
 
 impl Message for SyncOk {
@@ -229,7 +238,8 @@ impl Message for SyncOk {
             let res = match code {
                 0 => {
                     let seq = cbor::as_u64(&a.next().ok_or_else(|| decode_err("result seq"))?)?;
-                    let outcome = Outcome::from_value(a.next().ok_or_else(|| decode_err("result outcome"))?)?;
+                    let outcome =
+                        Outcome::from_value(a.next().ok_or_else(|| decode_err("result outcome"))?)?;
                     EventResult::Stored { seq, outcome }
                 }
                 1 => EventResult::Unsupported,
@@ -244,7 +254,11 @@ impl Message for SyncOk {
             from_cursor: m.u64(1)?,
             device_high_seq: m.u64(2)?,
             results,
-            events: m.arr(4)?.into_iter().map(PulledEvent::from_value).collect::<Result<_>>()?,
+            events: m
+                .arr(4)?
+                .into_iter()
+                .map(PulledEvent::from_value)
+                .collect::<Result<_>>()?,
             head: m.u64(5)?,
             digest: m.take(6).map(digest).transpose()?,
         })
@@ -283,7 +297,10 @@ impl Message for SyncResponse {
                     x => return Err(decode_err(format!("reset reason {x}"))),
                 },
             }),
-            2 => SyncResponse::SnapshotRequired { epoch: epoch(m.req(1)?)?, head: m.u64(3)? },
+            2 => SyncResponse::SnapshotRequired {
+                epoch: epoch(m.req(1)?)?,
+                head: m.u64(3)?,
+            },
             x => return Err(decode_err(format!("response kind {x}"))),
         })
     }
@@ -348,12 +365,18 @@ impl Message for BucketDigests {
 
     fn from_value(v: Value) -> Result<Self> {
         let mut m = MapR::new(v)?;
-        let digests: Vec<Digest> =
-            as_array(m.req(2)?)?.into_iter().map(digest).collect::<Result<_>>()?;
+        let digests: Vec<Digest> = as_array(m.req(2)?)?
+            .into_iter()
+            .map(digest)
+            .collect::<Result<_>>()?;
         if digests.len() != 256 {
             return Err(decode_err("expected 256 bucket digests"));
         }
-        Ok(BucketDigests { epoch: epoch(m.req(0)?)?, head: m.u64(1)?, digests })
+        Ok(BucketDigests {
+            epoch: epoch(m.req(0)?)?,
+            head: m.u64(1)?,
+            digests,
+        })
     }
 }
 
@@ -370,7 +393,10 @@ impl Message for BucketItems {
         MapW::new()
             .v(0, epoch_v(&self.epoch))
             .u(1, self.head)
-            .v(2, Value::Array(self.buckets.iter().map(bucket_value).collect()))
+            .v(
+                2,
+                Value::Array(self.buckets.iter().map(bucket_value).collect()),
+            )
             .build()
     }
 
@@ -379,7 +405,10 @@ impl Message for BucketItems {
         Ok(BucketItems {
             epoch: epoch(m.req(0)?)?,
             head: m.u64(1)?,
-            buckets: as_array(m.req(2)?)?.into_iter().map(bucket_from).collect::<Result<_>>()?,
+            buckets: as_array(m.req(2)?)?
+                .into_iter()
+                .map(bucket_from)
+                .collect::<Result<_>>()?,
         })
     }
 }
@@ -397,7 +426,10 @@ impl Message for RepairReport {
         MapW::new()
             .b(0, &self.device_id.0)
             .u(1, self.head)
-            .v(2, Value::Array(self.buckets.iter().map(|b| uint(*b as u64)).collect()))
+            .v(
+                2,
+                Value::Array(self.buckets.iter().map(|b| uint(*b as u64)).collect()),
+            )
             .build()
     }
 
@@ -449,8 +481,9 @@ pub fn record_value(r: &Record) -> Value {
 
 pub fn record_from(v: Value) -> Result<Record> {
     let a = as_array(v)?;
-    let [st, ver, last, fields, tags]: [Value; 5] =
-        a.try_into().map_err(|_| decode_err("record: expected 5 items"))?;
+    let [st, ver, last, fields, tags]: [Value; 5] = a
+        .try_into()
+        .map_err(|_| decode_err("record: expected 5 items"))?;
     let mut r = Record {
         status: u8::try_from(cbor::as_u64(&st)?)
             .ok()
@@ -465,7 +498,11 @@ pub fn record_from(v: Value) -> Result<Record> {
         let [id, val, ver, last]: [Value; 4] = a.try_into().map_err(|_| decode_err("field"))?;
         r.fields.insert(
             cbor::u32v(&id)?,
-            Field { value: as_bytes(val)?, version: cbor::version(ver)?, last_event: opt_event_from(last)? },
+            Field {
+                value: as_bytes(val)?,
+                version: cbor::version(ver)?,
+                last_event: opt_event_from(last)?,
+            },
         );
     }
     for t in as_array(tags)? {
@@ -491,8 +528,9 @@ fn card_event_value(e: &CardEvent) -> Value {
 
 fn card_event_from(v: Value) -> Result<CardEvent> {
     let a = as_array(v)?;
-    let [id, seq, card, kind, time, grade, dur, before, state, live]: [Value; 10] =
-        a.try_into().map_err(|_| decode_err("card event: expected 10 items"))?;
+    let [id, seq, card, kind, time, grade, dur, before, state, live]: [Value; 10] = a
+        .try_into()
+        .map_err(|_| decode_err("card event: expected 10 items"))?;
     Ok(CardEvent {
         id: cbor::event_id(id)?,
         seq: cbor::as_u64(&seq)?,
@@ -525,7 +563,13 @@ pub fn bucket_value(b: &BucketContents) -> Value {
             3,
             b.remaps
                 .iter()
-                .map(|r| Value::Array(vec![Value::Bytes(r.old.0.clone()), Value::Bytes(r.new.0.clone()), uint(r.seq)]))
+                .map(|r| {
+                    Value::Array(vec![
+                        Value::Bytes(r.old.0.clone()),
+                        Value::Bytes(r.new.0.clone()),
+                        uint(r.seq),
+                    ])
+                })
                 .collect(),
         )
         .arr(
@@ -554,12 +598,20 @@ pub fn bucket_from(v: Value) -> Result<BucketContents> {
         let [k, rec]: [Value; 2] = a.try_into().map_err(|_| decode_err("bucket record"))?;
         records.push((cbor::key(k)?, record_from(rec)?));
     }
-    let card_events = m.arr(2)?.into_iter().map(card_event_from).collect::<Result<_>>()?;
+    let card_events = m
+        .arr(2)?
+        .into_iter()
+        .map(card_event_from)
+        .collect::<Result<_>>()?;
     let mut remaps = Vec::new();
     for r in m.arr(3)? {
         let a = as_array(r)?;
         let [o, n, s]: [Value; 3] = a.try_into().map_err(|_| decode_err("remap"))?;
-        remaps.push(Remap { old: RecordId(as_bytes(o)?), new: RecordId(as_bytes(n)?), seq: cbor::as_u64(&s)? });
+        remaps.push(Remap {
+            old: RecordId(as_bytes(o)?),
+            new: RecordId(as_bytes(n)?),
+            seq: cbor::as_u64(&s)?,
+        });
     }
     let mut rejections = Vec::new();
     for r in m.arr(4)? {
@@ -572,5 +624,11 @@ pub fn bucket_from(v: Value) -> Result<BucketContents> {
             reason: cbor::as_text(reason)?,
         });
     }
-    Ok(BucketContents { bucket, records, card_events, remaps, rejections })
+    Ok(BucketContents {
+        bucket,
+        records,
+        card_events,
+        remaps,
+        rejections,
+    })
 }

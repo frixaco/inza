@@ -194,7 +194,9 @@ impl Body {
         let mut out = Vec::new();
         match self {
             Body::ReviewUndo { review } => out.push(review),
-            Body::RecordEdit { type_base, fields, .. } => {
+            Body::RecordEdit {
+                type_base, fields, ..
+            } => {
                 if let Some(Version::Event(e)) = type_base {
                     out.push(e);
                 }
@@ -239,7 +241,13 @@ impl Body {
                 .collect()
         }
         match self {
-            Body::Review { card, grade, duration_ms, state_before, state_after } => MapW::new()
+            Body::Review {
+                card,
+                grade,
+                duration_ms,
+                state_before,
+                state_after,
+            } => MapW::new()
                 .b(0, &card.0)
                 .u(1, *grade as u64)
                 .u(2, *duration_ms as u64)
@@ -247,12 +255,17 @@ impl Body {
                 .b(4, state_after)
                 .build(),
             Body::ReviewUndo { review } => MapW::new().v(0, cbor::event_id_value(review)).build(),
-            Body::ScheduleSet { card, op, state } => {
-                MapW::new().b(0, &card.0).u(1, *op as u64).b(2, state).build()
-            }
+            Body::ScheduleSet { card, op, state } => MapW::new()
+                .b(0, &card.0)
+                .u(1, *op as u64)
+                .b(2, state)
+                .build(),
             Body::CardRemap { old, new } => MapW::new().b(0, &old.0).b(1, &new.0).build(),
             Body::ReviewHistoryDelete { cards } => MapW::new()
-                .v(0, Value::Array(cards.iter().map(|c| Value::Bytes(c.0.clone())).collect()))
+                .v(
+                    0,
+                    Value::Array(cards.iter().map(|c| Value::Bytes(c.0.clone())).collect()),
+                )
                 .build(),
             Body::RecordCreate { key, fields, tags } => MapW::new()
                 .v(0, cbor::key_value(key))
@@ -269,29 +282,44 @@ impl Body {
                 )
                 .arr(2, strs(tags))
                 .build(),
-            Body::RecordEdit { key, type_base, fields } => MapW::new()
+            Body::RecordEdit {
+                key,
+                type_base,
+                fields,
+            } => MapW::new()
                 .v(0, cbor::key_value(key))
                 .opt(2, type_base.as_ref().map(cbor::version_value))
                 .v(3, Value::Array(changes(fields)))
                 .build(),
             Body::RecordDelete { key, base }
             | Body::RecordArchive { key, base }
-            | Body::RecordRestore { key, base } => {
-                MapW::new().v(0, cbor::key_value(key)).v(1, cbor::version_value(base)).build()
-            }
+            | Body::RecordRestore { key, base } => MapW::new()
+                .v(0, cbor::key_value(key))
+                .v(1, cbor::version_value(base))
+                .build(),
             Body::TagsChange { key, add, remove } => MapW::new()
                 .v(0, cbor::key_value(key))
                 .arr(1, strs(add))
                 .arr(2, strs(remove))
                 .build(),
-            Body::ConflictResolve { conflict, fields, restore } => MapW::new()
+            Body::ConflictResolve {
+                conflict,
+                fields,
+                restore,
+            } => MapW::new()
                 .b(0, &conflict.0)
                 .v(1, Value::Array(changes(fields)))
                 .flag(2, *restore)
                 .build(),
-            Body::FsrsParamsSet { preset, params, fsrs_version } => {
-                MapW::new().b(0, &preset.0).b(1, params).t(2, fsrs_version).build()
-            }
+            Body::FsrsParamsSet {
+                preset,
+                params,
+                fsrs_version,
+            } => MapW::new()
+                .b(0, &preset.0)
+                .b(1, params)
+                .t(2, fsrs_version)
+                .build(),
         }
     }
 
@@ -303,8 +331,9 @@ impl Body {
             v.into_iter()
                 .map(|c| {
                     let a = as_array(c)?;
-                    let [f, b, v]: [Value; 3] =
-                        a.try_into().map_err(|_| decode_err("field change: expected 3 items"))?;
+                    let [f, b, v]: [Value; 3] = a
+                        .try_into()
+                        .map_err(|_| decode_err("field change: expected 3 items"))?;
                     Ok(FieldChange {
                         field: cbor::u32v(&f)?,
                         base: cbor::version(b)?,
@@ -322,7 +351,9 @@ impl Body {
                 state_before: m.bytes(3)?,
                 state_after: m.bytes(4)?,
             },
-            Kind::ReviewUndo => Body::ReviewUndo { review: cbor::event_id(m.req(0)?)? },
+            Kind::ReviewUndo => Body::ReviewUndo {
+                review: cbor::event_id(m.req(0)?)?,
+            },
             Kind::ScheduleSet => Body::ScheduleSet {
                 card: RecordId(m.bytes(0)?),
                 op: u8::try_from(m.u64(1)?)
@@ -331,9 +362,10 @@ impl Body {
                     .ok_or_else(|| decode_err("schedule op"))?,
                 state: m.bytes(2)?,
             },
-            Kind::CardRemap => {
-                Body::CardRemap { old: RecordId(m.bytes(0)?), new: RecordId(m.bytes(1)?) }
-            }
+            Kind::CardRemap => Body::CardRemap {
+                old: RecordId(m.bytes(0)?),
+                new: RecordId(m.bytes(1)?),
+            },
             Kind::ReviewHistoryDelete => Body::ReviewHistoryDelete {
                 cards: as_array(m.req(0)?)?
                     .into_iter()
@@ -346,8 +378,9 @@ impl Body {
                     .into_iter()
                     .map(|f| {
                         let a = as_array(f)?;
-                        let [f, v]: [Value; 2] =
-                            a.try_into().map_err(|_| decode_err("field: expected 2 items"))?;
+                        let [f, v]: [Value; 2] = a
+                            .try_into()
+                            .map_err(|_| decode_err("field: expected 2 items"))?;
                         Ok((cbor::u32v(&f)?, as_bytes(v)?))
                     })
                     .collect::<Result<_>>()?,
@@ -358,15 +391,18 @@ impl Body {
                 type_base: m.take(2).map(cbor::version).transpose()?,
                 fields: changes(as_array(m.req(3)?)?)?,
             },
-            Kind::RecordDelete => {
-                Body::RecordDelete { key: cbor::key(m.req(0)?)?, base: cbor::version(m.req(1)?)? }
-            }
-            Kind::RecordArchive => {
-                Body::RecordArchive { key: cbor::key(m.req(0)?)?, base: cbor::version(m.req(1)?)? }
-            }
-            Kind::RecordRestore => {
-                Body::RecordRestore { key: cbor::key(m.req(0)?)?, base: cbor::version(m.req(1)?)? }
-            }
+            Kind::RecordDelete => Body::RecordDelete {
+                key: cbor::key(m.req(0)?)?,
+                base: cbor::version(m.req(1)?)?,
+            },
+            Kind::RecordArchive => Body::RecordArchive {
+                key: cbor::key(m.req(0)?)?,
+                base: cbor::version(m.req(1)?)?,
+            },
+            Kind::RecordRestore => Body::RecordRestore {
+                key: cbor::key(m.req(0)?)?,
+                base: cbor::version(m.req(1)?)?,
+            },
             Kind::TagsChange => Body::TagsChange {
                 key: cbor::key(m.req(0)?)?,
                 add: strs(m.arr(1)?)?,
@@ -441,7 +477,10 @@ impl Event {
         let kind = Kind::from_u16(env.kind)
             .ok_or_else(|| decode_err(format!("unknown kind {}", env.kind)))?;
         if env.kind_version != kind.current_version() {
-            return Err(decode_err(format!("unknown kind_version {}", env.kind_version)));
+            return Err(decode_err(format!(
+                "unknown kind_version {}",
+                env.kind_version
+            )));
         }
         Ok(Event {
             id: env.id,
@@ -465,7 +504,10 @@ fn decode_parts(bytes: &[u8]) -> Result<(Envelope, Value)> {
     let kind_version = u8::try_from(m.u64(3)?).map_err(|_| decode_err("kind_version"))?;
     let device_time = m.i64(4)?;
     let group_id = match m.opt_bytes(5)? {
-        Some(g) => Some(g.try_into().map_err(|_| decode_err("group id: expected 16 bytes"))?),
+        Some(g) => Some(
+            g.try_into()
+                .map_err(|_| decode_err("group id: expected 16 bytes"))?,
+        ),
         None => None,
     };
     let group_end = m.flag(6)?;
@@ -474,7 +516,14 @@ fn decode_parts(bytes: &[u8]) -> Result<(Envelope, Value)> {
     }
     let body = m.req(7)?;
     Ok((
-        Envelope { id: EventId { device, seq }, kind, kind_version, device_time, group_id, group_end },
+        Envelope {
+            id: EventId { device, seq },
+            kind,
+            kind_version,
+            device_time,
+            group_id,
+            group_end,
+        },
         body,
     ))
 }
