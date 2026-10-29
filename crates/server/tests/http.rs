@@ -141,6 +141,10 @@ fn auth_rejections_and_metadata() {
     assert_eq!(get(Some(&other.mint("x", 600, None, None))).status(), 401);
     // Valid.
     assert_eq!(get(Some(&ts.token("x"))).status(), 200);
+    // A token in the query string is accepted only by the WebSocket
+    // (browsers cannot set its headers); it would end up in access logs.
+    let r = ts.http.get(format!("{}/v1/sync/buckets?access_token={}", ts.url, ts.token("x"))).send().unwrap();
+    assert_eq!(r.status(), 401);
     // The WebSocket checks the token when it opens.
     let ws = ts.url.replace("http://", "ws://") + "/v1/sync/live";
     let r = ts.rt.block_on(tokio_tungstenite::connect_async(ws.clone()));
@@ -468,6 +472,19 @@ fn snapshot_download_with_ranges() {
     sync_done(&mut b, &mut ts.transport(&tok));
     sync_done(&mut a, &mut ta);
     assert_eq!(a.confirmed_digest().unwrap(), b.confirmed_digest().unwrap());
+
+    // The snapshot is in Postgres and object storage, not in the process:
+    // a new server (a restart, or another instance) serves the same file
+    // and reuses it.
+    let (db, bucket) = (ts.db.clone(), ts.bucket.clone());
+    drop(ta);
+    drop(ts);
+    let ts = TestServer::start_with(Options { db: Some(db), bucket: Some(bucket), ..Options::default() });
+    let tok = ts.token("snap");
+    let r = ts.http.get(format!("{}/v1/snapshot/{}", ts.url, hex(&info.hash))).bearer_auth(&tok).header("range", "bytes=0-99").send().unwrap();
+    assert_eq!(r.status(), 206);
+    assert_eq!(&r.bytes().unwrap()[..], &full[..100]);
+    assert_eq!(ts.transport(&tok).snapshot_info().unwrap().hash, info.hash);
 }
 
 // ---- push ----

@@ -1,4 +1,4 @@
-//! The HTTP layer: shared state, routes, and handlers.
+//! The HTTP layer: shared state, the router, and the sync handlers.
 //!
 //! | Route | Use |
 //! |---|---|
@@ -7,19 +7,17 @@
 //! | `GET /v1/sync/buckets` | The 256 bucket digests (§9.1). |
 //! | `POST /v1/sync/buckets` | Items of some buckets. Body: CBOR `{0: [bucket, ...]}`. |
 //! | `POST /v1/sync/repair` | A device reports a digest repair (§9.1). Body: `RepairReport`. |
-//! | `GET /v1/snapshot` | Builds or reuses a snapshot (§11). Response: `SnapshotInfo`. |
-//! | `GET /v1/snapshot/{hash}` | The snapshot file, with HTTP `Range` (206). |
-//! | `POST /v1/media/missing` | Which blobs are missing, with presigned PUT URLs (§10). |
-//! | `POST /v1/media/commit` | Checks and stores staged uploads (§10). |
-//! | `POST /v1/media/urls` | Presigned GET URLs. Body: CBOR `{0: [sha256, ...]}`; response `{0: [[sha256, url or null], ...]}`. Only for blobs the account references and uploaded; else `null`. |
-//! | `GET /v1/media/{sha256}` | 302 redirect to a presigned GET URL; 404 unless the account may read the blob (as for `urls`). |
-//! | `POST /v1/push/register` | Sets or clears a device's APNs or FCM token. JSON. |
+//! | `GET /v1/snapshot`, `GET /v1/snapshot/{hash}` | Snapshots (§11), see [`crate::snapshot`]. |
+//! | `POST /v1/media/…`, `GET /v1/media/{sha256}` | Media (§10), see [`crate::media`]. |
+//! | `POST /v1/push/register` | Sets or clears a device's APNs or FCM token, see [`crate::push`]. JSON. |
+//! | `/v1/api/…` | The API for web and CLI, see [`crate::api`]. |
+//! | `/mcp` | The remote MCP server, see [`crate::mcp`]. |
 //! | `GET /healthz` | Health check (database reachable). |
 //! | `GET /.well-known/oauth-protected-resource[/mcp]` | Protected resource metadata (RFC 9728). |
 //! | everything else | The web app's static files, SPA fallback to `index.html`. |
 //!
-//! Sync and media bodies use the wire format of §12: `Content-Type:
-//! application/vnd.inza.sync+cbor` or `…+cbor+zstd`.
+//! Sync, snapshot and media bodies use the wire format of §12:
+//! `Content-Type: application/vnd.inza.sync+cbor` or `…+cbor+zstd`.
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
@@ -28,23 +26,21 @@ use std::time::Instant;
 use axum::Json;
 use axum::Router;
 use axum::body::Bytes;
-use axum::extract::{DefaultBodyLimit, FromRef, Path, State};
-use axum::http::header::{ACCEPT_RANGES, CONTENT_RANGE, CONTENT_TYPE, ETAG, LOCATION, RANGE, RETRY_AFTER};
-use axum::http::{HeaderMap, HeaderValue, StatusCode};
+use axum::extract::{DefaultBodyLimit, FromRef, State};
+use axum::http::header::{CONTENT_TYPE, RETRY_AFTER};
+use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
-use axum::routing::{get, post};
+use axum::routing::{any, get, post};
 use ciborium::value::Value;
 use inza_sync::cbor::{self, MapR, MapW, as_array, uint};
 use inza_sync::error::Error;
-use inza_sync::hooks::Hooks;
-use inza_core::media::{UrlsRequest, UrlsResponse};
-use inza_sync::media::{self, CommitRequest, CommitResult, MediaIndex, MissingRequest};
-use inza_sync::outcome::Outcome;
 use inza_sync::event::Body as EventBody;
+use inza_sync::hooks::Hooks;
+use inza_sync::outcome::Outcome;
 use inza_sync::protocol::{EventResult, Message, RepairReport, SyncRequest, SyncResponse};
 use inza_sync::server::live::end_cursor;
-use inza_sync::server::{Server, ServerConfig, ServerError, ServerStore};
-use inza_sync::types::{AccountId, DeviceId, EventId, Hash, Seq, hex};
+use inza_sync::server::{Server, ServerConfig, ServerError, ServerStore, ServerTx};
+use inza_sync::types::{AccountId, DeviceId, EventId, Hash, Seq};
 use inza_sync::wire::{self, CONTENT_TYPE_CBOR, CONTENT_TYPE_CBOR_ZSTD, MAX_DECOMPRESSED_BYTES};
 use serde::Deserialize;
 use sqlx_core::query::query;
@@ -53,14 +49,27 @@ use tower_http::services::{ServeDir, ServeFile};
 use tower_http::trace::TraceLayer;
 
 use crate::auth::{self, AuthContext, Authed};
-use crate::db::{AccountMediaView, PgMediaIndex, PgStore, PgTx};
-use crate::entry::EntryPoint;
+use crate::db::{PgStore, PgTx};
 use crate::live::{self, CHANNEL, Hub};
+use crate::ops::CoreOps;
 use crate::push::{Platform, PushError, PushMessage, PushSender};
 use crate::s3::S3Store;
+use crate::{api, mcp, media, snapshot};
 
 pub fn now_ms() -> i64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as i64)
+}
+
+/// Parses a lowercase or uppercase hex SHA-256 or BLAKE3 hash.
+pub fn parse_hash(s: &str) -> Option<Hash> {
+    if s.len() != 64 || !s.is_ascii() {
+        return None;
+    }
+    let mut h = [0u8; 32];
+    for (i, b) in h.iter_mut().enumerate() {
+        *b = u8::from_str_radix(&s[2 * i..2 * i + 2], 16).ok()?;
+    }
+    Some(h)
 }
 
 /// Shared state of all handlers. Cheap to clone.
@@ -77,12 +86,8 @@ struct Inner {
     auth: AuthContext,
     hub: Arc<Hub>,
     push: Arc<dyn PushSender>,
-    /// Holds the snapshot cache (§11). Only snapshot calls lock it.
-    snapshots: Mutex<Server<PgStore>>,
-    snapshot_sizes: Mutex<HashMap<(AccountId, Hash), u64>>,
-    /// Token bucket per account (§9.7): (tokens, last refill).
-    limiter: Mutex<HashMap<AccountId, (f64, Instant)>>,
-    rate: (f64, f64),
+    limiter: RateLimiter,
+    snapshot_builds: snapshot::Builds,
 }
 
 impl FromRef<AppState> for AuthContext {
@@ -99,13 +104,13 @@ pub struct StateParts {
     pub sync_cfg: ServerConfig,
     pub auth: AuthContext,
     pub push: Arc<dyn PushSender>,
-    /// `(per_second, burst)`.
+    /// Sync requests per second and burst per account (§9.7). A rate of 0
+    /// turns the limit off.
     pub rate: (f64, f64),
 }
 
 impl AppState {
     pub fn new(p: StateParts) -> AppState {
-        let snapshots = Server::new(p.store.clone(), p.hooks.clone(), p.sync_cfg.clone());
         AppState {
             inner: Arc::new(Inner {
                 store: p.store,
@@ -115,10 +120,8 @@ impl AppState {
                 auth: p.auth,
                 hub: Arc::new(Hub::default()),
                 push: p.push,
-                snapshots: Mutex::new(snapshots),
-                snapshot_sizes: Mutex::new(HashMap::new()),
-                limiter: Mutex::new(HashMap::new()),
-                rate: p.rate,
+                limiter: RateLimiter::new(p.rate.0, p.rate.1),
+                snapshot_builds: snapshot::Builds::default(),
             }),
         }
     }
@@ -131,6 +134,14 @@ impl AppState {
         &self.inner.objects
     }
 
+    pub fn hooks(&self) -> &Hooks {
+        &self.inner.hooks
+    }
+
+    pub fn sync_config(&self) -> &ServerConfig {
+        &self.inner.sync_cfg
+    }
+
     pub fn hub(&self) -> &Arc<Hub> {
         &self.inner.hub
     }
@@ -139,9 +150,13 @@ impl AppState {
         &self.inner.auth
     }
 
+    pub(crate) fn snapshot_builds(&self) -> &snapshot::Builds {
+        &self.inner.snapshot_builds
+    }
+
     /// A sync server over the Postgres store. It is cheap: the store is a
     /// pool handle. Each request uses its own; the account lock in Postgres
-    /// orders requests of one account.
+    /// orders the requests of one account, on every instance.
     pub fn server(&self) -> Server<PgStore> {
         Server::new(self.inner.store.clone(), self.inner.hooks.clone(), self.inner.sync_cfg.clone())
     }
@@ -180,8 +195,7 @@ impl AppState {
         let (out, head) = self
             .blocking(move |mut s| {
                 let out = s.write(&a, bodies, group, now_ms())?;
-                let mut tx = s.store.begin(&a, false)?;
-                let head = inza_sync::server::ServerTx::account(&mut tx)?.head_seq;
+                let head = s.store.begin(&a, false)?.account()?.head_seq;
                 Ok((out, head))
             })
             .await?;
@@ -189,30 +203,9 @@ impl AppState {
         Ok(out)
     }
 
-    fn check_rate(&self, account: &AccountId) -> Result<(), ServerError> {
-        let (per_s, burst) = self.inner.rate;
-        if per_s <= 0.0 {
-            return Ok(());
-        }
-        let mut l = self.inner.limiter.lock().unwrap();
-        let now = Instant::now();
-        if l.len() > 100_000 {
-            l.retain(|_, (t, at)| *t < burst || now.duration_since(*at).as_secs() < 60);
-        }
-        let (tokens, last) = l.entry(account.clone()).or_insert((burst, now));
-        *tokens = (*tokens + now.duration_since(*last).as_secs_f64() * per_s).min(burst);
-        *last = now;
-        if *tokens < 1.0 {
-            let wait = ((1.0 - *tokens) / per_s * 1000.0).ceil() as u64;
-            return Err(ServerError::TooManyRequests { retry_after_ms: wait });
-        }
-        *tokens -= 1.0;
-        Ok(())
-    }
-
     /// One sync request (§8.3), for `POST /v1/sync` and the live socket.
     pub async fn sync(&self, account: &AccountId, req: SyncRequest) -> Result<SyncResponse, ServerError> {
-        self.check_rate(account)?;
+        self.inner.limiter.check(account)?;
         let a = account.clone();
         let device = req.device_id;
         let cursor = req.cursor;
@@ -229,13 +222,14 @@ impl AppState {
 
     /// After a commit with new events (§8.3 step 7): wakes the live sockets
     /// of the account on every instance, and sends silent pushes to the
-    /// other devices.
+    /// account's devices other than `from`.
     pub fn committed(&self, account: &AccountId, from: Option<DeviceId>, head: Seq) {
         let st = self.clone();
         let account = account.clone();
         tokio::spawn(async move {
             let r = query::<Postgres>("SELECT pg_notify($1, $2)").bind(CHANNEL).bind(&account.0).execute(&st.inner.store.pool).await;
             if let Err(e) = r {
+                // The sockets of this instance still get the change.
                 tracing::warn!("NOTIFY failed: {e}");
                 st.inner.hub.publish(&account.0);
             }
@@ -247,7 +241,6 @@ impl AppState {
                 }
             };
             for (device, platform, token) in targets {
-                let Some(platform) = Platform::parse(&platform) else { continue };
                 if Some(device) == from {
                     continue;
                 }
@@ -266,6 +259,47 @@ impl AppState {
     }
 }
 
+/// A token bucket per account for sync requests (§9.7). The sync logic
+/// has its own limiter, but each request here uses a new
+/// [`Server`], so the buckets live here.
+struct RateLimiter {
+    per_second: f64,
+    burst: f64,
+    /// `(tokens, last refill)` per account.
+    buckets: Mutex<HashMap<AccountId, (f64, Instant)>>,
+}
+
+impl RateLimiter {
+    /// Buckets that are full again carry no state; above this many
+    /// accounts they are dropped.
+    const MAX_ACCOUNTS: usize = 100_000;
+
+    fn new(per_second: f64, burst: f64) -> RateLimiter {
+        RateLimiter { per_second, burst: burst.max(1.0), buckets: Mutex::new(HashMap::new()) }
+    }
+
+    fn check(&self, account: &AccountId) -> Result<(), ServerError> {
+        if self.per_second <= 0.0 {
+            return Ok(());
+        }
+        let now = Instant::now();
+        let refill = |tokens: f64, last: Instant| (tokens + now.duration_since(last).as_secs_f64() * self.per_second).min(self.burst);
+        let mut b = self.buckets.lock().unwrap();
+        if b.len() >= Self::MAX_ACCOUNTS {
+            b.retain(|_, (t, at)| refill(*t, *at) < self.burst);
+        }
+        let (tokens, last) = b.entry(account.clone()).or_insert((self.burst, now));
+        *tokens = refill(*tokens, *last);
+        *last = now;
+        if *tokens < 1.0 {
+            let wait = ((1.0 - *tokens) / self.per_second * 1000.0).ceil() as u64;
+            return Err(ServerError::TooManyRequests { retry_after_ms: wait });
+        }
+        *tokens -= 1.0;
+        Ok(())
+    }
+}
+
 // ---- wire helpers ----
 
 /// A response with a §12 body.
@@ -274,7 +308,8 @@ pub fn cbor_response<M: Message>(m: &M) -> Response {
     ([(CONTENT_TYPE, b.content_type)], b.bytes).into_response()
 }
 
-fn error_response(e: ServerError) -> Response {
+/// The HTTP response of a request-level error.
+pub fn error_response(e: ServerError) -> Response {
     match e {
         ServerError::TooManyRequests { retry_after_ms } => {
             let secs = retry_after_ms.div_ceil(1000).max(1);
@@ -301,11 +336,13 @@ pub fn decode_body<M: Message>(headers: &HeaderMap, body: &[u8]) -> Result<M, Re
     }
     match wire::decode::<M>(&ct, body) {
         Ok(m) => Ok(m),
+        // The decompression limit (§8.6).
         Err(Error::Invalid(m)) => Err((StatusCode::PAYLOAD_TOO_LARGE, m).into_response()),
         Err(e) => Err((StatusCode::BAD_REQUEST, e.to_string()).into_response()),
     }
 }
 
+/// A handler's early return: the `Err` response of a `Result<_, Response>`.
 macro_rules! tri {
     ($e:expr) => {
         match $e {
@@ -315,14 +352,17 @@ macro_rules! tri {
     };
 }
 
+/// A handler's early return on a [`ServerError`].
 macro_rules! srv {
     ($e:expr) => {
         match $e {
             Ok(v) => v,
-            Err(e) => return error_response(e),
+            Err(e) => return $crate::app::error_response(e),
         }
     };
 }
+
+pub(crate) use {srv, tri};
 
 // ---- sync ----
 
@@ -371,192 +411,6 @@ async fn repair(Authed(c): Authed, headers: HeaderMap, body: Bytes) -> Response 
     StatusCode::NO_CONTENT.into_response()
 }
 
-// ---- snapshots ----
-
-async fn snapshot_info(State(st): State<AppState>, Authed(c): Authed) -> Response {
-    let st2 = st.clone();
-    let a = c.account.clone();
-    let info = srv!(
-        tokio::task::spawn_blocking(move || st2.inner.snapshots.lock().unwrap().snapshot_info(&a))
-            .await
-            .unwrap_or_else(|e| Err(ServerError::Internal(Error::Storage(e.to_string()))))
-    );
-    st.inner.snapshot_sizes.lock().unwrap().insert((c.account, info.hash), info.size);
-    cbor_response(&info)
-}
-
-/// Parses a single `Range: bytes=…` against `size`. `Ok(None)`: no range.
-/// `Err(())`: unsatisfiable or unsupported.
-#[allow(clippy::result_unit_err)]
-pub fn parse_range(h: &str, size: u64) -> Result<Option<(u64, u64)>, ()> {
-    let spec = h.trim().strip_prefix("bytes=").ok_or(())?;
-    if spec.contains(',') {
-        return Err(());
-    }
-    let (a, b) = spec.split_once('-').ok_or(())?;
-    let (a, b) = (a.trim(), b.trim());
-    let (lo, hi) = if a.is_empty() {
-        let n: u64 = b.parse().map_err(|_| ())?;
-        if n == 0 {
-            return Err(());
-        }
-        (size.saturating_sub(n), size.checked_sub(1).ok_or(())?)
-    } else {
-        let lo: u64 = a.parse().map_err(|_| ())?;
-        let hi: u64 = if b.is_empty() { size.saturating_sub(1) } else { b.parse::<u64>().map_err(|_| ())?.min(size.saturating_sub(1)) };
-        (lo, hi)
-    };
-    if lo >= size || lo > hi {
-        return Err(());
-    }
-    Ok(Some((lo, hi)))
-}
-
-async fn snapshot_file(State(st): State<AppState>, Authed(c): Authed, Path(hash): Path<String>, headers: HeaderMap) -> Response {
-    let Some(h) = parse_hash(&hash) else { return StatusCode::NOT_FOUND.into_response() };
-    let Some(size) = st.inner.snapshot_sizes.lock().unwrap().get(&(c.account.clone(), h)).copied() else {
-        return (StatusCode::NOT_FOUND, "unknown snapshot; GET /v1/snapshot first").into_response();
-    };
-    let range = match headers.get(RANGE).and_then(|v| v.to_str().ok()) {
-        None => None,
-        Some(r) => match parse_range(r, size) {
-            Ok(r) => r,
-            Err(()) => {
-                return (StatusCode::RANGE_NOT_SATISFIABLE, [(CONTENT_RANGE, format!("bytes */{size}"))]).into_response();
-            }
-        },
-    };
-    let (lo, hi) = range.unwrap_or((0, size.saturating_sub(1)));
-    let len = if size == 0 { 0 } else { hi - lo + 1 };
-    let st2 = st.clone();
-    let a = c.account.clone();
-    let bytes = srv!(
-        tokio::task::spawn_blocking(move || st2.inner.snapshots.lock().unwrap().snapshot_range(&a, &h, lo, len))
-            .await
-            .unwrap_or_else(|e| Err(ServerError::Internal(Error::Storage(e.to_string()))))
-    );
-    let mut r = bytes.into_response();
-    let hd = r.headers_mut();
-    hd.insert(CONTENT_TYPE, HeaderValue::from_static("application/vnd.sqlite3"));
-    hd.insert(ACCEPT_RANGES, HeaderValue::from_static("bytes"));
-    if let Ok(v) = HeaderValue::from_str(&format!("\"{}\"", hex(&h))) {
-        hd.insert(ETAG, v);
-    }
-    if range.is_some() {
-        *r.status_mut() = StatusCode::PARTIAL_CONTENT;
-        if let Ok(v) = HeaderValue::from_str(&format!("bytes {lo}-{hi}/{size}")) {
-            r.headers_mut().insert(CONTENT_RANGE, v);
-        }
-    }
-    r
-}
-
-// ---- media ----
-
-fn parse_hash(s: &str) -> Option<Hash> {
-    if s.len() != 64 {
-        return None;
-    }
-    let mut h = [0u8; 32];
-    for (i, b) in h.iter_mut().enumerate() {
-        *b = u8::from_str_radix(s.get(2 * i..2 * i + 2)?, 16).ok()?;
-    }
-    Some(h)
-}
-
-fn storage<T>(r: inza_sync::Result<T>) -> Result<T, ServerError> {
-    r.map_err(ServerError::Internal)
-}
-
-async fn media_missing(State(st): State<AppState>, Authed(c): Authed, headers: HeaderMap, body: Bytes) -> Response {
-    let req: MissingRequest = tri!(decode_body(&headers, &body));
-    if req.items.len() > 10_000 {
-        return (StatusCode::PAYLOAD_TOO_LARGE, "too many items").into_response();
-    }
-    let (mut idx, mut obj) = (st.inner.store.media(), st.inner.objects.clone());
-    let r = srv!(
-        st.blocking(move |_| {
-            let mut uuid = || *uuid::Uuid::new_v4().as_bytes();
-            // "Present" only for blobs this account uploaded (§10 access).
-            let mut view = AccountMediaView { idx: &mut idx, account: c.account.clone() };
-            storage(media::missing(&mut view, &mut obj, &c.account, &req, now_ms(), &mut uuid))
-        })
-        .await
-    );
-    cbor_response(&r)
-}
-
-async fn media_commit(State(st): State<AppState>, Authed(c): Authed, headers: HeaderMap, body: Bytes) -> Response {
-    let req: CommitRequest = tri!(decode_body(&headers, &body));
-    if req.staging_keys.len() > 1000 {
-        return (StatusCode::PAYLOAD_TOO_LARGE, "too many items").into_response();
-    }
-    let (mut idx, mut obj) = (st.inner.store.media(), st.inner.objects.clone());
-    let r = srv!(
-        st.blocking(move |_| {
-            // A device cannot sign CompleteMultipartUpload; the server
-            // completes multipart uploads before the check.
-            let mut shas = HashMap::new();
-            for key in &req.staging_keys {
-                if let Some(up) = storage(idx.upload(&c.account, key))? {
-                    if let Some(id) = &up.multipart_id {
-                        obj.finish_multipart(key, id);
-                    }
-                    shas.insert(key.clone(), up.sha256);
-                }
-            }
-            let r = storage(media::commit(&mut idx, &mut obj, &c.account, &req, now_ms()))?;
-            // The account showed it has these bytes: it may read the blob.
-            for (key, res) in &r.results {
-                if *res == CommitResult::Stored
-                    && let Some(sha) = shas.get(key)
-                {
-                    storage(idx.mark_uploaded(&c.account, sha))?;
-                }
-            }
-            Ok(r)
-        })
-        .await
-    );
-    cbor_response(&r)
-}
-
-/// Presigned GET URLs, only for blobs that the account may read: it
-/// references them and uploaded them (`0003_account_media.sql`). Any other
-/// hash gets `null`, the same answer as for a blob that does not exist, so
-/// the response does not tell whether another account has the blob.
-fn readable_urls(idx: &mut PgMediaIndex, obj: &mut S3Store, account: &AccountId, hashes: Vec<Hash>) -> Result<Vec<(Hash, Option<String>)>, ServerError> {
-    let ok = storage(idx.readable_by(account, &hashes))?;
-    let mut out = Vec::with_capacity(hashes.len());
-    for h in hashes {
-        let url = if ok.contains(&h) { storage(media::download_url(idx, obj, &h))? } else { None };
-        out.push((h, url));
-    }
-    Ok(out)
-}
-
-async fn media_urls(State(st): State<AppState>, Authed(c): Authed, headers: HeaderMap, body: Bytes) -> Response {
-    let UrlsRequest(hashes) = tri!(decode_body(&headers, &body));
-    if hashes.len() > 1000 {
-        return (StatusCode::PAYLOAD_TOO_LARGE, "too many items").into_response();
-    }
-    let (mut idx, mut obj) = (st.inner.store.media(), st.inner.objects.clone());
-    let r = srv!(st.blocking(move |_| Ok(UrlsResponse(readable_urls(&mut idx, &mut obj, &c.account, hashes)?))).await);
-    cbor_response(&r)
-}
-
-async fn media_get(State(st): State<AppState>, Authed(c): Authed, Path(sha): Path<String>) -> Response {
-    let Some(h) = parse_hash(&sha) else { return StatusCode::NOT_FOUND.into_response() };
-    let (mut idx, mut obj) = (st.inner.store.media(), st.inner.objects.clone());
-    let url = srv!(
-        st.blocking(move |_| Ok(readable_urls(&mut idx, &mut obj, &c.account, vec![h])?.pop().and_then(|(_, u)| u))).await
-    );
-    match url {
-        Some(u) => (StatusCode::FOUND, [(LOCATION, u)]).into_response(),
-        None => StatusCode::NOT_FOUND.into_response(),
-    }
-}
-
 // ---- push ----
 
 #[derive(Deserialize)]
@@ -573,8 +427,8 @@ async fn push_register(State(st): State<AppState>, Authed(c): Authed, Json(r): J
         return (StatusCode::BAD_REQUEST, "device_id must be a UUID").into_response();
     };
     let device = DeviceId(*u.as_bytes());
-    let target = match (r.platform.as_deref(), r.token.as_deref()) {
-        (Some(p), Some(t)) if Platform::parse(p).is_some() && !t.is_empty() && t.len() <= 4096 => Some((p, t)),
+    let target = match (r.platform.as_deref().map(Platform::parse), r.token.as_deref()) {
+        (Some(Some(p)), Some(t)) if !t.is_empty() && t.len() <= 4096 => Some((p, t)),
         (None, None) => None,
         _ => return (StatusCode::BAD_REQUEST, "platform must be \"apns\" or \"fcm\" with a token, or both null").into_response(),
     };
@@ -596,35 +450,33 @@ async fn healthz(State(st): State<AppState>) -> Response {
     }
 }
 
-/// The router: sync, media, push, health, resource metadata, the entry
-/// points, and the web app.
-pub fn router(st: AppState, entry_points: &[Box<dyn EntryPoint>], web_dir: Option<&std::path::Path>) -> Router {
+/// The router: sync, snapshots, media, push, health, resource metadata,
+/// the API, MCP, and the web app.
+pub fn router(st: AppState, web_dir: Option<&std::path::Path>) -> Router {
     let limit = DefaultBodyLimit::max(MAX_DECOMPRESSED_BYTES + 64 * 1024);
-    let v1 = Router::new()
+    let sync_routes = Router::new()
         .route("/v1/sync", post(sync))
         .route("/v1/sync/live", get(live::live))
         .route("/v1/sync/buckets", get(bucket_digests).post(bucket_items))
         .route("/v1/sync/repair", post(repair))
-        .route("/v1/snapshot", get(snapshot_info))
-        .route("/v1/snapshot/{hash}", get(snapshot_file))
-        .route("/v1/media/missing", post(media_missing))
-        .route("/v1/media/commit", post(media_commit))
-        .route("/v1/media/urls", post(media_urls))
-        .route("/v1/media/{sha256}", get(media_get))
+        .route("/v1/snapshot", get(snapshot::info_handler))
+        .route("/v1/snapshot/{hash}", get(snapshot::file_handler))
+        .route("/v1/media/missing", post(media::missing))
+        .route("/v1/media/commit", post(media::commit))
+        .route("/v1/media/urls", post(media::urls))
+        .route("/v1/media/{sha256}", get(media::get))
         .route("/v1/push/register", post(push_register))
-        .route("/v1/{*rest}", axum::routing::any(|| async { StatusCode::NOT_FOUND }))
+        .route("/v1/{*rest}", any(|| async { StatusCode::NOT_FOUND }))
         .route("/healthz", get(healthz))
         .layer(limit)
         .with_state(st.clone());
-    let wk = Router::new()
+    let metadata = Router::new()
         .route(auth::PRM_PATH, get(auth::resource_metadata))
         .route(&format!("{}{}", auth::PRM_PATH, auth::MCP_PATH), get(auth::mcp_resource_metadata))
         .with_state(st.inner.auth.clone());
-    let mut app = v1.merge(wk);
-    for e in entry_points {
-        tracing::info!("entry point: {}", e.name());
-        app = app.merge(e.routes(st.clone()));
-    }
+    // The API and MCP share one working store cache and write lock.
+    let ops = CoreOps::new(st.clone());
+    let mut app = sync_routes.merge(metadata).merge(api::routes(ops.clone())).merge(mcp::routes(ops));
     if let Some(dir) = web_dir {
         let index = dir.join("index.html");
         app = app.fallback_service(ServeDir::new(dir).fallback(ServeFile::new(index)));
@@ -635,23 +487,27 @@ pub fn router(st: AppState, entry_points: &[Box<dyn EntryPoint>], web_dir: Optio
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn ranges() {
-        assert_eq!(parse_range("bytes=0-9", 100), Ok(Some((0, 9))));
-        assert_eq!(parse_range("bytes=90-", 100), Ok(Some((90, 99))));
-        assert_eq!(parse_range("bytes=-10", 100), Ok(Some((90, 99))));
-        assert_eq!(parse_range("bytes=95-200", 100), Ok(Some((95, 99))));
-        assert_eq!(parse_range("bytes=100-", 100), Err(()));
-        assert_eq!(parse_range("bytes=5-1", 100), Err(()));
-        assert_eq!(parse_range("bytes=0-1,5-6", 100), Err(()));
-        assert_eq!(parse_range("items=0-1", 100), Err(()));
-    }
+    use inza_sync::types::hex;
 
     #[test]
     fn hashes() {
         let h = [0xabu8; 32];
         assert_eq!(parse_hash(&hex(&h)), Some(h));
+        assert_eq!(parse_hash(&hex(&h).to_uppercase()), Some(h));
         assert_eq!(parse_hash("zz"), None);
+        // 64 bytes, but not 64 ASCII characters.
+        assert_eq!(parse_hash(&"é".repeat(32)), None);
+    }
+
+    #[test]
+    fn rate_limit_refills_and_keeps_accounts_apart() {
+        let l = RateLimiter::new(1000.0, 2.0);
+        let (a, b) = (AccountId("a".into()), AccountId("b".into()));
+        assert!(l.check(&a).is_ok() && l.check(&a).is_ok());
+        assert!(matches!(l.check(&a), Err(ServerError::TooManyRequests { .. })));
+        assert!(l.check(&b).is_ok());
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        assert!(l.check(&a).is_ok());
+        assert!(RateLimiter::new(0.0, 0.0).check(&a).is_ok());
     }
 }

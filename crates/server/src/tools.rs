@@ -596,19 +596,7 @@ pub async fn call(ops: &CoreOps, account: &AccountId, source: Source, name: &str
         return read(ops, account, name, args).await;
     }
     let key = req_str(&args, "idempotency_key")?;
-    let _guard = ops.lock(account).await;
-    if let Some((tool, mut prev)) = ops.idempotent_result(account, &key).await? {
-        if tool != name {
-            return Err(invalid(format!("idempotency_key `{key}` was already used for `{tool}`; use a new key")));
-        }
-        prev["replayed"] = Value::Bool(true);
-        return Ok(prev);
-    }
-    let result = write(ops, account, source, name, args).await?;
-    if result.get("changes").is_some_and(|c| !c.is_null()) {
-        ops.store_result(account, &key, name, &result).await?;
-    }
-    Ok(result)
+    ops.once(account, Some(&key), name, write(ops, account, source, name, args)).await
 }
 
 fn with_changes(result: Value, changes: Option<crate::ops::WriteInfo>) -> OpResult<Value> {

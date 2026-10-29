@@ -1,11 +1,12 @@
 //! The Inza server (ABOUT.md, Server and Deployment): one binary that
 //! serves sync, media, push registration, the protected resource metadata,
 //! and the web app's static files, over Postgres and S3-compatible storage.
-//! The API and MCP entry points plug in through [`entry`]: [`api`] and
-//! [`mcp`] over the shared tool table [`tools`] and the core operations on
-//! the server replica [`ops`].
+//! The three entry points (sync, the API for web and CLI, MCP) call the same
+//! core operations: [`api`] and [`mcp`] share the tool table [`tools`] and
+//! the core operations on the server replica [`ops`].
 //!
-//! - [`app`]: routes and handlers. [`live`]: the WebSocket channel.
+//! - [`app`]: state, router, sync handlers. [`live`]: the WebSocket
+//!   channel. [`snapshot`]: §11 snapshots. [`media`]: §10 media routes.
 //! - [`db`]: the Postgres [`inza_sync::server::ServerStore`] and media tables.
 //! - [`s3`]: the S3 [`inza_sync::media::ObjectStore`].
 //! - [`auth`]: JWT verification through JWKS; [`workos`]: WorkOS specifics;
@@ -21,12 +22,13 @@ pub mod db;
 #[cfg(feature = "dev-issuer")]
 pub mod dev_issuer;
 pub mod domain;
-pub mod entry;
 pub mod live;
 pub mod mcp;
+pub mod media;
 pub mod ops;
 pub mod push;
 pub mod s3;
+pub mod snapshot;
 pub mod tools;
 pub mod workos;
 
@@ -34,14 +36,13 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use axum::Router;
-use inza_sync::media::{self, MediaIndex, STAGING_TTL_MS};
+use inza_sync::media::{MediaIndex, ObjectStore, DELETE_DELAY_MS, STAGING_TTL_MS};
 use inza_sync::server::{ServerConfig, ServerStore};
 
 use crate::app::{AppState, StateParts, now_ms};
 use crate::auth::{AuthContext, Verifier};
 use crate::config::Config;
 use crate::db::PgStore;
-use crate::entry::EntryPoint;
 use crate::push::PushSender;
 use crate::s3::S3Store;
 
@@ -51,7 +52,7 @@ pub const MAINTENANCE_EVERY: Duration = Duration::from_secs(3600);
 /// Builds the server: connects to Postgres (runs migrations) and S3, makes
 /// the §9.2 head jump for accounts on an older epoch, and starts the
 /// background tasks. Must run inside a multi-thread tokio runtime.
-pub async fn build(cfg: &Config, entry_points: &[Box<dyn EntryPoint>], push: Arc<dyn PushSender>) -> Result<(Router, AppState), String> {
+pub async fn build(cfg: &Config, push: Arc<dyn PushSender>) -> Result<(Router, AppState), String> {
     let pool = db::connect(&cfg.database_url, cfg.database_max_connections).await?;
     let hooks = domain::hooks();
     let store = PgStore::new(pool.clone(), hooks.card_type());
@@ -88,7 +89,7 @@ pub async fn build(cfg: &Config, entry_points: &[Box<dyn EntryPoint>], push: Arc
     .map_err(|e| format!("epoch check: {e:?}"))?;
     tokio::spawn(live::listen(pool, st.hub().clone()));
     tokio::spawn(maintenance(st.clone()));
-    let router = app::router(st.clone(), entry_points, cfg.web_dir.as_deref());
+    let router = app::router(st.clone(), cfg.web_dir.as_deref());
     #[cfg(feature = "dev-issuer")]
     let router = match dev {
         Some(d) => router.nest(dev_issuer::PATH, d.router()),
@@ -130,19 +131,36 @@ async fn maintenance(st: AppState) {
 }
 
 /// One maintenance pass. Public for tests.
+///
+/// - Staged uploads older than 7 days: aborted (multipart) and deleted.
+/// - Blobs with no reference for 30 days: deleted (§10), one at a time
+///   under a row lock, so a new reference cannot race with the delete.
+/// - Snapshots replaced more than [`snapshot::KEEP_REPLACED_MS`] ago:
+///   deleted with their media references.
+/// - Event bodies older than the log retention: pruned (§11).
 pub fn run_maintenance(s: &mut inza_sync::server::Server<PgStore>, obj: &mut S3Store, now: i64) -> inza_sync::Result<()> {
     let mut idx = s.store.media();
-    // Stale multipart uploads hold parts that a plain delete does not remove.
+    let mut uploads = 0;
     for u in idx.uploads_before(now - STAGING_TTL_MS)? {
+        // Stale multipart uploads hold parts that a plain delete leaves.
         if let Some(id) = &u.multipart_id
             && let Err(e) = obj.abort_multipart_blocking(&u.staging_key, id)
         {
             tracing::warn!("abort multipart: {e}");
         }
+        obj.delete(&u.staging_key)?;
+        idx.delete_upload(&u.account, &u.staging_key)?;
+        uploads += 1;
     }
-    let rep = media::gc(&mut idx, obj, now)?;
-    if !rep.blobs_deleted.is_empty() || !rep.uploads_deleted.is_empty() {
-        tracing::info!(blobs = rep.blobs_deleted.len(), uploads = rep.uploads_deleted.len(), "media gc");
+    let mut blobs = 0;
+    for sha in idx.unreferenced_since(now - DELETE_DELAY_MS)? {
+        if idx.collect_blob(&sha, now - DELETE_DELAY_MS, obj)? {
+            blobs += 1;
+        }
+    }
+    let snapshots = snapshot::prune(&mut s.store, obj, now - snapshot::KEEP_REPLACED_MS, now)?;
+    if blobs + uploads + snapshots > 0 {
+        tracing::info!(blobs, uploads, snapshots, "maintenance deleted");
     }
     let rt = tokio::runtime::Handle::current();
     let accounts = rt

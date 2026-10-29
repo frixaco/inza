@@ -41,7 +41,7 @@ use sqlx_postgres::PgListener;
 use tokio::sync::broadcast;
 
 use crate::app::AppState;
-use crate::auth::Authed;
+use crate::auth::AuthedSocket;
 
 /// The Postgres notification channel.
 pub const CHANNEL: &str = "inza_sync";
@@ -133,7 +133,7 @@ pub async fn listen(pool: sqlx_postgres::PgPool, hub: Arc<Hub>) {
 }
 
 /// `GET /v1/sync/live`.
-pub async fn live(State(st): State<AppState>, Authed(claims): Authed, ws: WebSocketUpgrade) -> Response {
+pub async fn live(State(st): State<AppState>, AuthedSocket(claims): AuthedSocket, ws: WebSocketUpgrade) -> Response {
     ws.max_message_size(MAX_DECOMPRESSED_BYTES + 64 * 1024).on_upgrade(move |socket| async move {
         run(st, claims.account, claims.exp, socket).await;
     })

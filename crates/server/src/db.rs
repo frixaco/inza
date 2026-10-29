@@ -47,6 +47,7 @@ pub fn migrator() -> Migrator {
             m(1, "init", include_str!("../migrations/0001_init.sql")),
             m(2, "entry points", include_str!("../migrations/0002_entry_points.sql")),
             m(3, "account media", include_str!("../migrations/0003_account_media.sql")),
+            m(4, "snapshots", include_str!("../migrations/0004_snapshots.sql")),
         ]),
         ..Migrator::DEFAULT
     }
@@ -134,6 +135,9 @@ fn account_from(r: &PgRow) -> Result<AccountRow> {
     })
 }
 
+/// One statement with bound arguments.
+pub type PgQuery<'q> = sqlx_core::query::Query<'q, Postgres, sqlx_postgres::PgArguments>;
+
 const ACCOUNT_COLS: &str = "epoch, head_seq, log_horizon, event_count, jumps";
 
 /// Postgres server storage. Cheap to clone (a pool handle).
@@ -149,6 +153,11 @@ impl PgStore {
     /// blocking calls.
     pub fn new(pool: PgPool, card_type: RecordType) -> PgStore {
         PgStore { pool, rt: Handle::current(), card_type }
+    }
+
+    /// Runs one async query from blocking code.
+    pub fn block_on<T>(&self, f: impl Future<Output = std::result::Result<T, sqlx_core::Error>>) -> Result<T> {
+        run(&self.rt, f)
     }
 
     /// The media tables over the same pool.
@@ -186,7 +195,7 @@ impl PgStore {
         &self,
         account: &AccountId,
         device: &DeviceId,
-        target: Option<(&str, &str)>,
+        target: Option<(crate::push::Platform, &str)>,
     ) -> std::result::Result<(), sqlx_core::Error> {
         query::<Postgres>(
             "INSERT INTO devices (account_id, device_id, high_seq, last_seen, push_platform, push_token)
@@ -196,7 +205,7 @@ impl PgStore {
         .bind(&account.0)
         .bind(device.0.to_vec())
         .bind(now_ms())
-        .bind(target.map(|t| t.0.to_string()))
+        .bind(target.map(|t| t.0.as_str()))
         .bind(target.map(|t| t.1.to_string()))
         .execute(&self.pool)
         .await?;
@@ -204,7 +213,11 @@ impl PgStore {
     }
 
     /// Devices of an account with a push target: `(device, platform, token)`.
-    pub async fn push_targets(&self, account: &AccountId) -> std::result::Result<Vec<(DeviceId, String, String)>, sqlx_core::Error> {
+    /// Rows with an unknown platform are skipped.
+    pub async fn push_targets(
+        &self,
+        account: &AccountId,
+    ) -> std::result::Result<Vec<(DeviceId, crate::push::Platform, String)>, sqlx_core::Error> {
         let rows = query::<Postgres>(
             "SELECT device_id, push_platform, push_token FROM devices
              WHERE account_id = $1 AND push_token IS NOT NULL AND push_platform IS NOT NULL",
@@ -215,8 +228,9 @@ impl PgStore {
         let mut out = Vec::new();
         for r in rows {
             let d: Vec<u8> = r.try_get(0)?;
-            if let Some(d) = DeviceId::from_slice(&d) {
-                out.push((d, r.try_get(1)?, r.try_get(2)?));
+            let p: String = r.try_get(1)?;
+            if let (Some(d), Some(p)) = (DeviceId::from_slice(&d), crate::push::Platform::parse(&p)) {
+                out.push((d, p, r.try_get(2)?));
             }
         }
         Ok(out)
@@ -419,16 +433,28 @@ impl PgTx {
     }
 
     /// Runs one statement that returns nothing.
-    fn exec(&mut self, q: sqlx_core::query::Query<'_, Postgres, sqlx_postgres::PgArguments>) -> Result<()> {
-        run(&self.rt, q.execute(&mut **self.tx.as_mut().expect("open transaction"))).map(|_| ())
+    fn exec(&mut self, q: PgQuery<'_>) -> Result<()> {
+        self.execute(q).map(|_| ())
     }
 
-    fn fetch_all(&mut self, q: sqlx_core::query::Query<'_, Postgres, sqlx_postgres::PgArguments>) -> Result<Vec<PgRow>> {
+    /// Runs one statement in this transaction. Returns the rows affected.
+    /// For the tables that the server keeps next to the replica
+    /// (snapshots), which must change in the same transaction.
+    pub fn execute(&mut self, q: PgQuery<'_>) -> Result<u64> {
+        run(&self.rt, q.execute(&mut **self.tx.as_mut().expect("open transaction"))).map(|r| r.rows_affected())
+    }
+
+    pub fn fetch_all(&mut self, q: PgQuery<'_>) -> Result<Vec<PgRow>> {
         run(&self.rt, q.fetch_all(&mut **self.tx.as_mut().expect("open transaction")))
     }
 
-    fn fetch_optional(&mut self, q: sqlx_core::query::Query<'_, Postgres, sqlx_postgres::PgArguments>) -> Result<Option<PgRow>> {
+    pub fn fetch_optional(&mut self, q: PgQuery<'_>) -> Result<Option<PgRow>> {
         run(&self.rt, q.fetch_optional(&mut **self.tx.as_mut().expect("open transaction")))
+    }
+
+    /// The account ID of this transaction.
+    pub fn account_id(&self) -> &str {
+        &self.account
     }
 
     fn load_digests(&mut self) -> Result<&mut HashMap<u8, Digest>> {
@@ -1077,16 +1103,7 @@ impl ServerTx for PgTx {
         for (sha, delta, now) in media {
             let count: i64 = run(
                 &self.rt,
-                query_scalar::<Postgres, i64>(
-                    "INSERT INTO media_blobs (sha256, size, ref_count, zero_since)
-                     VALUES ($1, NULL, $2::bigint, CASE WHEN $2::bigint > 0 THEN NULL ELSE $3::bigint END)
-                     ON CONFLICT (sha256) DO UPDATE SET
-                       ref_count = media_blobs.ref_count + $2::bigint,
-                       zero_since = CASE WHEN media_blobs.ref_count + $2::bigint > 0 THEN NULL
-                                         WHEN $2::bigint <> 0 OR media_blobs.zero_since IS NULL THEN $3::bigint
-                                         ELSE media_blobs.zero_since END
-                     RETURNING ref_count",
-                )
+                query_scalar::<Postgres, i64>(ADJUST_REF_SQL)
                 .bind(sha.to_vec())
                 .bind(delta)
                 .bind(now)
@@ -1114,8 +1131,24 @@ impl ServerTx for PgTx {
     }
 }
 
+/// Changes the global reference count of a blob in one statement, so
+/// concurrent transactions of different accounts never lose an update.
+/// `$1` sha256, `$2` delta, `$3` now. Returns the new count.
+const ADJUST_REF_SQL: &str = "INSERT INTO media_blobs (sha256, size, ref_count, zero_since)
+     VALUES ($1, NULL, $2::bigint, CASE WHEN $2::bigint > 0 THEN NULL ELSE $3::bigint END)
+     ON CONFLICT (sha256) DO UPDATE SET
+       ref_count = media_blobs.ref_count + $2::bigint,
+       zero_since = CASE WHEN media_blobs.ref_count + $2::bigint > 0 THEN NULL
+                         WHEN $2::bigint <> 0 OR media_blobs.zero_since IS NULL THEN $3::bigint
+                         ELSE media_blobs.zero_since END
+     RETURNING ref_count";
+
 /// The `media_blobs`, `media_uploads` and `account_media` tables (§10).
 /// Each call is its own statement.
+///
+/// Reference counts change only in sync transactions ([`PgTx`] at commit,
+/// with [`ADJUST_REF_SQL`]). [`MediaIndex::put_blob`] therefore sets only
+/// `size` on an existing row: a count that it read earlier may be stale.
 #[derive(Clone)]
 pub struct PgMediaIndex {
     pool: PgPool,
@@ -1161,6 +1194,60 @@ impl PgMediaIndex {
             .execute(&self.pool),
         )
         .map(|_| ())
+    }
+
+    /// Records that the bytes of a blob are stored under `blobs/` (the
+    /// server stored them itself). Leaves the reference count alone.
+    pub fn set_stored(&self, sha: &Hash, size: u64, now: i64) -> Result<()> {
+        run(
+            &self.rt,
+            query::<Postgres>(
+                "INSERT INTO media_blobs (sha256, size, ref_count, zero_since) VALUES ($1, $2, 0, $3)
+                 ON CONFLICT (sha256) DO UPDATE SET size = EXCLUDED.size",
+            )
+            .bind(sha.to_vec())
+            .bind(size as i64)
+            .bind(now)
+            .execute(&self.pool),
+        )
+        .map(|_| ())
+    }
+
+    /// Blobs with no reference since `before` or earlier (GC candidates).
+    pub fn unreferenced_since(&self, before: i64) -> Result<Vec<Hash>> {
+        let rows: Vec<Vec<u8>> = run(
+            &self.rt,
+            query_scalar::<Postgres, Vec<u8>>("SELECT sha256 FROM media_blobs WHERE ref_count = 0 AND zero_since <= $1")
+                .bind(before)
+                .fetch_all(&self.pool),
+        )?;
+        Ok(rows.into_iter().filter_map(|h| Hash::try_from(h.as_slice()).ok()).collect())
+    }
+
+    /// Deletes a blob (§10 Delete) if it still has no reference since
+    /// `before`: locks its row, deletes the object while it holds the lock,
+    /// then the rows. A sync that adds a reference meanwhile waits for the
+    /// lock and then creates a new row without bytes, so the blob is never
+    /// gone while a row counts a reference to it. Returns whether it
+    /// deleted the blob.
+    pub fn collect_blob(&self, sha: &Hash, before: i64, objects: &mut dyn inza_sync::media::ObjectStore) -> Result<bool> {
+        let rt = self.rt.clone();
+        let mut tx = run(&rt, self.pool.begin())?;
+        let row = run(
+            &rt,
+            query::<Postgres>("SELECT size FROM media_blobs WHERE sha256 = $1 AND ref_count = 0 AND zero_since <= $2 FOR UPDATE")
+                .bind(sha.to_vec())
+                .bind(before)
+                .fetch_optional(&mut *tx),
+        )?;
+        let Some(row) = row else { return Ok(false) };
+        if row.try_get::<Option<i64>, _>(0).map_err(db)?.is_some() {
+            objects.delete(&inza_sync::media::blob_key(sha))?;
+        }
+        run(&rt, query::<Postgres>("DELETE FROM account_media WHERE sha256 = $1").bind(sha.to_vec()).execute(&mut *tx))?;
+        run(&rt, query::<Postgres>("DELETE FROM media_blobs WHERE sha256 = $1").bind(sha.to_vec()).execute(&mut *tx))?;
+        run(&rt, tx.commit())?;
+        Ok(true)
     }
 
     /// The blobs of `shas` that `account` has uploaded and that are stored.
@@ -1262,7 +1349,7 @@ impl MediaIndex for PgMediaIndex {
             &self.rt,
             query::<Postgres>(
                 "INSERT INTO media_blobs (sha256, size, ref_count, zero_since) VALUES ($1, $2, $3, $4)
-                 ON CONFLICT (sha256) DO UPDATE SET size = EXCLUDED.size, ref_count = EXCLUDED.ref_count, zero_since = EXCLUDED.zero_since",
+                 ON CONFLICT (sha256) DO UPDATE SET size = EXCLUDED.size",
             )
             .bind(row.sha256.to_vec())
             .bind(row.size.map(|s| s as i64))
@@ -1273,10 +1360,24 @@ impl MediaIndex for PgMediaIndex {
         .map(|_| ())
     }
 
+    /// Only for a blob that nothing references; see
+    /// [`PgMediaIndex::collect_blob`] for the safe form.
     fn delete_blob(&mut self, sha: &Hash) -> Result<()> {
-        run(&self.rt, query::<Postgres>("DELETE FROM account_media WHERE sha256 = $1").bind(sha.to_vec()).execute(&self.pool))?;
-        run(&self.rt, query::<Postgres>("DELETE FROM media_blobs WHERE sha256 = $1").bind(sha.to_vec()).execute(&self.pool))
-            .map(|_| ())
+        let rt = self.rt.clone();
+        run(&rt, async {
+            let mut tx = self.pool.begin().await?;
+            query::<Postgres>("DELETE FROM account_media WHERE sha256 = $1").bind(sha.to_vec()).execute(&mut *tx).await?;
+            query::<Postgres>("DELETE FROM media_blobs WHERE sha256 = $1 AND ref_count = 0").bind(sha.to_vec()).execute(&mut *tx).await?;
+            tx.commit().await
+        })
+    }
+
+    fn adjust_ref(&mut self, sha: &Hash, delta: i64, now: i64) -> Result<()> {
+        let n = run(&self.rt, query_scalar::<Postgres, i64>(ADJUST_REF_SQL).bind(sha.to_vec()).bind(delta).bind(now).fetch_one(&self.pool))?;
+        if n < 0 {
+            return Err(Error::Storage(format!("negative ref count for {}", inza_sync::types::hex(sha))));
+        }
+        Ok(())
     }
 
     fn unreferenced(&mut self, before: i64) -> Result<Vec<BlobRow>> {
