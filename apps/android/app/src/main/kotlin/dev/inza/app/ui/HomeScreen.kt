@@ -2,10 +2,8 @@ package dev.inza.app.ui
 
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.ReportDrawnWhen
-import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -175,7 +173,6 @@ class HomeActions(
     val sync: () -> Unit = {},
 )
 
-@OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun HomeContent(state: HomeState, actions: HomeActions, selected: String?) {
     val c = LocalInzaColors.current
@@ -242,8 +239,8 @@ fun HomeContent(state: HomeState, actions: HomeActions, selected: String?) {
                         counts = item.counts,
                         selected = deck.id == selected,
                         onClick = { actions.openDeck(deck) },
+                        onLongClick = { actions.deckMenu(deck) },
                         modifier = Modifier
-                            .combinedClickable(onClick = { actions.openDeck(deck) }, onLongClick = { actions.deckMenu(deck) })
                             .semantics { customActions = listOf(CustomAccessibilityAction("Deck options") { actions.deckMenu(deck); true }) },
                     )
                 }
