@@ -301,7 +301,15 @@ struct SignIn: Sendable {
 /// time; a request during a sync runs one more after it.
 @MainActor
 final class SyncController {
-    static let shared = SyncController(core: .shared, settings: .standard)
+    static let shared = SyncController(core: .shared, settings: .standard, configuration: launchConfiguration)
+
+    /// Debug and UI tests: `-simulateOffline YES` fails every request as
+    /// if there were no network.
+    private nonisolated static var launchConfiguration: URLSessionConfiguration {
+        let c = URLSessionConfiguration.ephemeral
+        if UserDefaults.standard.bool(forKey: "simulateOffline") { c.protocolClasses = [NoNetwork.self] }
+        return c
+    }
 
     nonisolated static let debounce: TimeInterval = 2
     nonisolated static let period: TimeInterval = 300
@@ -587,4 +595,12 @@ final class SyncController {
         default: return (nil, true, nil)
         }
     }
+}
+
+/// Every request fails with "not connected" (`-simulateOffline YES`).
+private final class NoNetwork: URLProtocol {
+    override class func canInit(with request: URLRequest) -> Bool { true }
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+    override func startLoading() { client?.urlProtocol(self, didFailWithError: URLError(.notConnectedToInternet)) }
+    override func stopLoading() {}
 }

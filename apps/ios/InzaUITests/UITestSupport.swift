@@ -1,0 +1,176 @@
+// Shared steps for the UI tests, on iPhone (one stack) and iPad (the deck
+// list beside the detail column), and the dev server's API for a second
+// device (`TEST_RUNNER_INZA_SYNC_SERVER`, started by scripts/test-ios.sh).
+//
+// With `TEST_RUNNER_INZA_SCREENSHOT_DIR=/path` the tests write a screenshot
+// of each step: <dir>/<iphone|ipad>-<light|dark>-<step>.png. Without it,
+// each test runs once, in light mode.
+
+import XCTest
+
+@MainActor
+var isPad: Bool { UIDevice.current.userInterfaceIdiom == .pad }
+
+let screenshotDir: URL? = ProcessInfo.processInfo.environment["INZA_SCREENSHOT_DIR"]
+    .flatMap { $0.isEmpty ? nil : URL(fileURLWithPath: $0, isDirectory: true) }
+
+/// Both appearances when screenshots are wanted, else light only.
+let appearances = screenshotDir == nil ? ["light"] : ["light", "dark"]
+
+@MainActor
+func shot(_ app: XCUIApplication, _ name: String, _ appearance: String) {
+    guard let dir = screenshotDir else { return }
+    try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+    let url = dir.appendingPathComponent("\(isPad ? "ipad" : "iphone")-\(appearance)-\(name).png")
+    try? app.screenshot().pngRepresentation.write(to: url)
+}
+
+@MainActor
+func launch(reset: Bool = true, _ arguments: [String] = [], appearance: String = "light") -> XCUIApplication {
+    let app = XCUIApplication()
+    app.launchArguments = (reset ? ["-resetAccount", "YES"] : []) + ["-uiStyle", appearance] + arguments
+    app.launch()
+    return app
+}
+
+/// Waits up to `timeout` seconds for `condition`.
+@MainActor
+func waitUntil(_ timeout: TimeInterval = 10, _ what: String, _ condition: () -> Bool) {
+    let deadline = Date().addingTimeInterval(timeout)
+    while !condition() {
+        if Date() > deadline { return XCTFail("timed out: \(what)") }
+        RunLoop.current.run(until: Date().addingTimeInterval(0.2))
+    }
+}
+
+@MainActor
+extension XCUIApplication {
+    /// The empty account's "Add the sample deck", then Import in the
+    /// preview. Study opens.
+    func importSampleFromEmptyState() {
+        let sample = buttons["Add the sample deck"].firstMatch
+        XCTAssertTrue(sample.waitForExistence(timeout: 15))
+        sample.tap()
+        let importButton = buttons["Import deck"]
+        XCTAssertTrue(importButton.waitForExistence(timeout: 30))
+        importButton.tap()
+        XCTAssertTrue(buttons["Show answer"].waitForExistence(timeout: 30))
+    }
+
+    /// The deck list is on screen: on iPhone, back to it; on iPad it is
+    /// always in the primary column.
+    func showDecks() {
+        var steps = 0
+        while !navigationBars["Decks"].exists, steps < 6 {
+            navigationBars.buttons.element(boundBy: 0).tap()
+            steps += 1
+        }
+        XCTAssertTrue(navigationBars["Decks"].waitForExistence(timeout: 5))
+    }
+
+    /// An item of the deck list's ⋯ menu.
+    func decksMenu(_ item: String) {
+        showDecks()
+        navigationBars["Decks"].buttons["More"].tap()
+        buttons[item].tap()
+    }
+
+    func openSettings() {
+        showDecks()
+        navigationBars["Decks"].buttons["Settings"].tap()
+        XCTAssertTrue(staticTexts["Sync"].waitForExistence(timeout: 10))
+    }
+
+    /// The deck row titled `title` (a cell whose label is the title).
+    func deckRow(_ title: String) -> XCUIElement {
+        cells.matching(NSPredicate(format: "label == %@", title)).firstMatch
+    }
+
+    /// Replaces the text of a text field or view.
+    func replaceText(_ element: XCUIElement, with text: String) {
+        element.tap()
+        element.press(forDuration: 1.1)
+        if menuItems["Select All"].waitForExistence(timeout: 2) {
+            menuItems["Select All"].tap()
+            element.typeText(XCUIKeyboardKey.delete.rawValue)
+        } else if let current = element.value as? String, !current.isEmpty {
+            element.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: current.count + 2))
+        }
+        element.typeText(text)
+    }
+
+    /// A static text that contains `text`.
+    func text(containing text: String) -> XCUIElement {
+        staticTexts.matching(NSPredicate(format: "label CONTAINS %@", text)).firstMatch
+    }
+
+    /// Card text on the study screen. The card shows its text in read-only
+    /// text views, so the text is the element's value.
+    func cardText(containing text: String) -> XCUIElement {
+        textViews.matching(NSPredicate(format: "value CONTAINS %@", text)).firstMatch
+    }
+}
+
+/// The dev server: tokens and core operations on the server replica
+/// (`POST /v1/api/ops/{op}`), which syncs to the app like another device.
+struct ServerAPI {
+    let server: URL
+    let account: String
+
+    /// The server from scripts/test-ios.sh, or a skip.
+    static func fromEnvironment(account: String) throws -> ServerAPI {
+        guard let s = ProcessInfo.processInfo.environment["INZA_SYNC_SERVER"], let url = URL(string: s) else {
+            throw XCTSkip("run scripts/test-ios.sh (or set TEST_RUNNER_INZA_SYNC_SERVER) to test against a server")
+        }
+        return ServerAPI(server: url, account: account)
+    }
+
+    /// The app's launch arguments for this account.
+    var signIn: [String] { ["-devSignIn", account, "-server", server.absoluteString] }
+
+    private func post(_ path: String, _ body: Any, token: String?) throws -> Any {
+        var request = URLRequest(url: server.appendingPathComponent(path))
+        request.httpMethod = "POST"
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        if let token { request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization") }
+        request.httpBody = try JSONSerialization.data(withJSONObject: body)
+        let done = DispatchSemaphore(value: 0)
+        nonisolated(unsafe) var result: (Data?, Int, Error?) = (nil, 0, nil)
+        URLSession.shared.dataTask(with: request) { data, response, error in
+            result = (data, (response as? HTTPURLResponse)?.statusCode ?? 0, error)
+            done.signal()
+        }.resume()
+        done.wait()
+        if let error = result.2 { throw error }
+        let object = try JSONSerialization.jsonObject(with: result.0 ?? Data())
+        guard result.1 == 200 else { throw NSError(domain: "ServerAPI", code: result.1, userInfo: ["body": object]) }
+        return object
+    }
+
+    /// A core operation as the server device; returns its `result`.
+    @discardableResult
+    func op(_ name: String, _ args: [String: Any]) throws -> Any {
+        let token = (try post("dev-issuer/token", ["sub": account], token: nil) as? [String: Any])?["access_token"] as? String
+        let out = try post("v1/api/ops/\(name)", args, token: token) as? [String: Any]
+        return out?["result"] ?? NSNull()
+    }
+
+    /// The note as the server has it.
+    func note(_ key: String) throws -> [String: Any]? {
+        ((try? op("note", ["key": key])) as? [String: Any])?["note"] as? [String: Any]
+    }
+
+    /// Sets the HTML of a note's prompt on the server.
+    func setPrompt(_ key: String, _ html: String) throws {
+        guard var note = try note(key) else { throw XCTSkip("the server has no note \(key)") }
+        note["prompt"] = [["html": html]]
+        try op("edit_note", ["key": key, "note": note])
+    }
+
+    /// The prompt HTML of a note on the server.
+    func prompt(_ key: String) throws -> String? {
+        guard let prompt = try note(key)?["prompt"] else { return nil }
+        if let s = prompt as? String { return s }
+        return ((prompt as? [[String: Any]])?.first)?["html"] as? String
+    }
+}
