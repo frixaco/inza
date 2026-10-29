@@ -136,6 +136,9 @@ class CardMediaRenderer(
                 }
             },
             modifier = Modifier.fillMaxSize(),
+            // Only here: the registration below can restart while the view stays, and a
+            // stopped VideoView never plays again.
+            onRelease = { it.stopPlayback() },
         )
         DisposableEffect(view) {
             val v = view ?: return@DisposableEffect onDispose {}
@@ -151,10 +154,7 @@ class CardMediaRenderer(
                 override fun pause() = v.pause()
             }
             playback.register(key, handle)
-            onDispose {
-                playback.unregister(key, handle)
-                v.stopPlayback()
-            }
+            onDispose { playback.unregister(key, handle) }
         }
     }
 }
