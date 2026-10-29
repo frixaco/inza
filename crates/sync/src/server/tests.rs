@@ -1275,3 +1275,75 @@ fn bodies_of_one_commit_do_not_conflict_with_each_other() {
     }
     assert_eq!(a.confirmed_digest().unwrap(), b.confirmed_digest().unwrap());
 }
+
+/// The 24-hour sim failure on c137f49 (seed 1880366741717988): a phone's
+/// database is copied twice while it holds unsent events (two backup
+/// restores, §9.4). One copy takes the event IDs on the server first; the
+/// original and the other copy then both re-identify the same unsent
+/// events under two new device IDs and send them. The server cannot see
+/// that they are one change, so the second create of the record is a field
+/// conflict. Nothing is lost or rejected, every replica converges, and the
+/// conflict is visible everywhere.
+#[test]
+fn two_copies_with_the_same_unsent_events_converge() {
+    let mut s = server();
+    let mut a = device(1);
+    sync(&mut a, &mut s);
+    let copy = |a: &mut Device, seed: u64| {
+        let bytes = a.export_db().unwrap();
+        Device::open(
+            crate::device::import_db(&bytes).unwrap(),
+            hooks(),
+            DeviceConfig::default(),
+            TestEnv::new(Arc::new(AtomicI64::new(T0)), seed),
+        )
+        .unwrap()
+    };
+    let mut y = copy(&mut a, 7);
+    let p = RecordKey::new(crate::sim::PRIVATE, "p1");
+    a.commit(
+        vec![Body::RecordCreate {
+            key: p.clone(),
+            fields: vec![(0, b"x".to_vec()), (1, b"created".to_vec())],
+            tags: vec![],
+        }],
+        false,
+    )
+    .unwrap();
+    let b = a.edit_body(&p, vec![(1, b"edited".to_vec())]).unwrap();
+    a.commit(vec![b], false).unwrap();
+    let mut z = copy(&mut a, 8);
+    create(&mut y);
+    edit(&mut y, 1, b"y");
+    sync(&mut y, &mut s);
+    sync(&mut a, &mut s);
+    sync(&mut z, &mut s);
+    for d in [&mut a, &mut y, &mut z] {
+        sync(d, &mut s);
+    }
+    let creates: Vec<_> = s
+        .store
+        .events(&acct())
+        .into_iter()
+        .filter(|e| {
+            e.bytes.as_ref().is_some_and(|b| {
+                matches!(Event::decode(b).unwrap().body,
+                    Body::RecordCreate { ref key, .. } if *key == p)
+            })
+        })
+        .collect();
+    assert_eq!(creates.len(), 2, "both re-identified creates are stored");
+    assert!(creates[0].outcome.conflicts.is_empty());
+    assert_eq!(creates[1].outcome.conflicts[0].kind, ConflictKind::Field);
+    let digest = a.confirmed_digest().unwrap();
+    for d in [&a, &y, &z] {
+        assert_eq!(d.confirmed_digest().unwrap(), digest);
+        assert!(d.rejections().unwrap().is_empty());
+        assert_eq!(d.conflicts(true).unwrap().len(), 1);
+        assert_eq!(d.unacked().unwrap(), 0);
+        assert_eq!(
+            d.record(&p).unwrap().unwrap().value(1),
+            Some(&b"edited"[..])
+        );
+    }
+}

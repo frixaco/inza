@@ -47,6 +47,9 @@ fn sim_regressions() {
         // A partial local view rebuild missed the card that a review sat on
         // in the confirmed state after a remap.
         1_880_344_775_098_460,
+        // Two copies of one install re-identified the same unsent private
+        // events; the sim took the duplicate create for a bug (c137f49).
+        1_880_366_741_717_988,
     ];
     for &seed in SEEDS {
         let steps = 100 + (seed % 7) as usize * 100;

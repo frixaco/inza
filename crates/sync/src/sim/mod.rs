@@ -509,6 +509,10 @@ pub struct Sim {
     trace: Vec<String>,
     bug: Option<String>,
     device_faults: bool,
+    /// Private records with unsent events in a database that was copied:
+    /// two installs can send the same change under two device IDs after
+    /// both re-identify (§9.4), so these may conflict.
+    shared_private: BTreeSet<RecordId>,
 }
 
 type SimResult<T> = std::result::Result<T, String>;
@@ -547,6 +551,7 @@ impl Sim {
             trace: Vec::new(),
             bug: None,
             device_faults: true,
+            shared_private: BTreeSet::new(),
         };
         for _ in 0..cfg.devices {
             sim.add_device(None).expect("new device");
@@ -616,7 +621,17 @@ impl Sim {
             Some(i) => {
                 let n = self.devices.len();
                 let src = &mut self.devices[i];
-                let bytes = src.dev.as_mut().expect("alive").export_db()?;
+                let d = src.dev.as_mut().expect("alive");
+                for r in d.outbox()? {
+                    if r.acked_at.is_none()
+                        && let Ok(ev) = crate::event::Event::decode(&r.bytes)
+                        && let Some(k) = workload::body_key(&ev.body)
+                        && k.rtype == PRIVATE
+                    {
+                        self.shared_private.insert(k.id.clone());
+                    }
+                }
+                let bytes = d.export_db()?;
                 (
                     import_db(&bytes)?,
                     src.known.clone(),
@@ -1279,7 +1294,9 @@ impl Sim {
                         .map(|g| (g.id(e.id.device), &g.outcome)),
                 );
                 for (id, o) in outs {
-                    if let Some(c) = o.conflicts.iter().find(|c| c.target.rtype == PRIVATE) {
+                    if let Some(c) = o.conflicts.iter().find(|c| {
+                        c.target.rtype == PRIVATE && !self.shared_private.contains(&c.target.id)
+                    }) {
                         return Err(format!(
                             "event {id:?} made a conflict on private record {:?}: {c:?}",
                             c.target.id
@@ -1289,7 +1306,8 @@ impl Sim {
                 if rejected.contains(&e.id)
                     && let Some(b) = &e.bytes
                     && let Ok(ev) = crate::event::Event::decode(b)
-                    && workload::body_key(&ev.body).is_some_and(|k| k.rtype == PRIVATE)
+                    && workload::body_key(&ev.body)
+                        .is_some_and(|k| k.rtype == PRIVATE && !self.shared_private.contains(&k.id))
                 {
                     return Err(format!("event {:?} on a private record was rejected", e.id));
                 }
