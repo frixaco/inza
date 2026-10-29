@@ -135,7 +135,10 @@ class StudySession(private val core: Core, private val playback: Playback, priva
     /** Cards answered in this session, latest last, so undoing an answer shows its card again. */
     private val answered = ArrayDeque<String>()
 
-    private suspend fun run(block: suspend () -> Unit) = lock.withLock {
+    /** Runs [block] alone; with [onlyIfChanged], only when the account changed since this session last read it. */
+    private suspend fun run(onlyIfChanged: Boolean = false, block: suspend () -> Unit) = lock.withLock {
+        // Checked under the lock: a change this session made itself is seen by the time it is released.
+        if (onlyIfChanged && core.changes.value == seen) return@withLock
         try {
             block()
             error = null
@@ -160,7 +163,10 @@ class StudySession(private val core: Core, private val playback: Playback, priva
             view = waitingOrDone(queue)
             return
         }
-        val kind = (queue.learning + queue.main).firstOrNull { it.cardId == id }?.kind ?: entry?.kind ?: QueueKind.New
+        show(id, (queue.learning + queue.main).firstOrNull { it.cardId == id }?.kind ?: entry?.kind ?: QueueKind.New)
+    }
+
+    private suspend fun show(id: String, kind: QueueKind) {
         val front = core.show(id, back = false)
         cardState = CardViewState()
         view = StudyView.Card(front, kind, revealed = false)
@@ -201,7 +207,15 @@ class StudySession(private val core: Core, private val playback: Playback, priva
                 result.leeched -> "This card is a leech: its note is tagged leech."
                 else -> null
             }
-            next(result.next?.cardId)
+            // The answer already built the queue: its next card and counts, with no second read
+            // (on a large deck each read of the queue takes seconds).
+            val following = result.next
+            if (following == null) {
+                next()
+            } else {
+                counts = result.counts
+                show(following.cardId, following.kind)
+            }
         }
         return leech
     }
@@ -231,7 +245,7 @@ class StudySession(private val core: Core, private val playback: Playback, priva
      */
     suspend fun refresh() {
         if (core.changes.value == seen) return
-        run {
+        run(onlyIfChanged = true) {
             when (val v = view) {
                 is StudyView.Card -> try {
                     counts = core.queue(deckId).counts

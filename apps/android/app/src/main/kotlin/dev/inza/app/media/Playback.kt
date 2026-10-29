@@ -19,11 +19,47 @@ import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlin.coroutines.resume
 
-/** A video on screen that [Playback] can play to its end. */
+/** A video on screen that [Playback] can play to its end. Called on the main thread. */
 interface VideoHandle {
-    suspend fun playToEnd()
+    /** Plays from the start. */
+    fun start()
     fun pause()
+
+    /** True once the video played to its end, or failed. */
+    val ended: Boolean
+
+    /** Where the video is now, in milliseconds. */
+    val positionMs: Long
+
+    /** The video's length, or null while it is not known. */
+    val durationMs: Long?
 }
+
+/**
+ * Plays [video] and returns when it ends, or when it stops moving for
+ * [STALL_MS] (a broken file, a decoder that hangs, a learner who paused it),
+ * or when it runs [END_SLACK_MS] past its length: autoplay never waits for
+ * a video that does not end.
+ */
+internal suspend fun playToEnd(video: VideoHandle) {
+    video.start()
+    var elapsed = 0L
+    var last = 0L
+    var still = 0L
+    while (!video.ended) {
+        delay(POLL_MS)
+        elapsed += POLL_MS
+        val at = video.positionMs
+        still = if (at == last) still + POLL_MS else 0
+        last = at
+        if (still >= STALL_MS) return
+        video.durationMs?.let { if (elapsed >= it + END_SLACK_MS) return }
+    }
+}
+
+internal const val POLL_MS = 100L
+internal const val STALL_MS = 5_000L
+internal const val END_SLACK_MS = 3_000L
 
 /**
  * Plays a card's audio and video one item after another, in content order
@@ -95,7 +131,11 @@ class Playback(context: Context, private val media: MediaRepository, private val
             }
             h
         } ?: return
-        handle.playToEnd()
+        try {
+            playToEnd(handle)
+        } finally {
+            handle.pause()
+        }
     }
 
     private suspend fun playFile(path: String) = suspendCancellableCoroutine { cont ->

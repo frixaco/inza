@@ -1,0 +1,213 @@
+package dev.inza.app
+
+import android.os.Debug
+import android.util.Log
+import androidx.compose.ui.test.hasTestTag
+import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
+import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollToIndex
+import androidx.compose.ui.test.performTextReplacement
+import androidx.test.espresso.intent.Intents
+import androidx.test.ext.junit.runners.AndroidJUnit4
+import dev.inza.app.core.ImportChoices
+import dev.inza.app.core.SearchQuery
+import kotlinx.coroutines.runBlocking
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
+import org.junit.Before
+import org.junit.Rule
+import org.junit.Test
+import org.junit.runner.RunWith
+import java.io.File
+import java.util.zip.ZipEntry
+import java.util.zip.ZipOutputStream
+
+/**
+ * Large decks and hard cards, signed out (no server). Each step logs its
+ * time under the tag `InzaStress` (`adb logcat -s InzaStress`); the numbers
+ * go in the report. `-e notes N` sets the size of the large deck
+ * (default 30 000).
+ */
+@RunWith(AndroidJUnit4::class)
+class StressTest {
+    @get:Rule
+    val compose = createAndroidComposeRule<MainActivity>()
+
+    private val d = Driver(compose)
+    private val core get() = d.graph.core
+
+    @get:Rule
+    val onFailure = object : org.junit.rules.TestWatcher() {
+        override fun failed(e: Throwable, description: org.junit.runner.Description) {
+            d.screenshot("failed-${description.methodName}")
+        }
+    }
+
+    @Before
+    fun setUp() {
+        Intents.init()
+        d.graph.account.signOut()
+        runBlocking { core.decks().forEach { core.deleteDeck(it.id) } }
+    }
+
+    @After
+    fun tearDown() {
+        Intents.release()
+    }
+
+    private fun <T> timed(label: String, block: () -> T): T {
+        val start = System.nanoTime()
+        val r = block()
+        log("$label: ${(System.nanoTime() - start) / 1_000_000} ms")
+        return r
+    }
+
+    private fun log(line: String) = Log.i("InzaStress", line)
+
+    private fun memory() {
+        val mi = Debug.MemoryInfo().also(Debug::getMemoryInfo)
+        val rt = Runtime.getRuntime()
+        log("memory: pss ${mi.totalPss / 1024} MB, java heap ${(rt.totalMemory() - rt.freeMemory()) shr 20} MB, native ${Debug.getNativeHeapAllocatedSize() shr 20} MB")
+    }
+
+    @Test
+    fun aDeckWithTensOfThousandsOfNotes() {
+        val notes = d.arg("notes")?.toInt() ?: 30_000
+        val id = "stress/large-${System.currentTimeMillis()}"
+        val file = timed("write package of $notes notes") { d.generatedPackage(id, "Large deck", notes) }
+        memory()
+        val pkg = timed("prepare") { runBlocking { core.prepareImport(file.absolutePath) } }
+        val preview = timed("preview") { runBlocking { core.previewImport(pkg, ImportChoices()) } }
+        assertEquals(notes, preview.added.size)
+        val deck = timed("apply") { runBlocking { core.applyImport(pkg, ImportChoices()).deckId } }
+        memory()
+
+        timed("deck counts (summaries)") { runBlocking { core.summaries() } }
+        // One study step in the core alone: the next card, its back, the intervals, and an answer.
+        val first = timed("core: next card") { runBlocking { core.next(deck).second!!.cardId } }
+        timed("core: show back") { runBlocking { core.show(first, back = true) } }
+        timed("core: preview answers") { runBlocking { core.previewAnswers(first) } }
+        timed("core: answer") { runBlocking { core.answer(first, dev.inza.app.core.Grade.Good, 1_000, deck) } }
+        runBlocking { core.undo() }
+        timed("deck list shows the deck") {
+            compose.waitUntil(60_000) { compose.onAllNodes(hasText("Large deck")).fetchSemanticsNodes().isNotEmpty() }
+        }
+        d.screenshot("stress-home")
+
+        val all = timed("search all cards") { runBlocking { core.search(SearchQuery(deck = deck)) } }
+        assertEquals(notes, all.size)
+        val hit = timed("search one text") { runBlocking { core.search(SearchQuery(deck = deck, text = "Question ${notes - 7} of")) } }
+        assertTrue(hit.isNotEmpty())
+
+        // Browse: open, scroll to the end, search.
+        timed("browse opens with its list") {
+            d.waitFor("Browse").performClick()
+            compose.waitUntil(60_000) { compose.onAllNodes(hasTestTag("browse-list")).fetchSemanticsNodes().isNotEmpty() }
+        }
+        memory()
+        timed("browse scrolls to the last card") {
+            compose.onNodeWithTag("browse-list").performScrollToIndex(notes - 1)
+            compose.waitForIdle()
+        }
+        timed("browse scrolls back to the middle") {
+            compose.onNodeWithTag("browse-list").performScrollToIndex(notes / 2)
+            compose.waitForIdle()
+        }
+        d.screenshot("stress-browse")
+        timed("browse search shows the hit") {
+            compose.onAllNodes(hasText("Search cards") or androidx.compose.ui.test.hasContentDescription("Search cards"))[0]
+                .performTextReplacement("Question ${notes - 7} of")
+            compose.waitUntil(60_000) { compose.onAllNodes(hasText("Question ${notes - 7} of", substring = true)).fetchSemanticsNodes().size >= 2 }
+        }
+        compose.activityRule.scenario.onActivity { it.onBackPressedDispatcher.onBackPressed() }
+
+        // Study 20 cards through the UI.
+        compose.waitUntil(20_000) { compose.onAllNodes(hasText("Large deck")).fetchSemanticsNodes().isNotEmpty() }
+        timed("study opens on its first card") {
+            compose.onNodeWithText("Large deck").performClick()
+            compose.waitUntil(30_000) { compose.onAllNodes(hasTestTag("reveal")).fetchSemanticsNodes().isNotEmpty() }
+        }
+        val start = System.nanoTime()
+        repeat(20) {
+            compose.onNodeWithTag("reveal").performClick()
+            compose.waitUntil(30_000) { compose.onAllNodes(hasTestTag("grades")).fetchSemanticsNodes().isNotEmpty() }
+            d.waitFor("Good").performClick()
+            compose.waitUntil(30_000) { compose.onAllNodes(hasTestTag("reveal")).fetchSemanticsNodes().isNotEmpty() }
+        }
+        log("study: 20 cards, ${(System.nanoTime() - start) / 1_000_000 / 20} ms per reveal and grade")
+        memory()
+        d.screenshot("stress-study")
+    }
+
+    @Test
+    fun hardCardsRender() {
+        val id = "stress/hard-${System.currentTimeMillis()}"
+        val file = File(d.instrumentation.targetContext.filesDir, "test/hard.zip").apply { parentFile!!.mkdirs() }
+        ZipOutputStream(file.outputStream()).use { zip ->
+            zip.putNextEntry(ZipEntry("deck.yaml"))
+            zip.write("format: open-deck\nid: $id\ntitle: Hard cards\nlanguage: en\n".toByteArray())
+            zip.putNextEntry(ZipEntry("notes/hard.yaml"))
+            zip.write(hardNotes().toByteArray())
+        }
+        val deck = timed("import hard cards") {
+            runBlocking { core.applyImport(core.prepareImport(file.absolutePath), ImportChoices()).deckId }
+        }
+        val rows = runBlocking { core.search(SearchQuery(deck = deck)) }
+        assertEquals(HARD.size, rows.size)
+        compose.waitUntil(20_000) { compose.onAllNodes(hasText("Hard cards")).fetchSemanticsNodes().isNotEmpty() }
+        compose.onNodeWithText("Hard cards").performClick()
+        for ((i, name) in HARD.withIndex()) {
+            timed("hard card $name: front") {
+                compose.waitUntil(30_000) { compose.onAllNodes(hasTestTag("reveal")).fetchSemanticsNodes().isNotEmpty() }
+                compose.waitForIdle()
+            }
+            d.screenshot("hard-$i-$name-front")
+            timed("hard card $name: back") {
+                compose.onNodeWithTag("reveal").performClick()
+                compose.waitUntil(30_000) { compose.onAllNodes(hasTestTag("grades")).fetchSemanticsNodes().isNotEmpty() }
+                compose.waitForIdle()
+            }
+            d.screenshot("hard-$i-$name-back")
+            d.waitFor("Good").performClick()
+        }
+        memory()
+    }
+
+    private fun hardNotes(): String = buildString {
+        fun note(id: String, prompt: String, answer: String) {
+            append("  - id: $id\n    type: prompt_response\n    prompt: |\n")
+            prompt.lines().forEach { append("      ").append(it).append('\n') }
+            append("    answer: |\n")
+            answer.lines().forEach { append("      ").append(it).append('\n') }
+        }
+        append("notes:\n")
+        // 1. A large table: 400 rows.
+        note("big-table", "<p>Which row holds 399?</p>",
+            "<table><thead><tr><th>n</th><th>square</th><th>word</th></tr></thead><tbody>" +
+                (0 until 400).joinToString("") { "<tr><td>$it</td><td>${it * it}</td><td>row number $it</td></tr>" } +
+                "</tbody></table>")
+        // 2. Deep nesting at the validator's limit (64): 30 blockquotes, a paragraph, 32 inline levels.
+        note("deep", "<p>How deep?</p>",
+            "<blockquote>".repeat(30) + "<p>" + "<em><strong>".repeat(16) + "deep" + "</strong></em>".repeat(16) + "</p>" + "</blockquote>".repeat(30))
+        // 3. MathML: a long continued fraction and a matrix.
+        note("math", "<p>Evaluate</p><math display=\"block\">" +
+            "<mrow>" + "<mn>1</mn><mo>+</mo><mfrac><mn>1</mn><mrow>".repeat(12) + "<mn>1</mn>" + "</mrow></mfrac>".repeat(12) + "</mrow></math>",
+            "<math display=\"block\"><mrow><mo>(</mo><mtable>" +
+                (1..6).joinToString("") { r -> "<mtr>" + (1..6).joinToString("") { c -> "<mtd><msup><mi>x</mi><mn>${r * c}</mn></msup></mtd>" } + "</mtr>" } +
+                "</mtable><mo>)</mo></mrow></math><p>" + (1..40).joinToString(" ") { "<math><msqrt><mn>$it</mn></msqrt></math>" } + "</p>")
+        // 4. Odd Unicode: right-to-left, combining marks, ZWJ emoji, astral CJK, long words.
+        note("unicode", "<p dir=\"rtl\" lang=\"ar\">ما هذا؟ English في الوسط</p><p lang=\"he\" dir=\"rtl\">שלום עולם</p>",
+            "<p>Z̤͔ͧ̑̓ä͖̭̈̇lͮ̒ͫǧ̗͚̚o̙̔ͮ̇͐̇ 👩‍👩‍👧‍👦 🏳️‍🌈 🇺🇿 𠀋𡈽𡌛</p><p>" + "Donaudampfschifffahrtsgesellschaftskapitän".repeat(4) + "</p>" +
+                "<p lang=\"ja\"><ruby>漢字<rt>かんじ</rt></ruby>と&#x200B;ゼロ幅スペース</p><p>&#xFEFF;BOM, &#x202E;override&#x202C; end</p>")
+        // 5. A large plain text: 30 000 characters.
+        note("long-text", "<p>Read this</p>", "<p>" + (1..3000).joinToString(" ") { "word$it" } + "</p>")
+    }
+
+    private companion object {
+        val HARD = listOf("big-table", "deep", "math", "unicode", "long-text")
+    }
+}

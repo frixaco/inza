@@ -346,38 +346,42 @@ private fun TableView(table: Block.Table, ctx: BlockCtx) {
                     },
                 ) { measurables, _ ->
                     val n = columns.coerceAtLeast(1)
-                    val minW = IntArray(n)
-                    val maxW = IntArray(n)
-                    val cellMin = measurables.map { it.minIntrinsicWidth(Constraints.Infinity) }
-                    val cellMax = measurables.map { it.maxIntrinsicWidth(Constraints.Infinity) }
-                    // Single-column cells first, then spans spread what they still need.
-                    for (pass in 0..1) {
-                        for ((i, gridCell) in cells.withIndex()) {
-                            val c = gridCell.cell
-                            val span = c.colspan.coerceAtLeast(1)
-                            if ((span == 1) != (pass == 0)) continue
-                            val range = c.column until minOf(n, c.column + span)
-                            if (range.isEmpty()) continue
-                            val haveMin = range.sumOf { minW[it] }
-                            val haveMax = range.sumOf { maxW[it] }
-                            if (cellMin[i] > haveMin) {
-                                val extra = (cellMin[i] - haveMin) / range.count() + 1
-                                for (col in range) minW[col] += extra
-                            }
-                            if (cellMax[i] > haveMax) {
-                                val extra = (cellMax[i] - haveMax) / range.count() + 1
-                                for (col in range) maxW[col] += extra
+                    // Each column's width from its cells' widths: single-column cells first, then spans
+                    // spread what they still need.
+                    fun columnWidths(cellWidth: (Int) -> Int): IntArray {
+                        val w = IntArray(n)
+                        for (pass in 0..1) {
+                            for ((i, gridCell) in cells.withIndex()) {
+                                val c = gridCell.cell
+                                val span = c.colspan.coerceAtLeast(1)
+                                if ((span == 1) != (pass == 0)) continue
+                                val range = c.column until minOf(n, c.column + span)
+                                if (range.isEmpty()) continue
+                                val need = cellWidth(i) - range.sumOf { w[it] }
+                                if (need > 0) {
+                                    val extra = need / range.count() + 1
+                                    for (col in range) w[col] += extra
+                                }
                             }
                         }
+                        return w
                     }
-                    for (col in 0 until n) maxW[col] = max(maxW[col], minW[col])
-                    val sumMin = minW.sum()
-                    val sumMax = maxW.sum()
-                    val widths = when {
-                        sumMax <= available -> maxW
-                        sumMin >= available -> minW
-                        else -> IntArray(n) { col ->
-                            minW[col] + ((maxW[col] - minW[col]).toLong() * (available - sumMin) / (sumMax - sumMin)).toInt()
+                    val maxW = columnWidths { measurables[it].maxIntrinsicWidth(Constraints.Infinity) }
+                    // Min-content widths cost far more to measure (every line break), and only matter
+                    // when the table does not fit at its natural width: a long table of short cells skips them.
+                    val widths = if (maxW.sum() <= available) {
+                        maxW
+                    } else {
+                        val minW = columnWidths { measurables[it].minIntrinsicWidth(Constraints.Infinity) }
+                        for (col in 0 until n) maxW[col] = max(maxW[col], minW[col])
+                        val sumMin = minW.sum()
+                        val sumMax = maxW.sum()
+                        when {
+                            sumMax <= available -> maxW
+                            sumMin >= available -> minW
+                            else -> IntArray(n) { col ->
+                                minW[col] + ((maxW[col] - minW[col]).toLong() * (available - sumMin) / (sumMax - sumMin)).toInt()
+                            }
                         }
                     }
                     val x = IntArray(n + 1).also { for (col in 0 until n) it[col + 1] = it[col] + widths[col] }

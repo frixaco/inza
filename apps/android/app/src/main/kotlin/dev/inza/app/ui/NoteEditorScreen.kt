@@ -103,28 +103,45 @@ fun editedNote(note: JsonObject, edits: Map<String, List<String>>, tags: String)
 private fun tagsText(note: JsonObject): String =
     (note["tags"] as? JsonArray)?.joinToString(" ") { it.jsonPrimitive.content }.orEmpty()
 
+/**
+ * The editor's text. It lives on the navigation stack ([Nav.retain]), so an
+ * unsaved edit outlives a recreated activity; and once loaded, a sync while
+ * editing does not overwrite it.
+ */
+private class Draft {
+    var note by mutableStateOf<NoteView?>(null)
+    val edits = mutableStateMapOf<String, List<String>>()
+    var tags by mutableStateOf("")
+}
+
 @Composable
 fun NoteEditorScreen(ctx: ScreenContext, key: String) {
     val loaded by ctx.graph.core.observe(key) { note(key) }
-    // The editor keeps its text once loaded: a sync while editing does not overwrite it.
-    var note by remember { mutableStateOf<NoteView?>(null) }
-    if (note == null) loaded.value?.let { note = it }
-    val n = note
+    val draft = ctx.nav.retain("edit:$key") { Draft() }
+    if (draft.note == null) {
+        loaded.value?.let { view ->
+            val type = view.note["type"]?.jsonPrimitive?.contentOrNull
+            editableFields(type).forEach { draft.edits[it.key] = contentHtml(view.note[it.key]) }
+            draft.tags = tagsText(view.note)
+            draft.note = view
+        }
+    }
+    val n = draft.note
     when {
-        n != null -> NoteEditor(ctx, n)
+        n != null -> NoteEditor(ctx, n, draft)
         loaded.error != null -> Screen("Edit note", ctx.nav::pop, "edit-note") { Centered { ErrorText(loaded.error!!) } }
         else -> Screen("Edit note", ctx.nav::pop, "edit-note") { EmptyState("Loading the note…") }
     }
 }
 
 @Composable
-private fun NoteEditor(ctx: ScreenContext, view: NoteView) {
+private fun NoteEditor(ctx: ScreenContext, view: NoteView, draft: Draft) {
     val c = LocalInzaColors.current
     val scope = rememberCoroutineScope()
     val type = view.note["type"]?.jsonPrimitive?.contentOrNull
     val fields = remember(view.key) { editableFields(type) }
-    val edits = remember(view.key) { mutableStateMapOf<String, List<String>>().apply { fields.forEach { put(it.key, contentHtml(view.note[it.key])) } } }
-    var tags by remember(view.key) { mutableStateOf(tagsText(view.note)) }
+    val edits = draft.edits
+    var tags by draft::tags
     var error by remember { mutableStateOf<UserError?>(null) }
     var saving by remember { mutableStateOf(false) }
     val edited = editedNote(view.note, edits, tags)

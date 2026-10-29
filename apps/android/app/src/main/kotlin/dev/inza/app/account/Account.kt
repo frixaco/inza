@@ -5,7 +5,11 @@ import android.content.SharedPreferences
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import dev.inza.app.core.AppJson
+import kotlinx.serialization.builtins.MapSerializer
+import kotlinx.serialization.builtins.serializer
 import java.net.URI
+import java.security.MessageDigest
 
 /** The signed-in account: who, and until when the access token is good. */
 data class Session(val account: String, val expiresAtMs: Long?)
@@ -48,10 +52,35 @@ class Account(context: Context, private val secrets: Secrets = SecretBox) {
         return Result.success(url)
     }
 
-    /** When a sync last reached the server. */
-    var lastSyncedMs: Long?
-        get() = prefs.getLong(LAST_SYNC, 0).takeIf { it > 0 }
-        set(value) = prefs.edit { if (value == null) remove(LAST_SYNC) else putLong(LAST_SYNC, value) }
+    /** When a sync of [database] last reached the server. */
+    fun lastSyncedMs(database: String): Long? = prefs.getLong("$LAST_SYNC:$database", 0).takeIf { it > 0 }
+
+    fun setLastSyncedMs(database: String, ms: Long) = prefs.edit { putLong("$LAST_SYNC:$database", ms) }
+
+    /**
+     * The database file for the signed-in account; signed out, the one used
+     * last. Each account has its own, as on the web: the first account to
+     * sign in keeps the database that was there (with what was made signed
+     * out), and every other account starts its own. One database never
+     * syncs with two accounts.
+     */
+    fun databaseName(): String {
+        val s = session.value ?: return prefs.getString(LAST_DATABASE, null) ?: FIRST_DATABASE
+        val map = AppJson.decodeFromString(MapSerializer(String.serializer(), String.serializer()), prefs.getString(DATABASES, null) ?: "{}").toMutableMap()
+        val name = map.getOrPut(s.account) {
+            if (FIRST_DATABASE !in map.values) {
+                FIRST_DATABASE
+            } else {
+                val hash = MessageDigest.getInstance("SHA-256").digest(s.account.toByteArray()).take(4).joinToString("") { "%02x".format(it) }
+                "account-${s.account.replace(Regex("[^A-Za-z0-9_-]"), "_").take(40)}-$hash.sqlite"
+            }
+        }
+        prefs.edit {
+            putString(DATABASES, AppJson.encodeToString(MapSerializer(String.serializer(), String.serializer()), map))
+            putString(LAST_DATABASE, name)
+        }
+        return name
+    }
 
     fun setTheme(choice: ThemeChoice) {
         prefs.edit { putString(THEME, choice.name) }
@@ -120,5 +149,10 @@ class Account(context: Context, private val secrets: Secrets = SecretBox) {
         const val ACCOUNT = "account"
         const val PENDING = "pending_sign_in"
         const val LAST_SYNC = "last_sync"
+        const val DATABASES = "databases"
+        const val LAST_DATABASE = "last_database"
+
+        /** The database of installs from before there was one per account. */
+        const val FIRST_DATABASE = "inza.sqlite"
     }
 }

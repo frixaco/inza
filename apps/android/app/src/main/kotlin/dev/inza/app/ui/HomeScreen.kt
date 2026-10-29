@@ -1,5 +1,6 @@
 package dev.inza.app.ui
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -22,11 +23,12 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.Saver
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.shadow
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.CustomAccessibilityAction
 import androidx.compose.ui.semantics.customActions
@@ -61,9 +63,7 @@ import dev.inza.app.ui.components.TwoPane
 import dev.inza.app.ui.components.Type
 import dev.inza.cardview.theme.InzaTokens
 import dev.inza.cardview.theme.LocalInzaColors
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
 
 /** What the deck list shows. */
 data class HomeState(
@@ -86,7 +86,11 @@ fun syncLine(status: SyncStatus, signedIn: Boolean, nowMs: Long): SyncLine? {
     return when (val o = status.outcome) {
         null -> last?.let(::SyncLine)
         is SyncOutcome.Synced -> SyncLine(listOfNotNull(last, o.waiting.takeIf { it > 0 }?.let { count(it, "change") + " waiting" }).joinToString(" · "))
-        SyncOutcome.UpdateRequired -> SyncLine("Update Inza to sync: the server has changes this version cannot read. Your changes are kept.", warn = true)
+        is SyncOutcome.UpdateRequired -> if (o.serverTooNew) {
+            SyncLine("Update Inza to sync: the server has changes this version cannot read. Your changes are kept.", warn = true)
+        } else {
+            SyncLine("Update Inza to sync: the server no longer accepts this version. Your changes are kept.", warn = true)
+        }
         SyncOutcome.SignInExpired -> SyncLine("Sign in again to sync. Your changes are kept.", warn = true)
         is SyncOutcome.WillRetry -> SyncLine("${o.message} Trying again ${inLabel(o.atMs, nowMs)}.")
         is SyncOutcome.Failed -> SyncLine("Sync failed: ${o.message}", warn = true)
@@ -103,7 +107,8 @@ fun HomeScreen(ctx: ScreenContext) {
     }
     val session by graph.account.session.collectAsState()
     val sync by graph.sync.status.collectAsState()
-    var selected by remember { mutableStateOf<DeckView?>(null) }
+    // The deck open in the study pane; saved, so a recreated activity keeps it.
+    var selected by rememberSaveable(stateSaver = OpenDeck) { mutableStateOf<DeckView?>(null) }
     var menu by remember { mutableStateOf<DeckView?>(null) }
     val data = loaded.value
     val state = HomeState(
@@ -119,7 +124,7 @@ fun HomeScreen(ctx: ScreenContext) {
     val actions = HomeActions(
         openDeck = { deck -> if (ctx.wide) selected = deck else ctx.nav.push(Route.Study(deck.id, deck.title)) },
         deckMenu = { menu = it },
-        import = { ctx.host.pickPackage { ctx.nav.push(Route.Import(ImportSource.Document(it))) } },
+        import = { ctx.host.pickPackage() },
         sample = { ctx.nav.push(Route.Import(ImportSource.Sample)) },
         browse = { ctx.nav.push(Route.Browse(null)) },
         stats = { ctx.nav.push(Route.Stats(null)) },
@@ -140,11 +145,20 @@ fun HomeScreen(ctx: ScreenContext) {
                 }
             },
         )
+    } else if (shownDeck != null) {
+        // The window narrowed (split screen, portrait) while a deck was open: it stays open.
+        BackHandler { selected = null }
+        StudyScreen(ctx, shownDeck.id, shownDeck.title, onBack = { selected = null })
     } else {
         HomeContent(state, actions, selected = null)
     }
     menu?.let { deck -> DeckMenu(ctx, deck) { menu = null } }
 }
+
+private val OpenDeck = Saver<DeckView?, List<String>>(
+    save = { deck -> deck?.let { listOf(it.id, it.title) } },
+    restore = { DeckView(it[0], it[1]) },
+)
 
 class HomeActions(
     val openDeck: (DeckView) -> Unit = {},
@@ -245,9 +259,8 @@ fun HomeContent(state: HomeState, actions: HomeActions, selected: String?) {
 @Composable
 private fun DeckMenu(ctx: ScreenContext, deck: DeckView, onDismiss: () -> Unit) {
     val c = LocalInzaColors.current
-    // Not the dialog's own scope: the dialog closes before the save dialog answers.
+    // Not the dialog's own scope: the dialog closes before an Undo.
     val scope = ctx.graph.scope
-    val context = LocalContext.current.applicationContext
     var personal by remember { mutableStateOf(false) }
     val go = { route: Route ->
         onDismiss()
@@ -277,19 +290,7 @@ private fun DeckMenu(ctx: ScreenContext, deck: DeckView, onDismiss: () -> Unit) 
             SettingRow("Export package", "A .zip with every ID kept.") {
                 Btn("Export", {
                     onDismiss()
-                    ctx.host.createDocument("${deck.title}.zip", "application/zip") { uri ->
-                        scope.launch {
-                            try {
-                                val bytes = ctx.graph.core.exportZip(deck.id, personal)
-                                withContext(Dispatchers.IO) {
-                                    context.contentResolver.openOutputStream(uri)!!.use { it.write(bytes) }
-                                }
-                                ctx.notify("Exported ${deck.title}.")
-                            } catch (e: Exception) {
-                                ctx.notify("Export failed: ${e.userMessage()}")
-                            }
-                        }
-                    }
+                    ctx.host.exportPackage(deck.id, deck.title, personal)
                 }, size = BtnSize.Sm)
             }
             SettingRow("Include personal notes", "Your own field on each note.") {

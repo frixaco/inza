@@ -46,6 +46,10 @@ data class DueCounts(val new: Int = 0, val learning: Int = 0, val review: Int = 
     val total: Int get() = new + learning + review
 }
 
+/** One deck's counts, from the core's `deck_counts`. */
+@Serializable
+data class DeckCounts(@SerialName("deck_id") val deckId: String, val counts: DueCounts)
+
 @Serializable
 enum class QueueKind {
     @SerialName("new") New,

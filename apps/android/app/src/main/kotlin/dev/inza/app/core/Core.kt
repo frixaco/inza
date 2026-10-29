@@ -9,6 +9,7 @@ import dev.inza.ffi.PreparedPackage
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -49,6 +50,13 @@ data class DeckSummary(val deck: DeckView, val counts: DueCounts)
 class Core(
     private val store: AccountStoreInterface,
     private val thread: CoroutineDispatcher = Dispatchers.IO.limitedParallelism(1),
+    /**
+     * A second connection for slow reads that a screen shows beside another
+     * one (the deck list's counts beside study on a tablet), so they never
+     * hold up study. Null: the main connection.
+     */
+    private val aside: Lazy<AccountStoreInterface>? = null,
+    private val asideThread: CoroutineDispatcher = Dispatchers.IO.limitedParallelism(1),
 ) {
     private val revision = MutableStateFlow(0L)
 
@@ -65,9 +73,20 @@ class Core(
 
     private suspend fun <T> read(block: AccountStoreInterface.() -> T): T = withContext(thread) { store.block() }
 
-    private suspend fun <T> write(block: AccountStoreInterface.() -> T): T = read(block).also {
-        revision.value++
-        onLocalChange()
+    private suspend fun <T> readAside(block: AccountStoreInterface.() -> T): T =
+        aside?.let { withContext(asideThread) { it.value.block() } } ?: read(block)
+
+    /**
+     * A write, and then the news of it. A write that started finishes and
+     * is announced even when the screen that asked for it goes away
+     * meanwhile (a recreated activity during an import): screens reload and
+     * sync sends it.
+     */
+    private suspend fun <T> write(block: AccountStoreInterface.() -> T): T = withContext(thread + NonCancellable) {
+        store.block().also {
+            revision.value++
+            onLocalChange()
+        }
     }
 
     private fun AccountStoreInterface.op(name: String, args: JsonObject = JsonObject(emptyMap())): String =
@@ -93,8 +112,10 @@ class Core(
      * Every live deck with its own counts, and the counts of all decks
      * together (which user-wide limits can make smaller than the sum).
      */
-    suspend fun summaries(): Pair<List<DeckSummary>, DueCounts> = read {
-        val decks = liveDecks().map { DeckSummary(it, queueOf(it.id).counts) }
+    suspend fun summaries(): Pair<List<DeckSummary>, DueCounts> = readAside {
+        // One read of the records for every deck, not one queue per deck.
+        val counts = decode(ListSerializer(DeckCounts.serializer()), op("deck_counts")).associate { it.deckId to it.counts }
+        val decks = liveDecks().map { DeckSummary(it, counts[it.id] ?: DueCounts()) }
         decks to queueOf(null).counts
     }
 
@@ -209,7 +230,7 @@ class Core(
 
     // ── Sync issues ────────────────────────────────────────────────────
 
-    suspend fun issues(): SyncIssues = read { decode(SyncIssues.serializer(), op("issues")) }
+    suspend fun issues(): SyncIssues = readAside { decode(SyncIssues.serializer(), op("issues")) }
 
     /** Keeps one side of each field; [restore] brings back a deleted record with its edit. */
     suspend fun resolveConflict(conflict: Conflict, choices: Map<Int, ConflictSide>, restore: Boolean = false) = write {

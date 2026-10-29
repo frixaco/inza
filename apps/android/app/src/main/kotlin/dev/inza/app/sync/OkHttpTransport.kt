@@ -40,6 +40,10 @@ class OkHttpTransport(
     @Volatile var lastRetryAfterMs: Long? = null
         private set
 
+    /** True after a server request that got no answer at all (no network, the server down). */
+    @Volatile var unreachable: Boolean = false
+        private set
+
     override fun request(method: String, path: String, contentType: String?, range: String?, body: ByteArray): HttpReply {
         val absolute = path.startsWith("https://") || path.startsWith("http://")
         val request = try {
@@ -72,6 +76,7 @@ class OkHttpTransport(
                 )
             }
         } catch (e: IOException) {
+            if (!absolute) unreachable = true
             failure(e.message ?: e.javaClass.simpleName)
         }
     }

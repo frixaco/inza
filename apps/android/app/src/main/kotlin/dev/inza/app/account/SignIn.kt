@@ -146,13 +146,15 @@ class SignIn(private val account: Account, private val http: OkHttpClient, priva
     }
 
     /**
-     * The access token for the server, refreshed first when it ran out and
-     * the provider gave a refresh token. Null when signed out or when the
-     * provider refuses the refresh; an [IOException] when it cannot be reached.
+     * The access token for the server, refreshed first when it ran out (or
+     * when [renew], after the server refused it) and the provider gave a
+     * refresh token. Null when signed out, or when there is no refresh
+     * token or the provider refuses it; an [IOException] when it cannot be
+     * reached.
      */
-    suspend fun accessToken(): String? = refresh.withLock {
+    suspend fun accessToken(renew: Boolean = false): String? = refresh.withLock {
         if (account.session.value == null) return null
-        if (!account.tokenExpired) return account.accessToken
+        if (!renew && !account.tokenExpired) return account.accessToken
         val refreshToken = account.refreshToken ?: return null
         val endpoint = account.tokenEndpoint ?: return null
         withContext(Dispatchers.IO) {
