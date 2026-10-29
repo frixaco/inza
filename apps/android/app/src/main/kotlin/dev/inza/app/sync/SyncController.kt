@@ -7,6 +7,7 @@ import dev.inza.app.core.Core
 import dev.inza.app.core.MediaSyncReport
 import dev.inza.app.core.userMessage
 import dev.inza.ffi.AccountStoreInterface
+import android.util.Log
 import dev.inza.ffi.InzaException
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
@@ -170,6 +171,7 @@ class SyncController(
                     periodic = if (foreground) now + PERIOD_MS else Long.MAX_VALUE
                 }
                 is Trigger.LiveOpened -> if (trigger.socket === socket) {
+                    Log.i(TAG, "live socket open")
                     socketOpen = true
                     liveState.value = true
                     // The first request registers the socket; then the server pushes.
@@ -181,6 +183,7 @@ class SyncController(
                     if (!applyPush(trigger.bytes)) due = now
                 }
                 is Trigger.LiveClosed -> if (trigger.socket === socket) {
+                    Log.i(TAG, "live socket closed: ${trigger.code}")
                     dropSocket()
                     // 4001: the token ran out; a new one opens the socket at once (§8.1).
                     // Else a POST first, with backoff; it opens the socket again when it succeeds.
@@ -216,12 +219,9 @@ class SyncController(
         if (account.session.value == null) return null
         state.update { it.copy(running = true) }
         val outcome = try {
-            val token = signIn.accessToken()
-            if (token == null) {
-                SyncOutcome.SignInExpired
-            } else {
-                overSocket(token) ?: exchange(OkHttpTransport(account.serverUrl, token), token)
-            }
+            val first = attempt(signIn.accessToken())
+            // A token the server refuses: renew it once and try again.
+            if (first == SyncOutcome.SignInExpired) attempt(signIn.accessToken(renew = true)) else first
         } catch (e: java.io.IOException) {
             retry("The server could not be reached.")
         } catch (e: CancellationException) {
@@ -235,7 +235,13 @@ class SyncController(
         return outcome
     }
 
+    private suspend fun attempt(token: String?): SyncOutcome = when (token) {
+        null -> SyncOutcome.SignInExpired
+        else -> overSocket(token) ?: exchange(OkHttpTransport(account.serverUrl, token), token)
+    }
+
     private fun report(outcome: SyncOutcome) {
+        Log.i(TAG, "sync: $outcome")
         val reached = outcome is SyncOutcome.Synced
         if (reached) account.lastSyncedMs = clock()
         state.update { SyncStatus(running = false, lastSyncedMs = if (reached) account.lastSyncedMs else it.lastSyncedMs, outcome = outcome) }
@@ -258,8 +264,22 @@ class SyncController(
             401, 403 -> SyncOutcome.SignInExpired
             426 -> SyncOutcome.UpdateRequired(serverTooNew = false)
             429, 500, 502, 503, 504 -> retry("The server is busy.", http.lastRetryAfterMs)
-            null -> retry("The server could not be reached.")
+            null -> {
+                Log.i(TAG, "sync failed without an HTTP status: $e")
+                if (http.unreachable) retry("The server could not be reached.") else retry(localProblem(e))
+            }
             else -> SyncOutcome.Failed(e.userMessage())
+        }
+    }
+
+    /** Why a sync failed on this device rather than on the network: a database busy with a long write, or a full disk. */
+    private fun localProblem(e: InzaException): String {
+        val message = e.userMessage()
+        val m = message.lowercase()
+        return when {
+            "full" in m -> "This device is out of storage space."
+            "locked" in m || "busy" in m -> "Waiting for this device to finish saving."
+            else -> "Sync failed on this device: $message"
         }
     }
 
@@ -426,6 +446,8 @@ class SyncController(
 
         /** A ping every 15 s; no pong by the next one closes the socket. */
         const val PING_MS = 15_000L
+
+        private const val TAG = "InzaSync"
 
         /** The server closes the socket with this code when the token runs out. */
         const val CLOSE_TOKEN_EXPIRED = 4001

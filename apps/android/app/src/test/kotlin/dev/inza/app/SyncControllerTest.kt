@@ -297,6 +297,26 @@ class SyncControllerTest {
     }
 
     @Test
+    fun aRefusedTokenIsRenewedOnceAndTheSyncRunsWithTheNewOne() = runTest {
+        val account = signedInAccount(server.url("/").toString())
+        account.storeTokens(Tokens("old", refreshToken = "refresh"), account = "tester", tokenEndpoint = server.url("/token").toString())
+        server.enqueue(MockResponse().setResponseCode(401))
+        server.enqueue(MockResponse().setBody("""{"access_token":"new","expires_in":3600,"refresh_token":"refresh-2"}"""))
+        server.enqueue(MockResponse().setResponseCode(200))
+        val store = fakeStore { http ->
+            val reply = http.request("POST", "/v1/sync", "application/vnd.inza.sync+cbor", null, ByteArray(0))
+            if (reply.status.toInt() != 200) throw InzaException.Failed("sync", "HTTP ${reply.status}", "{}")
+            ok
+        }
+        val (sync, _) = controller(store, account)
+        sync.syncNow()
+        until("synced") { sync.status.value.outcome is SyncOutcome.Synced }
+        assertEquals("Bearer old", server.takeRequest().getHeader("Authorization"))
+        assertEquals("/token", server.takeRequest().path)
+        assertEquals("Bearer new", server.takeRequest().getHeader("Authorization"))
+    }
+
+    @Test
     fun signedOutNeverSyncs() = runTest {
         val account = signedInAccount(server.url("/").toString()).apply { signOut() }
         val (sync, core) = controller(fakeStore { ok }, account)
