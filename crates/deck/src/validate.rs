@@ -402,7 +402,7 @@ pub(crate) fn validate_note(note: &Note, assets: Option<&BTreeMap<String, Vec<u8
     let mut seen = HashSet::new();
     for (i, tag) in note.tags.iter().enumerate() {
         let p = index("tags", i);
-        match ids::check_tag(tag) {
+        match ids::tag_problem(tag) {
             Err(TagError::Whitespace(f)) => c.push(
                 &p,
                 ErrorCode::TagWhitespace,

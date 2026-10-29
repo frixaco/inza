@@ -1,6 +1,7 @@
 use serde::{Deserialize, Serialize};
 
 use crate::day::DayBoundary;
+use crate::error::SchedError;
 
 /// What happens when a card becomes a leech. The card always gets the
 /// `leech` tag, as in Anki.
@@ -115,6 +116,47 @@ impl Default for DeckPreset {
     }
 }
 
+/// The longest interval and the longest step, in days (Anki's limit).
+pub const MAX_INTERVAL_DAYS: u32 = 36_500;
+
+fn invalid(option: &'static str, message: impl Into<String>) -> SchedError {
+    SchedError::InvalidOption {
+        option,
+        message: message.into(),
+    }
+}
+
+fn check_steps(option: &'static str, mins: &[f32]) -> Result<(), SchedError> {
+    let max = (MAX_INTERVAL_DAYS * 1440) as f32;
+    match mins
+        .iter()
+        .find(|m| !(m.is_finite() && **m * 60.0 >= 1.0 && **m <= max))
+    {
+        Some(m) => Err(invalid(
+            option,
+            format!("a step must be 1 second to {MAX_INTERVAL_DAYS} days, got {m} minutes"),
+        )),
+        None => Ok(()),
+    }
+}
+
+impl DeckPreset {
+    /// Checks every option except the FSRS parameters, which sync through
+    /// their own event and are checked when the scheduler loads them.
+    pub fn validate(&self) -> Result<(), SchedError> {
+        crate::memory::check_retention(self.desired_retention)?;
+        check_steps("learning_steps_mins", &self.learning_steps_mins)?;
+        check_steps("relearning_steps_mins", &self.relearning_steps_mins)?;
+        if !(1..=MAX_INTERVAL_DAYS).contains(&self.maximum_interval_days) {
+            return Err(invalid(
+                "maximum_interval_days",
+                format!("must be 1 to {MAX_INTERVAL_DAYS}"),
+            ));
+        }
+        Ok(())
+    }
+}
+
 /// Per-user study settings. One per account, stored on the server, so
 /// "due today" agrees on every device and in MCP.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -154,6 +196,11 @@ impl Default for UserSettings {
 }
 
 impl UserSettings {
+    /// Checks the time zone and the day start hour.
+    pub fn validate(&self) -> Result<(), SchedError> {
+        crate::day::day_context(&self.day_boundary(), 0).map(|_| ())
+    }
+
     pub fn day_boundary(&self) -> DayBoundary {
         DayBoundary {
             timezone: self.timezone.clone(),

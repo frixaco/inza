@@ -42,7 +42,10 @@ impl std::error::Error for Error {}
 
 impl From<inza_sync::Error> for Error {
     fn from(e: inza_sync::Error) -> Self {
-        Error::Sync(e)
+        match e {
+            inza_sync::Error::Rejected(m) => Error::Invalid(m),
+            e => Error::Sync(e),
+        }
     }
 }
 

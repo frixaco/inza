@@ -40,7 +40,9 @@ pub use fs::{load_dir, load_path, write_dir};
 pub use hash::{asset_hash, note_field_hashes, note_hash};
 pub use help::{HelpTopic, help_topic, help_topics};
 pub use html::{COLORS, ClozeSpan, HTML_ELEMENTS, MATHML_ELEMENTS};
+pub use ids::{check_id, check_tag};
 pub use image::{ImageFormat, ImageInfo, image_info};
+pub use lang::check_language;
 pub use model::*;
 pub use package::{
     check_package, files_from_zip, parse_manifest, parse_note_file, read_package, validate_note,

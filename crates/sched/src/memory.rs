@@ -46,6 +46,12 @@ impl MemoryNextStates {
     }
 }
 
+/// Checks FSRS parameters: empty (the defaults) or a set that fsrs-rs
+/// accepts.
+pub fn check_parameters(params: &[f32]) -> Result<(), SchedError> {
+    model(params).map(|_| ())
+}
+
 pub(crate) fn model(params: &[f32]) -> Result<FSRS, SchedError> {
     if params.iter().any(|p| !p.is_finite()) {
         return Err(SchedError::InvalidParameters);

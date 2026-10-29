@@ -1,7 +1,19 @@
 //! BCP 47 language tag checks (well-formedness per RFC 5646).
 
-/// Returns `None` when `tag` is a well-formed BCP 47 tag, or a suggested
-/// replacement (possibly empty) when it is not.
+/// Checks a language tag (§4 Language). Returns a short reason when it is
+/// not a well-formed BCP 47 tag.
+pub fn check_language(tag: &str) -> Result<(), String> {
+    match check(tag) {
+        Ok(()) => Ok(()),
+        Err(Some(s)) if !s.is_empty() => Err(format!(
+            "`{tag}` is not a BCP 47 language tag; did you mean `{s}`?"
+        )),
+        Err(_) => Err(format!("`{tag}` is not a BCP 47 language tag.")),
+    }
+}
+
+/// `Ok` when `tag` is a well-formed BCP 47 tag, else a suggested
+/// replacement (possibly empty).
 pub(crate) fn check(tag: &str) -> Result<(), Option<String>> {
     if well_formed(tag) {
         return Ok(());

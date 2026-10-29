@@ -56,8 +56,8 @@ pub use events::{
 };
 pub use fuzz::{fuzz_factor, fuzz_seed};
 pub use memory::{
-    FSRS_VERSION, GradeMemory, MemoryNextStates, ReplayReview, current_retrievability,
-    next_memory_states, replay_memory,
+    FSRS_VERSION, GradeMemory, MemoryNextStates, ReplayReview, check_parameters,
+    current_retrievability, next_memory_states, replay_memory,
 };
 pub use optimizer::{
     CardHistory, MIN_TRAINING_REVIEWS, OptimizeInput, OptimizeResult, default_parameters,
@@ -68,7 +68,8 @@ pub use queue::{
     build_queue, due_counts, matches_tag_filter, next_card,
 };
 pub use settings::{
-    DeckPreset, LeechAction, NewGatherOrder, QueueOrder, ReviewMix, ReviewOrder, UserSettings,
+    DeckPreset, LeechAction, MAX_INTERVAL_DAYS, NewGatherOrder, QueueOrder, ReviewMix, ReviewOrder,
+    UserSettings,
 };
 pub use stats::{ForecastDay, RetentionReview, TrueRetention, forecast, true_retention};
 pub use types::{

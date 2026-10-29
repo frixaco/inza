@@ -10,6 +10,7 @@ use inza_sched::{
 };
 use inza_sync::record::Record;
 use inza_sync::types::{FieldId, RecordId, Status};
+use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
 use crate::codec::{NULL, dec, dec_opt, enc, enc_opt, hex, is_null};
@@ -65,33 +66,43 @@ pub fn encode_assets(a: &Assets) -> Vec<u8> {
     enc(&Value::Map(m))
 }
 
+/// The asset map of an `assets` field value: missing or malformed is empty.
 pub fn decode_assets(b: Option<&[u8]>) -> Assets {
-    let mut out = Assets::new();
-    let Some(b) = b else { return out };
-    let Ok(Value::Map(m)) = dec::<Value>(b) else {
-        return out;
+    b.and_then(parse_assets).unwrap_or_default()
+}
+
+/// The asset map of an `assets` field value, or `None` if it is not a map
+/// of path → `[32-byte SHA-256, width or null, height or null]`.
+pub(crate) fn parse_assets(b: &[u8]) -> Option<Assets> {
+    let Value::Map(m) = dec::<Value>(b).ok()? else {
+        return None;
     };
+    let size = |v: &Value| match v {
+        Value::Null => Some(None),
+        Value::Integer(x) => u32::try_from(*x).ok().map(Some),
+        _ => None,
+    };
+    let mut out = Assets::new();
     for (k, v) in m {
-        let (Value::Text(p), Value::Array(a)) = (k, v) else {
-            continue;
+        let (Value::Text(path), Value::Array(a)) = (k, v) else {
+            return None;
         };
-        let Some(Value::Bytes(sha)) = a.first() else {
-            continue;
+        let [Value::Bytes(sha), w, h] = a.as_slice() else {
+            return None;
         };
-        let n = |i: usize| match a.get(i) {
-            Some(Value::Integer(x)) => u32::try_from(*x).ok(),
-            _ => None,
-        };
+        if sha.len() != 32 {
+            return None;
+        }
         out.insert(
-            p,
+            path,
             AssetRef {
                 sha256: hex(sha),
-                width: n(1),
-                height: n(2),
+                width: size(w)?,
+                height: size(h)?,
             },
         );
     }
-    out
+    Some(out)
 }
 
 /// The blob IDs of an `assets` field value.
@@ -102,8 +113,48 @@ pub fn asset_hashes(b: &[u8]) -> Vec<[u8; 32]> {
         .collect()
 }
 
-fn text(rec: &Record, f: FieldId) -> Option<String> {
-    dec_opt::<String>(rec.value(f)).ok().flatten()
+/// Reads typed fields of a record. A missing or `null` field is `None`.
+/// A value of the wrong type is `None` too, so a value that a newer
+/// version wrote never stops this version from reading the record, but
+/// [`Reader::check`] reports it: validation is strict (§9.5).
+pub(crate) struct Reader<'a> {
+    src: &'a dyn FieldSource,
+    bad: std::cell::Cell<Option<FieldId>>,
+}
+
+impl<'a> Reader<'a> {
+    pub(crate) fn new(src: &'a dyn FieldSource) -> Self {
+        Reader {
+            src,
+            bad: std::cell::Cell::new(None),
+        }
+    }
+
+    pub(crate) fn get<T: DeserializeOwned>(&self, f: FieldId) -> Option<T> {
+        dec_opt(self.src.get(f)).unwrap_or_else(|_| {
+            self.bad.set(Some(f));
+            None
+        })
+    }
+
+    pub(crate) fn or<T: DeserializeOwned>(&self, f: FieldId, default: T) -> T {
+        self.get(f).unwrap_or(default)
+    }
+
+    /// Text that is not empty or whitespace.
+    pub(crate) fn text(&self, f: FieldId) -> Option<String> {
+        let t: String = self.get(f)?;
+        if t.trim().is_empty() {
+            self.bad.set(Some(f));
+            return None;
+        }
+        Some(t)
+    }
+
+    /// The first field that had a value of the wrong type.
+    pub(crate) fn check(&self) -> std::result::Result<(), FieldId> {
+        self.bad.get().map_or(Ok(()), Err)
+    }
 }
 
 /// A deck.
@@ -126,15 +177,21 @@ pub struct DeckView {
 
 impl DeckView {
     pub fn from_record(id: &RecordId, rec: &Record) -> DeckView {
+        DeckView::read(id, &Reader::new(rec), rec.status)
+    }
+
+    pub(crate) fn read(id: &RecordId, r: &Reader<'_>, status: Status) -> DeckView {
         DeckView {
             id: schema::id_str(id),
-            title: text(rec, df::TITLE).unwrap_or_default(),
-            description: text(rec, df::DESCRIPTION),
-            language: text(rec, df::LANGUAGE),
-            license: text(rec, df::LICENSE),
-            package_id: text(rec, df::PACKAGE_ID),
-            preset: text(rec, df::PRESET).unwrap_or_else(|| schema::DEFAULT_PRESET.to_string()),
-            status: rec.status.into(),
+            title: r.text(df::TITLE).unwrap_or_default(),
+            description: r.text(df::DESCRIPTION),
+            language: r.text(df::LANGUAGE),
+            license: r.text(df::LICENSE),
+            package_id: r.text(df::PACKAGE_ID),
+            preset: r
+                .text(df::PRESET)
+                .unwrap_or_else(|| schema::DEFAULT_PRESET.to_string()),
+            status: status.into(),
         }
     }
 }
@@ -157,6 +214,10 @@ pub fn deck_fields(
     }
     f
 }
+
+/// The `base_manifest` field of a deck: title, description, language, and
+/// license of the last import.
+pub(crate) type BaseManifest = (String, Option<String>, Option<String>, Option<String>);
 
 /// The manifest of a stored deck (for export and for the deck metadata
 /// merge).
@@ -187,22 +248,20 @@ pub struct CardRecordView {
 
 impl CardRecordView {
     pub fn from_record(id: &RecordId, rec: &Record) -> CardRecordView {
+        CardRecordView::read(id, &Reader::new(rec), rec.status)
+    }
+
+    pub(crate) fn read(id: &RecordId, r: &Reader<'_>, status: Status) -> CardRecordView {
         let sid = schema::id_str(id);
         let (d, n, v) = schema::parse_card_id(&sid).unwrap_or_default();
         CardRecordView {
-            deck_id: text(rec, cf::DECK).unwrap_or(d),
-            note_id: text(rec, cf::NOTE).unwrap_or(n),
-            variant: text(rec, cf::VARIANT).unwrap_or(v),
-            suspended: dec_opt::<bool>(rec.value(cf::SUSPENDED))
-                .ok()
-                .flatten()
-                .unwrap_or(false),
-            buried_until_day: dec_opt::<i32>(rec.value(cf::BURIED_UNTIL)).ok().flatten(),
-            position: dec_opt::<u32>(rec.value(cf::POSITION))
-                .ok()
-                .flatten()
-                .unwrap_or(0),
-            status: rec.status.into(),
+            deck_id: r.get(cf::DECK).unwrap_or(d),
+            note_id: r.get(cf::NOTE).unwrap_or(n),
+            variant: r.get(cf::VARIANT).unwrap_or(v),
+            suspended: r.or(cf::SUSPENDED, false),
+            buried_until_day: r.get(cf::BURIED_UNTIL),
+            position: r.or(cf::POSITION, 0),
+            status: status.into(),
             id: sid,
         }
     }
@@ -280,7 +339,7 @@ pub fn is_content_field(f: FieldId) -> bool {
         || f == nf::PERSONAL
         || f == nf::MASK_ORDER
         || f >= nf::MASK_START
-        || nf::NAMED.iter().any(|(_, x)| *x == f)
+        || nf::MERGED.contains(&f)
 }
 
 /// The value that clears field `f` of `rec` (a mask keeps its ID).
@@ -339,6 +398,16 @@ impl FieldSource for Record {
             .range(nf::MASK_START..)
             .map(|(_, x)| x.value.as_slice())
             .collect()
+    }
+}
+
+/// A record that may not exist: every field is missing.
+impl FieldSource for Option<&Record> {
+    fn get(&self, f: FieldId) -> Option<&[u8]> {
+        self.and_then(|r| r.value(f))
+    }
+    fn mask_values(&self) -> Vec<&[u8]> {
+        self.map(FieldSource::mask_values).unwrap_or_default()
     }
 }
 
@@ -498,45 +567,36 @@ pub struct PresetView {
     pub autoplay: bool,
 }
 
-fn opt_field<T: serde::de::DeserializeOwned>(rec: Option<&Record>, f: FieldId) -> Option<T> {
-    rec.and_then(|r| dec_opt::<T>(r.value(f)).ok().flatten())
-}
-
-pub fn preset_from(id: &str, rec: Option<&Record>, params: Vec<f32>) -> PresetView {
-    let d = DeckPreset::default();
-    let o = QueueOrder::default();
-    PresetView {
-        id: id.to_string(),
-        name: opt_field(rec, pf::NAME).unwrap_or_else(|| id.to_string()),
-        autoplay: opt_field(rec, pf::AUTOPLAY).unwrap_or(true),
-        preset: DeckPreset {
-            new_per_day: opt_field(rec, pf::NEW_PER_DAY).unwrap_or(d.new_per_day),
-            reviews_per_day: opt_field(rec, pf::REVIEWS_PER_DAY).unwrap_or(d.reviews_per_day),
-            learning_steps_mins: opt_field(rec, pf::LEARNING_STEPS)
-                .unwrap_or(d.learning_steps_mins),
-            relearning_steps_mins: opt_field(rec, pf::RELEARNING_STEPS)
-                .unwrap_or(d.relearning_steps_mins),
-            maximum_interval_days: opt_field(rec, pf::MAXIMUM_INTERVAL)
-                .unwrap_or(d.maximum_interval_days),
-            desired_retention: opt_field(rec, pf::DESIRED_RETENTION).unwrap_or(d.desired_retention),
-            fsrs_parameters: params,
-            leech_threshold: opt_field(rec, pf::LEECH_THRESHOLD).unwrap_or(d.leech_threshold),
-            leech_action: opt_field::<LeechAction>(rec, pf::LEECH_ACTION).unwrap_or(d.leech_action),
-            bury_new: opt_field(rec, pf::BURY_NEW).unwrap_or(d.bury_new),
-            bury_reviews: opt_field(rec, pf::BURY_REVIEWS).unwrap_or(d.bury_reviews),
-            bury_interday_learning: opt_field(rec, pf::BURY_INTERDAY)
-                .unwrap_or(d.bury_interday_learning),
-            order: QueueOrder {
-                new_gather: opt_field::<NewGatherOrder>(rec, pf::NEW_GATHER)
-                    .unwrap_or(o.new_gather),
-                review_order: opt_field::<ReviewOrder>(rec, pf::REVIEW_ORDER)
-                    .unwrap_or(o.review_order),
-                new_review_mix: opt_field::<ReviewMix>(rec, pf::NEW_REVIEW_MIX)
-                    .unwrap_or(o.new_review_mix),
-                interday_learning_mix: opt_field::<ReviewMix>(rec, pf::INTERDAY_MIX)
-                    .unwrap_or(o.interday_learning_mix),
+impl PresetView {
+    pub(crate) fn read(id: &str, r: &Reader<'_>, fsrs_parameters: Vec<f32>) -> PresetView {
+        let d = DeckPreset::default();
+        let o = QueueOrder::default();
+        PresetView {
+            id: id.to_string(),
+            name: r.text(pf::NAME).unwrap_or_else(|| id.to_string()),
+            autoplay: r.or(pf::AUTOPLAY, true),
+            preset: DeckPreset {
+                new_per_day: r.or(pf::NEW_PER_DAY, d.new_per_day),
+                reviews_per_day: r.or(pf::REVIEWS_PER_DAY, d.reviews_per_day),
+                learning_steps_mins: r.or(pf::LEARNING_STEPS, d.learning_steps_mins),
+                relearning_steps_mins: r.or(pf::RELEARNING_STEPS, d.relearning_steps_mins),
+                maximum_interval_days: r.or(pf::MAXIMUM_INTERVAL, d.maximum_interval_days),
+                desired_retention: r.or(pf::DESIRED_RETENTION, d.desired_retention),
+                fsrs_parameters,
+                leech_threshold: r.or(pf::LEECH_THRESHOLD, d.leech_threshold),
+                leech_action: r.or::<LeechAction>(pf::LEECH_ACTION, d.leech_action),
+                bury_new: r.or(pf::BURY_NEW, d.bury_new),
+                bury_reviews: r.or(pf::BURY_REVIEWS, d.bury_reviews),
+                bury_interday_learning: r.or(pf::BURY_INTERDAY, d.bury_interday_learning),
+                order: QueueOrder {
+                    new_gather: r.or::<NewGatherOrder>(pf::NEW_GATHER, o.new_gather),
+                    review_order: r.or::<ReviewOrder>(pf::REVIEW_ORDER, o.review_order),
+                    new_review_mix: r.or::<ReviewMix>(pf::NEW_REVIEW_MIX, o.new_review_mix),
+                    interday_learning_mix: r
+                        .or::<ReviewMix>(pf::INTERDAY_MIX, o.interday_learning_mix),
+                },
             },
-        },
+        }
     }
 }
 
@@ -573,21 +633,22 @@ pub struct UserSettingsView {
     pub typed_answers: bool,
 }
 
-pub fn user_from(rec: Option<&Record>) -> UserSettingsView {
-    let d = UserSettings::default();
-    UserSettingsView {
-        typed_answers: opt_field(rec, uf::TYPED_ANSWERS).unwrap_or(true),
-        settings: UserSettings {
-            timezone: opt_field(rec, uf::TIMEZONE).unwrap_or(d.timezone),
-            day_start_hour: opt_field(rec, uf::DAY_START_HOUR).unwrap_or(d.day_start_hour),
-            learn_ahead_mins: opt_field(rec, uf::LEARN_AHEAD_MINS).unwrap_or(d.learn_ahead_mins),
-            new_per_day: rec.and_then(|r| dec_opt::<u32>(r.value(uf::NEW_PER_DAY)).ok().flatten()),
-            reviews_per_day: rec
-                .and_then(|r| dec_opt::<u32>(r.value(uf::REVIEWS_PER_DAY)).ok().flatten()),
-            new_cards_ignore_review_limit: opt_field(rec, uf::NEW_IGNORE_REVIEW_LIMIT)
-                .unwrap_or(d.new_cards_ignore_review_limit),
-            load_balancing: opt_field(rec, uf::LOAD_BALANCING).unwrap_or(d.load_balancing),
-        },
+impl UserSettingsView {
+    pub(crate) fn read(r: &Reader<'_>) -> UserSettingsView {
+        let d = UserSettings::default();
+        UserSettingsView {
+            typed_answers: r.or(uf::TYPED_ANSWERS, true),
+            settings: UserSettings {
+                timezone: r.or(uf::TIMEZONE, d.timezone),
+                day_start_hour: r.or(uf::DAY_START_HOUR, d.day_start_hour),
+                learn_ahead_mins: r.or(uf::LEARN_AHEAD_MINS, d.learn_ahead_mins),
+                new_per_day: r.get(uf::NEW_PER_DAY),
+                reviews_per_day: r.get(uf::REVIEWS_PER_DAY),
+                new_cards_ignore_review_limit: r
+                    .or(uf::NEW_IGNORE_REVIEW_LIMIT, d.new_cards_ignore_review_limit),
+                load_balancing: r.or(uf::LOAD_BALANCING, d.load_balancing),
+            },
+        }
     }
 }
 
@@ -608,55 +669,18 @@ pub fn user_fields(u: &UserSettingsView) -> Vec<(FieldId, Vec<u8>)> {
     ]
 }
 
-/// The display name of a note field ID, for conflicts and previews.
+/// The name of a field, for conflicts, previews, and errors: a mask field
+/// is `masks/<id>` (its value names the mask).
 pub fn field_name(rtype: u16, f: FieldId, value: Option<&[u8]>) -> String {
-    match rtype {
-        schema::NOTE => {
-            if f >= nf::MASK_START
-                && let Some(v) = value
-                && let Ok(Value::Array(a)) = dec::<Value>(v)
-                && let Some(Value::Text(id)) = a.first()
-            {
-                return format!("masks/{id}");
-            }
-            match f {
-                nf::TYPE => "type".into(),
-                nf::PERSONAL => "personal".into(),
-                nf::MASK_ORDER => "mask_order".into(),
-                nf::BASE => "base".into(),
-                nf::BASE_TAGS => "base_tags".into(),
-                nf::BASE_TYPE => "base_type".into(),
-                nf::KEEP => "keep".into(),
-                nf::ASSETS => "assets".into(),
-                _ => nf::NAMED
-                    .iter()
-                    .find(|(_, x)| *x == f)
-                    .map_or_else(|| format!("field {f}"), |(n, _)| n.to_string()),
-            }
-        }
-        schema::DECK => match f {
-            df::TITLE => "title",
-            df::DESCRIPTION => "description",
-            df::LANGUAGE => "language",
-            df::LICENSE => "license",
-            df::PACKAGE_ID => "package_id",
-            df::PRESET => "preset",
-            df::BASE_MANIFEST => "base_manifest",
-            _ => return format!("field {f}"),
-        }
-        .into(),
-        schema::CARD => match f {
-            cf::SUSPENDED => "suspended",
-            cf::BURIED_UNTIL => "buried_until",
-            cf::POSITION => "position",
-            cf::DECK => "deck",
-            cf::NOTE => "note",
-            cf::VARIANT => "variant",
-            _ => return format!("field {f}"),
-        }
-        .into(),
-        _ => format!("field {f}"),
+    if rtype == schema::NOTE
+        && f >= nf::MASK_START
+        && let Some(v) = value
+        && let Ok(Value::Array(a)) = dec::<Value>(v)
+        && let Some(Value::Text(id)) = a.first()
+    {
+        return format!("masks/{id}");
     }
+    schema::field_name(rtype, f).map_or_else(|| format!("field {f}"), str::to_string)
 }
 
 /// A field value as JSON, for conflict views and previews.

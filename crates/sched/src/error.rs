@@ -13,6 +13,11 @@ pub enum SchedError {
     InvalidParameters,
     /// Desired retention is not in `0.7..=0.99`.
     InvalidDesiredRetention { value: f32 },
+    /// A study option is out of its range.
+    InvalidOption {
+        option: &'static str,
+        message: String,
+    },
     /// The optimizer needs more reviews than the history has.
     NotEnoughReviews { have: u32, need: u32 },
     /// An error reported by fsrs-rs.
@@ -31,6 +36,7 @@ impl fmt::Display for SchedError {
             Self::InvalidDesiredRetention { value } => {
                 write!(f, "desired retention must be 0.70 to 0.99, got {value}")
             }
+            Self::InvalidOption { option, message } => write!(f, "{option}: {message}"),
             Self::NotEnoughReviews { have, need } => {
                 write!(
                     f,

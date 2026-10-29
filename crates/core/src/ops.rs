@@ -309,11 +309,6 @@ impl Store {
             Some(i) => i.to_string(),
             None => format!("local/{}", self.random_hex(8)),
         };
-        if !valid_id(&id) {
-            return Err(invalid(format!(
-                "deck ID `{id}` must have no whitespace, `:`, `{{`, or `}}`"
-            )));
-        }
         if self.record(&schema::deck_key(&id))?.is_some() {
             return Err(invalid(format!("deck {id} already exists")));
         }
@@ -631,13 +626,6 @@ impl Store {
         add: &[String],
         remove: &[String],
     ) -> Result<()> {
-        for t in add {
-            if !valid_tag(t) {
-                return Err(invalid(format!(
-                    "tag `{t}`: no whitespace, no empty level (`a//b`, `a/`)"
-                )));
-            }
-        }
         let mut bodies = Vec::new();
         for key in note_keys {
             let k = RecordKey::new(NOTE, key.as_str());
@@ -669,11 +657,6 @@ impl Store {
     /// Renames a tag and its children (`jlpt` → `japanese/jlpt` renames
     /// `jlpt/n5` too).
     pub fn rename_tag(&mut self, from: &str, to: &str) -> Result<usize> {
-        if !valid_tag(to) {
-            return Err(invalid(format!(
-                "tag `{to}`: no whitespace, no empty level"
-            )));
-        }
         let mut bodies = Vec::new();
         for (id, rec) in self.records(NOTE)? {
             if rec.status == Status::Deleted {
@@ -726,7 +709,6 @@ impl Store {
 
     /// Stores the per-user settings (day boundary, timezone, limits, ...).
     pub fn set_user_settings(&mut self, u: &UserSettingsView) -> Result<()> {
-        inza_sched::day_context(&u.settings.day_boundary(), 0)?;
         let key = RecordKey::new(USER, schema::USER_ID);
         let body = match self.record(&key)? {
             None => Body::RecordCreate {
@@ -752,9 +734,6 @@ impl Store {
     /// Stores a preset's options (not its FSRS parameters, see
     /// [`Store::set_fsrs_params`]).
     pub fn set_preset(&mut self, p: &PresetView) -> Result<()> {
-        if !(0.7..=0.99).contains(&p.preset.desired_retention) {
-            return Err(invalid("desired retention must be 0.70 to 0.99"));
-        }
         let key = RecordKey::new(PRESET, p.id.as_str());
         let body = match self.record(&key)? {
             None => Body::RecordCreate {
@@ -780,9 +759,6 @@ impl Store {
     /// Stores FSRS parameters for a preset (`fsrs_params_set`, with the
     /// pinned fsrs-rs version).
     pub fn set_fsrs_params(&mut self, preset: &str, params: &[f32]) -> Result<()> {
-        if params.iter().any(|p| !p.is_finite()) {
-            return Err(invalid("FSRS parameters must be finite"));
-        }
         let body = Body::FsrsParamsSet {
             preset: RecordId::from(preset),
             params: enc(params),
@@ -882,17 +858,4 @@ impl Store {
     pub(crate) fn deck_records_exist(&self, id: &str) -> Result<Option<Record>> {
         self.record(&RecordKey::new(DECK, id))
     }
-}
-
-/// A valid deck, note, mask, or cloze ID (DECK §5).
-pub fn valid_id(s: &str) -> bool {
-    !s.is_empty()
-        && !s
-            .chars()
-            .any(|c| c.is_whitespace() || c.is_control() || matches!(c, ':' | '{' | '}'))
-}
-
-/// A valid hierarchical tag (DECK §3).
-pub fn valid_tag(t: &str) -> bool {
-    !t.is_empty() && !t.chars().any(char::is_whitespace) && !t.split('/').any(str::is_empty)
 }

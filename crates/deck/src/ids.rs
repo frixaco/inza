@@ -1,8 +1,8 @@
 //! Identifier and tag rules (DECK_DESIGN §3, §5).
 
-/// Checks an ID: non-empty, no whitespace, no control characters, no `:`,
-/// `{`, or `}`. Returns a short reason when invalid.
-pub(crate) fn check_id(id: &str) -> Result<(), String> {
+/// Checks an ID (§5): non-empty, no whitespace, no control characters, no
+/// `:`, `{`, or `}`. Returns a short reason when invalid.
+pub fn check_id(id: &str) -> Result<(), String> {
     if id.is_empty() {
         return Err("an ID cannot be empty.".into());
     }
@@ -48,8 +48,18 @@ pub(crate) enum TagError {
     EmptyLevel(String),
 }
 
+/// Checks one hierarchical tag (§3). Returns a short reason when invalid.
+pub fn check_tag(tag: &str) -> Result<(), String> {
+    match tag_problem(tag) {
+        Ok(()) if tag.is_empty() => Err("a tag cannot be empty.".into()),
+        Ok(()) => Ok(()),
+        Err(TagError::Whitespace(_)) => Err("tags cannot contain whitespace.".into()),
+        Err(TagError::EmptyLevel(_)) => Err("tag levels cannot be empty.".into()),
+    }
+}
+
 /// Checks one hierarchical tag. The error carries a corrected tag.
-pub(crate) fn check_tag(tag: &str) -> Result<(), TagError> {
+pub(crate) fn tag_problem(tag: &str) -> Result<(), TagError> {
     if tag.chars().any(char::is_whitespace) {
         let fixed: String = tag.split_whitespace().collect::<Vec<_>>().join("-");
         return Err(TagError::Whitespace(fixed));
@@ -92,12 +102,16 @@ mod tests {
 
     #[test]
     fn tags() {
-        assert_eq!(check_tag("jlpt/n5"), Ok(()));
-        assert_eq!(check_tag("jlpt/"), Err(TagError::EmptyLevel("jlpt".into())));
-        assert_eq!(check_tag("/n5"), Err(TagError::EmptyLevel("n5".into())));
-        assert_eq!(check_tag("a//b"), Err(TagError::EmptyLevel("a/b".into())));
+        assert_eq!(tag_problem("jlpt/n5"), Ok(()));
         assert_eq!(
-            check_tag("jlpt n5"),
+            tag_problem("jlpt/"),
+            Err(TagError::EmptyLevel("jlpt".into()))
+        );
+        assert_eq!(tag_problem("/n5"), Err(TagError::EmptyLevel("n5".into())));
+        assert_eq!(tag_problem("a//b"), Err(TagError::EmptyLevel("a/b".into())));
+        assert!(check_tag("").is_err());
+        assert_eq!(
+            tag_problem("jlpt n5"),
             Err(TagError::Whitespace("jlpt-n5".into()))
         );
     }

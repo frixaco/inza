@@ -43,6 +43,7 @@ pub mod render_map;
 pub mod schema;
 pub mod store;
 pub mod study;
+mod validate;
 
 pub use browse::{CardRow, ConflictEntry, FieldChoice, SearchQuery, StateFilter, Stats};
 pub use error::{Error, Result};

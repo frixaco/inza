@@ -124,6 +124,10 @@ pub struct DeviceConfig {
     /// Kinds and kind versions that this build can apply (§9.6).
     pub supported: BTreeSet<(u16, u8)>,
     pub retention_ms: i64,
+    /// Run the validator on every committed event, so the device never
+    /// sends an event that the server rejects. The simulation and protocol
+    /// tests turn it off to send such events on purpose.
+    pub check_commits: bool,
 }
 
 impl Default for DeviceConfig {
@@ -135,6 +139,7 @@ impl Default for DeviceConfig {
                 .map(|k| (*k as u16, k.current_version()))
                 .collect(),
             retention_ms: OUTBOX_RETENTION_MS,
+            check_commits: false,
         }
     }
 }
@@ -655,7 +660,13 @@ CREATE TABLE IF NOT EXISTS media_local(
 
     /// Commits local changes: encodes each body one time, writes the outbox
     /// rows, and applies them to the local view, in one SQLite transaction.
-    /// With `group`, the events form one group (§5.3).
+    /// With `group`, the events form one group (§5.3). With
+    /// [`DeviceConfig::check_commits`], each event first passes the
+    /// validator against the local view; a refused event fails the whole
+    /// commit with [`Error::Rejected`].
+    ///
+    /// The commit is a savepoint, so a caller can run it inside its own
+    /// transaction together with writes to its own tables.
     pub fn commit(&mut self, bodies: Vec<Body>, group: bool) -> Result<Vec<EventId>> {
         if bodies.is_empty() {
             return Ok(Vec::new());
@@ -677,7 +688,8 @@ CREATE TABLE IF NOT EXISTS media_local(
             g[8..].copy_from_slice(&self.env.random_u64().to_le_bytes());
             g
         });
-        let tx = self.conn.unchecked_transaction()?;
+        let ct = self.hooks.schema.card_type;
+        let tx = self.conn.savepoint()?;
         let mut st = load_state(&tx)?;
         let n = bodies.len();
         let mut events = Vec::with_capacity(n);
@@ -721,8 +733,14 @@ CREATE TABLE IF NOT EXISTS media_local(
         }
         self.faults.check("device.commit.mid")?;
         {
-            let mut l = SqliteState::new(&tx, "l_", self.ct());
+            let mut l = SqliteState::new(&tx, "l_", ct);
             for (ev, _) in &events {
+                if self.cfg.check_commits {
+                    self.hooks
+                        .validator
+                        .validate(ev, &mut l)
+                        .map_err(Error::Rejected)?;
+                }
                 apply_local(&mut l, &self.hooks, ev)?;
             }
         }
