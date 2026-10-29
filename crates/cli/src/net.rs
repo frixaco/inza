@@ -12,6 +12,7 @@
 //! a refused token is refreshed once. One sync runs at a time per profile
 //! (§8.5).
 
+use std::io::Read;
 use std::time::{Duration, Instant};
 
 use inza_core::http::{HttpClient, HttpRequest, HttpResponse, HttpTransport};
@@ -43,6 +44,11 @@ const MAX_RETRY_AFTER_MS: u64 = 60_000;
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(120);
 /// A whole media transfer (up to 100 MiB, SYNC_DESIGN §10).
 const MEDIA_TIMEOUT: Duration = Duration::from_secs(600);
+
+/// The largest answer to a server request.
+const ANSWER_LIMIT: u64 = 64 << 20;
+/// The largest media file, with room for a response's framing.
+const MEDIA_LIMIT: u64 = 101 << 20;
 
 fn http() -> reqwest::blocking::Client {
     reqwest::blocking::Client::builder()
@@ -83,9 +89,11 @@ fn json<T: DeserializeOwned>(
 ) -> Result<T> {
     let r = r.map_err(|e| Error::network(format!("{what}: {}", reason(&e))))?;
     let status = r.status();
-    let body = r
-        .bytes()
-        .map_err(|e| Error::network(format!("{what}: {}", reason(&e))))?;
+    // Sign-in answers are small; a server that sends more is broken.
+    let mut body = Vec::new();
+    r.take(1 << 20)
+        .read_to_end(&mut body)
+        .map_err(|e| Error::network(format!("{what}: {e}")))?;
     if !status.is_success() {
         let detail = serde_json::from_slice::<OAuthError>(&body)
             .map(|e| e.to_string())
@@ -494,11 +502,23 @@ impl HttpClient for Http {
         };
         let content_type = header(reqwest::header::CONTENT_TYPE).unwrap_or_default();
         let retry_after_ms = header(reqwest::header::RETRY_AFTER).and_then(|v| retry_after_ms(&v));
+        let status = r.status().as_u16();
+        // A server answer is a few MiB at most (SYNC_DESIGN §8.6), a media
+        // file 100 MiB (§10); more is a broken or hostile server, which
+        // must not fill the memory.
+        let limit = if absolute { MEDIA_LIMIT } else { ANSWER_LIMIT };
+        let mut body = Vec::new();
+        std::io::Read::take(r, limit + 1)
+            .read_to_end(&mut body)
+            .map_err(|e| e.to_string())?;
+        if body.len() as u64 > limit {
+            return Err(format!("the answer is larger than {} MiB", limit >> 20));
+        }
         Ok(HttpResponse {
-            status: r.status().as_u16(),
+            status,
             content_type,
             retry_after_ms,
-            body: r.bytes().map_err(|e| reason(&e))?.to_vec(),
+            body,
         })
     }
 

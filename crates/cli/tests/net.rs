@@ -428,3 +428,48 @@ fn a_profile_signs_in_to_one_account_on_one_server() {
     );
     assert_eq!(s["server"], Value::String(m.url.clone()));
 }
+
+#[test]
+fn a_broken_or_endless_answer_is_a_network_error() {
+    for (name, resp) in [
+        (
+            "garbage",
+            Resp {
+                status: 200,
+                headers: vec![(
+                    "content-type".into(),
+                    "application/vnd.inza.sync+cbor".into(),
+                )],
+                body: b"\xff\x00not cbor".to_vec(),
+            },
+        ),
+        (
+            "html",
+            Resp {
+                status: 200,
+                headers: vec![("content-type".into(), "text/html".into())],
+                body: b"<html>captive portal</html>".to_vec(),
+            },
+        ),
+        (
+            "huge",
+            Resp {
+                status: 200,
+                headers: vec![(
+                    "content-type".into(),
+                    "application/vnd.inza.sync+cbor".into(),
+                )],
+                body: vec![0; 80 * 1024 * 1024],
+            },
+        ),
+    ] {
+        let m = Mock::start(sync_answers(vec![resp]));
+        let e = Env::new();
+        signed_in(&e, &m.url, now_s() + 3600);
+        let msg = e.err(&["sync"], "network");
+        assert!(msg.contains(&m.url), "{name}: {msg}");
+        if name == "huge" {
+            assert!(msg.contains("larger than 64 MiB"), "{msg}");
+        }
+    }
+}
