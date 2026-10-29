@@ -63,6 +63,8 @@ function App() {
   useEffect(() => {
     core.start()
     setReady(true)
+    // Offline start and navigation (src/sw.js); the dev server has none.
+    if (import.meta.env.PROD) navigator.serviceWorker?.register('/sw.js').catch((e) => console.warn('inza: no service worker:', e))
   }, [])
 
   useEffect(() => {
