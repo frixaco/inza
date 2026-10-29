@@ -138,7 +138,7 @@ impl Config {
     /// |---|---|
     /// | `PORT` | Listen port (default 8080). `BIND`: listen address (default `0.0.0.0`). |
     /// | `PUBLIC_URL` | External base URL (default `http://localhost:$PORT`; on Railway `https://$RAILWAY_PUBLIC_DOMAIN`). |
-    /// | `DATABASE_URL` | Postgres URL (required). `DATABASE_MAX_CONNECTIONS` (default 20). |
+    /// | `DATABASE_URL` | Postgres URL (required). `DATABASE_MAX_CONNECTIONS`: connections for requests (default 20; one more for the live channel). |
     /// | `S3_ENDPOINT` | S3 endpoint for server calls (Railway: `ENDPOINT`; unset: AWS). |
     /// | `S3_PUBLIC_ENDPOINT` | Endpoint in presigned URLs (default `S3_ENDPOINT`). |
     /// | `S3_BUCKET` | Bucket (Railway: `BUCKET`). |
