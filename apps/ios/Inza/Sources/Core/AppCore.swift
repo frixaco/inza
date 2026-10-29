@@ -67,13 +67,31 @@ final class AppCore: @unchecked Sendable {
         }
     }
 
-    /// Runs `body` on the core queue.
+    /// Runs `body` on the core queue. A SQLite failure because the
+    /// database is locked or the disk is full becomes a `StoreError`.
     func run<T: Sendable>(_ body: @escaping @Sendable (AccountStore) throws -> T) async throws -> T {
         try await withCheckedThrowingContinuation { continuation in
             queue.async {
-                continuation.resume(with: Result { try body(try self.store()) })
+                continuation.resume(with: Result { try body(try self.store()) }.mapError(self.storeError))
             }
         }
+    }
+
+    /// Free bytes on the volume of the database, if known.
+    var freeSpace: Int? {
+        let dir = url.deletingLastPathComponent()
+        let v = try? dir.resourceValues(forKeys: [.volumeAvailableCapacityForImportantUsageKey, .volumeAvailableCapacityKey])
+        return v?.volumeAvailableCapacityForImportantUsage.map(Int.init) ?? v?.volumeAvailableCapacity
+    }
+
+    /// A SQLite write fails as SQLITE_FULL when the disk is full; the core
+    /// can then report its own failed rollback instead. So any SQLite
+    /// failure with less than 20 MB free counts as a full disk.
+    private func storeError(_ error: Error) -> Error {
+        guard case let InzaError.Failed(_, message, _) = error, message.hasPrefix("sqlite:") else { return error }
+        if message.contains("database is locked") || message.contains("database table is locked") { return StoreError.busy }
+        if message.contains("disk is full") || (freeSpace ?? .max) < 20_000_000 { return StoreError.full }
+        return error
     }
 
     /// Runs `body` on the core queue without a store (prepare an import).
@@ -229,4 +247,19 @@ func describe(_ error: Error) -> String {
         return "The package has \(problems.count) problem\(problems.count == 1 ? "" : "s"). Nothing was imported.\n\n" + lines.joined(separator: "\n") + more
     }
     return message
+}
+
+/// The account database could not be written.
+enum StoreError: LocalizedError, Equatable {
+    /// Another connection holds the lock.
+    case busy
+    /// No space left on the device.
+    case full
+
+    var errorDescription: String? {
+        switch self {
+        case .busy: "The account database is busy. Nothing was changed. Try again."
+        case .full: "This device is out of storage. Nothing was changed. Free some space and try again."
+        }
+    }
 }

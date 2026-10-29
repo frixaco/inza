@@ -67,7 +67,9 @@ compose() {
 }
 
 proxy_pid=""
+disk=""
 stop() {
+  if [ -n "$disk" ]; then hdiutil detach -quiet "$disk" 2>/dev/null || true; fi
   if [ -n "$proxy_pid" ] && [ "$keep" = 0 ]; then kill "$proxy_pid" 2>/dev/null || true; fi
   if [ "$server" = 1 ] && [ "$keep" = 0 ]; then
     echo "Stopping the server ($project)…"
@@ -110,6 +112,16 @@ if [ "$server" = 1 ]; then
   export TEST_RUNNER_INZA_FAULT_SERVER="http://localhost:$proxy_port"
   export TEST_RUNNER_INZA_FAULT_PROXY="http://localhost:$((port + 6))"
 fi
+# A 12 MB volume for the full-disk test (StorageFaultTests).
+mkdir -p "$derived"
+disk="$derived/full-disk"
+if hdiutil create -quiet -ov -size 12m -fs HFS+ -volname inza-full "$derived/full-disk.dmg" \
+  && hdiutil attach -quiet -nobrowse -mountpoint "$disk" "$derived/full-disk.dmg"; then
+  export TEST_RUNNER_INZA_FULL_DISK="$disk"
+else
+  disk=""
+fi
+trap stop EXIT INT TERM
 if [ -n "$shots" ]; then
   mkdir -p "$shots"
   export TEST_RUNNER_INZA_SCREENSHOT_DIR="$(cd "$shots" && pwd)"
