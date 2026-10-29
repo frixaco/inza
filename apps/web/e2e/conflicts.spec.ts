@@ -147,9 +147,6 @@ test('deleted on one device, edited on the other: keep deleted', async ({ browse
 })
 
 test('a restored note gets its cards back', async ({ browser }) => {
-  // Core: resolve_conflict with restore makes the note live but leaves its
-  // never-answered cards deleted, so the note cannot be studied.
-  test.fail()
   const { b } = await deleteAndEdit(browser)
   await b.page.getByRole('button', { name: 'Restore with the edit' }).click()
   await expectSynced(b.page)

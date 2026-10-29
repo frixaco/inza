@@ -422,8 +422,47 @@ impl Store {
             };
             vals.push((f.field, v));
         }
-        let body = self.device.resolve_body(&id, vals, restore)?;
-        self.commit(vec![body], false)?;
+        let keep_delete = !restore
+            && matches!(
+                view.kind,
+                ConflictKind::EditOnDeleted | ConflictKind::StaleDelete
+            );
+        if keep_delete {
+            // The edit is discarded; a value for a deleted record would be
+            // a new "edited while deleted" conflict (SYNC §6.1).
+            vals.clear();
+        }
+        let mut bodies = vec![self.device.resolve_body(&id, vals.clone(), restore)?];
+        if view.target.rtype == NOTE
+            && let Some(rec) = self.record(&view.target)?
+            && let Some((deck_id, note_id)) = schema::parse_note_id(&view.target.id)
+        {
+            let live = rec.status != Status::Deleted;
+            if keep_delete && live {
+                // Keep the delete: the server did not apply the stale one.
+                self.plan_removed_cards(&deck_id, &note_id, &mut bodies)?;
+                bodies.push(inza_sync::builder::delete(&view.target, &rec));
+            } else if (restore || live) && rec.status != Status::Archived {
+                // The note is live after the resolve: its cards follow the
+                // chosen content (DECK §11 Cards), so a restored note comes
+                // back with its cards and their history.
+                let changes = vals.iter().map(|(f, v)| (*f, v.as_slice())).collect();
+                let src = model::Overlay {
+                    base: Some(&rec),
+                    changes,
+                };
+                let n = model::note_from_fields(&note_id, &src, &rec.tags)?;
+                self.plan_note_cards(
+                    &deck_id,
+                    &note_id,
+                    n.variant_ids(),
+                    BTreeMap::new(),
+                    &mut bodies,
+                )?;
+            }
+        }
+        let group = bodies.len() > 1;
+        self.commit(bodies, group)?;
         Ok(())
     }
 

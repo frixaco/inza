@@ -279,3 +279,98 @@ fn removal_and_undo_make_no_false_conflicts() {
     );
     assert!(a.device().rejections().unwrap().is_empty());
 }
+
+/// SYNC §6.3: a note deleted on one device and edited on the other. Restore
+/// brings the note back with its cards (the answered one from the archive,
+/// the unanswered one from its tombstone), so it can be studied again. A
+/// delete with a stale base is a conflict too: "keep deleted" deletes the
+/// note and its cards, "restore" leaves the note with all its cards.
+#[test]
+fn resolved_delete_conflicts_leave_the_note_and_its_cards_consistent() {
+    let key = "example/kaishi:kaishi-0002-私";
+    let forward = "example/kaishi:kaishi-0002-私:";
+    let reverse = "example/kaishi:kaishi-0002-私:reverse";
+    let all = StudyFilter::default();
+    let cards = |s: &mut Store| {
+        let mut ids: Vec<String> = s
+            .search(&inza_core::SearchQuery::default())
+            .unwrap()
+            .into_iter()
+            .filter(|r| r.note_key == key)
+            .map(|r| r.card_id)
+            .collect();
+        ids.sort();
+        ids
+    };
+    // (the delete is stale, restore)
+    for (stale, restore) in [(false, true), (false, false), (true, false), (true, true)] {
+        let clock = Arc::new(AtomicI64::new(T0));
+        let mut server = Server::new(
+            MemServerStore::new(schema::CARD, Epoch([1; 16])),
+            core_hooks(),
+            ServerConfig::default(),
+        );
+        let mut a = Store::open_in_memory(TestEnv::new(clock.clone(), 1)).unwrap();
+        let mut b = Store::open_in_memory(TestEnv::new(clock.clone(), 2)).unwrap();
+        let files = deck::load_dir(
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../deck/tests/fixtures/kaishi"),
+        )
+        .unwrap();
+        a.apply_import(&import::prepare(&files).unwrap(), &ImportChoices::default())
+            .unwrap();
+        a.answer(forward, Grade::Good, 1_000, &all).unwrap();
+        sync(&mut a, &mut server, T0);
+        sync(&mut b, &mut server, T0);
+        if stale {
+            set_answer(&mut b, key, "edited on B");
+            sync(&mut b, &mut server, T0 + 1);
+            a.delete_note(key).unwrap();
+        } else {
+            a.delete_note(key).unwrap();
+            sync(&mut a, &mut server, T0 + 1);
+            set_answer(&mut b, key, "edited on B");
+            sync(&mut b, &mut server, T0 + 1);
+        }
+        sync(&mut a, &mut server, T0 + 2);
+        sync(&mut b, &mut server, T0 + 2);
+        let c = b.conflicts(true).unwrap();
+        assert_eq!(c.len(), 1, "{c:?}");
+        let kind = if stale {
+            "stale_delete"
+        } else {
+            "edit_on_deleted"
+        };
+        assert_eq!(c[0].kind, kind);
+        let choices = c[0]
+            .fields
+            .iter()
+            .map(|f| (f.field_id, FieldChoice::Proposed))
+            .collect();
+        b.resolve_conflict(&c[0].id, &choices, restore).unwrap();
+        sync(&mut b, &mut server, T0 + 3);
+        sync(&mut a, &mut server, T0 + 3);
+        let case = format!("stale={stale} restore={restore}");
+        for s in [&mut a, &mut b] {
+            assert!(s.conflicts(true).unwrap().is_empty(), "{case}");
+            assert!(s.device().rejections().unwrap().is_empty(), "{case}");
+            let note = s.note(key).unwrap();
+            if restore {
+                assert_eq!(note.status, inza_core::RecordStatus::Live, "{case}");
+                let a = &prompt_response(&note.note).answer[0];
+                assert_eq!(a.html.as_deref(), Some("edited on B"), "{case}");
+                assert_eq!(cards(s), [forward, reverse], "{case}");
+                let q = s.queue(&all).unwrap();
+                assert!(q.main.iter().any(|e| e.card_id == reverse), "{case}");
+                // The answered card kept its history.
+                assert_eq!(s.card_history(forward).unwrap().len(), 1, "{case}");
+            } else {
+                assert_eq!(note.status, inza_core::RecordStatus::Deleted, "{case}");
+                assert!(cards(s).is_empty(), "{case} {:?}", cards(s));
+            }
+        }
+        assert_eq!(
+            a.device().confirmed_digest().unwrap(),
+            b.device().confirmed_digest().unwrap()
+        );
+    }
+}

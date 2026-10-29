@@ -519,29 +519,12 @@ impl Store {
             });
         }
         let ch = if rec.status == Status::Live {
-            let cards = self.records(CARD)?;
-            let start = self.next_position(&deck_id, &cards);
-            let variants = n.variant_ids();
-            let positions = variants
-                .iter()
-                .enumerate()
-                .map(|(i, v)| (v.clone(), start + i as u32))
-                .collect();
             let remap = if old.note_type() != n.note_type() {
                 remap.clone()
             } else {
                 BTreeMap::new()
             };
-            let plan = CardPlan {
-                deck: &deck_id,
-                note: &note_id,
-                variants,
-                positions,
-                reposition: false,
-                remap,
-                removed: false,
-            };
-            self.plan_cards(&plan, &cards, &mut bodies)?
+            self.plan_note_cards(&deck_id, &note_id, n.variant_ids(), remap, &mut bodies)?
         } else {
             CardChanges::default()
         };
@@ -567,18 +550,8 @@ impl Store {
             .filter(|r| r.status != Status::Deleted)
             .ok_or_else(|| not_found(format!("note {key}")))?;
         let (deck_id, note_id) = schema::parse_note_id(&k.id).ok_or_else(|| invalid("note key"))?;
-        let cards = self.records(CARD)?;
         let mut bodies = Vec::new();
-        let plan = CardPlan {
-            deck: &deck_id,
-            note: &note_id,
-            variants: Vec::new(),
-            positions: BTreeMap::new(),
-            reposition: false,
-            remap: BTreeMap::new(),
-            removed: true,
-        };
-        let ch = self.plan_cards(&plan, &cards, &mut bodies)?;
+        let ch = self.plan_removed_cards(&deck_id, &note_id, &mut bodies)?;
         bodies.push(match to {
             Status::Deleted => inza_sync::builder::delete(&k, &rec),
             _ => inza_sync::builder::archive(&k, &rec),
@@ -596,27 +569,65 @@ impl Store {
             .ok_or_else(|| not_found(format!("note {key}")))?;
         let (deck_id, note_id) = schema::parse_note_id(&k.id).ok_or_else(|| invalid("note key"))?;
         let n = model::note_from_fields(&note_id, &rec, &rec.tags)?;
+        let mut bodies = vec![inza_sync::builder::restore(&k, &rec)];
+        let ch = self.plan_note_cards(
+            &deck_id,
+            &note_id,
+            n.variant_ids(),
+            BTreeMap::new(),
+            &mut bodies,
+        )?;
+        self.commit_undoable("Restore note", bodies, true)?;
+        Ok(ch)
+    }
+
+    /// The card events that give a live note exactly the cards of
+    /// `variants`: new cards go after the deck's existing cards.
+    pub(crate) fn plan_note_cards(
+        &self,
+        deck: &str,
+        note: &str,
+        variants: Vec<String>,
+        remap: BTreeMap<String, String>,
+        out: &mut Vec<Body>,
+    ) -> Result<CardChanges> {
         let cards = self.records(CARD)?;
-        let start = self.next_position(&deck_id, &cards);
-        let variants = n.variant_ids();
+        let start = self.next_position(deck, &cards);
         let positions = variants
             .iter()
             .enumerate()
             .map(|(i, v)| (v.clone(), start + i as u32))
             .collect();
-        let mut bodies = vec![inza_sync::builder::restore(&k, &rec)];
         let plan = CardPlan {
-            deck: &deck_id,
-            note: &note_id,
+            deck,
+            note,
             variants,
             positions,
             reposition: false,
-            remap: BTreeMap::new(),
+            remap,
             removed: false,
         };
-        let ch = self.plan_cards(&plan, &cards, &mut bodies)?;
-        self.commit_undoable("Restore note", bodies, true)?;
-        Ok(ch)
+        self.plan_cards(&plan, &cards, out)
+    }
+
+    /// The card events that remove every card of a note (DECK §11 Cards):
+    /// answered cards are archived, the others deleted.
+    pub(crate) fn plan_removed_cards(
+        &self,
+        deck: &str,
+        note: &str,
+        out: &mut Vec<Body>,
+    ) -> Result<CardChanges> {
+        let plan = CardPlan {
+            deck,
+            note,
+            variants: Vec::new(),
+            positions: BTreeMap::new(),
+            reposition: false,
+            remap: BTreeMap::new(),
+            removed: true,
+        };
+        self.plan_cards(&plan, &self.records(CARD)?, out)
     }
 
     // ---- tags ----

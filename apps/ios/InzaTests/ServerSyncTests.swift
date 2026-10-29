@@ -115,12 +115,7 @@ final class ServerSyncTests: XCTestCase {
             let open = try await store.call("issues", as: Issues.self).conflicts
             XCTAssertTrue(open.isEmpty)
             let new = try await store.queue(decks: [deck]).counts.new
-            // Core: resolve_conflict(restore) restores the note record but
-            // not the cards that the delete removed. Remove this when core
-            // plans the cards again, as restore_note does.
-            XCTExpectFailure("core does not bring back the cards of a restored note") {
-                XCTAssertEqual(new, 7, "the restored note is back in study")
-            }
+            XCTAssertEqual(new, 7, "the restored note is back in study")
         }
     }
 
