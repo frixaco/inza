@@ -626,8 +626,6 @@ impl InzaApp {
             .h(px(60.0))
             .pl(px(left))
             .pr(px(24.0))
-            .border_b_1()
-            .border_color(p.line)
             .on_mouse_down(MouseButton::Left, cx.listener(|this, e: &MouseDownEvent, window, _| {
                 if e.click_count == 2 {
                     window.titlebar_double_click();
