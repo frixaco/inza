@@ -199,7 +199,7 @@ pub fn conflicts(cx: &mut Ctx, c: Option<ConflictsCmd>) -> Result {
                 [c] => *c,
                 [] => {
                     return Err(Error::usage(format!(
-                        "no conflict {id}: run `inza conflicts --all`"
+                        "no conflict {id}: run `inza conflicts list --all`"
                     )));
                 }
                 _ => {

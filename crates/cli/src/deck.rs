@@ -380,8 +380,8 @@ fn preview_text(p: &ImportPreview, a: Ansi) -> String {
     }
     if t.title_differs {
         out.push(a.yellow(&format!(
-            "  The package title differs from the title of {}: the decks may be unrelated. --separate imports a separate deck.",
-            t.deck_id
+            "  The package title differs from the title of the stored deck {0}: the decks may be unrelated. `--update {0}` updates it instead.",
+            p.package_id
         )));
     }
     let conflicts: Vec<String> = p

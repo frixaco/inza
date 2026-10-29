@@ -219,7 +219,15 @@ fn set_fields(note: &format::Note, set: &[String]) -> Result<format::Note> {
         name: "--set".into(),
         dir: ".".into(),
     }
-    .parse()?;
+    .parse()
+    .map_err(|mut e| {
+        // Positions would point into JSON the user never wrote.
+        for p in &mut e.problems {
+            p.line = None;
+            p.column = None;
+        }
+        e
+    })?;
     n.id.clone_from(&note.id);
     Ok(n)
 }

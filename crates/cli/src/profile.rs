@@ -125,6 +125,11 @@ impl Profile {
 /// Creates (or replaces) `path` with mode 0600 from the start, so a token
 /// is never readable by others, not even for a moment.
 fn write_private(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    // `mode` applies only to a new file; a leftover one could be wider.
+    match std::fs::remove_file(path) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e),
+        _ => {}
+    }
     let mut o = std::fs::OpenOptions::new();
     o.write(true).create(true).truncate(true);
     #[cfg(unix)]

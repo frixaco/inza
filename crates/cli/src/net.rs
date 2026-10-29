@@ -33,6 +33,8 @@ const EXPIRY_MARGIN_S: i64 = 60;
 /// Sync attempts after a transient failure, so a command never hangs for
 /// the full §9.7 cap.
 const SYNC_RETRIES: u32 = 5;
+/// A longer `Retry-After` ends the command instead of waiting.
+const MAX_RETRY_AFTER_MS: u64 = 60_000;
 
 fn http() -> reqwest::blocking::Client {
     reqwest::blocking::Client::builder()
@@ -318,19 +320,30 @@ fn device_flow(
                 ("device_code", d.device_code.as_str()),
                 ("client_id", client_id),
             ])
-            .send()
-            .map_err(|e| Error::network(format!("sign-in: {}", reason(&e))))?;
-        let ok = r.status().is_success();
-        let body = r
-            .bytes()
-            .map_err(|e| Error::network(format!("sign-in: {}", reason(&e))))?;
+            .send();
+        // A transient failure does not end the sign-in: poll again later
+        // (RFC 8628 §3.5), until the code expires.
+        let (status, body) = match r.and_then(|r| Ok((r.status(), r.bytes()?))) {
+            Ok(x) => x,
+            Err(e) => {
+                eprintln!("sign-in: {}; trying again", reason(&e));
+                interval = (interval * 2).min(60);
+                continue;
+            }
+        };
+        if status.is_server_error() {
+            eprintln!("sign-in: the issuer answered HTTP {status}; trying again");
+            interval = (interval * 2).min(60);
+            continue;
+        }
+        let ok = status.is_success();
         if ok {
             let t: TokenResponse = serde_json::from_slice(&body)
                 .map_err(|e| Error::network(format!("sign-in: unexpected answer: {e}")))?;
             return Ok(token_from(t, None, Some(token_ep), Some(client_id)));
         }
         let e: OAuthError = serde_json::from_slice(&body)
-            .map_err(|_| Error::network("sign-in: the issuer answered with an error"))?;
+            .map_err(|_| Error::network(format!("sign-in: the issuer answered HTTP {status}")))?;
         match e.error.as_str() {
             "authorization_pending" => {}
             "slow_down" => interval += 5,
@@ -392,7 +405,15 @@ fn refresh(p: &mut Profile) -> Result<String> {
             ])
             .send(),
     )
-    .map_err(|_| expired())?;
+    // A refused refresh token (401, or `invalid_grant`) means a new sign-in;
+    // a network failure stays a network failure.
+    .map_err(|e| {
+        if e.kind == "auth" || e.message.contains("invalid_grant") {
+            expired()
+        } else {
+            e
+        }
+    })?;
     let new = token_from(r, t.refresh_token.clone(), Some(ep), Some(cid));
     let access = new.access_token.clone();
     p.cfg.token = Some(new);
@@ -502,6 +523,15 @@ pub struct SyncSummary {
 /// Syncs events, then media.
 pub fn sync(p: &mut Profile, s: &mut Store, download: MediaDownload) -> Result<SyncSummary> {
     let server = p.require_server()?;
+    // The saved token and the local replica belong to the saved server;
+    // never send them to another one.
+    if let Some(saved) = &p.cfg.server
+        && *saved != server
+    {
+        return Err(Error::usage(format!(
+            "this profile is signed in to {saved}, not {server}: use another --profile, or `inza login --server {server}`"
+        )));
+    }
     let token = access_token(p)?;
     let mut t = HttpTransport::new(Http {
         base: server.clone(),
@@ -527,7 +557,8 @@ pub fn sync(p: &mut Profile, s: &mut Store, download: MediaDownload) -> Result<S
                 ));
             }
             SyncError::Http { status: 426, .. } => {
-                return Err(Error::usage(
+                return Err(Error::new(
+                    "update_required",
                     "the server needs a newer version of inza; your changes stay queued until you update",
                 ));
             }
@@ -540,6 +571,13 @@ pub fn sync(p: &mut Profile, s: &mut Store, download: MediaDownload) -> Result<S
                     SyncError::Http { retry_after_ms, .. } => retry_after_ms,
                     _ => None,
                 };
+                if let Some(ra) = retry_after.filter(|ms| *ms > MAX_RETRY_AFTER_MS) {
+                    return Err(Error::network(format!(
+                        "{}; it asks to wait {} s: run `inza sync` later",
+                        describe(&err, &server),
+                        ra / 1000
+                    )));
+                }
                 let ms = backoff.next_delay(jitter(), retry_after);
                 eprintln!(
                     "{}; retrying in {:.1} s",

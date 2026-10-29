@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 use std::io::{BufRead, IsTerminal, Write};
 use std::time::Instant;
 
-use inza_core::render::{Side, TypedComparison, compare_typed};
+use inza_core::render::{Field, Section, Side, TypedComparison, compare_typed};
 use inza_core::sched::{AllAnswers, DueCounts, Grade, Schedule};
 use inza_core::{Store, StudyFilter};
 use serde::Serialize;
@@ -62,7 +62,7 @@ fn answer_one(
         Some(c) => c,
         None => {
             s.next_card(filter)?
-                .ok_or_else(|| Error::usage("nothing is due"))?
+                .ok_or_else(|| Error::new("nothing_due", "nothing is due"))?
                 .card_id
         }
     };
@@ -182,6 +182,10 @@ fn interactive(cx: &Ctx, s: &mut Store, filter: &StudyFilter) -> Result {
     let stdin = std::io::stdin();
     let mut lines = stdin.lock().lines();
     let mut studied = 0;
+    // The changes of this session that `u` may undo, newest last: true for
+    // an answer, false for a bury or suspend. Older changes on the device
+    // (edits, imports) are never undone from here.
+    let mut session: Vec<bool> = Vec::new();
     let bye = |n: usize| stdout_line(format!("\n{} studied.", crate::text::count(n, "card")));
     'cards: loop {
         let Some(entry) = s.next_card(filter)? else {
@@ -195,7 +199,16 @@ fn interactive(cx: &Ctx, s: &mut Store, filter: &StudyFilter) -> Result {
         let counts = s.queue(filter)?.counts;
         let front = s.show_card(&id, Side::Front)?;
         let started = Instant::now();
-        let has_hint = Paint::default().card(&front.card).contains("Hint: hidden");
+        let has_hint = front.card.front.iter().any(|sec| {
+            matches!(
+                sec,
+                Section::Content {
+                    field: Field::Hint,
+                    collapsed: true,
+                    ..
+                }
+            )
+        });
         stdout_line(format!(
             "\n{}  {}",
             counts_line(counts, a),
@@ -261,6 +274,10 @@ fn interactive(cx: &Ctx, s: &mut Store, filter: &StudyFilter) -> Result {
                         bye(studied);
                         return Ok(());
                     };
+                    if l.trim() == "q" {
+                        bye(studied);
+                        return Ok(());
+                    }
                     if l.trim().is_empty() && !hint_shown {
                         hint_shown = true;
                         let open = Paint {
@@ -311,19 +328,25 @@ fn interactive(cx: &Ctx, s: &mut Store, filter: &StudyFilter) -> Result {
                 "3" | "" => break Grade::Good,
                 "4" => break Grade::Easy,
                 "u" => {
-                    // Undoes the last change on this device; an undone
-                    // answer brings its card back to the queue.
-                    match s.undo() {
-                        Ok(label) => stdout_line(a.dim(&format!("Undone: {label}."))),
-                        Err(e) => stdout_line(a.dim(&Error::from(e).to_string())),
+                    // An undone answer brings its card back to the queue.
+                    let Some(was_answer) = session.pop() else {
+                        stdout_line(a.dim("Nothing to undo in this session."));
+                        continue;
+                    };
+                    let label = s.undo()?;
+                    if was_answer {
+                        studied -= 1;
                     }
+                    stdout_line(a.dim(&format!("Undone: {label}.")));
                 }
                 "b" => {
                     s.bury(std::slice::from_ref(&id))?;
+                    session.push(false);
                     stdout_line(a.dim("Buried until tomorrow."));
                 }
                 "s" => {
                     s.suspend(std::slice::from_ref(&id), true)?;
+                    session.push(false);
                     stdout_line(a.dim("Suspended."));
                 }
                 "q" => {
@@ -341,6 +364,7 @@ fn interactive(cx: &Ctx, s: &mut Store, filter: &StudyFilter) -> Result {
         let ms = started.elapsed().as_millis().min(u128::from(u32::MAX)) as u32;
         let r = s.answer(&id, g, ms, filter)?;
         studied += 1;
+        session.push(true);
         let mut t = format!(
             "{} · due {}",
             grade_name(g),

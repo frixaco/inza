@@ -28,8 +28,8 @@ empty variant, so its ID ends in `:` (`me/chem:oxygen:`).
 
 Every command takes --json for output that programs and agents read. An error
 with --json prints {\"error\": {\"kind\", \"message\", \"problems\"?}} on stdout.
-Exit status: 0 on success, 1 on an error (and when `deck check` finds
-problems), 2 on a usage error.";
+Exit status: 0 on success; 1 on an error, and when `deck check` finds
+problems; 2 when the arguments do not parse.";
 
 const AFTER: &str = "\
 Getting started:
@@ -137,7 +137,9 @@ Studies due cards. In a terminal it is interactive: the front shows, Enter
 reveals the answer (for a typed answer, type it first), then grade:
 
   1 Again   2 Hard   3 Good (or Enter)   4 Easy
-  u undo the last answer   b bury   s suspend   h show the hint   q quit
+  After the reveal: u undo the last answer, bury, or suspend of this
+  session   b bury   s suspend   q quit
+  Before the reveal: h shows the hint (Enter alone at a typed answer)   q quit
 
 Each grade shows the interval it gives. Without a terminal, or with --json or
 --card, it prints one card and exits. With --grade it answers one card (--card,
@@ -382,7 +384,7 @@ Examples:
   inza deck import kana --preview
   inza deck import kana --yes
   inza deck import kana.zip --yes --conflicts package --remove-missing
-  inza deck import kana --yes --separate me/kana-copy
+  inza deck import kana --yes --separate=me/kana-copy
   inza deck import kana --yes --choices '{\"missing\": {\"old-note\": \"remove\"}}'"
     )]
     Import {
@@ -398,7 +400,7 @@ Examples:
         #[arg(long, value_name = "DECK", conflicts_with = "separate")]
         update: Option<String>,
         /// Import as a separate deck, with this ID or a generated one.
-        #[arg(long, value_name = "DECK", num_args = 0..=1, default_missing_value = "")]
+        #[arg(long, value_name = "DECK", num_args = 0..=1, default_missing_value = "", require_equals = true)]
         separate: Option<String>,
         /// For every conflict, keep this version.
         #[arg(long, value_enum, value_name = "VERSION")]
@@ -506,8 +508,9 @@ pub enum NoteCmd {
     #[command(
         long_about = "\
 Adds a note to a stored deck. The note is YAML or JSON in the deck format
-(`inza help notes`), without the `notes:` list; a note file with one note
-also works. Without `id`, the note gets a generated one. Media paths
+(`inza help notes`), without the `notes:` list. Without `id`, the note gets a
+generated one. A note file (`notes:`) with one note also works; it needs its
+`id`. Media paths
 (`assets/...`) are read relative to the note file (or the current directory),
 or to --assets-dir; a path the deck already has needs no file. An invalid note
 is refused with the validator's problems.",

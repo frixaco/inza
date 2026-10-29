@@ -133,6 +133,48 @@ fn is_missing_id(p: &Problem) -> bool {
     p.code == ErrorCode::FieldMissing && p.field.as_deref() == Some("id")
 }
 
+fn start_marker_removed(text: &str) -> String {
+    let mut out = Vec::new();
+    let mut seen_content = false;
+    for l in text.lines() {
+        let t = l.trim();
+        if !seen_content && (t == "---" || t.starts_with("--- ")) {
+            out.push("");
+            seen_content = true;
+            continue;
+        }
+        if !t.is_empty() && !t.starts_with('#') {
+            seen_content = true;
+        }
+        out.push(l);
+    }
+    let mut s = out.join("\n");
+    s.push('\n');
+    s
+}
+
+/// True when the top-level mapping has a `notes` key: `notes:` in block
+/// form, or `{notes: ...}` / `{"notes": ...}` with any spacing.
+fn is_note_file(text: &str) -> bool {
+    let content: String = text
+        .lines()
+        .filter(|l| !l.trim_start().starts_with('#'))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let t = content.trim_start();
+    let key = |s: &str| {
+        let s = s.trim_start();
+        s.strip_prefix("\"notes\"")
+            .or_else(|| s.strip_prefix("'notes'"))
+            .or_else(|| s.strip_prefix("notes"))
+            .is_some_and(|r| r.trim_start().starts_with(':'))
+    };
+    match t.strip_prefix('{') {
+        Some(rest) => key(rest),
+        None => key(t) && t.starts_with("notes"),
+    }
+}
+
 /// The text as a note file, and how its positions map back.
 struct Wrapped {
     text: String,
@@ -149,18 +191,17 @@ struct Wrapped {
 
 impl Wrapped {
     fn new(text: &str, inject_id: bool) -> Wrapped {
+        // A `---` document start becomes an empty line, so lines keep
+        // their numbers.
+        let text = &start_marker_removed(text);
         let first = text
             .lines()
             .enumerate()
             .find(|(_, l)| !l.trim().is_empty() && !l.trim_start().starts_with('#'));
-        let is_file = first.is_some_and(|(_, l)| {
-            let l = l.trim_start();
-            l.starts_with("notes:") || l.starts_with("{\"notes\"") || l.starts_with("{notes:")
-        });
-        if is_file {
+        if is_note_file(text) {
             return Wrapped {
                 text: text.to_string(),
-                is_file,
+                is_file: true,
                 injected: false,
                 lines_before: 0,
                 indent: 0,
@@ -198,7 +239,7 @@ impl Wrapped {
         }
         Wrapped {
             text: out,
-            is_file,
+            is_file: false,
             injected: inject_id,
             lines_before,
             indent: 4,
@@ -218,10 +259,6 @@ impl Wrapped {
     fn unshift(&self, mut p: Problem) -> Problem {
         if self.is_file {
             return p;
-        }
-        if p.note_index == Some(0) && p.field.is_none() {
-            // A problem with the note as a whole.
-            p.note_index = None;
         }
         match (p.line, p.column) {
             (Some(l), Some(c)) if l > self.lines_before => {
@@ -324,6 +361,26 @@ mod tests {
             .find(|p| p.code == ErrorCode::FieldUnknown)
             .expect("unknown field");
         assert_eq!((unknown.line, unknown.column), (Some(1), Some(36)));
+    }
+
+    #[test]
+    fn document_starts_and_spaced_json_note_files_parse() {
+        assert_eq!(
+            src("---\nid: ox\ntype: prompt_response\nprompt: P\nanswer: A\n")
+                .parse()
+                .unwrap()
+                .id,
+            "ox"
+        );
+        let file = "{\n  \"notes\": [{\"id\": \"ox\", \"type\": \"prompt_response\", \"prompt\": \"P\", \"answer\": \"A\"}]\n}";
+        assert_eq!(src(file).parse().unwrap().id, "ox");
+        // Line numbers stay those of the text as given.
+        let p = problems("---\ntype: prompt_response\nprompt: P\nanswr: A\n");
+        let unknown = p
+            .iter()
+            .find(|p| p.code == ErrorCode::FieldUnknown)
+            .expect("unknown field");
+        assert_eq!(unknown.line, Some(4));
     }
 
     #[test]

@@ -99,8 +99,10 @@ pub fn event_kind(kind: u16) -> &'static str {
     }
 }
 
-/// `s` cut to `width` display columns, with `…` when cut.
+/// `s` cut to `width` display columns, with `…` when cut. Control
+/// characters are removed, since `s` is often deck content.
 pub fn truncate(s: &str, width: usize) -> String {
+    let s = &crate::paint::clean(s);
     if s.width() <= width {
         return s.to_string();
     }

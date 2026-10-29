@@ -110,7 +110,7 @@ impl Painter<'_> {
                     let n = occlusion.masks.len();
                     self.out.push(format!(
                         "[image: {}; {n} mask{}]",
-                        occlusion.alt,
+                        clean(&occlusion.alt),
                         if n == 1 { "" } else { "s" }
                     ));
                 }
@@ -153,9 +153,9 @@ impl Painter<'_> {
                         .segments
                         .iter()
                         .map(|s| match s.kind {
-                            DiffKind::Same => s.text.clone(),
-                            DiffKind::Extra => a.sgr("31;9", &s.text),
-                            DiffKind::Missing => a.sgr("32;4", &s.text),
+                            DiffKind::Same => clean(&s.text),
+                            DiffKind::Extra => a.sgr("31;9", &clean(&s.text)),
+                            DiffKind::Missing => a.sgr("32;4", &clean(&s.text)),
                         })
                         .collect();
                     self.out.push(format!("Typed{label}: {diff}  {verdict}"));
@@ -164,7 +164,8 @@ impl Painter<'_> {
                         .push(format!("Typed{label}: {}  ({verdict})", c.typed));
                 }
                 if !c.correct {
-                    self.out.push(format!("Expected{label}: {}", c.expected));
+                    self.out
+                        .push(format!("Expected{label}: {}", clean(&c.expected)));
                 }
             }
             None => {
@@ -175,14 +176,16 @@ impl Painter<'_> {
                     .find(|t| t.slot == slot)
                     .and_then(|t| t.expected.as_deref())
                     .unwrap_or("");
-                self.out.push(format!("Expected{label}: {expected}"));
+                self.out
+                    .push(format!("Expected{label}: {}", clean(expected)));
             }
         }
     }
 
     fn part(&mut self, part: &PartNode, indent: &str) {
         if let Some(l) = &part.label {
-            self.out.push(format!("{indent}{}", self.ansi().dim(l)));
+            self.out
+                .push(format!("{indent}{}", self.ansi().dim(&clean(l))));
         }
         self.blocks(&part.blocks, indent);
         self.media(&part.media, indent);
@@ -276,7 +279,13 @@ impl Painter<'_> {
                 let rows: Vec<(bool, Vec<Option<String>>)> = [head, body, foot]
                     .iter()
                     .enumerate()
-                    .flat_map(|(group, rows)| rows.iter().map(move |r| (group == 0, r)))
+                    .flat_map(|(group, rows)| rows.iter().map(move |r| (group, r)))
+                    // `thead` rows, and leading rows of only `th` cells.
+                    .scan(true, |leading, (group, r)| {
+                        let all_th = !r.cells.is_empty() && r.cells.iter().all(|c| c.header);
+                        *leading &= group == 0 || all_th;
+                        Some((*leading, r))
+                    })
                     .map(|(is_head, r)| (is_head, self.table_row(r, *columns)))
                     .collect();
                 for line in table(&rows, *columns as usize, a) {
@@ -317,19 +326,19 @@ impl Painter<'_> {
         let mut s = String::new();
         for i in inlines {
             match i {
-                Inline::Text { text, style } => s.push_str(&styled(a, text, style)),
+                Inline::Text { text, style } => s.push_str(&styled(a, &clean(text), style)),
                 Inline::LineBreak => s.push('\n'),
                 Inline::Ruby { base, annotation } => {
                     s.push_str(&self.inlines(base));
                     s.push_str(&a.dim(&format!("({})", self.inlines(annotation))));
                 }
                 Inline::Math { mathml, style } => s.push_str(&styled(a, &math_text(mathml), style)),
-                Inline::ClozeHole { text, .. } => s.push_str(&a.sgr("1;36", text)),
+                Inline::ClozeHole { text, .. } => s.push_str(&a.sgr("1;36", &clean(text))),
                 Inline::Input {
                     slot, placeholder, ..
                 } => {
                     let n = self.slot_label(*slot);
-                    let inner = placeholder.as_deref().unwrap_or("…");
+                    let inner = clean(placeholder.as_deref().unwrap_or("…"));
                     let t = if n.is_empty() {
                         format!("[{inner}]")
                     } else {
@@ -343,6 +352,15 @@ impl Painter<'_> {
     }
 }
 
+/// Deck content without control characters (except newline and tab), so a
+/// deck cannot send escape sequences to the terminal (colors, the title,
+/// the clipboard).
+pub fn clean(s: &str) -> String {
+    s.chars()
+        .filter(|c| *c == '\n' || *c == '\t' || !c.is_control())
+        .collect()
+}
+
 fn media_placeholder(m: &MediaSlot) -> String {
     let kind = match m.kind {
         MediaKind::Image => "image",
@@ -350,15 +368,16 @@ fn media_placeholder(m: &MediaSlot) -> String {
         MediaKind::Video => "video",
     };
     match m.alt.as_deref().or(m.label.as_deref()) {
-        Some(name) => format!("[{kind}: {name}]"),
+        Some(name) => format!("[{kind}: {}]", clean(name)),
         None => format!("[{kind}]"),
     }
 }
 
 /// SGR codes for a run of text.
 fn styled(a: Ansi, text: &str, st: &Style) -> String {
+    let link = st.link.as_deref().map(clean);
     if !a.on {
-        return match &st.link {
+        return match &link {
             Some(href) if href != text => format!("{text} <{href}>"),
             _ => text.to_string(),
         };
@@ -395,7 +414,7 @@ fn styled(a: Ansi, text: &str, st: &Style) -> String {
         _ => {}
     }
     let mut out = a.sgr(&codes.join(";"), text);
-    if let Some(href) = &st.link
+    if let Some(href) = &link
         && href != text
     {
         out.push_str(&a.dim(&format!(" <{href}>")));
@@ -487,7 +506,7 @@ enum MathNode {
 pub fn math_text(mathml: &str) -> String {
     let mut pos = 0;
     let nodes = parse_math(mathml, &mut pos);
-    linear(&nodes).trim().to_string()
+    clean(linear(&nodes).trim())
 }
 
 fn parse_math(s: &str, pos: &mut usize) -> Vec<MathNode> {
@@ -625,6 +644,14 @@ mod tests {
         assert_eq!(
             math_text("<math><msubsup><mo>∫</mo><mn>0</mn><mn>1</mn></msubsup><mi>x</mi></math>"),
             "∫_0^1x"
+        );
+    }
+
+    #[test]
+    fn content_cannot_send_escape_sequences() {
+        assert_eq!(
+            clean("a\x1b]0;title\x07b\x1b[31mc\u{9b}d\ne\tf"),
+            "a]0;titleb[31mcd\ne\tf"
         );
     }
 
