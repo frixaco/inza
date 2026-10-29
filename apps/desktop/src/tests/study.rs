@@ -394,3 +394,22 @@ fn wide_math_scrolls_inside_the_card(cx: &mut TestAppContext) {
         "scrolled to the end: {content:?} in {math:?}"
     );
 }
+
+/// Opening the store while another connection writes to it (the sync
+/// worker creating it, the CLI with --data-dir) waits for the lock instead
+/// of failing: opening writes the schema and sets WAL.
+#[test]
+fn the_store_opens_while_another_connection_holds_the_write_lock() {
+    let dir = super::TempDir::new();
+    let acct = Account::open(dir.0.join("account")).unwrap();
+    std::fs::create_dir_all(acct.store_path().parent().unwrap()).unwrap();
+    let other = rusqlite::Connection::open(acct.store_path()).unwrap();
+    other.execute_batch("BEGIN IMMEDIATE").unwrap();
+    let release = std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        other.execute_batch("COMMIT").unwrap();
+    });
+    let store = acct.open_store();
+    release.join().unwrap();
+    assert!(store.is_ok(), "{:?}", store.err());
+}
