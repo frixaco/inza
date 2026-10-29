@@ -88,6 +88,8 @@ data class SyncStatus(
 class SyncController(
     private val core: Core,
     private val account: Account,
+    /** The database this controller syncs ([Account.databaseName]); it syncs only while its account is signed in. */
+    private val database: String,
     private val signIn: SignIn,
     private val syncStore: Lazy<AccountStoreInterface>,
     private val mediaStore: Lazy<AccountStoreInterface>,
@@ -108,7 +110,7 @@ class SyncController(
     }
 
     private val triggers = Channel<Trigger>(Channel.UNLIMITED)
-    private val state = MutableStateFlow(SyncStatus(lastSyncedMs = account.lastSyncedMs))
+    private val state = MutableStateFlow(SyncStatus(lastSyncedMs = account.lastSyncedMs(database)))
     val status: StateFlow<SyncStatus> = state.asStateFlow()
 
     private val liveState = MutableStateFlow(false)
@@ -214,9 +216,9 @@ class SyncController(
         }
     }
 
-    /** One sync with the server, or null when signed out. */
+    /** One sync with the server, or null when signed out or signed in to another account than this database's. */
     private suspend fun syncOnce(): SyncOutcome? {
-        if (account.session.value == null) return null
+        if (account.session.value == null || account.databaseName() != database) return null
         state.update { it.copy(running = true) }
         val outcome = try {
             val first = attempt(signIn.accessToken())
@@ -243,8 +245,8 @@ class SyncController(
     private fun report(outcome: SyncOutcome) {
         Log.i(TAG, "sync: $outcome")
         val reached = outcome is SyncOutcome.Synced
-        if (reached) account.lastSyncedMs = clock()
-        state.update { SyncStatus(running = false, lastSyncedMs = if (reached) account.lastSyncedMs else it.lastSyncedMs, outcome = outcome) }
+        if (reached) account.setLastSyncedMs(database, clock())
+        state.update { SyncStatus(running = false, lastSyncedMs = if (reached) account.lastSyncedMs(database) else it.lastSyncedMs, outcome = outcome) }
     }
 
     private fun exchange(http: OkHttpTransport, token: String): SyncOutcome = try {

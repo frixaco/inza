@@ -15,6 +15,8 @@ import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawingPadding
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.key
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.lifecycleScope
@@ -64,8 +66,14 @@ class MainActivity : ComponentActivity(), Host {
             // Else the activity was recreated in this process: the graph kept the screens.
         }
         handleRedirect(intent)
+        val app = application as InzaApplication
         setContent {
-            InzaApp(graph, this, fixtures = { loadAssetFixtures(assets) }, nav = nav, notices = notices)
+            // A sign-in to another account opens its database in a new graph.
+            val current = app.graphs.collectAsState().value ?: return@setContent
+            current.fold(
+                onSuccess = { g -> key(g) { InzaApp(g, this, fixtures = { loadAssetFixtures(assets) }, nav = g.nav, notices = notices) } },
+                onFailure = { Unavailable(it.userMessage()) },
+            )
         }
     }
 
@@ -81,11 +89,11 @@ class MainActivity : ComponentActivity(), Host {
 
     override fun onStart() {
         super.onStart()
-        graph.getOrNull()?.sync?.setForeground(true)
+        (application as InzaApplication).setForeground(true)
     }
 
     override fun onStop() {
-        graph.getOrNull()?.sync?.setForeground(false)
+        (application as InzaApplication).setForeground(false)
         super.onStop()
     }
 

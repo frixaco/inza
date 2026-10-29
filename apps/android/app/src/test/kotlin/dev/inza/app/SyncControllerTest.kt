@@ -145,11 +145,13 @@ class SyncControllerTest {
         store: AccountStoreInterface,
         account: Account = signedInAccount(server.url("/").toString()),
         random: Random = Random,
+        database: String? = null,
     ): Pair<SyncController, Core> {
         val core = Core(store, StandardTestDispatcher(testScheduler))
         val sync = SyncController(
             core = core,
             account = account,
+            database = database ?: account.databaseName(),
             signIn = SignIn(account, OkHttpClient(), ""),
             syncStore = lazyOf(store),
             mediaStore = lazyOf(store),
@@ -314,6 +316,29 @@ class SyncControllerTest {
         assertEquals("Bearer old", server.takeRequest().getHeader("Authorization"))
         assertEquals("/token", server.takeRequest().path)
         assertEquals("Bearer new", server.takeRequest().getHeader("Authorization"))
+    }
+
+    @Test
+    fun eachAccountHasItsOwnDatabaseAndNeverSyncsAnothers() = runTest {
+        val account = signedInAccount(server.url("/").toString())
+        val first = account.databaseName()
+        // The database of another account, open while this one is signed in: no sync.
+        val (sync, core) = controller(fakeStore { ok }, account, database = "account-other.sqlite")
+        sync.setForeground(true)
+        sync.syncNow()
+        core.onLocalChange()
+        advanceTimeBy(20 * FIVE_MIN)
+        assertEquals(emptyList<Long>(), syncs)
+
+        account.storeTokens(Tokens("t2"), account = "second", tokenEndpoint = null)
+        val second = account.databaseName()
+        assertTrue("$first, $second", first != second)
+        account.signOut()
+        assertEquals("signed out: the one used last", second, account.databaseName())
+        account.storeTokens(Tokens("t3"), account = "tester", tokenEndpoint = null)
+        assertEquals("the first account keeps its database", first, account.databaseName())
+        account.storeTokens(Tokens("t4"), account = "second", tokenEndpoint = null)
+        assertEquals(second, account.databaseName())
     }
 
     @Test
