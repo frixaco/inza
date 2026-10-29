@@ -94,7 +94,9 @@ class Core(
      * together (which user-wide limits can make smaller than the sum).
      */
     suspend fun summaries(): Pair<List<DeckSummary>, DueCounts> = read {
-        val decks = liveDecks().map { DeckSummary(it, queueOf(it.id).counts) }
+        // One read of the records for every deck, not one queue per deck.
+        val counts = decode(ListSerializer(DeckCounts.serializer()), op("deck_counts")).associate { it.deckId to it.counts }
+        val decks = liveDecks().map { DeckSummary(it, counts[it.id] ?: DueCounts()) }
         decks to queueOf(null).counts
     }
 

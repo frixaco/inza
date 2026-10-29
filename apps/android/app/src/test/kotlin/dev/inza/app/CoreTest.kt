@@ -102,6 +102,18 @@ class CoreTest {
     }
 
     @Test
+    fun theDeckListCountsEachDeckAlone() = runBlocking<Unit> {
+        val first = importSample()
+        core.applyImport(core.prepareImport(sample), ImportChoices(target = ImportChoices.Target(TargetChoice.Separate)))
+        core.answer(core.next(first).second!!.cardId, Grade.Again, 1_000, first)
+
+        val (decks, _) = core.summaries()
+        assertEquals(2, decks.size)
+        for (d in decks) assertEquals(d.deck.title, core.queue(d.deck.id).counts, d.counts)
+        assertNotEquals("one answer moved a card of the first deck only", decks[0].counts, decks[1].counts)
+    }
+
+    @Test
     fun suspendedCardsLeaveTheQueue() = runBlocking<Unit> {
         val deckId = importSample()
         val card = core.next(deckId).second!!.cardId
