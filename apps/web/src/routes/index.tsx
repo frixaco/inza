@@ -93,21 +93,23 @@ function Decks() {
             <div className="counts__row counts__row--head"><span>New</span><span>Lrn</span><span>Due</span></div>
           </div>
           {data.rows.map((r) => (
-            <div key={r.deck.id} className="deck-item">
-            <Link
-              to="/study"
-              search={{ deck: r.deck.id }}
-              className="deck-row"
-              aria-label={`${r.deck.title}: ${r.counts.new} new, ${r.counts.learning} learning, ${r.counts.review} due`}
-            >
+            <div key={r.deck.id} className="deck-row deck-row--link">
               <div className="deck-row__main">
                 <div className="deck-row__text">
-                  <span className="deck-row__title">{r.deck.title}</span>
+                  <Link
+                    to="/study"
+                    search={{ deck: r.deck.id }}
+                    className="deck-row__title deck-row__stretch"
+                    aria-label={`Study ${r.deck.title}: ${r.counts.new} new, ${r.counts.learning} learning, ${r.counts.review} due`}
+                  >
+                    {r.deck.title}
+                  </Link>
                   <span className="deck-row__sub">
                     <strong>{fmtInt(r.done)} / {fmtInt(r.done + r.total)}</strong>
                     <span>{fmtInt(r.cards)} cards</span>
                   </span>
                 </div>
+                <Link to="/deck/$id" params={{ id: r.deck.id }} className="btn btn--ghost btn--sm deck-row__opts" aria-label={`${r.deck.title} options`}>Options</Link>
                 <div className="counts__row">
                   <Count n={r.counts.new} cls="c-new" />
                   <Count n={r.counts.learning} cls="c-learn" />
@@ -115,8 +117,6 @@ function Decks() {
                 </div>
               </div>
               <Meter done={r.done} left={r.total} />
-            </Link>
-            <Link to="/deck/$id" params={{ id: r.deck.id }} className="btn btn--ghost btn--sm deck-item__opts" aria-label={`${r.deck.title} options`}>Options</Link>
             </div>
           ))}
         </div>
