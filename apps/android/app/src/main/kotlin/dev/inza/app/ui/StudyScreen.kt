@@ -48,6 +48,8 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
+import androidx.tracing.traceAsync
+import dev.inza.app.core.AllAnswers
 import dev.inza.app.core.Core
 import dev.inza.app.core.CoreTypedComparer
 import dev.inza.app.core.DueCounts
@@ -132,6 +134,11 @@ class StudySession(private val core: Core, private val playback: Playback, priva
     /** The account revision this session last read; changes after it come from elsewhere. */
     private var seen = -1L
 
+    /** The shown card's back and its grade schedules, read at [revision] before the reveal ([prepareBack]). */
+    private class Back(val cardId: String, val revision: Long, val shown: ShownCard, val answers: AllAnswers)
+
+    private var back: Back? = null
+
     /** Cards answered in this session, latest last, so undoing an answer shows its card again. */
     private val answered = ArrayDeque<String>()
 
@@ -152,7 +159,7 @@ class StudySession(private val core: Core, private val playback: Playback, priva
     }
 
     /** Shows the next card, or [cardId] when given. */
-    suspend fun start(cardId: String? = null) = run { next(cardId) }
+    suspend fun start(cardId: String? = null) = traceAsync("study.start", 0) { run { next(cardId) } }
 
     private suspend fun next(cardId: String? = null) {
         val (queue, entry) = core.next(deckId)
@@ -184,18 +191,44 @@ class StudySession(private val core: Core, private val playback: Playback, priva
         if (card.autoplay) playback.play(card.card.autoplay, card.media) else playback.stop()
     }
 
-    suspend fun reveal() = run {
+    private suspend fun readBack(cardId: String): Back {
+        val revision = core.changes.value
+        return Back(cardId, revision, core.show(cardId, back = true), core.previewAnswers(cardId))
+    }
+
+    /**
+     * Reads the shown card's back while the learner looks at the front, so
+     * the reveal does not wait for the core. A change to the account in the
+     * meantime makes the reveal read it again.
+     */
+    suspend fun prepareBack() = lock.withLock {
+        val v = view as? StudyView.Card ?: return@withLock
+        if (v.revealed || back?.cardId == v.shown.cardId) return@withLock
+        back = try {
+            readBack(v.shown.cardId)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            null // The reveal reads it again and shows the error.
+        }
+    }
+
+    suspend fun reveal() = traceAsync("study.reveal", 0) { revealNow() }
+
+    private suspend fun revealNow() = run {
         val v = view as? StudyView.Card ?: return@run
         if (v.revealed) return@run
-        val back = core.show(v.shown.cardId, back = true)
-        val answers = core.previewAnswers(v.shown.cardId)
+        val b = back?.takeIf { it.cardId == v.shown.cardId && it.revision == core.changes.value } ?: readBack(v.shown.cardId)
+        back = null
         val now = System.currentTimeMillis()
-        view = v.copy(shown = back, revealed = true, intervals = Grade.entries.associateWith { intervalLabel(answers.byGrade(it).schedule, now) })
-        autoplay(back)
+        view = v.copy(shown = b.shown, revealed = true, intervals = Grade.entries.associateWith { intervalLabel(b.answers.byGrade(it).schedule, now) })
+        autoplay(b.shown)
     }
 
     /** Answers the shown card and moves on; returns a note about a leech, if the answer made one. */
-    suspend fun grade(grade: Grade): String? {
+    suspend fun grade(grade: Grade): String? = traceAsync("study.grade", 0) { gradeNow(grade) }
+
+    private suspend fun gradeNow(grade: Grade): String? {
         var leech: String? = null
         run {
             val v = view as? StudyView.Card ?: return@run
@@ -279,6 +312,9 @@ fun StudyScreen(ctx: ScreenContext, deckId: String, title: String, onBack: (() -
         runCatching { focus.requestFocus() }
     }
     LaunchedEffect(revision) { session.refresh() }
+    // The back is read while the learner looks at the front.
+    val front = (session.view as? StudyView.Card)?.takeIf { !it.revealed }?.shown
+    LaunchedEffect(front) { if (front != null) session.prepareBack() }
     // Intraday learning comes back by itself.
     val waiting = session.view as? StudyView.Waiting
     LaunchedEffect(waiting) {
