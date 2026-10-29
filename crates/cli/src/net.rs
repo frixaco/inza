@@ -7,9 +7,10 @@
 //! CLI asks it for a token directly. `--token` saves a given JWT.
 //!
 //! Sync: `inza_core::http::HttpTransport` over blocking reqwest, events
-//! first (SYNC_DESIGN §8), then media (§10). Network failures, 429, and 5xx
-//! are retried a few times with the §9.7 backoff; a refused token is
-//! refreshed once.
+//! first (SYNC_DESIGN §8), then media (§10). Network failures, timeouts,
+//! 429, and 5xx are retried with the §9.7 backoff until five fail in a row;
+//! a refused token is refreshed once. One sync runs at a time per profile
+//! (§8.5).
 
 use std::time::{Duration, Instant};
 
@@ -36,11 +37,17 @@ const SYNC_RETRIES: u32 = 5;
 /// A longer `Retry-After` ends the command instead of waiting.
 const MAX_RETRY_AFTER_MS: u64 = 60_000;
 
+/// A whole request to the server: a sync batch or snapshot range is at
+/// most a few MiB, so a server that answers nothing for this long is
+/// down or stuck.
+const REQUEST_TIMEOUT: Duration = Duration::from_secs(120);
+/// A whole media transfer (up to 100 MiB, SYNC_DESIGN §10).
+const MEDIA_TIMEOUT: Duration = Duration::from_secs(600);
+
 fn http() -> reqwest::blocking::Client {
     reqwest::blocking::Client::builder()
         .connect_timeout(Duration::from_secs(15))
-        // A whole request, including a 100 MiB media transfer (§10).
-        .timeout(Duration::from_secs(600))
+        .timeout(REQUEST_TIMEOUT)
         .user_agent(concat!("inza-cli/", env!("CARGO_PKG_VERSION")))
         .build()
         .expect("the TLS backend initializes")
@@ -467,7 +474,9 @@ impl HttpClient for Http {
             "POST" => self.client.post(url).body(req.body),
             other => return Err(format!("unsupported method {other}")),
         };
-        if !absolute {
+        if absolute {
+            b = b.timeout(MEDIA_TIMEOUT);
+        } else {
             b = b.bearer_auth(&self.token);
         }
         if let Some(ct) = req.content_type {
@@ -564,6 +573,12 @@ pub fn sync(p: &mut Profile, s: &mut Store, download: MediaDownload) -> Result<S
             "this profile is signed in to {saved}, not {server}: use another --profile, or `inza login --server {server}`"
         )));
     }
+    // One sync in flight per device (SYNC_DESIGN §8.5): a second `inza
+    // sync` on this profile waits for the first. Then the sign-in is read
+    // again, since the first may have refreshed it (a refresh token works
+    // once).
+    let _lock = p.lock_sync()?;
+    p.reload()?;
     let token = access_token(p)?;
     let mut t = HttpTransport::new(Http {
         base: server.clone(),
@@ -572,12 +587,28 @@ pub fn sync(p: &mut Profile, s: &mut Store, download: MediaDownload) -> Result<S
     });
     let mut backoff = Backoff::new();
     let mut refreshed = false;
+    // The retries count failures in a row: a round that went through (the
+    // outbox shrank, or the cursor moved) starts the count again, so a
+    // long sync on a bad network ends only when it stops moving.
+    let progress = |s: &Store| -> Result<(usize, u64)> {
+        let d = s.device();
+        Ok((
+            d.unacked().map_err(inza_core::Error::from)?,
+            d.state().map_err(inza_core::Error::from)?.cursor,
+        ))
+    };
+    let mut last = progress(s)?;
     let rep = loop {
         let err = match s.sync(&mut t) {
             Ok(rep) => break rep,
             Err(inza_core::Error::Sync(e)) => e,
             Err(e) => return Err(e.into()),
         };
+        let now = progress(s)?;
+        if now.0 < last.0 || now.1 > last.1 {
+            backoff.reset();
+        }
+        last = now;
         match err {
             SyncError::Http { status: 401, .. } if !refreshed => {
                 refreshed = true;
@@ -618,6 +649,20 @@ pub fn sync(p: &mut Profile, s: &mut Store, download: MediaDownload) -> Result<S
                 );
                 std::thread::sleep(Duration::from_millis(ms));
             }
+            // Another command wrote to the store while the sync read it
+            // (SQLite does not wait then): the sync is safe to run again.
+            SyncError::Sqlite(e)
+                if backoff.attempts() < SYNC_RETRIES
+                    && matches!(
+                        e.sqlite_error_code(),
+                        Some(
+                            rusqlite::ErrorCode::DatabaseBusy | rusqlite::ErrorCode::DatabaseLocked
+                        )
+                    ) =>
+            {
+                std::thread::sleep(Duration::from_millis(backoff.next_delay(jitter(), None)));
+            }
+            SyncError::Sqlite(e) => return Err(crate::error::storage(&e)),
             e => return Err(Error::network(describe(&e, &server))),
         }
     };

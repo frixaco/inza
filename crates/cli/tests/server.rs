@@ -24,6 +24,7 @@ mod common;
 use std::collections::BTreeSet;
 use std::sync::atomic::{AtomicU32, Ordering};
 
+use common::proxy::{Fault, Proxy};
 use common::{Env, json, stdout, strings};
 use serde_json::Value;
 
@@ -50,17 +51,22 @@ fn account(name: &str) -> String {
 /// Signs the profiles in to one new account.
 fn sign_in(e: &Env, profiles: &[&str], name: &str) -> String {
     let acc = account(name);
+    sign_in_as(e, &server(), profiles, &acc);
+    acc
+}
+
+/// Signs the profiles in to `acc` on `url`.
+fn sign_in_as(e: &Env, url: &str, profiles: &[&str], acc: &str) {
     for p in profiles {
         let o = e.run_in(
             p,
-            &["login", "--server", &server(), "--account", &acc, "--json"],
+            &["login", "--server", url, "--account", acc, "--json"],
             None,
         );
         assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
         assert!(String::from_utf8_lossy(&o.stderr).contains("Local mode"));
-        assert_eq!(json(&o)["account"], acc.as_str());
+        assert_eq!(json(&o)["account"], acc);
     }
-    acc
 }
 
 fn sync(e: &Env, profile: &str) -> Value {
@@ -484,4 +490,139 @@ fn a_mask_conflict_takes_a_json_value() {
     sync(&e, "a");
     let m = &e.ok_in("a", &["note", "show", key])["note"]["masks"][0]["answer"];
     assert!(m.to_string().contains("mine"), "{m}");
+}
+
+/// Notes of about 300 KiB each, so a sync needs a round for every few.
+fn big_notes(e: &Env, profile: &str, n: usize) {
+    e.ok_in(profile, &["deck", "create", "me/big", "Big"]);
+    for i in 0..n {
+        let file = format!("n{i}.yaml");
+        e.write(
+            &file,
+            &format!(
+                "{{id: n{i}, type: prompt_response, prompt: P{i}, answer: \"{}\"}}",
+                "x".repeat(300_000)
+            ),
+        );
+        e.ok_in(profile, &["note", "add", "me/big", &file]);
+    }
+}
+
+#[test]
+#[ignore = "needs a server: INZA_TEST_SERVER (see the file comment)"]
+fn sync_goes_through_a_bad_network() {
+    let e = Env::new();
+    let p = Proxy::start(&server());
+    let acc = account("faults");
+    sign_in_as(&e, &p.url, &["a"], &acc);
+    sign_in_as(&e, &server(), &["b"], &acc);
+    big_notes(&e, "a", 24);
+    // More failures than the retries of one command, but each one after
+    // a round that went through: the sync goes on to the end.
+    let faults = [
+        Fault::DropResponse,
+        Fault::Reset,
+        Fault::DropUpload,
+        Fault::Status(500),
+        Fault::Status(429),
+        Fault::DropResponse,
+        Fault::Status(503),
+    ];
+    let script: Vec<Fault> = faults.iter().flat_map(|f| [*f, Fault::Pass]).collect();
+    p.script(&script);
+    let v = sync(&e, "a");
+    assert_eq!(v["rejected"], 0, "{v}");
+    let failed = p.log().iter().filter(|f| **f != Fault::Pass).count();
+    assert!(failed >= 6, "{:?}", p.log());
+    p.clear();
+
+    // Nothing was lost or stored twice.
+    sync(&e, "b");
+    let notes = e.ok_in("b", &["note", "list", "me/big"]);
+    assert_eq!(notes.as_array().unwrap().len(), 24);
+    assert_eq!(
+        note_field(&e, "b", "me/big:n23", "answer")
+            .as_str()
+            .unwrap()
+            .len(),
+        300_000
+    );
+    assert_eq!(sync(&e, "a")["rounds"], 1);
+
+    // Six failures in a row end the command; the changes stay queued.
+    e.ok_in("a", &["note", "edit", "me/big:n0", "--set", "answer=later"]);
+    p.script(&[Fault::Reset; 6]);
+    e.err_in("a", &["sync"], "network");
+    assert_eq!(e.ok_in("a", &["status"])["unsent_changes"], 1);
+    // An older client (HTTP 426) keeps them too.
+    p.script(&[Fault::Status(426)]);
+    let m = e.err_in("a", &["sync"], "update_required");
+    assert!(m.contains("stay queued"), "{m}");
+    assert_eq!(e.ok_in("a", &["status"])["unsent_changes"], 1);
+    sync(&e, "a");
+    sync(&e, "b");
+    assert_eq!(note_field(&e, "b", "me/big:n0", "answer"), "later");
+}
+
+#[test]
+#[ignore = "needs a server: INZA_TEST_SERVER (see the file comment)"]
+fn commands_on_one_profile_at_once() {
+    let e = Env::new();
+    sign_in(&e, &["a", "b"], "parallel");
+    // Enough notes that a sync takes a while to apply.
+    let mut t = String::from("notes:\n");
+    for i in 0..300 {
+        t.push_str(&format!(
+            "  - {{id: m{i}, type: prompt_response, prompt: Q{i}, answer: A}}\n"
+        ));
+    }
+    e.write("pkg/deck.yaml", "format: open-deck\nid: me/d\ntitle: D\n");
+    e.write("pkg/notes/n.yaml", &t);
+    e.ok_in("a", &["deck", "import", "pkg", "--yes"]);
+    sync(&e, "a");
+    sync(&e, "b");
+    // Syncs, answers, and new notes at the same time on one profile: one
+    // sync runs at a time, and each command waits for the others' writes.
+    std::thread::scope(|s| {
+        let mut runs = Vec::new();
+        for i in 0..8 {
+            let e = &e;
+            runs.push(s.spawn(move || {
+                let note = format!("{{id: n{i}, type: prompt_response, prompt: P{i}, answer: A}}");
+                e.ok_in("a", &["note", "add", "me/d", "--note", &note]);
+            }));
+            runs.push(s.spawn(move || {
+                e.ok_in("a", &["study", "--grade", "good"]);
+            }));
+            runs.push(s.spawn(move || {
+                e.ok_in("a", &["sync", "--media", "none"]);
+            }));
+            runs.push(s.spawn(move || {
+                e.ok_in("b", &["sync", "--media", "none"]);
+            }));
+        }
+        for r in runs {
+            r.join().unwrap();
+        }
+    });
+    sync(&e, "a");
+    sync(&e, "b");
+    let cards = |p| {
+        let mut v: Vec<(String, Value)> = e
+            .ok_in(p, &["card", "list"])
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|c| {
+                (
+                    c["card_id"].as_str().unwrap().to_string(),
+                    c["reps"].clone(),
+                )
+            })
+            .collect();
+        v.sort_by(|x, y| x.0.cmp(&y.0));
+        v
+    };
+    assert_eq!(cards("a").len(), 308);
+    assert_eq!(cards("a"), cards("b"));
 }

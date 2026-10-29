@@ -66,28 +66,43 @@ impl Profile {
                     .join(name)
             }
         };
-        let path = dir.join("config.json");
-        let cfg = match std::fs::read(&path) {
-            Ok(b) => serde_json::from_slice(&b).map_err(|e| {
-                Error::io(
-                    &path,
-                    format!(
-                        "{e}. Fix the file, or move it away and sign in again with `inza login`"
-                    ),
-                )
-            })?,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Config::default(),
-            Err(e) => return Err(Error::io(&path, e)),
-        };
         Ok(Profile {
+            cfg: read_config(&dir)?,
             dir,
-            cfg,
             // An empty `INZA_SERVER` is the same as none.
             server_override: server
                 .filter(|s| !s.trim().is_empty())
                 .map(normalize_server)
                 .transpose()?,
         })
+    }
+
+    /// Reads `config.json` again.
+    pub fn reload(&mut self) -> Result {
+        self.cfg = read_config(&self.dir)?;
+        Ok(())
+    }
+
+    /// Holds `sync.lock` in the profile directory until the guard drops,
+    /// waiting while another process holds it.
+    pub fn lock_sync(&self) -> Result<std::fs::File> {
+        std::fs::create_dir_all(&self.dir).map_err(|e| Error::io(&self.dir, e))?;
+        let path = self.dir.join("sync.lock");
+        let f = std::fs::OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .write(true)
+            .open(&path)
+            .map_err(|e| Error::io(&path, e))?;
+        match f.try_lock() {
+            Ok(()) => {}
+            Err(std::fs::TryLockError::WouldBlock) => {
+                eprintln!("Waiting for another `inza sync` on this profile to end…");
+                f.lock().map_err(|e| Error::io(&path, e))?;
+            }
+            Err(std::fs::TryLockError::Error(e)) => return Err(Error::io(&path, e)),
+        }
+        Ok(f)
     }
 
     /// The server of this run, if any.
@@ -148,6 +163,21 @@ impl Profile {
         let bytes = serde_json::to_vec_pretty(&self.cfg).expect("config serializes");
         write_private(&tmp, &bytes).map_err(|e| Error::io(&tmp, e))?;
         std::fs::rename(&tmp, &path).map_err(|e| Error::io(&path, e))
+    }
+}
+
+/// `config.json` of a profile directory; none is the default.
+fn read_config(dir: &Path) -> Result<Config> {
+    let path = dir.join("config.json");
+    match std::fs::read(&path) {
+        Ok(b) => serde_json::from_slice(&b).map_err(|e| {
+            Error::io(
+                &path,
+                format!("{e}. Fix the file, or move it away and sign in again with `inza login`"),
+            )
+        }),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Config::default()),
+        Err(e) => Err(Error::io(&path, e)),
     }
 }
 

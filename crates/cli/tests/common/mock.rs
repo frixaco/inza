@@ -139,7 +139,7 @@ impl Mock {
     }
 }
 
-fn listen() -> TcpListener {
+pub fn listen() -> TcpListener {
     static NEXT: AtomicU16 = AtomicU16::new(0);
     for _ in 0..90 {
         let port = 18210 + NEXT.fetch_add(1, Ordering::SeqCst) % 90;
