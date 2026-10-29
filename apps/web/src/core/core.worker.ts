@@ -6,6 +6,7 @@
 // for it.
 
 import init, { InzaStore, type PreparedPackage, compareTyped, prepareImportFiles, prepareImportZip } from 'inza-wasm'
+import wasmUrl from '../../../../crates/wasm/pkg/inza_wasm_bg.wasm?url'
 import type { CoreFailure, WorkerRequest, WorkerResponse } from './protocol'
 
 declare const self: DedicatedWorkerGlobalScope
@@ -76,6 +77,21 @@ function request(method: string, path: string, contentType: string | null, range
   }
 }
 
+/** Fetches and starts the wasm. On a first visit no service worker controls
+ *  the page yet: a copy of the response goes to the Cache Storage cache
+ *  `inza-files`, where the service worker's install takes it (src/sw.js),
+ *  so the 11 MB file is downloaded once. */
+async function loadWasm() {
+  const [res, cached] = await Promise.all([fetch(wasmUrl), self.caches?.match(wasmUrl).catch(() => undefined)])
+  // Done before the database counts as open, so the service worker (it
+  // registers then) finds the copy.
+  // Clone before init reads the body: a clone of a read body throws.
+  const copy = res.ok && !cached && self.caches ? res.clone() : null
+  const keep = copy ? caches.open('inza-files').then((c) => c.put(wasmUrl, copy)).catch((e) => console.warn('inza: wasm not kept for the service worker:', e)) : null
+  const [wasm] = await Promise.all([init({ module_or_path: res }), keep])
+  return wasm
+}
+
 /** The core throws `Error`s whose message is its error JSON. */
 function failure(e: unknown): CoreFailure {
   const message = e instanceof Error ? e.message : String(e)
@@ -135,7 +151,7 @@ const handlers: Record<string, (a: Args) => unknown> = {
       countOpfsWrites()
     }
     const t0 = performance.now()
-    opening ??= init()
+    opening ??= loadWasm()
       .then(async (wasm) => {
         const t1 = performance.now()
         store = await InzaStore.openOpfs('inza', a.name)
