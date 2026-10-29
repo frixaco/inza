@@ -152,6 +152,13 @@ final class AppCore: @unchecked Sendable {
         try await call("decks")
     }
 
+    /// The queue counts of every live deck, in one call.
+    func deckCounts() async throws -> [String: DueCounts] {
+        struct Entry: Decodable { var deckId: String; var counts: DueCounts }
+        let entries: [Entry] = try await call("deck_counts")
+        return Dictionary(entries.map { ($0.deckId, $0.counts) }, uniquingKeysWith: { a, _ in a })
+    }
+
     func queue(decks: [String]) async throws -> StudyQueue {
         let filter = try Self.json(["decks": decks, "tags": [String]()])
         let json = try await run { try $0.studyQueue(filterJson: filter) }

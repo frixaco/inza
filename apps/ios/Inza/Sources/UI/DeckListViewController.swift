@@ -21,7 +21,8 @@ final class DeckListViewController: UITableViewController, UIDocumentPickerDeleg
     private var all = DueCounts.zero
     private var openConflicts = 0
     private let empty = UIStackView()
-    private var loadGeneration = 0
+    /// The account store (another one in tests).
+    var core: AppCore = .shared
 
     init() {
         super.init(style: .plain)
@@ -93,35 +94,83 @@ final class DeckListViewController: UITableViewController, UIDocumentPickerDeleg
 
     // MARK: Data
 
+    /// The rows of the live decks, by title, with the counts of all decks
+    /// from one `deck_counts` call. `done` and `cards` come from `known`
+    /// (the rows on screen) until `withProgress` fills them in.
+    static func rows(_ core: AppCore, known: [Row] = []) async throws -> [Row] {
+        let decks = try await core.decks()
+            .filter { $0.status == "live" }
+            .sorted { $0.title.localizedStandardCompare($1.title) == .orderedAscending }
+        let counts = decks.isEmpty ? [:] : try await core.deckCounts()
+        let old = Dictionary(known.map { ($0.deck.id, $0) }, uniquingKeysWith: { a, _ in a })
+        return decks.map { d in
+            Row(deck: d, counts: counts[d.id] ?? .zero, done: old[d.id]?.done ?? 0, cards: old[d.id]?.cards ?? 0)
+        }
+    }
+
+    /// `rows` with each deck's answers today and its size. One `stats`
+    /// call per deck, and each reads every card of the account: about
+    /// 0.5 s per deck with 20 000 cards, so this runs after the rows are
+    /// on screen.
+    static func withProgress(_ rows: [Row], _ core: AppCore) async throws -> [Row] {
+        var out = rows
+        for i in out.indices {
+            let stats = try await core.stats(decks: [out[i].deck.id], days: 1)
+            out[i].done = stats.reviewsToday
+            out[i].cards = stats.totalCards
+        }
+        return out
+    }
+
+    /// True while a reload runs; `reloadAgain`: one more after it.
+    private(set) var loading = false
+    private var reloadAgain = false
+
+    /// Reloads the rows: first the decks and counts, then their progress.
+    /// The core runs one call at a time, so a reload asked for during one
+    /// runs once after it, however often it was asked (a push, an
+    /// answer); a long queue of reloads would hold up study.
     func reload() {
-        loadGeneration += 1
-        let mine = loadGeneration
+        guard !loading else {
+            reloadAgain = true
+            return
+        }
+        loading = true
         Task {
-            do {
-                let decks = try await AppCore.shared.decks()
-                    .filter { $0.status == "live" }
-                    .sorted { $0.title.localizedStandardCompare($1.title) == .orderedAscending }
-                var rows: [Row] = []
-                for deck in decks {
-                    let counts = try await AppCore.shared.queue(decks: [deck.id]).counts
-                    let stats = try await AppCore.shared.stats(decks: [deck.id], days: 1)
-                    rows.append(Row(deck: deck, counts: counts, done: stats.reviewsToday, cards: stats.totalCards))
+            defer {
+                loading = false
+                if reloadAgain {
+                    reloadAgain = false
+                    reload()
                 }
-                let all = rows.isEmpty ? .zero : try await AppCore.shared.queue(decks: []).counts
-                let conflicts = try await AppCore.shared.call("conflicts", ["open_only": true], as: [ConflictEntry].self)
-                guard mine == loadGeneration else { return }
+            }
+            do {
+                let rows = try await Self.rows(core, known: self.rows)
+                let all = rows.isEmpty ? .zero : try await core.queue(decks: []).counts
+                let conflicts = try await core.call("conflicts", ["open_only": true], as: [ConflictEntry].self)
                 self.all = all
                 openConflicts = conflicts.count
-                if rows != self.rows {
-                    self.rows = rows
-                    tableView.reloadData()
-                }
+                show(rows)
                 updateHeader()
                 empty.isHidden = !rows.isEmpty
+                guard !reloadAgain else { return }
+                show(try await Self.withProgress(rows, core))
             } catch {
-                guard mine == loadGeneration else { return }
                 showError(error, title: "Could not open the account")
             }
+        }
+    }
+
+    private func show(_ rows: [Row]) {
+        guard rows != self.rows else { return }
+        let sameDecks = rows.map(\.deck.id) == self.rows.map(\.deck.id)
+        self.rows = rows
+        if sameDecks, let visible = tableView.indexPathsForVisibleRows {
+            for path in visible {
+                (tableView.cellForRow(at: path) as? DeckCell)?.configure(rows[path.row])
+            }
+        } else {
+            tableView.reloadData()
         }
     }
 
@@ -454,6 +503,6 @@ private final class DeckCell: UITableViewCell {
         counts.set(c)
         meter.fraction = today == 0 ? 0 : CGFloat(row.done) / CGFloat(today)
         accessibilityLabel = row.deck.title
-        accessibilityValue = "\(c.new) new, \(c.learning) learning, \(c.review) to review. \(row.done) of \(today) done today."
+        accessibilityValue = "\(c.new) new, \(c.learning) learning, \(c.review) to review. \(row.done) of \(today) done today. \(row.cards) card\(row.cards == 1 ? "" : "s")."
     }
 }
