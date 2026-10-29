@@ -8,9 +8,9 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use axum::extract::{FromRef, FromRequestParts, State};
-use axum::http::header::WWW_AUTHENTICATE;
+use axum::http::header::{AUTHORIZATION, WWW_AUTHENTICATE};
 use axum::http::request::Parts;
-use axum::http::{HeaderMap, HeaderValue, StatusCode};
+use axum::http::{HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::Json;
 use inza_sync::types::AccountId;
@@ -211,67 +211,75 @@ impl Verifier {
     }
 }
 
-/// Context for 401 responses: where the resource metadata is.
+/// What the routes need to authenticate a request.
 #[derive(Clone)]
 pub struct AuthContext {
     pub verifier: Verifier,
     pub public_url: String,
 }
 
+/// Where the bearer token may be.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum TokenFrom {
+    /// The `Authorization` header only.
+    Header,
+    /// The header, or the `access_token` query parameter: only for the
+    /// WebSocket, because browsers cannot set headers on one. A query
+    /// parameter ends up in access logs, so no other route accepts it.
+    HeaderOrQuery,
+}
+
 impl AuthContext {
+    /// The protected resource metadata URL of the server root.
     pub fn metadata_url(&self) -> String {
         format!("{}{PRM_PATH}", self.public_url)
     }
 
-    /// HTTP 401 with `WWW-Authenticate` (RFC 6750, RFC 9728 §5.1).
-    pub fn unauthorized(&self, err: &AuthError) -> Response {
+    /// HTTP 401 with `WWW-Authenticate` (RFC 6750 §3, RFC 9728 §5.1)
+    /// naming `metadata_url`, or 503 when the keys are unavailable.
+    pub fn reject(&self, metadata_url: &str, err: Option<&AuthError>) -> Response {
+        let mut v = format!("Bearer resource_metadata=\"{metadata_url}\"");
         match err {
-            AuthError::Invalid(reason) => {
+            None => {}
+            Some(AuthError::Invalid(reason)) => {
                 let desc = reason.replace(['"', '\\'], "'");
-                let v = format!(
-                    "Bearer resource_metadata=\"{}\", error=\"invalid_token\", error_description=\"{desc}\"",
-                    self.metadata_url()
-                );
-                let mut r = (StatusCode::UNAUTHORIZED, "invalid or missing access token").into_response();
-                if let Ok(h) = HeaderValue::from_str(&v) {
-                    r.headers_mut().insert(WWW_AUTHENTICATE, h);
-                }
-                r
+                v.push_str(&format!(", error=\"invalid_token\", error_description=\"{desc}\""));
             }
-            AuthError::Unavailable(reason) => {
+            Some(AuthError::Unavailable(reason)) => {
                 tracing::error!("auth unavailable: {reason}");
-                (StatusCode::SERVICE_UNAVAILABLE, "token verification unavailable").into_response()
+                return (StatusCode::SERVICE_UNAVAILABLE, "token verification unavailable").into_response();
             }
         }
-    }
-
-    /// Reads the bearer token from `Authorization`, or from the
-    /// `access_token` query parameter (browsers cannot set headers on a
-    /// WebSocket).
-    pub fn token<'a>(headers: &'a HeaderMap, query: Option<&'a str>) -> Option<String> {
-        if let Some(h) = headers.get(axum::http::header::AUTHORIZATION).and_then(|v| v.to_str().ok()) {
-            let (scheme, t) = h.split_once(' ')?;
-            return scheme.eq_ignore_ascii_case("bearer").then(|| t.trim().to_string());
+        let mut r = (StatusCode::UNAUTHORIZED, "invalid or missing access token").into_response();
+        if let Ok(h) = HeaderValue::from_str(&v) {
+            r.headers_mut().insert(WWW_AUTHENTICATE, h);
         }
-        query?.split('&').find_map(|kv| kv.strip_prefix("access_token=")).map(|t| t.to_string())
+        r
     }
 
+    /// The bearer token of a request.
+    pub fn token(parts: &Parts, from: TokenFrom) -> Option<String> {
+        if let Some(h) = parts.headers.get(AUTHORIZATION) {
+            let (scheme, t) = h.to_str().ok()?.split_once(' ')?;
+            return (scheme.eq_ignore_ascii_case("bearer") && !t.trim().is_empty()).then(|| t.trim().to_string());
+        }
+        if from == TokenFrom::Header {
+            return None;
+        }
+        parts.uri.query()?.split('&').find_map(|kv| kv.strip_prefix("access_token=")).filter(|t| !t.is_empty()).map(str::to_string)
+    }
+
+    /// Verifies the request's token. The rejection names `metadata_url`.
     #[allow(clippy::result_large_err)]
-    pub async fn authenticate(&self, parts: &Parts) -> Result<Claims, Response> {
-        let Some(token) = Self::token(&parts.headers, parts.uri.query()) else {
-            let mut r = (StatusCode::UNAUTHORIZED, "missing access token").into_response();
-            let v = format!("Bearer resource_metadata=\"{}\"", self.metadata_url());
-            if let Ok(h) = HeaderValue::from_str(&v) {
-                r.headers_mut().insert(WWW_AUTHENTICATE, h);
-            }
-            return Err(r);
+    pub async fn authenticate(&self, parts: &Parts, from: TokenFrom, metadata_url: &str) -> Result<Claims, Response> {
+        let Some(token) = Self::token(parts, from) else {
+            return Err(self.reject(metadata_url, None));
         };
-        self.verifier.verify(&token).await.map_err(|e| self.unauthorized(&e))
+        self.verifier.verify(&token).await.map_err(|e| self.reject(metadata_url, Some(&e)))
     }
 }
 
-/// Extractor: the authenticated account. Any entry point (sync, API, MCP)
-/// uses it.
+/// Extractor: the authenticated account, from the `Authorization` header.
 pub struct Authed(pub Claims);
 
 impl<S> FromRequestParts<S> for Authed
@@ -283,7 +291,24 @@ where
 
     async fn from_request_parts(parts: &mut Parts, state: &S) -> Result<Self, Self::Rejection> {
         let ctx = AuthContext::from_ref(state);
-        ctx.authenticate(parts).await.map(Authed)
+        ctx.authenticate(parts, TokenFrom::Header, &ctx.metadata_url()).await.map(Authed)
+    }
+}
+
+/// Extractor for the WebSocket: like [`Authed`], and also accepts the
+/// `access_token` query parameter.
+pub struct AuthedSocket(pub Claims);
+
+impl<S> FromRequestParts<S> for AuthedSocket
+where
+    AuthContext: FromRef<S>,
+    S: Send + Sync,
+{
+    type Rejection = Response;
+
+    async fn from_request_parts(parts: &mut Parts, state: &S) -> Result<Self, Self::Rejection> {
+        let ctx = AuthContext::from_ref(state);
+        ctx.authenticate(parts, TokenFrom::HeaderOrQuery, &ctx.metadata_url()).await.map(AuthedSocket)
     }
 }
 

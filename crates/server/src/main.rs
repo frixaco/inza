@@ -22,8 +22,7 @@ async fn main() {
             std::process::exit(2);
         }
     };
-    let entry_points = inza_server::entry::entry_points();
-    let (router, _state) = match inza_server::build(&cfg, &entry_points, Arc::new(LogSender)).await {
+    let (router, _state) = match inza_server::build(&cfg, Arc::new(LogSender)).await {
         Ok(r) => r,
         Err(e) => {
             eprintln!("startup: {e}");

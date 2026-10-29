@@ -93,6 +93,18 @@ impl S3Store {
         }
     }
 
+    /// Bytes `lo..=hi` of an object. `None`: no such object.
+    pub async fn get_range_async(&self, key: &str, lo: u64, hi: u64) -> Result<Option<Vec<u8>>> {
+        match self.client.get_object().bucket(&self.bucket).key(key).range(format!("bytes={lo}-{hi}")).send().await {
+            Ok(out) => {
+                let b = out.body.collect().await.map_err(|e| Error::Storage(format!("s3 body: {e}")))?;
+                Ok(Some(b.into_bytes().to_vec()))
+            }
+            Err(e) if e.as_service_error().is_some_and(|s| s.is_no_such_key()) || status(&e) == Some(404) => Ok(None),
+            Err(e) => Err(err(e)),
+        }
+    }
+
     pub async fn exists_async(&self, key: &str) -> Result<bool> {
         match self.client.head_object().bucket(&self.bucket).key(key).send().await {
             Ok(_) => Ok(true),

@@ -16,10 +16,8 @@ use std::sync::Arc;
 
 use axum::Router;
 use axum::extract::{Request, State};
-use axum::http::header::WWW_AUTHENTICATE;
-use axum::http::{HeaderValue, StatusCode};
 use axum::middleware::Next;
-use axum::response::{IntoResponse, Response};
+use axum::response::Response;
 use rmcp::model::{
     CallToolRequestParams, CallToolResponse, CallToolResult, ContentBlock, Implementation, ListResourcesResult,
     ListToolsResult, PaginatedRequestParams, ReadResourceRequestParams, Resource, ReadResourceResponse,
@@ -31,10 +29,8 @@ use rmcp::transport::streamable_http_server::{StreamableHttpServerConfig, Stream
 use rmcp::{ErrorData, RoleServer, ServerHandler};
 use serde_json::Value;
 
-use crate::app::AppState;
-use crate::auth::{AuthContext, AuthError, Claims, MCP_PATH, PRM_PATH};
-use crate::entry::EntryPoint;
-use crate::ops::{CoreOps, Shared, Source};
+use crate::auth::{AuthContext, Claims, MCP_PATH, PRM_PATH, TokenFrom};
+use crate::ops::{CoreOps, Source};
 use crate::tools;
 
 pub const RULES_URI: &str = "inza://format-rules";
@@ -45,29 +41,19 @@ const INSTRUCTIONS: &str = "Inza: spaced repetition. These tools read and change
 - Every write is in the undo log; `undo` reverts the newest change.\n\
 - delete_review_history needs a dry run first, then the returned confirm token.";
 
-/// The MCP entry point.
-pub struct Mcp {
-    pub shared: Arc<Shared>,
-}
-
-impl EntryPoint for Mcp {
-    fn name(&self) -> &'static str {
-        "mcp"
+/// The MCP routes: the streamable HTTP endpoint at [`MCP_PATH`], behind
+/// [`guard`].
+pub fn routes(ops: CoreOps) -> Router {
+    let auth = ops.state().auth().clone();
+    // DNS rebinding protection: only the public host and loopback.
+    let mut hosts: Vec<String> = vec!["localhost".into(), "127.0.0.1".into(), "::1".into()];
+    if let Some(h) = host_of(&auth.public_url) {
+        hosts.push(h);
     }
-
-    fn routes(&self, state: AppState) -> Router {
-        let ops = CoreOps::new(state.clone(), self.shared.clone());
-        let mut hosts: Vec<String> = vec!["localhost".into(), "127.0.0.1".into(), "::1".into()];
-        if let Some(h) = host_of(&state.auth().public_url) {
-            hosts.push(h);
-        }
-        let config = StreamableHttpServerConfig::default().with_json_response(true).with_allowed_hosts(hosts);
-        let service: StreamableHttpService<InzaMcp, LocalSessionManager> =
-            StreamableHttpService::new(move || Ok(InzaMcp { ops: ops.clone() }), Default::default(), config);
-        Router::new()
-            .nest_service(MCP_PATH, service)
-            .layer(axum::middleware::from_fn_with_state(state.auth().clone(), guard))
-    }
+    let config = StreamableHttpServerConfig::default().with_json_response(true).with_allowed_hosts(hosts);
+    let service: StreamableHttpService<InzaMcp, LocalSessionManager> =
+        StreamableHttpService::new(move || Ok(InzaMcp { ops: ops.clone() }), Default::default(), config);
+    Router::new().nest_service(MCP_PATH, service).layer(axum::middleware::from_fn_with_state(auth, guard))
 }
 
 fn host_of(url: &str) -> Option<String> {
@@ -78,30 +64,18 @@ fn host_of(url: &str) -> Option<String> {
 }
 
 /// The auth guard for MCP: verifies the bearer token and puts the
-/// [`Claims`] into the request extensions for the tool handlers.
-async fn guard(State(ctx): State<AuthContext>, mut req: Request, next: Next) -> Response {
+/// [`Claims`] into the request extensions for the tool handlers. A
+/// rejection names the MCP endpoint's resource metadata.
+async fn guard(State(ctx): State<AuthContext>, req: Request, next: Next) -> Response {
     let metadata = format!("{}{PRM_PATH}{MCP_PATH}", ctx.public_url);
-    let challenge = |err: Option<&str>| {
-        let mut v = format!("Bearer resource_metadata=\"{metadata}\"");
-        if let Some(e) = err {
-            v.push_str(&format!(", error=\"invalid_token\", error_description=\"{}\"", e.replace(['"', '\\'], "'")));
-        }
-        let mut r = (StatusCode::UNAUTHORIZED, "invalid or missing access token").into_response();
-        if let Ok(h) = HeaderValue::from_str(&v) {
-            r.headers_mut().insert(WWW_AUTHENTICATE, h);
-        }
-        r
-    };
-    let Some(token) = AuthContext::token(req.headers(), None) else {
-        return challenge(None);
-    };
-    match ctx.verifier.verify(&token).await {
+    let (parts, body) = req.into_parts();
+    match ctx.authenticate(&parts, TokenFrom::Header, &metadata).await {
         Ok(c) => {
+            let mut req = Request::from_parts(parts, body);
             req.extensions_mut().insert(c);
             next.run(req).await
         }
-        Err(AuthError::Invalid(e)) => challenge(Some(&e)),
-        Err(e @ AuthError::Unavailable(_)) => ctx.unauthorized(&e),
+        Err(r) => r,
     }
 }
 

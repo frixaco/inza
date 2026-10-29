@@ -25,25 +25,26 @@
 //!   review history: a dry run returns a token that the real call passes.
 
 use std::collections::HashMap;
+use std::future::Future;
 use std::sync::{Arc, Mutex};
+use std::time::Instant;
 
 use axum::http::StatusCode;
 use inza_core::{Error as CoreError, Store};
 use inza_sync::device::SystemEnv;
-use inza_sync::digest::Digest;
 use inza_sync::event::{Body, Event, conflict_id};
 use inza_sync::outcome::OutcomeStatus;
 use inza_sync::protocol::SnapshotInfo;
 use inza_sync::server::{ServerError, ServerTx};
-use inza_sync::snapshot::{self, PendingEvent, SnapshotData};
-use inza_sync::state::StateStore;
-use inza_sync::types::{AccountId, Epoch, Seq, blake3_hash, hex};
+use inza_sync::server::ServerStore;
+use inza_sync::types::{AccountId, Seq, blake3_hash, hex};
 use serde_json::{Value, json};
 use sqlx_core::query::query;
 use sqlx_core::row::Row;
 use sqlx_postgres::Postgres;
 
-use crate::app::{AppState, now_ms};
+use crate::app::{AppState, now_ms, parse_hash};
+use crate::snapshot;
 
 /// Working stores kept in memory (accounts). Older ones are dropped.
 const CACHE_ACCOUNTS: usize = 32;
@@ -145,13 +146,18 @@ impl OpError {
 pub type OpResult<T> = Result<T, OpError>;
 
 /// A working store database image at a head `seq`.
-type CachedDb = (Seq, Arc<Vec<u8>>);
+#[derive(Clone)]
+struct CachedDb {
+    head: Seq,
+    built: Instant,
+    db: Arc<Vec<u8>>,
+}
 
 /// State shared by the entry points: working store cache and per-account
 /// write locks (one instance orders the writes of an account; across
 /// instances, the §6.1 checks keep concurrent writes safe).
 #[derive(Default)]
-pub struct Shared {
+struct Shared {
     cache: Mutex<HashMap<AccountId, CachedDb>>,
     locks: Mutex<HashMap<AccountId, Arc<tokio::sync::Mutex<()>>>>,
 }
@@ -195,8 +201,8 @@ async fn blocking<T: Send + 'static>(f: impl FnOnce() -> OpResult<T> + Send + 's
 }
 
 impl CoreOps {
-    pub fn new(st: AppState, shared: Arc<Shared>) -> CoreOps {
-        CoreOps { st, shared }
+    pub fn new(st: AppState) -> CoreOps {
+        CoreOps { st, shared: Arc::new(Shared::default()) }
     }
 
     pub fn state(&self) -> &AppState {
@@ -205,7 +211,7 @@ impl CoreOps {
 
     /// The write lock of an account (held across the idempotency check,
     /// the operation, and storing its result).
-    pub async fn lock(&self, account: &AccountId) -> tokio::sync::OwnedMutexGuard<()> {
+    async fn lock(&self, account: &AccountId) -> tokio::sync::OwnedMutexGuard<()> {
         let m = {
             let mut l = self.shared.locks.lock().unwrap();
             if l.len() > 10_000 {
@@ -217,48 +223,31 @@ impl CoreOps {
     }
 
     /// The working store database of an account at its current head (a
-    /// SQLite file image), from the cache or built from Postgres.
+    /// SQLite file image), from the cache or built from Postgres the way a
+    /// snapshot is built ([`snapshot::read_state`]).
     async fn working_db(&self, account: &AccountId) -> OpResult<Arc<Vec<u8>>> {
         let known = self.shared.cache.lock().unwrap().get(account).cloned();
-        let known_head = known.as_ref().map(|(h, _)| *h);
+        let known_head = known.as_ref().map(|c| c.head);
+        let hooks = self.st.hooks().clone();
+        let a = account.clone();
         let data = self
             .st
-            .read(account.clone(), move |tx| {
-                let row = tx.account()?;
-                if Some(row.head_seq) == known_head {
+            .blocking(move |mut s| {
+                let epoch = s.store.current_epoch()?;
+                let mut tx = s.store.begin(&a, false)?;
+                if Some(tx.account()?.head_seq) == known_head {
                     return Ok(None);
                 }
-                let ct = inza_core::schema::CARD;
-                let mut buckets = Vec::with_capacity(256);
-                let mut digest = Digest::ZERO;
-                for b in 0..=255u8 {
-                    let c = tx.bucket_contents(b)?;
-                    digest.add_digest(&c.digest(ct));
-                    buckets.push(c);
-                }
-                let pending = tx
-                    .open_group_members()?
-                    .into_iter()
-                    .filter_map(|e| {
-                        Some(PendingEvent { seq: e.seq, id: e.id, body_hash: e.body_hash, bytes: e.bytes?.to_vec(), outcome: e.outcome })
-                    })
-                    .collect();
-                Ok(Some(SnapshotData {
-                    epoch: row.epoch.unwrap_or(Epoch([0; 16])),
-                    seq: row.head_seq,
-                    cursor_hash: [0; 32],
-                    digest,
-                    buckets,
-                    pending,
-                }))
+                Ok(Some(snapshot::read_state(&mut tx, &hooks, epoch)?.0))
             })
             .await?;
         let Some(data) = data else {
-            return Ok(known.map(|(_, b)| b).unwrap_or_default());
+            return Ok(known.map(|c| c.db).unwrap_or_default());
         };
         let head = data.seq;
+        let card_type = self.st.hooks().schema.card_type;
         let bytes = blocking(move || {
-            let file = snapshot::build(&data, inza_core::schema::CARD)?;
+            let file = inza_sync::snapshot::build(&data, card_type)?;
             let info = SnapshotInfo {
                 epoch: data.epoch,
                 seq: data.seq,
@@ -275,9 +264,12 @@ impl CoreOps {
         let bytes = Arc::new(bytes);
         let mut c = self.shared.cache.lock().unwrap();
         if c.len() >= CACHE_ACCOUNTS && !c.contains_key(account) {
-            c.clear();
+            // Drop the least recently built image.
+            if let Some(oldest) = c.iter().min_by_key(|(_, e)| e.built).map(|(k, _)| k.clone()) {
+                c.remove(&oldest);
+            }
         }
-        c.insert(account.clone(), (head, bytes.clone()));
+        c.insert(account.clone(), CachedDb { head, built: Instant::now(), db: bytes.clone() });
         Ok(bytes)
     }
 
@@ -423,8 +415,34 @@ impl CoreOps {
 
     // ---- idempotency ----
 
+    /// Runs a write under the account's write lock, once per idempotency
+    /// key. A repeated key returns the stored result with `"replayed":
+    /// true` and runs nothing; a key used for another tool is an error. The
+    /// result is stored only when the write changed something (its
+    /// `changes` is not null), so a failed or empty call can be retried
+    /// with the same key. Without a key, the write just runs.
+    pub async fn once<F>(&self, account: &AccountId, key: Option<&str>, tool: &str, f: F) -> OpResult<Value>
+    where
+        F: Future<Output = OpResult<Value>>,
+    {
+        let _guard = self.lock(account).await;
+        let Some(key) = key else { return f.await };
+        if let Some((used_for, mut prev)) = self.idempotent_result(account, key).await? {
+            if used_for != tool {
+                return Err(invalid(format!("idempotency key `{key}` was already used for `{used_for}`; use a new key")));
+            }
+            prev["replayed"] = Value::Bool(true);
+            return Ok(prev);
+        }
+        let result = f.await?;
+        if result.get("changes").is_some_and(|c| !c.is_null()) {
+            self.store_result(account, key, tool, &result).await?;
+        }
+        Ok(result)
+    }
+
     /// The stored result of a key: `(tool, result)`.
-    pub async fn idempotent_result(&self, account: &AccountId, key: &str) -> OpResult<Option<(String, Value)>> {
+    async fn idempotent_result(&self, account: &AccountId, key: &str) -> OpResult<Option<(String, Value)>> {
         let row = query::<Postgres>("SELECT tool, result FROM idempotency WHERE account_id = $1 AND key = $2")
             .bind(account.0.clone())
             .bind(key.to_string())
@@ -434,10 +452,11 @@ impl CoreOps {
         let Some(row) = row else { return Ok(None) };
         let tool: String = row.try_get(0).map_err(storage)?;
         let result: String = row.try_get(1).map_err(storage)?;
-        Ok(Some((tool, serde_json::from_str(&result).unwrap_or(Value::Null))))
+        let result = serde_json::from_str(&result).map_err(|e| OpError::Core(CoreError::Decode(format!("stored result: {e}"))))?;
+        Ok(Some((tool, result)))
     }
 
-    pub async fn store_result(&self, account: &AccountId, key: &str, tool: &str, result: &Value) -> OpResult<()> {
+    async fn store_result(&self, account: &AccountId, key: &str, tool: &str, result: &Value) -> OpResult<()> {
         query::<Postgres>(
             "INSERT INTO idempotency (account_id, key, tool, result, created_at) VALUES ($1, $2, $3, $4, $5) ON CONFLICT DO NOTHING",
         )
@@ -537,7 +556,7 @@ impl CoreOps {
     /// The bytes of stored blobs that the account may read (others are
     /// left out, like missing blobs).
     pub async fn get_blobs(&self, account: &AccountId, shas: Vec<String>) -> OpResult<Vec<Vec<u8>>> {
-        let hashes: Vec<[u8; 32]> = shas.iter().filter_map(|s| parse_sha(s)).collect();
+        let hashes: Vec<[u8; 32]> = shas.iter().filter_map(|s| parse_hash(s)).collect();
         let idx = self.st.store().media();
         let a = account.clone();
         let h2 = hashes.clone();
@@ -550,17 +569,6 @@ impl CoreOps {
         }
         Ok(out)
     }
-}
-
-fn parse_sha(s: &str) -> Option<[u8; 32]> {
-    if s.len() != 64 {
-        return None;
-    }
-    let mut h = [0u8; 32];
-    for (i, b) in h.iter_mut().enumerate() {
-        *b = u8::from_str_radix(s.get(2 * i..2 * i + 2)?, 16).ok()?;
-    }
-    Some(h)
 }
 
 /// The undo records that an operation left in the copy's `core_undo`
