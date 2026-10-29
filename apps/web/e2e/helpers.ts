@@ -126,8 +126,8 @@ export function manifest(id: string, title: string): string {
 }
 
 /** A device: a browser context with its own OPFS database, and one tab. */
-export async function device(browser: Browser, opts: { slowCoreMs?: number } = {}): Promise<{ ctx: BrowserContext; page: Page }> {
-  const ctx = await browser.newContext()
+export async function device(browser: Browser, opts: { slowCoreMs?: number; baseURL?: string } = {}): Promise<{ ctx: BrowserContext; page: Page }> {
+  const ctx = await browser.newContext(opts.baseURL ? { baseURL: opts.baseURL } : {})
   if (opts.slowCoreMs) await slowCore(ctx, opts.slowCoreMs)
   const page = await ctx.newPage()
   page.on('pageerror', (e) => console.error(`[page error] ${e.message}`))

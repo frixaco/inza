@@ -3,8 +3,9 @@
 // app must lose nothing, tell the learner what happens, and recover by
 // itself (SYNC §8.5, §8.7, §9.6, §9.7).
 
+import { type ChildProcess, spawn } from 'node:child_process'
 import { type BrowserContext, type Page, type Route, expect, test } from '@playwright/test'
-import { account, device, expectSynced, importFolder, manifest, signIn, writeDeck } from './helpers'
+import { account, device, expectSynced, front, importFolder, manifest, png, signIn, writeDeck } from './helpers'
 
 const DECK = writeDeck({
   'deck.yaml': manifest('e2e/fault', 'Fault deck'),
@@ -221,4 +222,121 @@ test('a half-open socket on the receiving side: pushes stop, the device still fi
   // itself (heartbeat on the socket, then POST).
   await expect(b.page.locator('.deck-row')).toHaveCount(2, { timeout: 120_000 })
   console.log(`[numbers] half-open receive: the change reached the deaf device after ${Date.now() - t} ms`)
+})
+
+// ---- the server restarts ----
+
+/** A server of its own (e2e/server.sh) on `port`, so the test can stop and
+ *  start it. Same Postgres and MinIO as the main one. */
+function ownServer(port: number) {
+  let proc: ChildProcess | null = null
+  const url = `http://localhost:${port}`
+  return {
+    url,
+    async start() {
+      proc = spawn('sh', ['e2e/server.sh'], { env: { ...process.env, E2E_PORT: String(port) }, stdio: 'ignore' })
+      await expect.poll(() => fetch(`${url}/.well-known/oauth-protected-resource`).then((r) => r.ok, () => false), { timeout: 30_000 }).toBe(true)
+    },
+    async stop() {
+      const p = proc
+      proc = null
+      if (!p || p.exitCode !== null) return
+      const exited = new Promise((ok) => p.once('exit', ok))
+      p.kill('SIGTERM')
+      await exited
+    },
+  }
+}
+
+test('the server restarts: devices go offline, keep working, and sync again by themselves', async ({ browser }) => {
+  test.setTimeout(120_000)
+  const server = ownServer(18320 + test.info().parallelIndex)
+  await server.start()
+  try {
+    const name = account('restart')
+    const a = await device(browser, { baseURL: server.url })
+    const b = await device(browser, { baseURL: server.url })
+    await signIn(a.page, name)
+    await importFolder(a.page, DECK)
+    await expectSynced(a.page)
+    await signIn(b.page, name)
+    await b.page.goto('/')
+    await expect(b.page.locator('.deck-row')).toHaveCount(1)
+
+    await server.stop()
+    // A edits while the server is down: the change stays and waits.
+    await setAnswer(a.page, 'Written while the server was down')
+    await expect(badge(a.page)).toHaveText(/Offline|Not synced/, { timeout: 15_000 })
+    await a.page.waitForTimeout(3_000)
+    await server.start()
+    const t = Date.now()
+    // Nobody touches either device: backoff and the socket bring them back.
+    await expectSynced(a.page, 60_000)
+    await expectAnswer(b.page, 'Written while the server was down', 60_000)
+    console.log(`[numbers] server restart: synced again ${Date.now() - t} ms after the server was back`)
+  } finally {
+    await server.stop()
+  }
+})
+
+// ---- media in transit ----
+
+const MEDIA = writeDeck({
+  'deck.yaml': manifest('e2e/fault-media', 'Fault media'),
+  'notes/a.yaml': `notes:
+  - id: pic
+    type: prompt_response
+    prompt:
+      - html: Which colour?
+        media: [{kind: image, src: assets/red.png, alt: A red square}]
+    answer: Red
+`,
+  'assets/red.png': png(40, 30, [220, 30, 30]),
+})
+
+async function imageSize(page: Page, alt: string) {
+  const img = page.getByRole('img', { name: alt })
+  await expect(img).toHaveJSProperty('complete', true, { timeout: 30_000 })
+  return img.evaluate((el: HTMLImageElement) => [el.naturalWidth, el.naturalHeight])
+}
+
+test('uploads cut in transit are sent again; a download that is cut or has wrong bytes is tried again', async ({ browser }) => {
+  test.setTimeout(120_000)
+  const name = account('media-cut')
+  const a = await device(browser)
+  // The first two uploads reach the store, but their answers are lost;
+  // the third is slow.
+  let puts = 0
+  await a.ctx.route(/\/uploads\//, async (route) => {
+    if (route.request().method() !== 'PUT') return route.continue()
+    puts++
+    if (puts <= 2) {
+      await route.fetch().catch(() => {})
+      return route.abort('connectionreset')
+    }
+    await new Promise((ok) => setTimeout(ok, 2_000))
+    return route.continue()
+  })
+  await signIn(a.page, name)
+  await importFolder(a.page, MEDIA)
+  await expectSynced(a.page)
+  await expect.poll(() => puts, { timeout: 60_000 }).toBeGreaterThanOrEqual(3)
+
+  const b = await device(browser)
+  // B's first download is cut, the second brings wrong bytes, the third is
+  // the real file.
+  let gets = 0
+  await b.ctx.route(/\/blobs\//, async (route) => {
+    if (route.request().method() !== 'GET') return route.continue()
+    gets++
+    if (gets === 1) return route.abort('connectionreset')
+    if (gets === 2) return route.fulfill({ status: 200, contentType: 'image/png', body: png(10, 10, [0, 0, 0]) })
+    return route.continue()
+  })
+  await signIn(b.page, name)
+  await b.page.goto('/study')
+  await expect(front(b.page)).toContainText('Which colour?')
+  // The real image, never the wrong one.
+  expect(await imageSize(b.page, 'A red square')).toEqual([40, 30])
+  expect(gets).toBeGreaterThanOrEqual(3)
 })
