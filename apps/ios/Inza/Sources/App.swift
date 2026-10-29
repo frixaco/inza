@@ -19,6 +19,15 @@ final class AppDelegate: UIResponder, UIApplicationDelegate {
                 _ = try? await SyncController.shared.sync()
             }
         }
+        // Debug and UI tests: `-importPath <folder>` imports a package
+        // at launch, with no preview (the fault tests kill the app during it).
+        if let path = UserDefaults.standard.string(forKey: "importPath") {
+            Task { @MainActor in
+                let package = try await AppCore.shared.detached { try prepareImport(path: path) }
+                _ = try await AppCore.shared.run { try $0.applyImport(package: package, choicesJson: ImportChoices().json) }
+                AppCore.localChange()
+            }
+        }
         CardFonts.register()
         let title = CardFonts.ui(17, weight: 600)
         let large = CardFonts.ui(34, weight: 600)
