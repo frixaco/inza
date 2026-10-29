@@ -975,13 +975,20 @@ fn new_epoch_moves_heads_up_by_2_pow_40() {
     // As if the account was written on another database (a restore).
     ts.psql("UPDATE accounts SET epoch = '\\x0000000000000001000000010000000a'::bytea WHERE account_id = 'epoch'");
     let (db, bucket) = (ts.db.clone(), ts.bucket.clone());
+    let jwks = |ts: &TestServer| -> serde_json::Value {
+        let r = ts.http.get(format!("{}/dev-issuer/jwks", ts.url)).send();
+        r.unwrap().json().unwrap()
+    };
+    let keys = jwks(&ts);
     drop(ts);
     let ts = TestServer::start_with(Options {
         db: Some(db),
         bucket: Some(bucket),
         ..Options::default()
     });
-    // A new process has a new dev issuer key.
+    // The dev issuer keeps its key across restarts (a test server's
+    // issuer URL names its port, so the token is new anyway).
+    assert_eq!(jwks(&ts), keys);
     let tok = ts.token("epoch");
     let head = 2u64 + (1 << 40);
     assert_eq!(

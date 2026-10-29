@@ -30,6 +30,9 @@
 #                                  proxy control)
 #   INZA_IOS_COMPOSE_PROJECT       docker compose project (default inza-ios-test)
 #   INZA_IOS_DERIVED_DATA          default: <repo>/.targets/ios-derived-data
+#   INZA_IOS_JOBS                  xcodebuild -jobs (default 4); tests run
+#                                  one at a time (no parallel testing)
+#   INZA_CORE_PROFILE              the core's cargo profile (build-core.sh)
 #
 # The sign-in error test expects nothing to listen on port 18499.
 set -eu
@@ -151,6 +154,7 @@ for t in $targets; do
   echo "Testing on $t ($id); log: $log"
   # shellcheck disable=SC2086
   if xcodebuild -project Inza.xcodeproj -scheme Inza -destination "id=$id" -derivedDataPath "$derived" \
+      -jobs "${INZA_IOS_JOBS:-4}" -parallel-testing-enabled NO \
       -collect-test-diagnostics never test $only >"$log" 2>&1; then
     result=passed
   else

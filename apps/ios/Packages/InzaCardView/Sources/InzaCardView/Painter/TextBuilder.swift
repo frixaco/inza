@@ -17,6 +17,9 @@ struct TextEnv {
     var lang: String?
     var dir: Dir?
     var italic = false
+    /// False in table cells: their text is drawn by a `CardLabelView`
+    /// (unless it has a link or an inline view), which cannot be selected.
+    var selectable = true
 
     func with(_ attrs: BlockAttrs) -> TextEnv {
         var env = self
@@ -49,7 +52,9 @@ struct TextBuilder {
     weak var factory: InlineViewFactory?
 
     /// A paragraph of inlines, with the paragraph style of `env`.
-    func paragraph(_ inlines: [Inline], trimTrailingNewline: Bool = false) -> NSAttributedString {
+    /// `spacingBefore`: the space above it when it follows another
+    /// paragraph in the same text.
+    func paragraph(_ inlines: [Inline], trimTrailingNewline: Bool = false, spacingBefore: CGFloat = 0) -> NSAttributedString {
         let out = NSMutableAttributedString()
         append(inlines, to: out)
         if trimTrailingNewline, out.string.hasSuffix("\n") {
@@ -57,7 +62,8 @@ struct TextBuilder {
         }
         // Ruby draws above its line; leave room for it between lines.
         let headroom = Self.rubyHeadroom(out)
-        out.addAttribute(.paragraphStyle, value: paragraphStyle(extraLineSpacing: headroom), range: NSRange(location: 0, length: out.length))
+        let style = paragraphStyle(extraLineSpacing: headroom, spacingBefore: spacingBefore)
+        out.addAttribute(.paragraphStyle, value: style, range: NSRange(location: 0, length: out.length))
         if let lang = env.lang {
             out.addAttribute(languageKey, value: lang, range: NSRange(location: 0, length: out.length))
             // An inner `lang` wins: re-apply run languages.
@@ -89,9 +95,10 @@ struct TextBuilder {
         return headroom
     }
 
-    func paragraphStyle(extraLineSpacing: CGFloat = 0) -> NSParagraphStyle {
+    func paragraphStyle(extraLineSpacing: CGFloat = 0, spacingBefore: CGFloat = 0) -> NSParagraphStyle {
         let style = NSMutableParagraphStyle()
         style.alignment = env.alignment
+        style.paragraphSpacingBefore = spacingBefore
         let font = env.baseFont()
         // CSS line-height as a minimum line height: the extra space sits in
         // the line, so ruby above the glyphs stays inside its line fragment.

@@ -1,8 +1,12 @@
 # For scripts/test-ios.sh: presigned media URLs name the fault proxy
 # (fault-proxy.py, route s3), so the fault tests can cut media transfers.
 # The proxy forwards to MinIO unchanged; the signature covers the host the
-# device connects to, which is the proxy's.
+# device connects to, which is the proxy's. The server image builds with
+# CARGO_BUILD_JOBS jobs (default 4), so a test run does not take the Mac.
 services:
   server:
+    build:
+      args:
+        CARGO_BUILD_JOBS: ${CARGO_BUILD_JOBS:-4}
     environment:
       S3_PUBLIC_ENDPOINT: http://localhost:${INZA_S3_PROXY_PORT:?}

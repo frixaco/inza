@@ -11,7 +11,8 @@ export interface WorkerRequest {
 }
 
 export type WorkerResponse =
-  | { id: number; ok: true; value: unknown }
+  /** `ms`: time in the worker, only with `inza.perf` (core.worker.ts). */
+  | { id: number; ok: true; value: unknown; ms?: number }
   | { id: number; ok: false; error: CoreFailure }
 
 /** A core error, with the HTTP status of the last request when sync failed
@@ -47,7 +48,7 @@ export interface SyncStatus {
 const READ_WORKER_OPS = new Set([
   'open', 'setAuth', 'queue', 'next', 'render', 'preview', 'media', 'fetchMedia', 'mediaStatus',
   'compareTyped', 'prepareZip', 'prepareFiles', 'previewImport', 'dropPackage', 'exportZip',
-  'sync', 'syncMedia', 'liveRequest', 'liveMessage',
+  'sync', 'syncMedia', 'liveRequest', 'liveMessage', 'perf',
 ])
 
 /** `inza_core::api` operations that only read. */

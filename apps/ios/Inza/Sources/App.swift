@@ -87,7 +87,7 @@ final class SceneDelegate: UIResponder, UIWindowSceneDelegate {
         guard SyncSettings.standard.isSignedIn else { return }
         let task = UIApplication.shared.beginBackgroundTask(withName: "sync")
         Task {
-            _ = try? await SyncController.shared.sync()
+            await SyncController.shared.syncUntilIdle()
             UIApplication.shared.endBackgroundTask(task)
         }
     }

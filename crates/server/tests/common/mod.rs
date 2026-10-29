@@ -136,8 +136,20 @@ pub fn infra() -> &'static Infra {
         let minio = format!("inza-test-minio-{id}");
         unsafe { atexit(remove_containers) };
         CONTAINERS.lock().unwrap().push(pg.clone());
-        let pg_port =
-            run_container(&pg, 5432, &["-e", "POSTGRES_PASSWORD=pw", "postgres:17"]).to_string();
+        // pg_stat_statements: the load test reports the statements that
+        // take the most time.
+        let pg_port = run_container(
+            &pg,
+            5432,
+            &[
+                "-e",
+                "POSTGRES_PASSWORD=pw",
+                "postgres:17",
+                "-c",
+                "shared_preload_libraries=pg_stat_statements",
+            ],
+        )
+        .to_string();
         CONTAINERS.lock().unwrap().push(minio.clone());
         let minio_port = run_container(
             &minio,

@@ -148,33 +148,26 @@ fn a_half_open_socket_is_noticed_and_replaced() {
 
 /// The server restarts: both devices lose their sockets and sync again
 /// when it is back, and pushes work on the new sockets. The dev issuer
-/// makes a new key at each start, so its old tokens fail (401: the app asks
-/// to sign in again) and both devices sign in again first.
+/// keeps its signing key in the database, so the tokens stay valid.
 #[test]
 fn the_server_restarts() {
     let Some(mut srv) = Server::start(&[]) else {
         return;
     };
-    let (mut a, mut b, u) = pair(&srv);
-    srv.restart();
-    for d in [&mut a, &mut b] {
-        assert!(
-            d.wait_event(15.0, |e| matches!(
-                e,
-                Event::Finished(Err(e)) if e.kind == SyncErrorKind::NeedsAction
-            )),
-            "{:?}",
-            d.log
-        );
-        let n = d
-            .log
+    let (mut a, mut b, _) = pair(&srv);
+    let ok = |d: &Device| {
+        d.log
             .iter()
             .filter(|e| matches!(e, Event::Finished(Ok(()))))
-            .count();
-        d.sync.sign_in(u.clone(), 1);
-        assert!(d.wait_event(10.0, |e| matches!(e, Event::SignedIn(1, Ok(())))));
+            .count()
+    };
+    a.drain();
+    b.drain();
+    let before = [ok(&a), ok(&b)];
+    srv.restart();
+    for (d, n) in [&mut a, &mut b].into_iter().zip(before) {
         assert!(
-            d.successes(n + 2, 15.0),
+            d.successes(n + 2, 20.0),
             "sync and socket again: {:?}",
             d.log
         );

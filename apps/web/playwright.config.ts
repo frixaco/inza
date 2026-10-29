@@ -16,7 +16,9 @@
 // database and can run in parallel. Stress and fuzz tests (project
 // `stress`) run after the others and record their numbers as `[numbers]`
 // lines: `bun run e2e --project stress --no-deps`. STRESS_NOTES (default 20000),
-// FUZZ_SEED and FUZZ_CASES widen them.
+// FUZZ_SEED and FUZZ_CASES widen them. Performance numbers (project `perf`,
+// after `stress`) go to perf-results/: `bun run e2e --project perf --no-deps`;
+// the variables are in e2e/perf.spec.ts.
 
 import { defineConfig, devices } from '@playwright/test'
 
@@ -38,8 +40,10 @@ export default defineConfig({
   // timing checks there (a change reaches another device in seconds) are
   // not measured under that load.
   projects: [
-    { name: 'e2e', testIgnore: /(stress|fuzz)\.spec\.ts/ },
+    { name: 'e2e', testIgnore: /(stress|fuzz|perf)\.spec\.ts/ },
     { name: 'stress', testMatch: /(stress|fuzz)\.spec\.ts/, dependencies: ['e2e'] },
+    // Performance numbers (e2e/perf.spec.ts): last, on a quiet machine.
+    { name: 'perf', testMatch: /perf\.spec\.ts/, dependencies: ['stress'] },
   ],
   webServer: {
     command: 'bun run build && sh e2e/server.sh',

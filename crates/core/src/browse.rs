@@ -278,40 +278,42 @@ impl Store {
     /// Stats for some decks (empty filter: all live decks).
     pub fn stats(&mut self, filter: &StudyFilter, forecast_days: u32) -> Result<Stats> {
         let req = self.queue_request(filter)?;
-        let due = sched::build_queue(&req).counts;
         let day = req.day;
         let decks: Vec<String> = req.decks.iter().map(|d| d.deck_id.clone()).collect();
-        let mut s = Stats {
-            due,
-            total_cards: 0,
-            new_cards: 0,
-            learning_cards: 0,
-            review_cards: 0,
-            suspended_cards: 0,
-            archived_cards: 0,
-            reviews_today: 0,
-            time_today_ms: 0,
-            forecast: sched::forecast(&req.cards, &day, forecast_days),
-            retention: TrueRetention::default(),
+        let mut s = {
+            let ix = self.index()?;
+            let cards = crate::study::queue_cards(&ix, &req);
+            let mut s = Stats {
+                due: sched::build_queue_of(&req, &cards).counts,
+                total_cards: 0,
+                new_cards: 0,
+                learning_cards: 0,
+                review_cards: 0,
+                suspended_cards: 0,
+                archived_cards: 0,
+                reviews_today: 0,
+                time_today_ms: 0,
+                forecast: sched::forecast(cards.iter().copied(), &day, forecast_days),
+                retention: TrueRetention::default(),
+            };
+            for c in &cards {
+                s.total_cards += 1;
+                match c.schedule.phase {
+                    Phase::New => s.new_cards += 1,
+                    Phase::Learning | Phase::Relearning => s.learning_cards += 1,
+                    Phase::Review => s.review_cards += 1,
+                }
+                if c.flags.suspended {
+                    s.suspended_cards += 1;
+                }
+            }
+            s.archived_cards = decks
+                .iter()
+                .flat_map(|d| ix.deck_cards(d))
+                .filter(|c| c.status == Status::Archived)
+                .count() as u32;
+            s
         };
-        for c in &req.cards {
-            s.total_cards += 1;
-            match c.schedule.phase {
-                Phase::New => s.new_cards += 1,
-                Phase::Learning | Phase::Relearning => s.learning_cards += 1,
-                Phase::Review => s.review_cards += 1,
-            }
-            if c.flags.suspended {
-                s.suspended_cards += 1;
-            }
-        }
-        for (id, rec) in self.records(CARD)? {
-            if rec.status == Status::Archived
-                && decks.contains(&CardRecordView::from_record(&id, &rec).deck_id)
-            {
-                s.archived_cards += 1;
-            }
-        }
         let in_decks = |card: &RecordId| {
             schema::parse_card_id(&schema::id_str(card)).is_some_and(|(d, _, _)| decks.contains(&d))
         };

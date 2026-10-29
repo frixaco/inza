@@ -37,6 +37,7 @@ pub mod export;
 pub mod hooks;
 pub mod http;
 pub mod import;
+mod index;
 pub mod media;
 pub mod model;
 pub mod ops;

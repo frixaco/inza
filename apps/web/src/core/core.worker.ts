@@ -6,6 +6,7 @@
 // for it.
 
 import init, { InzaStore, type PreparedPackage, compareTyped, prepareImportFiles, prepareImportZip } from 'inza-wasm'
+import wasmUrl from '../../../../crates/wasm/pkg/inza_wasm_bg.wasm?url'
 import type { CoreFailure, WorkerRequest, WorkerResponse } from './protocol'
 
 declare const self: DedicatedWorkerGlobalScope
@@ -15,6 +16,27 @@ let opening: Promise<void> | null = null
 const packages = new Map<number, PreparedPackage>()
 let nextHandle = 1
 let server = { base: '', token: null as string | null }
+/** Measurements for the performance test (e2e/perf.spec.ts), on only when
+ *  the tab opens the database with `perf` (localStorage `inza.perf` = 1). */
+let perf: { memory: WebAssembly.Memory | null; writes: number; writeBytes: number; flushes: number; initMs: number; openMs: number } | null = null
+
+/** Counts OPFS writes (the SQLite VFS uses sync access handles). */
+function countOpfsWrites() {
+  const P = (self as unknown as { FileSystemSyncAccessHandle?: { prototype: { write: (...a: unknown[]) => number; flush: () => void } } }).FileSystemSyncAccessHandle?.prototype
+  if (!P || !perf) return
+  const p = perf
+  const write = P.write
+  const flush = P.flush
+  P.write = function (this: unknown, ...a: unknown[]) {
+    p.writes++
+    p.writeBytes += (a[0] as ArrayBufferView).byteLength
+    return write.apply(this, a)
+  }
+  P.flush = function (this: unknown) {
+    p.flushes++
+    return flush.apply(this)
+  }
+}
 /** The last HTTP answer, so a failed sync can report why it failed. */
 let last = { status: 0, retryAfterMs: undefined as number | undefined }
 
@@ -53,6 +75,21 @@ function request(method: string, path: string, contentType: string | null, range
     body: new Uint8Array(xhr.response as ArrayBuffer),
     retryAfterMs,
   }
+}
+
+/** Fetches and starts the wasm. On a first visit no service worker controls
+ *  the page yet: a copy of the response goes to the Cache Storage cache
+ *  `inza-files`, where the service worker's install takes it (src/sw.js),
+ *  so the 11 MB file is downloaded once. */
+async function loadWasm() {
+  const [res, cached] = await Promise.all([fetch(wasmUrl), self.caches?.match(wasmUrl).catch(() => undefined)])
+  // Done before the database counts as open, so the service worker (it
+  // registers then) finds the copy.
+  // Clone before init reads the body: a clone of a read body throws.
+  const copy = res.ok && !cached && self.caches ? res.clone() : null
+  const keep = copy ? caches.open('inza-files').then((c) => c.put(wasmUrl, copy)).catch((e) => console.warn('inza: wasm not kept for the service worker:', e)) : null
+  const [wasm] = await Promise.all([init({ module_or_path: res }), keep])
+  return wasm
 }
 
 /** The core throws `Error`s whose message is its error JSON. */
@@ -109,9 +146,16 @@ type Args = Record<string, any>
 
 const handlers: Record<string, (a: Args) => unknown> = {
   open: (a) => {
-    opening ??= init()
-      .then(async () => {
+    if (a.perf && !perf) {
+      perf = { memory: null, writes: 0, writeBytes: 0, flushes: 0, initMs: 0, openMs: 0 }
+      countOpfsWrites()
+    }
+    const t0 = performance.now()
+    opening ??= loadWasm()
+      .then(async (wasm) => {
+        const t1 = performance.now()
         store = await InzaStore.openOpfs('inza', a.name)
+        if (perf) Object.assign(perf, { memory: wasm.memory, initMs: t1 - t0, openMs: performance.now() - t1 })
       })
       .catch((e) => {
         opening = null // the next open tries again
@@ -155,6 +199,10 @@ const handlers: Record<string, (a: Args) => unknown> = {
   fetchMedia: (a) => network(() => buffer(db().fetchMedia(request, a.sha256))),
   liveRequest: () => buffer(db().liveRequest()),
   liveMessage: (a) => db().liveMessage(new Uint8Array(a.bytes)),
+  perf: () => perf && {
+    wasmBytes: perf.memory?.buffer.byteLength ?? 0, initMs: perf.initMs, openMs: perf.openMs,
+    opfsWrites: perf.writes, opfsWriteBytes: perf.writeBytes, opfsFlushes: perf.flushes,
+  },
 }
 
 self.onmessage = async (ev: MessageEvent<WorkerRequest>) => {
@@ -162,7 +210,9 @@ self.onmessage = async (ev: MessageEvent<WorkerRequest>) => {
   let res: WorkerResponse
   try {
     const h = handlers[op] ?? fail('invalid', `Unknown worker operation ${op}.`)
+    const t = perf && performance.now()
     res = { id, ok: true, value: await h(args ?? {}) }
+    if (t) res.ms = performance.now() - t
   } catch (e) {
     res = { id, ok: false, error: failure(e) }
   }

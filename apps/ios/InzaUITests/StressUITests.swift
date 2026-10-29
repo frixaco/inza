@@ -15,7 +15,7 @@ final class StressUITests: XCTestCase {
         XCUIDevice.shared.orientation = .portrait
     }
 
-    private static let deck: URL = {
+    static let deck: URL = {
         let root = URL(fileURLWithPath: NSTemporaryDirectory()).appendingPathComponent("stress-ui-deck", isDirectory: true)
         let dir = root.appendingPathComponent("notes", isDirectory: true)
         if FileManager.default.fileExists(atPath: root.appendingPathComponent("deck.yaml").path) { return root }

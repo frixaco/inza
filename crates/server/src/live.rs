@@ -60,6 +60,9 @@ pub const CHANNEL: &str = "inza_sync";
 
 const ZSTD_MAGIC: [u8; 4] = [0x28, 0xB5, 0x2F, 0xFD];
 
+/// Read buffer per socket; a larger message grows it.
+const LIVE_READ_BUFFER: usize = 4 * 1024;
+
 /// Open sockets of one account and instance.
 pub const MAX_SOCKETS_PER_ACCOUNT: usize = 50;
 
@@ -221,7 +224,13 @@ pub async fn live(
             retry_after_ms: 10_000,
         });
     };
-    ws.max_message_size(crate::app::MAX_SYNC_BODY_BYTES)
+    // Small buffers: tungstenite's default is 128 KiB to read and 128 KiB
+    // to write per socket, allocated up front or kept after the first
+    // large message; with 1000 sockets that was over 100 MiB. A message
+    // here is small and independent (§12), and each send is flushed.
+    ws.read_buffer_size(LIVE_READ_BUFFER)
+        .write_buffer_size(0)
+        .max_message_size(crate::app::MAX_SYNC_BODY_BYTES)
         .max_frame_size(crate::app::MAX_SYNC_BODY_BYTES)
         .on_upgrade(move |socket| async move {
             run(st, claims.account, claims.exp, socket).await;
@@ -337,8 +346,7 @@ async fn run(st: AppState, account: AccountId, exp: u64, mut socket: WebSocket) 
                 }
                 let Some((device, cursor)) = &dev else { continue };
                 let from = cursor.load(Ordering::SeqCst);
-                let (a, d) = (account.clone(), *device);
-                let msg = st.blocking(move |mut s| s.live_message(&a, d, from)).await;
+                let msg = st.live_message(account.clone(), *device, from).await;
                 match msg {
                     Ok(Some(ok)) => {
                         // Only advance if no request moved the cursor meanwhile.

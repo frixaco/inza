@@ -96,19 +96,28 @@ final class ProcessFaultUITests: XCTestCase {
     func testKillDuringSync() throws {
         // The deck row shows only after the sync (the deck list waits
         // behind it on the core queue), so the kills count from launch.
-        let deck = try writeDeck(id: "faults/kill-sync", count: syncNotes)
-        for (i, wait) in [1.5, 2.5, 3.5, 5.0].enumerated() {
+        // More notes than the other sync test, and early kills: since the
+        // server's pass 4, 3000 notes reach it before a kill 1.5 s after
+        // launch.
+        let notes = 10_000
+        let deck = try writeDeck(id: "faults/kill-sync", count: notes)
+        for (i, wait) in [0.5, 1.0, 1.5, 2.5, 3.5, 5.0].enumerated() {
             let api = try ServerAPI.fromEnvironment(account: "ios-ui-kill-sync-\(i)-\(UUID().uuidString)")
             let id = "faults/kill-sync"
             let app = launch(api.signIn + ["-importPath", deck.path])
             Thread.sleep(forTimeInterval: wait)
             app.terminate()
             let before = serverNotes(api, id)
-            print("INZA-NUMBER kill during sync, \(wait) s after launch: server had \(before) of \(syncNotes) notes")
-            guard before < syncNotes else { continue }
+            print("INZA-NUMBER kill during sync, \(wait) s after launch: server had \(before) of \(notes) notes")
+            guard before < notes else { continue }
             let again = launch(reset: false, api.signIn)
-            waitUntil(120, "the rest reaches the server") { serverNotes(api, id) >= syncNotes }
-            XCTAssertEqual(serverNotes(api, id), syncNotes, "each note once")
+            // Killed before the import ended: nothing to send; a later kill.
+            guard bigRow(again).waitForExistence(timeout: 120) else {
+                again.terminate()
+                continue
+            }
+            waitUntil(120, "the rest reaches the server") { serverNotes(api, id) >= notes }
+            XCTAssertEqual(serverNotes(api, id), notes, "each note once")
             again.terminate()
             return
         }

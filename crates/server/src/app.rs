@@ -40,7 +40,7 @@ use inza_sync::outcome::Outcome;
 use inza_sync::protocol::{EventResult, Message, RepairReport, SyncRequest, SyncResponse};
 use inza_sync::server::live::end_cursor;
 use inza_sync::server::{Server, ServerConfig, ServerError, ServerStore, ServerTx};
-use inza_sync::types::{AccountId, DeviceId, EventId, Hash, RecordKey, Seq};
+use inza_sync::types::{AccountId, DeviceId, EventId, Hash, Seq};
 use inza_sync::wire::{self, CONTENT_TYPE_CBOR, CONTENT_TYPE_CBOR_ZSTD};
 use serde::Deserialize;
 use sqlx_core::query::query;
@@ -49,7 +49,7 @@ use tower_http::services::{ServeDir, ServeFile};
 use tower_http::trace::TraceLayer;
 
 use crate::auth::{self, AuthContext, Authed};
-use crate::db::{PgStore, PgTx};
+use crate::db::{PgStore, PgTx, Timing};
 use crate::live::{self, CHANNEL, Hub};
 use crate::ops::CoreOps;
 use crate::push::{Platform, PushError, PushMessage, PushSender};
@@ -91,6 +91,8 @@ struct Inner {
     limiter: RateLimiter,
     snapshot_builds: snapshot::Builds,
     timeouts: crate::config::Timeouts,
+    /// Live messages being read at once ([`AppState::live_message`]).
+    live_reads: tokio::sync::Semaphore,
 }
 
 impl FromRef<AppState> for AuthContext {
@@ -115,6 +117,7 @@ pub struct StateParts {
 
 impl AppState {
     pub fn new(p: StateParts) -> AppState {
+        let live_reads = p.store.pool.options().get_max_connections() as usize;
         AppState {
             inner: Arc::new(Inner {
                 store: p.store,
@@ -127,6 +130,7 @@ impl AppState {
                 limiter: RateLimiter::new(p.rate.0, p.rate.1),
                 snapshot_builds: snapshot::Builds::default(),
                 timeouts: p.timeouts,
+                live_reads: tokio::sync::Semaphore::new(live_reads),
             }),
         }
     }
@@ -202,6 +206,24 @@ impl AppState {
         .await
     }
 
+    /// The live message of one socket (§8.7): the events after `from`.
+    ///
+    /// A commit wakes every socket of the account at once, and 1000 sockets
+    /// would start 1000 blocking threads that all wait for one of the
+    /// pool's connections (each thread costs memory that stays after). At
+    /// most as many reads as the pool has connections run at once; the
+    /// others wait here, as tasks.
+    pub async fn live_message(
+        &self,
+        account: AccountId,
+        device: DeviceId,
+        from: Seq,
+    ) -> Result<Option<inza_sync::protocol::SyncOk>, ServerError> {
+        let _permit = self.inner.live_reads.acquire().await;
+        self.blocking(move |mut s| s.live_message(&account, device, from))
+            .await
+    }
+
     /// Writes events as the server device (MCP, CLI, API; §3) and wakes the
     /// account's devices. `group`: the bodies apply together (§5.3).
     pub async fn write(
@@ -217,8 +239,14 @@ impl AppState {
         let st = self.clone();
         detached(async move {
             let a = account.clone();
+            let card_type = st.inner.hooks.card_type();
             let (out, head) = st
                 .blocking(move |mut s| {
+                    let mut keys = Vec::new();
+                    for b in &bodies {
+                        crate::db::body_keys(b, card_type, &mut keys);
+                    }
+                    s.store.prefetch(keys);
                     let out = s.write(&a, bodies, group, now_ms())?;
                     let head = s.store.begin(&a, false)?.account()?.head_seq;
                     Ok((out, head))
@@ -236,6 +264,16 @@ impl AppState {
         account: &AccountId,
         req: SyncRequest,
     ) -> Result<SyncResponse, ServerError> {
+        self.sync_timed(account, req, None).await
+    }
+
+    /// [`AppState::sync`] that counts its database time in `timing`.
+    pub async fn sync_timed(
+        &self,
+        account: &AccountId,
+        req: SyncRequest,
+        timing: Option<Arc<Timing>>,
+    ) -> Result<SyncResponse, ServerError> {
         self.inner.limiter.check(account)?;
         // In a task of its own: when the client goes away during the
         // request, axum drops the handler, but the commit in the blocking
@@ -249,7 +287,11 @@ impl AppState {
             let card_type = st.inner.hooks.card_type();
             let resp = st
                 .blocking(move |mut s| {
-                    s.store.prefetch(batch_keys(&req.batch, card_type));
+                    if let Some(t) = timing {
+                        s.store.set_timing(t);
+                    }
+                    s.store
+                        .prefetch(crate::db::batch_keys(&req.batch, card_type));
                     s.handle_sync(&a, &req, now_ms())
                 })
                 .await?;
@@ -352,35 +394,6 @@ async fn detached<T: Send + 'static>(
             "task failed: {e}"
         ))))
     })
-}
-
-/// The records that the events of a batch name: their targets and cards.
-/// Events that do not decode name nothing (the sync logic rejects them).
-fn batch_keys(batch: &[Vec<u8>], card_type: inza_sync::types::RecordType) -> Vec<RecordKey> {
-    let card = |c: &inza_sync::types::RecordId| RecordKey {
-        rtype: card_type,
-        id: c.clone(),
-    };
-    let mut keys = Vec::new();
-    for b in batch {
-        let Ok(ev) = inza_sync::event::Event::decode(b) else {
-            continue;
-        };
-        match &ev.body {
-            EventBody::RecordCreate { key, .. }
-            | EventBody::RecordEdit { key, .. }
-            | EventBody::RecordDelete { key, .. }
-            | EventBody::RecordArchive { key, .. }
-            | EventBody::RecordRestore { key, .. }
-            | EventBody::TagsChange { key, .. } => keys.push(key.clone()),
-            EventBody::Review { card: c, .. } | EventBody::ScheduleSet { card: c, .. } => {
-                keys.push(card(c))
-            }
-            EventBody::CardRemap { old, new } => keys.extend([card(old), card(new)]),
-            _ => {}
-        }
-    }
-    keys
 }
 
 /// A token bucket per account for sync requests (§9.7). The sync logic
@@ -525,9 +538,33 @@ async fn sync(
     headers: HeaderMap,
     body: Bytes,
 ) -> Response {
+    let t0 = Instant::now();
     let req: SyncRequest = tri!(decode_body(&headers, &body));
-    let resp = srv!(st.sync(&c.account, req).await);
-    cbor_response(&resp)
+    let timing = Arc::new(Timing::default());
+    let resp = srv!(st.sync_timed(&c.account, req, Some(timing.clone())).await);
+    let mut r = cbor_response(&resp);
+    if let Ok(v) = server_timing(&timing, t0.elapsed()).parse() {
+        r.headers_mut().insert("server-timing", v);
+    }
+    r
+}
+
+/// The `Server-Timing` value of a sync request, in milliseconds: `pool`
+/// (waiting for a connection), `lock` (waiting for the account lock), `db`
+/// (the other database calls), `app` (the rest: decoding, checks, encoding,
+/// scheduling) and `total`.
+fn server_timing(t: &Timing, total: std::time::Duration) -> String {
+    let ms = |d: std::time::Duration| d.as_secs_f64() * 1000.0;
+    let db = t.db().saturating_sub(t.pool() + t.lock());
+    let app = total.saturating_sub(t.db());
+    format!(
+        "pool;dur={:.2}, lock;dur={:.2}, db;dur={:.2}, app;dur={:.2}, total;dur={:.2}",
+        ms(t.pool()),
+        ms(t.lock()),
+        ms(db),
+        ms(app),
+        ms(total)
+    )
 }
 
 async fn bucket_digests(State(st): State<AppState>, Authed(c): Authed) -> Response {

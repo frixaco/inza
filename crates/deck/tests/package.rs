@@ -811,3 +811,25 @@ mod properties {
         }
     }
 }
+
+#[test]
+fn a_zip_with_two_entries_of_one_name_is_refused() {
+    // Two entries, then the second renamed to the first name in the bytes
+    // (a ZIP writer refuses duplicates; other tools do not).
+    let mut files = fixture();
+    files.insert("notes/zz-a.yaml".into(), b"notes: []\n".to_vec());
+    files.insert("notes/zz-b.yaml".into(), b"notes: []\n".to_vec());
+    let mut zip = files_to_zip(&files);
+    let (from, to) = (b"notes/zz-b.yaml", b"notes/zz-a.yaml");
+    let mut i = 0;
+    while i + from.len() <= zip.len() {
+        if &zip[i..i + from.len()] == from {
+            zip[i..i + from.len()].copy_from_slice(to);
+        }
+        i += 1;
+    }
+    let r = files_from_zip(&zip).unwrap_err();
+    assert_eq!(r.problems[0].code, ErrorCode::PackageZipLayout, "{r}");
+    assert_eq!(r.problems[0].file.as_deref(), Some("notes/zz-a.yaml"));
+    assert!(r.problems[0].message.contains("two entries"), "{r}");
+}

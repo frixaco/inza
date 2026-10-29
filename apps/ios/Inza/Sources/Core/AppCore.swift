@@ -86,9 +86,10 @@ final class AppCore: @unchecked Sendable {
 
     /// A SQLite write fails as SQLITE_FULL when the disk is full; the core
     /// can then report its own failed rollback instead. So any SQLite
-    /// failure with less than 20 MB free counts as a full disk.
+    /// failure with less than 20 MB free counts as a full disk. The core
+    /// may wrap the SQLite message (`sync: sqlite: …`).
     private func storeError(_ error: Error) -> Error {
-        guard case let InzaError.Failed(_, message, _) = error, message.hasPrefix("sqlite:") else { return error }
+        guard case let InzaError.Failed(_, message, _) = error, message.contains("sqlite:") else { return error }
         if message.contains("database is locked") || message.contains("database table is locked") { return StoreError.busy }
         if message.contains("disk is full") || (freeSpace ?? .max) < 20_000_000 { return StoreError.full }
         return error
@@ -152,11 +153,25 @@ final class AppCore: @unchecked Sendable {
         try await call("decks")
     }
 
-    /// The queue counts of every live deck, in one call.
-    func deckCounts() async throws -> [String: DueCounts] {
-        struct Entry: Decodable { var deckId: String; var counts: DueCounts }
+    /// `inza_core::DeckCounts`: a deck's queue counts, answers today and size.
+    struct DeckCounts: Decodable, Equatable {
+        var counts: DueCounts
+        var reviewsToday: Int
+        var totalCards: Int
+    }
+
+    /// The counts of every live deck, by deck ID, in one call.
+    func deckCounts() async throws -> [String: DeckCounts] {
+        struct Entry: Decodable {
+            var deckId: String
+            var counts: DueCounts
+            var reviewsToday: Int
+            var totalCards: Int
+        }
         let entries: [Entry] = try await call("deck_counts")
-        return Dictionary(entries.map { ($0.deckId, $0.counts) }, uniquingKeysWith: { a, _ in a })
+        return Dictionary(entries.map {
+            ($0.deckId, DeckCounts(counts: $0.counts, reviewsToday: $0.reviewsToday, totalCards: $0.totalCards))
+        }, uniquingKeysWith: { a, _ in a })
     }
 
     func queue(decks: [String]) async throws -> StudyQueue {

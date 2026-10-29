@@ -783,15 +783,7 @@ impl Store {
 
     /// Every tag on live notes with its note count, sorted.
     pub fn tags(&self) -> Result<Vec<(String, u32)>> {
-        let mut m: BTreeMap<String, u32> = BTreeMap::new();
-        for rec in self.records(NOTE)?.values() {
-            if rec.status == Status::Live {
-                for t in &rec.tags {
-                    *m.entry(t.clone()).or_default() += 1;
-                }
-            }
-        }
-        Ok(m.into_iter().collect())
+        Ok(self.index()?.tag_counts().into_iter().collect())
     }
 
     // ---- settings ----

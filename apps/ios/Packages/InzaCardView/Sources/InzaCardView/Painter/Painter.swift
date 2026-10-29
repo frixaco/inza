@@ -186,20 +186,54 @@ final class Painter: InlineViewFactory {
         TextBuilder(env: env, traits: traits, factory: self)
     }
 
+    /// Paragraphs in a row share one text view, at most this many: one
+    /// view per paragraph made a 1500-paragraph card take seconds, and one
+    /// view for all of them would be one very tall text view.
+    static var paragraphsPerTextView = 64
+
     private func blocksColumn(_ blocks: [Block], env: TextEnv, align: ColumnView.Align) -> ColumnView {
         let column = ColumnView()
-        for block in blocks {
-            let (view, blockAlign) = blockView(block, env: env, align: align)
-            // About half a line between blocks.
-            column.add(view, spacing: env.size * 0.5, align: blockAlign)
+        // About half a line between blocks.
+        let spacing = env.size * 0.5
+        var run = NSMutableAttributedString()
+        var count = 0
+        func flush() {
+            guard count > 0 else { return }
+            column.add(textView(run, env: env), spacing: spacing, align: align)
+            run = NSMutableAttributedString()
+            count = 0
         }
+        for block in blocks {
+            if case let .paragraph(inlines, attrs) = block {
+                if count == Self.paragraphsPerTextView { flush() }
+                let paragraph = builder(env.with(attrs)).paragraph(inlines, spacingBefore: count == 0 ? 0 : spacing)
+                if count > 0 {
+                    // The separator ends the previous paragraph, in its style.
+                    var attributes = run.length > 0 ? run.attributes(at: run.length - 1, effectiveRange: nil) : [:]
+                    attributes[.attachment] = nil
+                    run.append(NSAttributedString(string: "\n", attributes: attributes))
+                }
+                run.append(paragraph)
+                count += 1
+                continue
+            }
+            flush()
+            let (view, blockAlign) = blockView(block, env: env, align: align)
+            column.add(view, spacing: spacing, align: blockAlign)
+        }
+        flush()
         return column
+    }
+
+    private func textView(_ text: NSAttributedString, env: TextEnv) -> UIView {
+        !env.selectable && CardLabelView.canShow(text) ? CardLabelView(text) : CardTextView(text)
     }
 
     private func blockView(_ block: Block, env: TextEnv, align: ColumnView.Align) -> (UIView, ColumnView.Align) {
         switch block {
         case let .paragraph(inlines, attrs):
-            return (CardTextView(builder(env.with(attrs)).paragraph(inlines)), align)
+            // `blocksColumn` joins paragraphs; this is one on its own.
+            return (textView(builder(env.with(attrs)).paragraph(inlines), env: env), align)
 
         case let .heading(level, inlines, attrs):
             var heading = env.with(attrs)
@@ -207,7 +241,7 @@ final class Painter: InlineViewFactory {
             heading.size = s(sizes[max(0, min(5, level - 1))])
             heading.weight = .bold
             heading.lineHeight = 1.25
-            let view = CardTextView(builder(heading).paragraph(inlines))
+            let view = textView(builder(heading).paragraph(inlines), env: heading)
             view.accessibilityTraits.insert(.header)
             return (view, align)
 
@@ -286,6 +320,7 @@ final class Painter: InlineViewFactory {
         cellEnv.size = min(env.size, s(18))
         cellEnv.lineHeight = 1.4
         cellEnv.alignment = .natural
+        cellEnv.selectable = false
         var captionView: UIView?
         if !table.caption.isEmpty {
             var captionEnv = cellEnv

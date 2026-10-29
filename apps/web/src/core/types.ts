@@ -27,10 +27,13 @@ export interface DueCounts {
   review: number
 }
 
-/** `deck_counts`: the `queue` counts of each live deck alone. */
+/** `deck_counts`: the `queue` counts of each live deck alone, its answers
+ * today and its live cards (`stats` `reviews_today` and `total_cards`). */
 export interface DeckCounts {
   deck_id: string
   counts: DueCounts
+  reviews_today: number
+  total_cards: number
 }
 
 export type QueueEntryKind = 'new' | 'learning' | 'interday_learning' | 'review'

@@ -62,7 +62,11 @@ impl Render for DecksView {
         if let Some(e) = &state.error {
             col = col.child(ui::notice(Some(p.again), &p).child(ui::error_text(e.clone(), &p)));
         }
-        if o.decks.is_empty() {
+        if !o.loaded {
+            // The first read of a large store takes a moment; no "No
+            // decks yet" meanwhile.
+            col = col.child(div().py(px(32.0)).child(ui::meta("Reading decks…", &p)));
+        } else if o.decks.is_empty() {
             col = col.child(
                 div()
                     .flex()
