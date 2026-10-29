@@ -15,6 +15,8 @@ import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.onRoot
+import androidx.compose.ui.test.getBoundsInRoot
+import androidx.compose.ui.unit.dp
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTextReplacement
@@ -135,6 +137,7 @@ class EndToEndTest {
 
         val exported = File(instrumentation.targetContext.filesDir, "test/export.zip").apply { delete() }
         answerPicker(Intent.ACTION_CREATE_DOCUMENT, Uri.fromFile(exported))
+        compose.waitUntil(10_000) { compose.onAllNodes(hasText("Media test")).fetchSemanticsNodes().isNotEmpty() }
         compose.onNodeWithText("Media test").performCustomAccessibilityActionWithLabel("Deck options")
         compose.onNodeWithText("Export").performClick()
         waitFor("Exported Media test.")
@@ -154,7 +157,16 @@ class EndToEndTest {
     @Test
     fun aCardShowsTheRealPictureAndPlaysTheVideoToItsEnd() {
         importPicked("media-deck", "Media test")
+        // The deck list has no bottom action, so the notice sits low; study keeps it above Show answer.
+        val notice = compose.onNodeWithText("Imported Media test.")
+        save(instrumentation.uiAutomation.takeScreenshot()!!, "home-notice")
+        assertTrue("low on the deck list", compose.onRoot().getBoundsInRoot().bottom - notice.getBoundsInRoot().bottom < 64.dp)
+        compose.waitUntil(10_000) { compose.onAllNodes(hasText("Media test")).fetchSemanticsNodes().isNotEmpty() }
         compose.onNodeWithText("Media test").performClick()
+        compose.waitUntil(10_000) { compose.onAllNodes(androidx.compose.ui.test.hasTestTag("reveal")).fetchSemanticsNodes().isNotEmpty() }
+        compose.waitForIdle()
+        // The text sits 12 dp inside the bar.
+        assertTrue("above Show answer", notice.getBoundsInRoot().bottom + 12.dp <= compose.onNodeWithTag("reveal").getBoundsInRoot().top)
 
         // New cards follow the package order: the picture first.
         // A decoded picture has many colors; the placeholder while it loads has two.
@@ -172,7 +184,8 @@ class EndToEndTest {
         val playback = graph.playback
         compose.waitUntil(10_000) { playback.playing.value != null }
         compose.waitUntil(10_000) { playback.playing.value == null }
-        save(compose.onRoot().captureToImage().asAndroidBitmap(), "video-card")
+        // The system's screenshot: a Compose capture leaves out the video's surface.
+        save(instrumentation.uiAutomation.takeScreenshot()!!, "video-card")
     }
 
     @Test

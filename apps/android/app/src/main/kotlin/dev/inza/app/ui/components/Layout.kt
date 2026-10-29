@@ -26,6 +26,13 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.layout.boundsInWindow
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.staticCompositionLocalOf
@@ -243,6 +250,38 @@ fun ErrorText(error: dev.inza.app.core.UserError, modifier: Modifier = Modifier)
         }
         if (error.problems.size > 20) T("and ${error.problems.size - 20} more problems", Type.small, c.ink3)
     }
+}
+
+/**
+ * Where the notice bar may go: the window y (px) of the app's bottom edge,
+ * and the top of a bottom action a screen shows (Show answer, the grades),
+ * which a notice must not cover. Each screen marks its own action with
+ * [keepClearOfNotices]; a screen without one lets the notice sit low.
+ */
+class NoticeSpace {
+    internal var appBottomPx by mutableFloatStateOf(0f)
+    internal var actionTopPx by mutableStateOf<Float?>(null)
+
+    /** The space under the notice bar. */
+    @Composable
+    fun bottom(): Dp {
+        val top = actionTopPx ?: return 16.dp
+        return with(LocalDensity.current) { (appBottomPx - top).coerceAtLeast(0f).toDp() } + 8.dp
+    }
+}
+
+val LocalNoticeSpace = staticCompositionLocalOf { NoticeSpace() }
+
+/** The app's area, for [NoticeSpace]. */
+fun Modifier.noticeArea(space: NoticeSpace): Modifier =
+    onGloballyPositioned { space.appBottomPx = it.boundsInWindow().bottom }
+
+/** Marks a bottom action that the notice bar stays above, for as long as it is shown. */
+@Composable
+fun Modifier.keepClearOfNotices(): Modifier {
+    val space = LocalNoticeSpace.current
+    DisposableEffect(space) { onDispose { space.actionTopPx = null } }
+    return onGloballyPositioned { space.actionTopPx = it.boundsInWindow().top }
 }
 
 /** A short message at the bottom of the screen, with an optional action such as Undo. */

@@ -70,6 +70,7 @@ import dev.inza.app.ui.components.CountsRow
 import dev.inza.app.ui.components.EmptyState
 import dev.inza.app.ui.components.ErrorText
 import dev.inza.app.ui.components.GradeBar
+import dev.inza.app.ui.components.keepClearOfNotices
 import dev.inza.app.ui.components.T
 import dev.inza.app.ui.components.TopBar
 import dev.inza.app.ui.components.Type
@@ -418,7 +419,7 @@ fun StudyContent(
             }
         }
         if (card != null) {
-            Box(Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 12.dp), contentAlignment = Alignment.Center) {
+            Box(Modifier.fillMaxWidth().keepClearOfNotices().padding(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 12.dp), contentAlignment = Alignment.Center) {
                 if (card.revealed) {
                     GradeBar(card.intervals, actions.grade, Modifier.widthIn(max = maxCard).testTag("grades"))
                 } else {
