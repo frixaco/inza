@@ -346,11 +346,9 @@ final class StudyViewController: UIViewController {
 
     private func editNote() {
         guard let c = session.current else { return }
-        let editor = NoteEditorViewController(key: c.front.noteKey)
-        editor.onSaved = { [weak self] in self?.run { try await $0.refresh() } }
-        let nav = UINavigationController(rootViewController: editor)
-        nav.modalPresentationStyle = .formSheet
-        present(nav, animated: true)
+        NoteEditorViewController.present(key: c.front.noteKey, from: self) { [weak self] in
+            self?.run { try await $0.refresh() }
+        }
     }
 
     private func close() {

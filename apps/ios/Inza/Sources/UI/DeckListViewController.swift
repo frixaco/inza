@@ -298,8 +298,7 @@ final class DeckListViewController: UITableViewController, UIDocumentPickerDeleg
             Task {
                 do {
                     try await AppCore.shared.perform("delete_deck", ["id": deck.id])
-                    NotificationCenter.default.post(name: AppCore.didChange, object: nil)
-                    SyncController.shared.syncSoon()
+                    AppCore.localChange()
                 } catch { self?.showError(error) }
             }
         })

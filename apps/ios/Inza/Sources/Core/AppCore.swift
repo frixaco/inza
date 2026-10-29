@@ -29,6 +29,13 @@ final class AppCore: @unchecked Sendable {
     /// (an import, a sync that pulled events, an undo).
     static let didChange = Notification.Name("InzaCoreDidChange")
 
+    /// After a local change: tells the screens, and syncs after the
+    /// debounce (SYNC §8.7).
+    @MainActor static func localChange() {
+        NotificationCenter.default.post(name: didChange, object: nil)
+        SyncController.shared.syncSoon()
+    }
+
     private func store() throws -> AccountStore {
         if let opened { return opened }
         if let openError { throw openError }

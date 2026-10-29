@@ -138,6 +138,19 @@ final class StudyFlowUITests: XCTestCase {
             app.buttons["Options"].tap()
             XCTAssertTrue(app.staticTexts["New cards per day"].waitForExistence(timeout: 10))
             shot(app, "13-options", appearance)
+
+            // Browse: suspend a card with a swipe; it moves to Suspended.
+            if !app.navigationBars["Decks"].exists { app.navigationBars.buttons.element(boundBy: 0).tap() }
+            app.navigationBars["Decks"].buttons["More"].tap()
+            app.buttons["Browse cards"].tap()
+            let table = app.staticTexts["table"]
+            XCTAssertTrue(table.waitForExistence(timeout: 10))
+            table.swipeLeft()
+            app.buttons["Suspend"].tap()
+            app.buttons["Suspended"].tap()
+            XCTAssertTrue(table.waitForExistence(timeout: 10))
+            XCTAssertFalse(app.staticTexts["Symbol for oxygen?"].exists)
+            shot(app, "14-browse-suspended", appearance)
             app.terminate()
         }
     }

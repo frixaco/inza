@@ -69,8 +69,7 @@ final class ConflictsViewController: ScrollingFormViewController {
         Task {
             do {
                 try await AppCore.shared.perform("resolve_conflict", resolution.arguments(id: conflict.id))
-                NotificationCenter.default.post(name: AppCore.didChange, object: nil)
-                SyncController.shared.syncSoon()
+                AppCore.localChange()
             } catch {
                 failed()
                 showError(error, title: "Could not resolve the conflict")

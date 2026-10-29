@@ -169,7 +169,7 @@ final class SettingsViewController: ScrollingFormViewController, UITextFieldDele
         Task {
             do {
                 try await AppCore.shared.setUserSettings(settings)
-                NotificationCenter.default.post(name: AppCore.didChange, object: nil)
+                AppCore.localChange()
             } catch {
                 showError(error, title: "Could not save the setting")
             }

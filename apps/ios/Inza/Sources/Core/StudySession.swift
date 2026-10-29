@@ -125,8 +125,7 @@ final class StudySession {
         let result = try await core.answer(card: c.entry.cardId, grade: grade, durationMs: duration, decks: decks)
         grades.append(grade)
         if result.leeched { onNotice?(result.suspended ? .leechSuspended : .leechTagged) }
-        NotificationCenter.default.post(name: AppCore.didChange, object: nil)
-        SyncController.shared.syncSoon()
+        AppCore.localChange()
         try await load(next: result.next)
     }
 
@@ -140,8 +139,7 @@ final class StudySession {
         // The core labels an undone review "Answer" (crates/core study.rs).
         if label == "Answer", !grades.isEmpty { grades.removeLast() }
         onNotice?(.undone(label))
-        NotificationCenter.default.post(name: AppCore.didChange, object: nil)
-        SyncController.shared.syncSoon()
+        AppCore.localChange()
         try await load(next: nil)
     }
 
@@ -161,8 +159,7 @@ final class StudySession {
         defer { busy = false }
         try await core.perform(op, args)
         onNotice?(notice)
-        NotificationCenter.default.post(name: AppCore.didChange, object: nil)
-        SyncController.shared.syncSoon()
+        AppCore.localChange()
         try await load(next: nil)
     }
 

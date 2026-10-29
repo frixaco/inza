@@ -39,6 +39,15 @@ final class NoteEditorViewController: ScrollingFormViewController {
 
     required init?(coder: NSCoder) { fatalError() }
 
+    /// Opens the editor for a note as a form sheet over `presenter`.
+    static func present(key: String, from presenter: UIViewController, onSaved: (() -> Void)? = nil) {
+        let editor = NoteEditorViewController(key: key)
+        editor.onSaved = onSaved
+        let nav = UINavigationController(rootViewController: editor)
+        nav.modalPresentationStyle = .formSheet
+        presenter.present(nav, animated: true)
+    }
+
     override func viewDidLoad() {
         super.viewDidLoad()
         navigationItem.leftBarButtonItem = UIBarButtonItem(systemItem: .cancel, primaryAction: UIAction { [weak self] _ in
@@ -133,8 +142,7 @@ final class NoteEditorViewController: ScrollingFormViewController {
             defer { saveItem.isEnabled = true }
             do {
                 try await AppCore.shared.perform("edit_note", ["key": key, "note": edited])
-                NotificationCenter.default.post(name: AppCore.didChange, object: nil)
-                SyncController.shared.syncSoon()
+                AppCore.localChange()
                 onSaved?()
                 dismiss(animated: true)
             } catch {
@@ -154,8 +162,7 @@ final class NoteEditorViewController: ScrollingFormViewController {
             Task {
                 do {
                     try await AppCore.shared.perform("delete_note", ["key": self.key])
-                    NotificationCenter.default.post(name: AppCore.didChange, object: nil)
-                    SyncController.shared.syncSoon()
+                    AppCore.localChange()
                     self.onSaved?()
                     self.dismiss(animated: true)
                 } catch {

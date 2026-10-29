@@ -248,8 +248,7 @@ final class ImportPreviewViewController: ScrollingFormViewController {
             do {
                 let out = try await AppCore.shared.run { try $0.applyImport(package: package, choicesJson: json) }
                 let report = try AppCore.decode(ImportReport.self, out)
-                NotificationCenter.default.post(name: AppCore.didChange, object: nil)
-                if SyncSettings.isSignedIn { Task { _ = try? await SyncController.shared.sync() } }
+                AppCore.localChange()
                 dismiss(animated: true) { self.onApplied(report.deckId) }
             } catch {
                 applyButton.isEnabled = true

@@ -227,8 +227,7 @@ final class DeckOptionsViewController: ScrollingFormViewController {
                 try await AppCore.shared.setPreset(p)
                 preset = p
                 saved = p
-                NotificationCenter.default.post(name: AppCore.didChange, object: nil)
-                SyncController.shared.syncSoon()
+                AppCore.localChange()
                 edited()
                 status.text = "Saved"
                 status.textColor = Palette.goodInk
@@ -251,8 +250,7 @@ final class DeckOptionsViewController: ScrollingFormViewController {
                 try await AppCore.shared.setPreset(p)
                 try await AppCore.shared.perform("edit_deck", ["id": deck.id, "edit": ["preset": id]])
                 deck.preset = id
-                NotificationCenter.default.post(name: AppCore.didChange, object: nil)
-                SyncController.shared.syncSoon()
+                AppCore.localChange()
                 load()
             } catch {
                 showError(error, title: "Could not separate the options")
