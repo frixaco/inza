@@ -3,7 +3,7 @@
 // going through it (§9.4), and the device that is offline.
 
 import { type Page, expect, test } from '@playwright/test'
-import { account, deckCounts, device, expectSynced, front, importFolder, manifest, signIn, writeDeck } from './helpers'
+import { account, deckCounts, device, expectSynced, front, go, importFolder, manifest, offlineReady, signIn, writeDeck } from './helpers'
 
 const DECK = writeDeck({
   'deck.yaml': manifest('e2e/sync', 'Synced deck'),
@@ -14,12 +14,6 @@ const DECK = writeDeck({
 })
 
 const NOTE = `/edit/${encodeURIComponent('e2e/sync:one')}`
-
-/** In-app navigation from the top bar. A page load would give up the tab's
- *  database lock (another tab takes it) and needs the network. */
-async function go(page: Page, label: 'Decks' | 'Browse' | 'Settings' | 'Conflicts') {
-  await page.getByRole('navigation', { name: 'Main' }).getByRole('link', { name: label }).click()
-}
 
 /** Opens the first note from Browse, in the app. */
 async function openFirstNote(page: Page) {
@@ -159,8 +153,7 @@ test('an offline device opens, keeps working and sends its changes when the netw
   await importFolder(a.page, DECK)
   await expectSynced(a.page)
   await signIn(b.page, name)
-  // The service worker has cached the app (src/sw.js).
-  await expect.poll(() => a.page.evaluate(() => navigator.serviceWorker.controller !== null)).toBe(true)
+  await offlineReady(a.page)
 
   await a.ctx.setOffline(true)
   // The app opens without a network, and every screen loads.

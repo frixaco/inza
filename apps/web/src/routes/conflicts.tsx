@@ -48,18 +48,39 @@ function Conflicts() {
   )
 }
 
+/** The HTML of a content value with at most one part that holds only
+ *  HTML, so it can be written as text; undefined for media, labels or
+ *  several parts (those are edited in the note editor afterwards). */
+function editableHtml(v: unknown): string | undefined {
+  if (v == null) return ''
+  if (typeof v === 'string') return v
+  if (!Array.isArray(v) || v.length > 1) return undefined
+  if (!v.length) return ''
+  const p = v[0] as Record<string, unknown>
+  return Object.keys(p).length === 1 && typeof p.html === 'string' ? p.html : undefined
+}
+
+type Pick = 'current' | 'proposed' | 'value'
+
 function ConflictCard({ c }: { c: ConflictEntry }) {
-  const [pick, setPick] = useState<Record<number, 'current' | 'proposed'>>({})
+  const deleted = c.kind === 'edit_on_deleted' || c.kind === 'stale_delete'
+  // A restore brings the edit back, so on a deleted record the edit is the
+  // default (SYNC §6.3).
+  const [pick, setPick] = useState<Record<number, Pick>>(() => (deleted ? Object.fromEntries(c.fields.map((f) => [f.field_id, 'proposed'])) : {}))
+  const [text, setText] = useState<Record<number, string>>({})
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
-  const deleted = c.kind === 'edit_on_deleted' || c.kind === 'stale_delete'
   const all = c.fields.every((f) => pick[f.field_id])
 
   const resolve = async (restore?: boolean) => {
     setBusy(true)
     setError(null)
     const choices: Record<number, FieldChoice> = {}
-    for (const f of c.fields) choices[f.field_id] = { choice: pick[f.field_id] ?? 'current' }
+    for (const f of c.fields) {
+      const p = pick[f.field_id] ?? 'current'
+      const t = (text[f.field_id] ?? '').trim()
+      choices[f.field_id] = p === 'value' ? { choice: 'value', value: t ? [{ html: t }] : null } : { choice: p }
+    }
     try {
       await core.call('resolve_conflict', { id: c.id, choices, restore: restore ?? false })
     } catch (e) {
@@ -75,28 +96,50 @@ function ConflictCard({ c }: { c: ConflictEntry }) {
         <span className="legend mono">{c.record_id}</span>
       </div>
       <div className="list">
-        {c.fields.map((f) => (
-          <div key={f.field_id} className="list__item list__item--col">
-            <span className="setting__name">{fieldName(f.name)}</span>
-            <div className="versions">
-              <button className="version" aria-pressed={pick[f.field_id] === 'current'} onClick={() => setPick({ ...pick, [f.field_id]: 'current' })}>
-                <span className="legend">Kept · synced first</span>
-                <span className="version__value">{contentText(f.current) || '—'}</span>
-              </button>
-              <button className="version" aria-pressed={pick[f.field_id] === 'proposed'} onClick={() => setPick({ ...pick, [f.field_id]: 'proposed' })}>
-                <span className="legend">Not kept · synced later</span>
-                <span className="version__value">{contentText(f.proposed) || '—'}</span>
-              </button>
+        {c.fields.map((f) => {
+          // The learner may also write a new value (SYNC §6.2).
+          const own = c.record_type === 'note' ? editableHtml(f.current) : undefined
+          const writable = own !== undefined && editableHtml(f.proposed) !== undefined
+          const choose = (p: Pick) => setPick({ ...pick, [f.field_id]: p })
+          return (
+            <div key={f.field_id} className="list__item list__item--col">
+              <span className="setting__name">{fieldName(f.name)}</span>
+              <div className={`versions${writable ? ' versions--3' : ''}`}>
+                <button className="version" aria-pressed={pick[f.field_id] === 'current'} onClick={() => choose('current')}>
+                  <span className="legend">Kept · synced first</span>
+                  <span className="version__value">{contentText(f.current) || '—'}</span>
+                </button>
+                <button className="version" aria-pressed={pick[f.field_id] === 'proposed'} onClick={() => choose('proposed')}>
+                  <span className="legend">Not kept · synced later</span>
+                  <span className="version__value">{contentText(f.proposed) || '—'}</span>
+                </button>
+                {writable ? (
+                  <div className="version" data-picked={pick[f.field_id] === 'value' || undefined} onClick={() => choose('value')}>
+                    <span className="legend">New value</span>
+                    <textarea
+                      className="version__input"
+                      aria-label={`New value for ${fieldName(f.name)}`}
+                      value={text[f.field_id] ?? own}
+                      spellCheck={false}
+                      onFocus={() => choose('value')}
+                      onChange={(e) => {
+                        setText({ ...text, [f.field_id]: e.target.value })
+                        choose('value')
+                      }}
+                    />
+                  </div>
+                ) : null}
+              </div>
             </div>
-          </div>
-        ))}
+          )
+        })}
       </div>
       {error ? <p className="error-text">{error}</p> : null}
       <div className="row">
         {deleted ? (
           <>
             <button className="btn" disabled={busy} onClick={() => resolve(false)}>Keep deleted</button>
-            <button className="btn" disabled={busy} onClick={() => resolve(true)}>Restore with the edit</button>
+            <button className="btn" disabled={busy || !all} onClick={() => resolve(true)}>Restore with the edit</button>
           </>
         ) : (
           <button className="btn" disabled={busy || !all} onClick={() => resolve()}>Keep chosen versions</button>

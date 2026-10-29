@@ -188,3 +188,15 @@ export async function deckCounts(page: Page, title: string): Promise<number[]> {
 export function front(page: Page) {
   return page.locator('.card .cf-front')
 }
+
+/** In-app navigation from the top bar. A page load would give up the tab's
+ *  database lock (another tab takes it). */
+export async function go(page: Page, label: 'Decks' | 'Browse' | 'Stats' | 'Import' | 'Conflicts' | 'Settings') {
+  await page.getByRole('navigation', { name: 'Main' }).getByRole('link', { name: label }).click()
+}
+
+/** Waits until the service worker controls the page, so it opens and
+ *  changes screens offline (src/sw.js). */
+export async function offlineReady(page: Page) {
+  await expect.poll(() => page.evaluate(() => navigator.serviceWorker.controller !== null)).toBe(true)
+}

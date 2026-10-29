@@ -231,8 +231,11 @@ button { font: inherit; }
   font: 400 15px/22px var(--font-ui);
 }
 .version:hover { border-color: var(--line-strong); }
-.version[aria-pressed="true"] { border-color: var(--ink); box-shadow: inset 0 0 0 1px var(--ink); background: var(--surface); }
+.version[aria-pressed="true"], .version[data-picked] { border-color: var(--ink); box-shadow: inset 0 0 0 1px var(--ink); background: var(--surface); }
 .version__value { white-space: pre-wrap; overflow-wrap: anywhere; }
+.versions--3 { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+.version__input { min-height: 44px; padding: 0; border: 0; background: none; resize: vertical; outline: none; font: inherit; color: var(--ink); caret-color: var(--focus); }
+.version:focus-within { outline: 2px solid var(--focus); outline-offset: 2px; }
 .import-actions { position: sticky; bottom: 0; padding: 12px 0 16px; margin-bottom: -16px; background: var(--bg); border-top: 1px solid var(--line); }
 .problems { margin: 0; padding: 0; list-style: none; display: flex; flex-direction: column; gap: 8px; }
 .problems li { display: flex; flex-direction: column; gap: 2px; }
@@ -266,7 +269,7 @@ button { font: inherit; }
   .topbar nav .btn { padding: 0 6px; font-size: 13px; }
   .main { padding: 20px 16px 48px; }
   .sum { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-  .versions { grid-template-columns: 1fr; }
+  .versions, .versions--3 { grid-template-columns: 1fr; }
   .btn--answer { min-width: 0; width: 100%; }
   .card__face { padding: 20px 16px 28px; }
   .cf--word .cf-front { font-size: 60px; }
