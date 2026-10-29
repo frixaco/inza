@@ -761,8 +761,8 @@ fn unsent_create_then_change() {
         }
     }
     // A delete whose base was read before an earlier change in the same
-    // commit is stale, as §6.3 says: callers that put several changes of one
-    // record in one commit must take each base after the earlier ones.
+    // commit takes that change as its base (Device::commit): a commit does
+    // not conflict with itself.
     let mut s = server();
     let mut a = device(1);
     a.commit(
@@ -788,12 +788,10 @@ fn unsent_create_then_change() {
     )
     .unwrap();
     sync(&mut a, &mut s);
-    assert_eq!(
-        a.conflicts(true).unwrap()[0].kind,
-        ConflictKind::StaleDelete
-    );
-    // So is a delete with base 0 of a record that exists (what a caller gets
-    // from a record loaded without versions).
+    assert!(a.conflicts(true).unwrap().is_empty());
+    assert_eq!(a.record(&key).unwrap().unwrap().status, Status::Deleted);
+    // A delete with base 0 of a record that exists (what a caller gets
+    // from a record loaded without versions) is stale.
     let mut s = server();
     let mut a = device(1);
     a.commit(
@@ -1241,4 +1239,39 @@ fn snapshot_reference_starts_the_delete_delay_at_the_rebuild() {
             .is_empty(),
         "not deletable one minute later"
     );
+}
+
+/// Every body of a commit is built from the state before it. A later body
+/// on a record that an earlier body changed (edit then delete, edit then
+/// edit, tags then delete) must not conflict with its own commit.
+#[test]
+fn bodies_of_one_commit_do_not_conflict_with_each_other() {
+    let mut s = server();
+    let (mut a, mut b) = (device(1), device(2));
+    create(&mut a);
+    sync(&mut a, &mut s);
+    sync(&mut b, &mut s);
+    let r = a.record(&note()).unwrap().unwrap();
+    let k = note();
+    let hooks = hooks();
+    let bodies = vec![
+        crate::builder::edit(&hooks.schema, &k, &r, vec![(1, b"F1".to_vec())]),
+        crate::builder::edit(&hooks.schema, &k, &r, vec![(1, b"F2".to_vec())]),
+        Body::TagsChange {
+            key: k.clone(),
+            add: vec!["t".into()],
+            remove: vec![],
+        },
+        crate::builder::delete(&k, &r),
+    ];
+    a.commit(bodies, true).unwrap();
+    sync(&mut a, &mut s);
+    sync(&mut b, &mut s);
+    for d in [&a, &b] {
+        assert!(d.conflicts(true).unwrap().is_empty());
+        let r = d.record(&k).unwrap().unwrap();
+        assert_eq!(r.status, Status::Deleted);
+        assert_eq!(r.value(1), Some(&b"F2"[..]));
+    }
+    assert_eq!(a.confirmed_digest().unwrap(), b.confirmed_digest().unwrap());
 }

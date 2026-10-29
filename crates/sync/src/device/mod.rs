@@ -691,6 +691,10 @@ CREATE TABLE IF NOT EXISTS media_local(
         let ct = self.hooks.schema.card_type;
         let tx = self.conn.savepoint()?;
         let mut st = load_state(&tx)?;
+        let mut bodies = bodies;
+        chain_bases(&mut bodies, st.device_id, st.next_device_seq, |t| {
+            self.hooks.schema.type_field(t)
+        });
         let n = bodies.len();
         let mut events = Vec::with_capacity(n);
         for (i, body) in bodies.into_iter().enumerate() {
@@ -1724,6 +1728,63 @@ CREATE TABLE IF NOT EXISTS media_local(
             ));
         }
         Ok(out)
+    }
+}
+
+/// Callers build every body of a commit from the state before it. A body
+/// that names a record (or field) that an earlier body of the same commit
+/// changed gets that earlier event as its base, so a commit never
+/// conflicts with itself, for example an edit followed by a delete.
+fn chain_bases(
+    bodies: &mut [Body],
+    device: DeviceId,
+    first_seq: u64,
+    type_field: impl Fn(RecordType) -> Option<FieldId>,
+) {
+    use std::collections::HashMap;
+    let mut rec: HashMap<RecordKey, EventId> = HashMap::new();
+    let mut field: HashMap<(RecordKey, FieldId), EventId> = HashMap::new();
+    for (i, body) in bodies.iter_mut().enumerate() {
+        let id = EventId::new(device, first_seq + i as u64);
+        match body {
+            Body::RecordCreate { key, fields, .. } => {
+                for (f, _) in fields.iter() {
+                    field.insert((key.clone(), *f), id);
+                }
+                rec.insert(key.clone(), id);
+            }
+            Body::RecordEdit {
+                key,
+                type_base,
+                fields,
+            } => {
+                if let Some(tb) = type_base
+                    && let Some(tf) = type_field(key.rtype)
+                    && let Some(e) = field.get(&(key.clone(), tf))
+                {
+                    *tb = Version::Event(*e);
+                }
+                for c in fields.iter_mut() {
+                    if let Some(e) = field.get(&(key.clone(), c.field)) {
+                        c.base = Version::Event(*e);
+                    }
+                    field.insert((key.clone(), c.field), id);
+                }
+                rec.insert(key.clone(), id);
+            }
+            Body::RecordDelete { key, base }
+            | Body::RecordArchive { key, base }
+            | Body::RecordRestore { key, base } => {
+                if let Some(e) = rec.get(key) {
+                    *base = Version::Event(*e);
+                }
+                rec.insert(key.clone(), id);
+            }
+            Body::TagsChange { key, .. } => {
+                rec.insert(key.clone(), id);
+            }
+            _ => {}
+        }
     }
 }
 
