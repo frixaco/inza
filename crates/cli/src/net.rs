@@ -1,24 +1,65 @@
-//! Talking to the server: sign-in (OAuth device authorization, or the dev
-//! issuer in local mode), and sync of events and media
-//! (`inza_core::http::HttpTransport` over blocking reqwest; the media flow of
-//! SYNC_DESIGN §10 is `inza_core::media`).
+//! Talking to the server: sign-in and sync.
+//!
+//! Sign-in (ABOUT.md, Auth): the server's protected resource metadata
+//! (RFC 9728) names the issuer. With a device authorization endpoint in the
+//! issuer's metadata, the CLI runs the device flow (RFC 8628) and keeps the
+//! refresh token. The server's development issuer (local mode) has none; the
+//! CLI asks it for a token directly. `--token` saves a given JWT.
+//!
+//! Sync: `inza_core::http::HttpTransport` over blocking reqwest, events
+//! first (SYNC_DESIGN §8), then media (§10). Network failures, 429, and 5xx
+//! are retried a few times with the §9.7 backoff; a refused token is
+//! refreshed once.
 
 use std::time::{Duration, Instant};
 
 use inza_core::http::{HttpClient, HttpRequest, HttpResponse, HttpTransport};
-use inza_core::{MediaDownload, MediaSyncOptions, Store};
-use serde_json::{Value, json};
+use inza_core::sync::Error as SyncError;
+use inza_core::sync::wire::Backoff;
+use inza_core::{MediaDownload, MediaSyncOptions, MediaSyncReport, Store};
+use serde::de::DeserializeOwned;
+use serde::{Deserialize, Serialize};
 
-use crate::profile::Profile;
+use crate::error::{Error, Result};
+use crate::profile::{Profile, Token};
 
-pub type Res<T> = Result<T, String>;
+/// The path of the server's development issuer (`DEV_ISSUER=1`).
+const DEV_ISSUER_PATH: &str = "/dev-issuer";
+/// Scopes asked for in the device flow; `offline_access` gives a refresh
+/// token.
+const SCOPES: &str = "openid profile offline_access";
+/// A token this close to its expiry is refreshed first.
+const EXPIRY_MARGIN_S: i64 = 60;
+/// Sync attempts after a transient failure, so a command never hangs for
+/// the full §9.7 cap.
+const SYNC_RETRIES: u32 = 5;
+/// A longer `Retry-After` ends the command instead of waiting.
+const MAX_RETRY_AFTER_MS: u64 = 60_000;
 
-pub fn http() -> reqwest::blocking::Client {
+fn http() -> reqwest::blocking::Client {
     reqwest::blocking::Client::builder()
-        .timeout(Duration::from_secs(120))
+        .connect_timeout(Duration::from_secs(15))
+        // A whole request, including a 100 MiB media transfer (§10).
+        .timeout(Duration::from_secs(600))
         .user_agent(concat!("inza-cli/", env!("CARGO_PKG_VERSION")))
         .build()
-        .expect("http client")
+        .expect("the TLS backend initializes")
+}
+
+/// A reqwest error with its causes ("connection refused"), without the
+/// URL that reqwest repeats.
+fn reason(e: &reqwest::Error) -> String {
+    let mut parts = Vec::new();
+    let mut cur: Option<&dyn std::error::Error> = std::error::Error::source(e);
+    while let Some(c) = cur {
+        parts.push(c.to_string());
+        cur = c.source();
+    }
+    parts.dedup();
+    match parts.last() {
+        Some(root) => root.clone(),
+        None => e.to_string(),
+    }
 }
 
 fn now_s() -> i64 {
@@ -27,242 +68,419 @@ fn now_s() -> i64 {
         .map_or(0, |d| d.as_secs() as i64)
 }
 
-fn get_json(c: &reqwest::blocking::Client, url: &str) -> Res<Value> {
-    let r = c.get(url).send().map_err(|e| format!("GET {url}: {e}"))?;
-    if !r.status().is_success() {
-        return Err(format!("GET {url}: HTTP {}", r.status()));
+/// Reads a JSON response; a non-2xx status is an error with the server's
+/// message when it sent one.
+fn json<T: DeserializeOwned>(
+    what: &str,
+    r: reqwest::Result<reqwest::blocking::Response>,
+) -> Result<T> {
+    let r = r.map_err(|e| Error::network(format!("{what}: {}", reason(&e))))?;
+    let status = r.status();
+    let body = r
+        .bytes()
+        .map_err(|e| Error::network(format!("{what}: {}", reason(&e))))?;
+    if !status.is_success() {
+        let detail = serde_json::from_slice::<OAuthError>(&body)
+            .map(|e| e.to_string())
+            .unwrap_or_else(|_| format!("HTTP {status}"));
+        return Err(if status.as_u16() == 401 {
+            Error::auth(format!("{what}: {detail}; run `inza login`"))
+        } else {
+            Error::network(format!("{what}: {detail}"))
+        });
     }
-    r.json().map_err(|e| format!("GET {url}: {e}"))
+    serde_json::from_slice(&body)
+        .map_err(|e| Error::network(format!("{what}: unexpected answer: {e}")))
 }
 
 // ---- sign-in ----
 
-/// Signs in and stores the token in the profile.
-///
-/// 1. The server's protected resource metadata names the authorization
-///    server (the OIDC issuer).
-/// 2. With a device authorization endpoint (RFC 8628) in the issuer's
-///    metadata: shows the code and URL, and polls for the token.
-/// 3. Without one, when the issuer is the server's dev issuer (local
-///    mode): mints a token for `account`.
-pub fn login(
-    p: &mut Profile,
+#[derive(Deserialize)]
+struct ResourceMetadata {
+    #[serde(default)]
+    resource: Option<String>,
+    #[serde(default)]
+    authorization_servers: Vec<String>,
+}
+
+#[derive(Deserialize)]
+struct IssuerMetadata {
+    token_endpoint: String,
+    #[serde(default)]
+    device_authorization_endpoint: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct DeviceAuthorization {
+    device_code: String,
+    user_code: String,
+    verification_uri: String,
+    #[serde(default)]
+    verification_uri_complete: Option<String>,
+    expires_in: u64,
+    #[serde(default)]
+    interval: Option<u64>,
+}
+
+#[derive(Deserialize)]
+struct TokenResponse {
+    access_token: String,
+    #[serde(default)]
+    refresh_token: Option<String>,
+    #[serde(default)]
+    expires_in: Option<i64>,
+}
+
+/// An OAuth error response (RFC 6749 §5.2), or the server's `{message}`.
+#[derive(Deserialize)]
+struct OAuthError {
+    #[serde(default, alias = "message")]
+    error: String,
+    #[serde(default)]
+    error_description: Option<String>,
+}
+
+impl std::fmt::Display for OAuthError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match &self.error_description {
+            Some(d) if !d.is_empty() => write!(f, "{} ({d})", self.error),
+            _ => f.write_str(&self.error),
+        }
+    }
+}
+
+#[derive(Deserialize)]
+struct Me {
+    account: String,
+}
+
+/// How to sign in.
+pub enum Login {
+    /// Discover the issuer and sign in there. `client_id` is for the device
+    /// flow; `account` for the development issuer.
+    Discover {
+        client_id: Option<String>,
+        account: Option<String>,
+    },
+    /// Save this access token.
+    Token(String),
+}
+
+#[derive(Serialize)]
+pub struct SignedIn {
+    pub server: String,
+    pub account: String,
+}
+
+/// Signs in and saves the sign-in in the profile.
+pub fn login(p: &mut Profile, how: Login) -> Result<SignedIn> {
+    let server = p.require_server()?;
+    let c = http();
+    let token = match how {
+        Login::Token(t) => Token {
+            access_token: t,
+            refresh_token: None,
+            expires_at: None,
+            token_endpoint: None,
+            client_id: None,
+        },
+        Login::Discover { client_id, account } => {
+            discover_and_sign_in(&c, p, &server, client_id, account)?
+        }
+    };
+    let me: Me = json(
+        "checking the sign-in",
+        c.get(format!("{server}/v1/api/me"))
+            .bearer_auth(&token.access_token)
+            .send(),
+    )?;
+    p.sign_in(me.account.clone(), token)?;
+    Ok(SignedIn {
+        server,
+        account: me.account,
+    })
+}
+
+fn discover_and_sign_in(
+    c: &reqwest::blocking::Client,
+    p: &Profile,
+    server: &str,
     client_id: Option<String>,
     account: Option<String>,
-    quiet: bool,
-) -> Res<Value> {
-    let server = p.server()?;
-    let c = http();
-    let prm = get_json(
-        &c,
-        &format!("{server}/.well-known/oauth-protected-resource"),
+) -> Result<Token> {
+    let prm: ResourceMetadata = json(
+        "reading the server's sign-in metadata",
+        c.get(format!("{server}/.well-known/oauth-protected-resource"))
+            .send(),
     )?;
-    let issuer = prm["authorization_servers"][0]
-        .as_str()
-        .ok_or("the server's resource metadata names no authorization server")?
+    let issuer = prm
+        .authorization_servers
+        .first()
+        .ok_or_else(|| Error::network("the server names no authorization server"))?
         .trim_end_matches('/')
         .to_string();
-    let meta = get_json(
-        &c,
-        &format!("{issuer}/.well-known/oauth-authorization-server"),
-    )
-    .or_else(|_| get_json(&c, &format!("{issuer}/.well-known/openid-configuration")))?;
-    let token_endpoint = meta["token_endpoint"]
-        .as_str()
-        .unwrap_or_default()
-        .to_string();
-    if let Some(device_ep) = meta["device_authorization_endpoint"].as_str() {
-        let client_id = client_id.or_else(|| p.cfg.client_id.clone()).ok_or(
-            "this issuer needs an OAuth client ID: pass --client-id or set INZA_CLIENT_ID",
-        )?;
-        let r: Value = c
-            .post(device_ep)
-            .form(&[
-                ("client_id", client_id.as_str()),
-                ("scope", "openid profile offline_access"),
-                ("resource", server.as_str()),
-            ])
-            .send()
-            .and_then(|r| r.json())
-            .map_err(|e| format!("device authorization: {e}"))?;
-        let device_code = r["device_code"]
-            .as_str()
-            .ok_or_else(|| format!("device authorization failed: {r}"))?
-            .to_string();
-        let uri = r["verification_uri_complete"]
-            .as_str()
-            .or(r["verification_uri"].as_str())
-            .unwrap_or_default();
-        eprintln!("To sign in, open {uri}");
-        if let Some(code) = r["user_code"].as_str() {
-            eprintln!("and enter the code {code}");
+    let meta = issuer_metadata(c, &issuer)?;
+    if let Some(device_ep) = &meta.device_authorization_endpoint {
+        if account.is_some() {
+            return Err(Error::usage(
+                "--account works only with a server's development issuer",
+            ));
         }
-        let mut interval = r["interval"].as_u64().unwrap_or(5);
-        let deadline =
-            Instant::now() + Duration::from_secs(r["expires_in"].as_u64().unwrap_or(900));
-        loop {
-            if Instant::now() > deadline {
-                return Err("the sign-in code expired; run `inza login` again".into());
-            }
-            std::thread::sleep(Duration::from_secs(interval));
-            let t: Value = c
-                .post(&token_endpoint)
-                .form(&[
-                    ("grant_type", "urn:ietf:params:oauth:grant-type:device_code"),
-                    ("device_code", device_code.as_str()),
-                    ("client_id", client_id.as_str()),
-                ])
-                .send()
-                .and_then(|r| r.json())
-                .map_err(|e| format!("token: {e}"))?;
-            match t["error"].as_str() {
-                None => {
-                    p.set_token(&t, Some(token_endpoint), Some(client_id))?;
-                    break;
-                }
-                Some("authorization_pending") => {}
-                Some("slow_down") => interval += 5,
-                Some(e) => {
-                    return Err(format!(
-                        "sign-in failed: {e} {}",
-                        t["error_description"].as_str().unwrap_or("")
-                    ));
-                }
-            }
-        }
-    } else if issuer.ends_with("/dev-issuer") {
+        let client_id = client_id
+            .or_else(|| p.cfg.token.as_ref().and_then(|t| t.client_id.clone()))
+            .ok_or_else(|| {
+                Error::usage(format!(
+                    "the issuer {issuer} needs an OAuth client ID: pass --client-id or set INZA_CLIENT_ID"
+                ))
+            })?;
+        let resource = prm.resource.as_deref().unwrap_or(server);
+        device_flow(c, device_ep, &meta.token_endpoint, &client_id, resource)
+    } else if issuer.ends_with(DEV_ISSUER_PATH) {
         let sub = account.unwrap_or_else(|| "local".into());
-        if !quiet {
-            eprintln!("Local mode: the server runs the dev issuer; signing in as `{sub}`.");
-        }
-        let t: Value = c
-            .post(format!("{issuer}/token"))
-            .json(&json!({"sub": sub, "ttl_s": 30 * 24 * 3600}))
-            .send()
-            .and_then(|r| r.error_for_status())
-            .and_then(|r| r.json())
-            .map_err(|e| format!("dev issuer: {e}"))?;
-        p.set_token(&t, None, None)?;
+        eprintln!("Local mode: the server runs its development issuer. Signing in as `{sub}`.");
+        let t: TokenResponse = json(
+            "the development issuer",
+            c.post(format!("{issuer}/token"))
+                .json(&serde_json::json!({"sub": sub, "ttl_s": 30 * 24 * 3600}))
+                .send(),
+        )?;
+        Ok(token_from(t, None, None, None))
     } else {
-        return Err(format!(
-            "the issuer {issuer} offers no device authorization; sign in with a token: inza login --token <JWT>"
-        ));
+        Err(Error::usage(format!(
+            "the issuer {issuer} offers no device authorization; sign in with a token: inza login --token JWT"
+        )))
     }
-    let me = account_info(p)?;
-    p.cfg.account = me["account"].as_str().map(str::to_string);
-    p.save()?;
-    Ok(me)
 }
 
-/// `GET /v1/api/me` with the profile's token.
-pub fn account_info(p: &mut Profile) -> Res<Value> {
-    let token = access_token(p)?;
-    let r = http()
-        .get(format!("{}/v1/api/me", p.server()?))
-        .bearer_auth(token)
-        .send()
-        .map_err(|e| e.to_string())?;
-    if !r.status().is_success() {
-        return Err(format!(
-            "the server refused the token (HTTP {}); run `inza login`",
-            r.status()
-        ));
+/// OpenID discovery, else the RFC 8414 location (path after the
+/// well-known segment).
+fn issuer_metadata(c: &reqwest::blocking::Client, issuer: &str) -> Result<IssuerMetadata> {
+    let oidc = format!("{issuer}/.well-known/openid-configuration");
+    let first = json::<IssuerMetadata>("reading the issuer's metadata", c.get(&oidc).send());
+    if first.is_ok() {
+        return first;
     }
-    r.json().map_err(|e| e.to_string())
-}
-
-/// The access token, refreshed when it expired and a refresh token exists.
-pub fn access_token(p: &mut Profile) -> Res<String> {
-    let tok = p
-        .cfg
-        .access_token
-        .clone()
-        .ok_or("not signed in: run `inza login`")?;
-    let expired = p.cfg.expires_at.is_some_and(|e| e < now_s() + 60);
-    if !expired {
-        return Ok(tok);
-    }
-    let (Some(rt), Some(ep), Some(cid)) = (
-        p.cfg.refresh_token.clone(),
-        p.cfg.token_endpoint.clone(),
-        p.cfg.client_id.clone(),
-    ) else {
-        return Err("the sign-in expired: run `inza login`".into());
+    let (origin, path) = match issuer
+        .find("://")
+        .and_then(|i| issuer[i + 3..].find('/').map(|j| i + 3 + j))
+    {
+        Some(k) => issuer.split_at(k),
+        None => (issuer, ""),
     };
-    let t: Value = http()
-        .post(ep.clone())
-        .form(&[
-            ("grant_type", "refresh_token"),
-            ("refresh_token", rt.as_str()),
-            ("client_id", cid.as_str()),
-        ])
-        .send()
-        .and_then(|r| r.json())
-        .map_err(|e| format!("token refresh: {e}"))?;
-    if t.get("access_token").is_none() {
-        return Err("the sign-in expired: run `inza login`".into());
+    json(
+        "reading the issuer's metadata",
+        c.get(format!(
+            "{origin}/.well-known/oauth-authorization-server{path}"
+        ))
+        .send(),
+    )
+    .or(first)
+}
+
+fn device_flow(
+    c: &reqwest::blocking::Client,
+    device_ep: &str,
+    token_ep: &str,
+    client_id: &str,
+    resource: &str,
+) -> Result<Token> {
+    let d: DeviceAuthorization = json(
+        "device authorization",
+        c.post(device_ep)
+            .form(&[
+                ("client_id", client_id),
+                ("scope", SCOPES),
+                ("resource", resource),
+            ])
+            .send(),
+    )?;
+    match &d.verification_uri_complete {
+        Some(u) => eprintln!(
+            "To sign in, open {u}\nand check that it shows the code {}.",
+            d.user_code
+        ),
+        None => eprintln!(
+            "To sign in, open {}\nand enter the code {}.",
+            d.verification_uri, d.user_code
+        ),
     }
-    p.set_token(&t, Some(ep), Some(cid))?;
+    let deadline = Instant::now() + Duration::from_secs(d.expires_in);
+    let mut interval = d.interval.unwrap_or(5).max(1);
+    loop {
+        std::thread::sleep(Duration::from_secs(interval));
+        if Instant::now() > deadline {
+            return Err(Error::auth(
+                "the sign-in code expired: run `inza login` again",
+            ));
+        }
+        let r = c
+            .post(token_ep)
+            .form(&[
+                ("grant_type", "urn:ietf:params:oauth:grant-type:device_code"),
+                ("device_code", d.device_code.as_str()),
+                ("client_id", client_id),
+            ])
+            .send();
+        // A transient failure does not end the sign-in: poll again later
+        // (RFC 8628 §3.5), until the code expires.
+        let (status, body) = match r.and_then(|r| Ok((r.status(), r.bytes()?))) {
+            Ok(x) => x,
+            Err(e) => {
+                eprintln!("sign-in: {}; trying again", reason(&e));
+                interval = (interval * 2).min(60);
+                continue;
+            }
+        };
+        if status.is_server_error() {
+            eprintln!("sign-in: the issuer answered HTTP {status}; trying again");
+            interval = (interval * 2).min(60);
+            continue;
+        }
+        let ok = status.is_success();
+        if ok {
+            let t: TokenResponse = serde_json::from_slice(&body)
+                .map_err(|e| Error::network(format!("sign-in: unexpected answer: {e}")))?;
+            return Ok(token_from(t, None, Some(token_ep), Some(client_id)));
+        }
+        let e: OAuthError = serde_json::from_slice(&body)
+            .map_err(|_| Error::network(format!("sign-in: the issuer answered HTTP {status}")))?;
+        match e.error.as_str() {
+            "authorization_pending" => {}
+            "slow_down" => interval += 5,
+            "access_denied" => return Err(Error::auth("the sign-in was denied")),
+            "expired_token" => {
+                return Err(Error::auth(
+                    "the sign-in code expired: run `inza login` again",
+                ));
+            }
+            _ => return Err(Error::auth(format!("sign-in failed: {e}"))),
+        }
+    }
+}
+
+fn token_from(
+    t: TokenResponse,
+    previous_refresh: Option<String>,
+    token_endpoint: Option<&str>,
+    client_id: Option<&str>,
+) -> Token {
+    Token {
+        access_token: t.access_token,
+        refresh_token: t.refresh_token.or(previous_refresh),
+        expires_at: t.expires_in.map(|s| now_s() + s),
+        token_endpoint: token_endpoint.map(str::to_string),
+        client_id: client_id.map(str::to_string),
+    }
+}
+
+/// The access token, refreshed first when it is about to expire.
+pub fn access_token(p: &mut Profile) -> Result<String> {
+    let t = p
+        .cfg
+        .token
+        .as_ref()
+        .ok_or_else(|| Error::auth("not signed in: run `inza login`"))?;
+    if t.expires_at.is_some_and(|e| e < now_s() + EXPIRY_MARGIN_S) {
+        return refresh(p);
+    }
+    Ok(t.access_token.clone())
+}
+
+/// Redeems the refresh token and saves the new sign-in.
+fn refresh(p: &mut Profile) -> Result<String> {
+    let expired = || Error::auth("the sign-in expired: run `inza login`");
+    let t = p.cfg.token.clone().ok_or_else(expired)?;
+    let (Some(rt), Some(ep), Some(cid)) = (&t.refresh_token, &t.token_endpoint, &t.client_id)
+    else {
+        return Err(expired());
+    };
+    let r: TokenResponse = json(
+        "refreshing the sign-in",
+        http()
+            .post(ep)
+            .form(&[
+                ("grant_type", "refresh_token"),
+                ("refresh_token", rt.as_str()),
+                ("client_id", cid.as_str()),
+            ])
+            .send(),
+    )
+    // A refused refresh token (401, or `invalid_grant`) means a new sign-in;
+    // a network failure stays a network failure.
+    .map_err(|e| {
+        if e.kind == "auth" || e.message.contains("invalid_grant") {
+            expired()
+        } else {
+            e
+        }
+    })?;
+    let new = token_from(r, t.refresh_token.clone(), Some(ep), Some(cid));
+    let access = new.access_token.clone();
+    p.cfg.token = Some(new);
     p.save()?;
-    p.cfg.access_token.clone().ok_or_else(|| "no token".into())
+    Ok(access)
 }
 
 // ---- sync ----
 
+/// The HTTP stack of the sync transport.
 #[derive(Clone)]
-struct Client {
+struct Http {
     base: String,
     token: String,
-    http: reqwest::blocking::Client,
+    client: reqwest::blocking::Client,
 }
 
-impl HttpClient for Client {
-    fn request(&mut self, req: HttpRequest) -> Result<HttpResponse, String> {
-        // An absolute URL is a presigned media URL: no base URL, no JWT.
+impl HttpClient for Http {
+    fn request(&mut self, req: HttpRequest) -> std::result::Result<HttpResponse, String> {
+        // An absolute URL is a presigned object-store URL: it carries its
+        // own signature, and the JWT must not leave for the object store.
         let absolute = req.is_absolute();
         let url = if absolute {
-            req.path.clone()
+            req.path
         } else {
             format!("{}{}", self.base, req.path)
         };
         let mut b = match req.method {
-            "GET" => self.http.get(url),
-            "PUT" => self.http.put(url).body(req.body),
-            _ => self.http.post(url).body(req.body),
+            "GET" => self.client.get(url),
+            "PUT" => self.client.put(url).body(req.body),
+            "POST" => self.client.post(url).body(req.body),
+            other => return Err(format!("unsupported method {other}")),
         };
         if !absolute {
             b = b.bearer_auth(&self.token);
         }
         if let Some(ct) = req.content_type {
-            b = b.header("content-type", ct);
+            b = b.header(reqwest::header::CONTENT_TYPE, ct);
         }
         if let Some(r) = req.range {
-            b = b.header("range", r);
+            b = b.header(reqwest::header::RANGE, r);
         }
-        let r = b.send().map_err(|e| e.to_string())?;
-        let status = r.status().as_u16();
-        let content_type = r
-            .headers()
-            .get("content-type")
-            .and_then(|v| v.to_str().ok())
-            .unwrap_or("")
-            .to_string();
-        let retry_after_ms = r
-            .headers()
-            .get("retry-after")
-            .and_then(|v| v.to_str().ok()?.parse::<u64>().ok())
-            .map(|s| s * 1000);
-        let body = r.bytes().map_err(|e| e.to_string())?.to_vec();
+        let r = b.send().map_err(|e| reason(&e))?;
+        let header = |name| {
+            r.headers()
+                .get(name)
+                .and_then(|v: &reqwest::header::HeaderValue| v.to_str().ok())
+                .map(str::to_string)
+        };
+        let content_type = header(reqwest::header::CONTENT_TYPE).unwrap_or_default();
+        let retry_after_ms = header(reqwest::header::RETRY_AFTER)
+            .and_then(|v| v.trim().parse::<u64>().ok())
+            .map(|s| s.saturating_mul(1000));
         Ok(HttpResponse {
-            status,
+            status: r.status().as_u16(),
             content_type,
-            body,
             retry_after_ms,
+            body: r.bytes().map_err(|e| reason(&e))?.to_vec(),
         })
     }
 
-    /// Media transfers in parallel (up to 6, SYNC §10).
-    fn request_many(&mut self, reqs: Vec<HttpRequest>) -> Vec<Result<HttpResponse, String>> {
+    /// Media transfers run in parallel; the core passes at most
+    /// `PARALLEL_TRANSFERS` (6) at a time (§10).
+    fn request_many(
+        &mut self,
+        reqs: Vec<HttpRequest>,
+    ) -> Vec<std::result::Result<HttpResponse, String>> {
         std::thread::scope(|sc| {
             let handles: Vec<_> = reqs
                 .into_iter()
@@ -273,56 +491,136 @@ impl HttpClient for Client {
                 .collect();
             handles
                 .into_iter()
-                .map(|h| h.join().unwrap_or_else(|_| Err("transfer panicked".into())))
+                .map(|h| {
+                    h.join()
+                        .unwrap_or_else(|_| Err("the transfer thread panicked".into()))
+                })
                 .collect()
         })
     }
 }
 
-/// Syncs the local store with the server: events, then media (every
-/// referenced blob is downloaded).
-pub fn sync(p: &mut Profile, s: &mut Store) -> Res<Value> {
+/// What `inza sync` did.
+#[derive(Serialize)]
+pub struct SyncSummary {
+    pub server: String,
+    /// The local store is up to date with the server.
+    pub up_to_date: bool,
+    pub rounds: usize,
+    pub snapshots: usize,
+    pub repairs: usize,
+    /// The server does not support some local changes yet (an older server
+    /// version); they stay queued.
+    pub waiting_for_server: bool,
+    /// The server has changes this version of inza cannot read.
+    pub needs_update: bool,
+    pub media: MediaSyncReport,
+    pub unsent_changes: usize,
+    pub open_conflicts: usize,
+    pub rejected: usize,
+}
+
+/// Syncs events, then media.
+pub fn sync(p: &mut Profile, s: &mut Store, download: MediaDownload) -> Result<SyncSummary> {
+    let server = p.require_server()?;
+    // The saved token and the local replica belong to the saved server;
+    // never send them to another one.
+    if let Some(saved) = &p.cfg.server
+        && *saved != server
+    {
+        return Err(Error::usage(format!(
+            "this profile is signed in to {saved}, not {server}: use another --profile, or `inza login --server {server}`"
+        )));
+    }
     let token = access_token(p)?;
-    let mut t = HttpTransport::new(Client {
-        base: p.server()?,
+    let mut t = HttpTransport::new(Http {
+        base: server.clone(),
         token,
-        http: http(),
+        client: http(),
     });
-    let mut rep = s.sync(&mut t).map_err(|e| format!("sync: {e}"))?;
-    let mut tries = 0;
-    while rep.backoff && tries < 3 {
-        std::thread::sleep(Duration::from_secs(1 << tries));
-        tries += 1;
-        rep = s.sync(&mut t).map_err(|e| format!("sync: {e}"))?;
+    let mut backoff = Backoff::new();
+    let mut refreshed = false;
+    let rep = loop {
+        let err = match s.sync(&mut t) {
+            Ok(rep) => break rep,
+            Err(inza_core::Error::Sync(e)) => e,
+            Err(e) => return Err(e.into()),
+        };
+        match err {
+            SyncError::Http { status: 401, .. } if !refreshed => {
+                refreshed = true;
+                t.client.token = refresh(p)?;
+            }
+            SyncError::Http { status: 401, .. } => {
+                return Err(Error::auth(
+                    "the server refused the sign-in: run `inza login`",
+                ));
+            }
+            SyncError::Http { status: 426, .. } => {
+                return Err(Error::new(
+                    "update_required",
+                    "the server needs a newer version of inza; your changes stay queued until you update",
+                ));
+            }
+            SyncError::Network(_)
+            | SyncError::Http {
+                status: 429 | 500..=599,
+                ..
+            } if backoff.attempts() < SYNC_RETRIES => {
+                let retry_after = match err {
+                    SyncError::Http { retry_after_ms, .. } => retry_after_ms,
+                    _ => None,
+                };
+                if let Some(ra) = retry_after.filter(|ms| *ms > MAX_RETRY_AFTER_MS) {
+                    return Err(Error::network(format!(
+                        "{}; it asks to wait {} s: run `inza sync` later",
+                        describe(&err, &server),
+                        ra / 1000
+                    )));
+                }
+                let ms = backoff.next_delay(jitter(), retry_after);
+                eprintln!(
+                    "{}; retrying in {:.1} s",
+                    describe(&err, &server),
+                    ms as f64 / 1000.0
+                );
+                std::thread::sleep(Duration::from_millis(ms));
+            }
+            e => return Err(Error::network(describe(&e, &server))),
+        }
+    };
+    let media = t.sync_media(s, &MediaSyncOptions { download })?;
+    Ok(SyncSummary {
+        server,
+        up_to_date: rep.done,
+        rounds: rep.rounds,
+        snapshots: rep.snapshots,
+        repairs: rep.repairs,
+        waiting_for_server: rep.backoff,
+        needs_update: rep.blocked,
+        media,
+        unsent_changes: s.device().unacked().map_err(inza_core::Error::from)?,
+        open_conflicts: s.conflicts(true)?.len(),
+        rejected: s
+            .device()
+            .rejections()
+            .map_err(inza_core::Error::from)?
+            .len(),
+    })
+}
+
+fn describe(e: &SyncError, server: &str) -> String {
+    match e {
+        SyncError::Network(m) => format!("cannot reach {server}: {m}"),
+        SyncError::Http { status: 429, .. } => format!("{server} asks to slow down (HTTP 429)"),
+        SyncError::Http { status, .. } => format!("{server} answered HTTP {status}"),
+        other => format!("sync with {server}: {other}"),
     }
-    let media = t
-        .sync_media(
-            s,
-            &MediaSyncOptions {
-                download: MediaDownload::All,
-            },
-        )
-        .map_err(|e| format!("media sync: {e}"))?;
-    if !media.too_large.is_empty() {
-        eprintln!(
-            "warning: {} media files are larger than 100 MiB and are not uploaded",
-            media.too_large.len()
-        );
-    }
-    if !media.upload_failed.is_empty() || !media.download_failed.is_empty() {
-        eprintln!(
-            "warning: {} media uploads and {} downloads failed; run `inza sync` again",
-            media.upload_failed.len(),
-            media.download_failed.len()
-        );
-    }
-    let issues = inza_core::api::call(s, "issues", &json!({})).map_err(|e| e.to_string())?;
-    Ok(json!({
-        "done": rep.done, "rounds": rep.rounds, "snapshots": rep.snapshots, "repairs": rep.repairs,
-        "blocked": rep.blocked, "backoff": rep.backoff,
-        "media_uploaded": media.uploaded, "media_downloaded": media.downloaded,
-        "media": media,
-        "open_conflicts": issues["conflicts"].as_array().map_or(0, Vec::len),
-        "rejected": issues["rejected"].as_array().map_or(0, Vec::len),
-    }))
+}
+
+/// A uniform random number for backoff jitter: each `RandomState` has new
+/// keys (seeded from the OS), so the hash of nothing is a new number.
+fn jitter() -> u64 {
+    use std::hash::BuildHasher;
+    std::collections::hash_map::RandomState::new().hash_one(())
 }
