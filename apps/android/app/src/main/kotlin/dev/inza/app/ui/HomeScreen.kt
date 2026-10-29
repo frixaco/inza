@@ -22,7 +22,6 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -246,8 +245,9 @@ fun HomeContent(state: HomeState, actions: HomeActions, selected: String?) {
 @Composable
 private fun DeckMenu(ctx: ScreenContext, deck: DeckView, onDismiss: () -> Unit) {
     val c = LocalInzaColors.current
-    val scope = rememberCoroutineScope()
-    val context = LocalContext.current
+    // Not the dialog's own scope: the dialog closes before the save dialog answers.
+    val scope = ctx.graph.scope
+    val context = LocalContext.current.applicationContext
     var personal by remember { mutableStateOf(false) }
     val go = { route: Route ->
         onDismiss()

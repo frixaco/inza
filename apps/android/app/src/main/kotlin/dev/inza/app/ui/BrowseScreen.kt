@@ -205,7 +205,7 @@ private fun CardDetail(ctx: ScreenContext, row: CardRow) {
         scope.launch {
             try {
                 block()
-                ctx.notify(Notice(done, "Undo" to { scope.launch { runCatching { graph.core.undo() } } }))
+                ctx.notify(Notice(done, "Undo" to { graph.scope.launch { runCatching { graph.core.undo() } } }))
             } catch (e: Exception) {
                 ctx.notify(e.userMessage())
             }
