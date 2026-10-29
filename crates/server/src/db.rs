@@ -13,7 +13,7 @@
 //! - The epoch comes from `pg_control_system()` and the timeline ID (§9.2).
 
 use std::borrow::Cow;
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::future::Future;
 
 use ciborium::value::Value;
@@ -193,6 +193,9 @@ pub struct PgStore {
     pub pool: PgPool,
     rt: Handle,
     card_type: RecordType,
+    /// Records that the next write transaction reads in one statement
+    /// when it starts ([`PgStore::prefetch`]).
+    prefetch: Vec<RecordKey>,
 }
 
 impl PgStore {
@@ -203,7 +206,15 @@ impl PgStore {
             pool,
             rt: Handle::current(),
             card_type,
+            prefetch: Vec::new(),
         }
+    }
+
+    /// The records that a batch names (its events' targets and cards):
+    /// the next write transaction reads them in one statement instead of
+    /// one statement each.
+    pub fn prefetch(&mut self, keys: Vec<RecordKey>) {
+        self.prefetch = keys;
     }
 
     /// Runs one async query from blocking code.
@@ -338,7 +349,7 @@ impl ServerStore for PgStore {
             })
             .map_err(db)?;
         let row = row.as_ref().map(account_from).transpose()?;
-        Ok(PgTx {
+        let mut tx = PgTx {
             rt,
             tx: Some(tx),
             account,
@@ -348,7 +359,13 @@ impl ServerStore for PgStore {
             digests: None,
             media: Vec::new(),
             saved: Vec::new(),
-        })
+            c: Cache::default(),
+        };
+        let keys = std::mem::take(&mut self.prefetch);
+        if write && !keys.is_empty() {
+            tx.load_records(keys)?;
+        }
+        Ok(tx)
     }
 }
 
@@ -359,8 +376,58 @@ struct Saved {
     digests: Option<HashMap<u8, Digest>>,
 }
 
+/// What a transaction has read and written so far (see [`PgTx`]). The
+/// maps hold reads and writes; the `dirty` sets name the writes that are
+/// not yet sent to Postgres.
+#[derive(Default)]
+struct Cache {
+    records: HashMap<RecordKey, Option<Record>>,
+    dirty_records: HashSet<RecordKey>,
+    card_events: HashMap<EventId, Option<CardEvent>>,
+    dirty_card_events: HashSet<EventId>,
+    remaps: HashMap<RecordId, Option<Remap>>,
+    dirty_remaps: HashSet<RecordId>,
+    card_states: HashMap<RecordId, Option<CardState>>,
+    dirty_card_states: HashSet<RecordId>,
+    rejections: HashMap<EventId, Rejection>,
+    devices: HashMap<DeviceId, Option<DeviceRow>>,
+    dirty_devices: HashSet<DeviceId>,
+    /// New events, in insert order, and their index by ID.
+    events: Vec<StoredEvent>,
+    event_index: HashMap<EventId, usize>,
+    groups_ended: HashMap<GroupId, bool>,
+    dirty_digests: BTreeSet<u8>,
+    account: bool,
+}
+
+impl Cache {
+    fn dirty(&self) -> bool {
+        !(self.dirty_records.is_empty()
+            && self.dirty_card_events.is_empty()
+            && self.dirty_remaps.is_empty()
+            && self.dirty_card_states.is_empty()
+            && self.rejections.is_empty()
+            && self.dirty_devices.is_empty()
+            && self.events.is_empty()
+            && self.dirty_digests.is_empty()
+            && !self.account)
+    }
+}
+
 /// A transaction on one account. Dropping it without [`ServerTx::commit`]
 /// rolls it back.
+///
+/// A sync request of 1000 events made about 13 statements per event, each
+/// one round trip while the transaction holds the account lock; under load
+/// a large push took tens of seconds. So the transaction caches what it
+/// reads and buffers what it writes ([`Cache`]): a read of a record,
+/// device, card event, remap or card state that the transaction already
+/// read or wrote needs no statement. The caches are exact: a write
+/// transaction holds the account lock, so no other transaction changes
+/// the account's rows, and a read transaction sees one snapshot. The
+/// buffered writes go to Postgres in one statement per table
+/// ([`PgTx::flush`]) before any statement that could read them, at a
+/// savepoint, and at commit.
 pub struct PgTx {
     rt: Handle,
     /// `None` only after commit.
@@ -376,6 +443,7 @@ pub struct PgTx {
     /// global row per blob; a fixed order avoids deadlocks between accounts).
     media: Vec<(Hash, i64, i64)>,
     saved: Vec<Saved>,
+    c: Cache,
 }
 
 impl Drop for PgTx {
@@ -513,34 +581,49 @@ impl PgTx {
         card_bucket(self.card_type, &card.0) as i16
     }
 
-    /// Runs one statement that returns nothing.
-    fn exec(&mut self, q: PgQuery<'_>) -> Result<()> {
-        self.execute(q).map(|_| ())
+    fn conn(&mut self) -> &mut sqlx_postgres::PgConnection {
+        self.tx.as_mut().expect("open transaction")
+    }
+
+    /// One statement, without flushing the buffered writes first.
+    fn q_exec(&mut self, q: PgQuery<'_>) -> Result<u64> {
+        let rt = self.rt.clone();
+        run(&rt, q.execute(self.conn())).map(|r| r.rows_affected())
+    }
+
+    fn q_all(&mut self, q: PgQuery<'_>) -> Result<Vec<PgRow>> {
+        let rt = self.rt.clone();
+        run(&rt, q.fetch_all(self.conn()))
+    }
+
+    fn q_opt(&mut self, q: PgQuery<'_>) -> Result<Option<PgRow>> {
+        let rt = self.rt.clone();
+        run(&rt, q.fetch_optional(self.conn()))
     }
 
     /// Runs one statement in this transaction. Returns the rows affected.
     /// For the tables that the server keeps next to the replica
-    /// (snapshots), which must change in the same transaction.
+    /// (snapshots), which must change in the same transaction. The
+    /// buffered writes go first, and the caches are dropped after.
     pub fn execute(&mut self, q: PgQuery<'_>) -> Result<u64> {
-        run(
-            &self.rt,
-            q.execute(&mut **self.tx.as_mut().expect("open transaction")),
-        )
-        .map(|r| r.rows_affected())
+        self.flush()?;
+        let n = self.q_exec(q)?;
+        self.invalidate();
+        Ok(n)
     }
 
     pub fn fetch_all(&mut self, q: PgQuery<'_>) -> Result<Vec<PgRow>> {
-        run(
-            &self.rt,
-            q.fetch_all(&mut **self.tx.as_mut().expect("open transaction")),
-        )
+        self.flush()?;
+        let r = self.q_all(q)?;
+        self.invalidate();
+        Ok(r)
     }
 
     pub fn fetch_optional(&mut self, q: PgQuery<'_>) -> Result<Option<PgRow>> {
-        run(
-            &self.rt,
-            q.fetch_optional(&mut **self.tx.as_mut().expect("open transaction")),
-        )
+        self.flush()?;
+        let r = self.q_opt(q)?;
+        self.invalidate();
+        Ok(r)
     }
 
     /// The account ID of this transaction.
@@ -548,9 +631,26 @@ impl PgTx {
         &self.account
     }
 
+    /// Drops the read caches. Only after a flush: nothing may be dirty.
+    fn invalidate(&mut self) {
+        debug_assert!(!self.c.dirty());
+        self.c = Cache::default();
+    }
+
+    /// True when the event cannot be stored: its device has no row, or a
+    /// lower `high_seq` (an event is stored only with `high_seq + 1`,
+    /// §8.3). Only from what the transaction already knows.
+    fn known_absent(&self, id: &EventId) -> bool {
+        match self.c.devices.get(&id.device) {
+            Some(None) => true,
+            Some(Some(d)) => id.seq > d.high_seq,
+            None => false,
+        }
+    }
+
     fn load_digests(&mut self) -> Result<&mut HashMap<u8, Digest>> {
         if self.digests.is_none() {
-            let rows = self.fetch_all(
+            let rows = self.q_all(
                 query::<Postgres>(
                     "SELECT bucket, digest FROM digest_buckets WHERE account_id = $1",
                 )
@@ -569,284 +669,623 @@ impl PgTx {
         }
         Ok(self.digests.as_mut().expect("loaded"))
     }
+
+    /// Reads records into the cache in one statement. A key without a row
+    /// is cached as absent.
+    fn load_records(&mut self, mut keys: Vec<RecordKey>) -> Result<()> {
+        keys.sort();
+        keys.dedup();
+        keys.retain(|k| !self.c.records.contains_key(k));
+        if keys.is_empty() {
+            return Ok(());
+        }
+        let rows = self.q_all(
+            query::<Postgres>(AssertSqlSafe(format!(
+                "{} AND (r.rtype, r.id) IN (SELECT * FROM UNNEST($2::int4[], $3::bytea[]))",
+                RECORD_SQL
+                    .replacen("t.tags", "t.tags, r.rtype, r.id", 1)
+                    .replace(" AND r.rtype = $2 AND r.id = $3", "")
+            )))
+            .bind(self.account.clone())
+            .bind(keys.iter().map(|k| k.rtype as i32).collect::<Vec<_>>())
+            .bind(keys.iter().map(|k| k.id.0.clone()).collect::<Vec<_>>()),
+        )?;
+        for k in keys {
+            self.c.records.insert(k, None);
+        }
+        for r in &rows {
+            let key = RecordKey {
+                rtype: r.try_get::<i32, _>(10).map_err(db)? as RecordType,
+                id: RecordId(r.try_get(11).map_err(db)?),
+            };
+            self.c.records.insert(key, Some(record_from(r)?));
+        }
+        Ok(())
+    }
+
+    /// Sends the buffered writes: one statement per table and kind of
+    /// change.
+    fn flush(&mut self) -> Result<()> {
+        if !self.c.dirty() {
+            return Ok(());
+        }
+        let acc = self.account.clone();
+        let c = &mut self.c;
+
+        // Records: their fields and tags are replaced as a whole.
+        let keys: Vec<RecordKey> = c.dirty_records.drain().collect();
+        let recs: Vec<(RecordKey, Option<Record>)> = keys
+            .into_iter()
+            .map(|k| {
+                let r = c.records.get(&k).cloned().flatten();
+                (k, r)
+            })
+            .collect();
+        let card_events: Vec<(EventId, Option<CardEvent>)> = c
+            .dirty_card_events
+            .drain()
+            .map(|id| (id, c.card_events.get(&id).cloned().flatten()))
+            .collect();
+        let remaps: Vec<(RecordId, Option<Remap>)> = c
+            .dirty_remaps
+            .drain()
+            .map(|id| {
+                let r = c.remaps.get(&id).cloned().flatten();
+                (id, r)
+            })
+            .collect();
+        let states: Vec<(RecordId, Option<CardState>)> = c
+            .dirty_card_states
+            .drain()
+            .map(|id| {
+                let s = c.card_states.get(&id).cloned().flatten();
+                (id, s)
+            })
+            .collect();
+        let rejections: Vec<Rejection> = c.rejections.drain().map(|(_, r)| r).collect();
+        let devices: Vec<DeviceRow> = c
+            .dirty_devices
+            .drain()
+            .filter_map(|d| c.devices.get(&d).cloned().flatten())
+            .collect();
+        let events = std::mem::take(&mut c.events);
+        c.event_index.clear();
+        let dirty_digests = std::mem::take(&mut c.dirty_digests);
+        let account = std::mem::take(&mut c.account);
+
+        if !recs.is_empty() {
+            let rtypes: Vec<i32> = recs.iter().map(|(k, _)| k.rtype as i32).collect();
+            let ids: Vec<Vec<u8>> = recs.iter().map(|(k, _)| k.id.0.clone()).collect();
+            for t in ["fields", "tags"] {
+                self.q_exec(
+                    query::<Postgres>(AssertSqlSafe(format!(
+                        "DELETE FROM {t} WHERE account_id = $1 AND (rtype, id) IN
+                         (SELECT * FROM UNNEST($2::int4[], $3::bytea[]))"
+                    )))
+                    .bind(acc.clone())
+                    .bind(rtypes.clone())
+                    .bind(ids.clone()),
+                )?;
+            }
+            let (gone, live): (Vec<_>, Vec<_>) = recs.iter().partition(|(_, r)| r.is_none());
+            if !gone.is_empty() {
+                self.q_exec(
+                    query::<Postgres>(
+                        "DELETE FROM records WHERE account_id = $1 AND (rtype, id) IN
+                         (SELECT * FROM UNNEST($2::int4[], $3::bytea[]))",
+                    )
+                    .bind(acc.clone())
+                    .bind(gone.iter().map(|(k, _)| k.rtype as i32).collect::<Vec<_>>())
+                    .bind(gone.iter().map(|(k, _)| k.id.0.clone()).collect::<Vec<_>>()),
+                )?;
+            }
+            if !live.is_empty() {
+                let mut r = RecordCols::default();
+                let mut f = FieldCols::default();
+                let mut t = TagCols::default();
+                for (k, rec) in &live {
+                    let rec = rec.as_ref().expect("live");
+                    let (rtype, id, b) = (k.rtype as i32, k.id.0.clone(), k.bucket() as i16);
+                    let (v, ve) = ver_cols(&rec.version);
+                    r.rtype.push(rtype);
+                    r.id.push(id.clone());
+                    r.bucket.push(b);
+                    r.status.push(rec.status as i16);
+                    r.ver.push(v);
+                    r.ver_ev.push(ve);
+                    r.last_ev.push(ev_col(&rec.last_event));
+                    for (fid, x) in &rec.fields {
+                        let (v, ve) = ver_cols(&x.version);
+                        f.rtype.push(rtype);
+                        f.id.push(id.clone());
+                        f.field.push(*fid as i64);
+                        f.bucket.push(b);
+                        f.value.push(x.value.clone());
+                        f.ver.push(v);
+                        f.ver_ev.push(ve);
+                        f.last_ev.push(ev_col(&x.last_event));
+                    }
+                    for tag in &rec.tags {
+                        t.rtype.push(rtype);
+                        t.id.push(id.clone());
+                        t.tag.push(tag.clone());
+                        t.bucket.push(b);
+                    }
+                }
+                self.q_exec(
+                    query::<Postgres>(
+                        "INSERT INTO records (account_id, rtype, id, bucket, status, ver, ver_ev, last_ev)
+                         SELECT $1, * FROM UNNEST($2::int4[], $3::bytea[], $4::int2[], $5::int2[], $6::int8[], $7::bytea[], $8::bytea[])
+                         ON CONFLICT (account_id, rtype, id) DO UPDATE SET
+                           status = EXCLUDED.status, ver = EXCLUDED.ver, ver_ev = EXCLUDED.ver_ev, last_ev = EXCLUDED.last_ev",
+                    )
+                    .bind(acc.clone())
+                    .bind(r.rtype)
+                    .bind(r.id)
+                    .bind(r.bucket)
+                    .bind(r.status)
+                    .bind(r.ver)
+                    .bind(r.ver_ev)
+                    .bind(r.last_ev),
+                )?;
+                if !f.rtype.is_empty() {
+                    self.q_exec(
+                        query::<Postgres>(
+                            "INSERT INTO fields (account_id, rtype, id, field, bucket, value, ver, ver_ev, last_ev)
+                             SELECT $1, * FROM UNNEST($2::int4[], $3::bytea[], $4::int8[], $5::int2[], $6::bytea[], $7::int8[], $8::bytea[], $9::bytea[])",
+                        )
+                        .bind(acc.clone())
+                        .bind(f.rtype)
+                        .bind(f.id)
+                        .bind(f.field)
+                        .bind(f.bucket)
+                        .bind(f.value)
+                        .bind(f.ver)
+                        .bind(f.ver_ev)
+                        .bind(f.last_ev),
+                    )?;
+                }
+                if !t.rtype.is_empty() {
+                    self.q_exec(
+                        query::<Postgres>(
+                            "INSERT INTO tags (account_id, rtype, id, tag, bucket)
+                             SELECT $1, * FROM UNNEST($2::int4[], $3::bytea[], $4::text[], $5::int2[])",
+                        )
+                        .bind(acc.clone())
+                        .bind(t.rtype)
+                        .bind(t.id)
+                        .bind(t.tag)
+                        .bind(t.bucket),
+                    )?;
+                }
+            }
+        }
+
+        let (gone, live): (Vec<_>, Vec<_>) =
+            card_events.into_iter().partition(|(_, e)| e.is_none());
+        if !gone.is_empty() {
+            self.q_exec(
+                query::<Postgres>(
+                    "DELETE FROM card_events WHERE account_id = $1 AND event_id = ANY($2)",
+                )
+                .bind(acc.clone())
+                .bind(
+                    gone.iter()
+                        .map(|(id, _)| id.to_bytes().to_vec())
+                        .collect::<Vec<_>>(),
+                ),
+            )?;
+        }
+        if !live.is_empty() {
+            let es: Vec<CardEvent> = live.into_iter().filter_map(|(_, e)| e).collect();
+            self.q_exec(
+                query::<Postgres>(
+                    "INSERT INTO card_events (account_id, event_id, card, bucket, seq, kind, time, grade, duration, state_before, state, live)
+                     SELECT $1, * FROM UNNEST($2::bytea[], $3::bytea[], $4::int2[], $5::int8[], $6::int2[], $7::int8[], $8::int2[], $9::int8[], $10::bytea[], $11::bytea[], $12::bool[])
+                     ON CONFLICT (account_id, event_id) DO UPDATE SET
+                       card = EXCLUDED.card, bucket = EXCLUDED.bucket, seq = EXCLUDED.seq, kind = EXCLUDED.kind,
+                       time = EXCLUDED.time, grade = EXCLUDED.grade, duration = EXCLUDED.duration,
+                       state_before = EXCLUDED.state_before, state = EXCLUDED.state, live = EXCLUDED.live",
+                )
+                .bind(acc.clone())
+                .bind(es.iter().map(|e| e.id.to_bytes().to_vec()).collect::<Vec<_>>())
+                .bind(es.iter().map(|e| e.card.0.clone()).collect::<Vec<_>>())
+                .bind(es.iter().map(|e| self.cb(&e.card)).collect::<Vec<_>>())
+                .bind(es.iter().map(|e| e.seq as i64).collect::<Vec<_>>())
+                .bind(es.iter().map(|e| e.kind.code() as i16).collect::<Vec<_>>())
+                .bind(es.iter().map(|e| e.time).collect::<Vec<_>>())
+                .bind(es.iter().map(|e| e.grade as i16).collect::<Vec<_>>())
+                .bind(es.iter().map(|e| e.duration_ms as i64).collect::<Vec<_>>())
+                .bind(es.iter().map(|e| e.state_before.clone()).collect::<Vec<_>>())
+                .bind(es.iter().map(|e| e.state.clone()).collect::<Vec<_>>())
+                .bind(es.iter().map(|e| e.live).collect::<Vec<_>>()),
+            )?;
+        }
+
+        let (gone, live): (Vec<_>, Vec<_>) = remaps.into_iter().partition(|(_, r)| r.is_none());
+        if !gone.is_empty() {
+            self.q_exec(
+                query::<Postgres>("DELETE FROM remaps WHERE account_id = $1 AND old = ANY($2)")
+                    .bind(acc.clone())
+                    .bind(gone.into_iter().map(|(o, _)| o.0).collect::<Vec<_>>()),
+            )?;
+        }
+        if !live.is_empty() {
+            let rs: Vec<(RecordId, Remap)> = live
+                .into_iter()
+                .filter_map(|(o, r)| Some((o, r?)))
+                .collect();
+            self.q_exec(
+                query::<Postgres>(
+                    "INSERT INTO remaps (account_id, old, new, bucket, seq)
+                     SELECT $1, * FROM UNNEST($2::bytea[], $3::bytea[], $4::int2[], $5::int8[])
+                     ON CONFLICT (account_id, old) DO UPDATE SET new = EXCLUDED.new, bucket = EXCLUDED.bucket, seq = EXCLUDED.seq",
+                )
+                .bind(acc.clone())
+                .bind(rs.iter().map(|(o, _)| o.0.clone()).collect::<Vec<_>>())
+                .bind(rs.iter().map(|(_, r)| r.new.0.clone()).collect::<Vec<_>>())
+                .bind(rs.iter().map(|(o, _)| self.cb(o)).collect::<Vec<_>>())
+                .bind(rs.iter().map(|(_, r)| r.seq as i64).collect::<Vec<_>>()),
+            )?;
+        }
+
+        let (gone, live): (Vec<_>, Vec<_>) = states.into_iter().partition(|(_, s)| s.is_none());
+        if !gone.is_empty() {
+            self.q_exec(
+                query::<Postgres>(
+                    "DELETE FROM card_state WHERE account_id = $1 AND card = ANY($2)",
+                )
+                .bind(acc.clone())
+                .bind(gone.into_iter().map(|(c, _)| c.0).collect::<Vec<_>>()),
+            )?;
+        }
+        if !live.is_empty() {
+            let ss: Vec<(RecordId, CardState)> = live
+                .into_iter()
+                .filter_map(|(c, s)| Some((c, s?)))
+                .collect();
+            self.q_exec(
+                query::<Postgres>(
+                    "INSERT INTO card_state (account_id, card, bucket, schedule, memory, answered)
+                     SELECT $1, * FROM UNNEST($2::bytea[], $3::int2[], $4::bytea[], $5::bytea[], $6::bool[])
+                     ON CONFLICT (account_id, card) DO UPDATE SET
+                       bucket = EXCLUDED.bucket, schedule = EXCLUDED.schedule, memory = EXCLUDED.memory, answered = EXCLUDED.answered",
+                )
+                .bind(acc.clone())
+                .bind(ss.iter().map(|(c, _)| c.0.clone()).collect::<Vec<_>>())
+                .bind(ss.iter().map(|(c, _)| self.cb(c)).collect::<Vec<_>>())
+                .bind(ss.iter().map(|(_, s)| s.schedule.clone()).collect::<Vec<_>>())
+                .bind(ss.iter().map(|(_, s)| s.memory.clone()).collect::<Vec<_>>())
+                .bind(ss.iter().map(|(_, s)| s.answered).collect::<Vec<_>>()),
+            )?;
+        }
+
+        if !rejections.is_empty() {
+            self.q_exec(
+                query::<Postgres>(
+                    "INSERT INTO rejections (account_id, event_id, bucket, seq, kind, reason)
+                     SELECT $1, * FROM UNNEST($2::bytea[], $3::int2[], $4::int8[], $5::int4[], $6::text[])
+                     ON CONFLICT (account_id, event_id) DO UPDATE SET
+                       bucket = EXCLUDED.bucket, seq = EXCLUDED.seq, kind = EXCLUDED.kind, reason = EXCLUDED.reason",
+                )
+                .bind(acc.clone())
+                .bind(rejections.iter().map(|r| r.event.to_bytes().to_vec()).collect::<Vec<_>>())
+                .bind(rejections.iter().map(|r| rejection_bucket(&r.event) as i16).collect::<Vec<_>>())
+                .bind(rejections.iter().map(|r| r.seq as i64).collect::<Vec<_>>())
+                .bind(rejections.iter().map(|r| r.kind as i32).collect::<Vec<_>>())
+                .bind(rejections.iter().map(|r| r.reason.clone()).collect::<Vec<_>>()),
+            )?;
+        }
+
+        if !events.is_empty() {
+            let e = &events;
+            self.q_exec(
+                query::<Postgres>(
+                    "INSERT INTO events (account_id, seq, device_id, device_seq, kind, kind_version, body, body_hash, outcome,
+                                         pending, group_id, group_end, device_time, server_time)
+                     SELECT $1, * FROM UNNEST($2::int8[], $3::bytea[], $4::int8[], $5::int4[], $6::int2[], $7::bytea[], $8::bytea[],
+                                              $9::bytea[], $10::bool[], $11::bytea[], $12::bool[], $13::int8[], $14::int8[])",
+                )
+                .bind(acc.clone())
+                .bind(e.iter().map(|e| e.seq as i64).collect::<Vec<_>>())
+                .bind(e.iter().map(|e| e.id.device.0.to_vec()).collect::<Vec<_>>())
+                .bind(e.iter().map(|e| e.id.seq as i64).collect::<Vec<_>>())
+                .bind(e.iter().map(|e| e.kind as i32).collect::<Vec<_>>())
+                .bind(e.iter().map(|e| e.kind_version as i16).collect::<Vec<_>>())
+                .bind(e.iter().map(|e| e.bytes.as_ref().map(|b| b.to_vec())).collect::<Vec<_>>())
+                .bind(e.iter().map(|e| e.body_hash.to_vec()).collect::<Vec<_>>())
+                .bind(e.iter().map(|e| e.outcome.to_bytes()).collect::<Vec<_>>())
+                .bind(e.iter().map(|e| e.outcome.is_pending()).collect::<Vec<_>>())
+                .bind(e.iter().map(|e| e.group_id.map(|g| g.to_vec())).collect::<Vec<_>>())
+                .bind(e.iter().map(|e| e.group_end).collect::<Vec<_>>())
+                .bind(e.iter().map(|e| e.device_time).collect::<Vec<_>>())
+                .bind(e.iter().map(|e| e.server_time).collect::<Vec<_>>()),
+            )?;
+        }
+
+        if !devices.is_empty() {
+            // Push columns belong to the registration endpoint.
+            self.q_exec(
+                query::<Postgres>(
+                    "INSERT INTO devices (account_id, device_id, high_seq, last_seen)
+                     SELECT $1, * FROM UNNEST($2::bytea[], $3::int8[], $4::int8[])
+                     ON CONFLICT (account_id, device_id) DO UPDATE SET high_seq = EXCLUDED.high_seq, last_seen = EXCLUDED.last_seen",
+                )
+                .bind(acc.clone())
+                .bind(devices.iter().map(|d| d.device_id.0.to_vec()).collect::<Vec<_>>())
+                .bind(devices.iter().map(|d| d.high_seq as i64).collect::<Vec<_>>())
+                .bind(devices.iter().map(|d| d.last_seen).collect::<Vec<_>>()),
+            )?;
+        }
+
+        if !dirty_digests.is_empty() {
+            let m = self.digests.clone().unwrap_or_default();
+            let (zero, set): (Vec<u8>, Vec<u8>) = dirty_digests
+                .into_iter()
+                .partition(|b| m.get(b).is_none_or(|d| *d == Digest::ZERO));
+            if !zero.is_empty() {
+                self.q_exec(
+                    query::<Postgres>(
+                        "DELETE FROM digest_buckets WHERE account_id = $1 AND bucket = ANY($2)",
+                    )
+                    .bind(acc.clone())
+                    .bind(zero.iter().map(|b| *b as i16).collect::<Vec<_>>()),
+                )?;
+            }
+            if !set.is_empty() {
+                self.q_exec(
+                    query::<Postgres>(
+                        "INSERT INTO digest_buckets (account_id, bucket, digest)
+                         SELECT $1, * FROM UNNEST($2::int2[], $3::bytea[])
+                         ON CONFLICT (account_id, bucket) DO UPDATE SET digest = EXCLUDED.digest",
+                    )
+                    .bind(acc.clone())
+                    .bind(set.iter().map(|b| *b as i16).collect::<Vec<_>>())
+                    .bind(set.iter().map(|b| m[b].0.to_vec()).collect::<Vec<_>>()),
+                )?;
+            }
+        }
+
+        if account && let Some(row) = self.row.clone() {
+            self.q_exec(
+                query::<Postgres>(
+                    "UPDATE accounts SET epoch = $2, head_seq = $3, log_horizon = $4, event_count = $5, jumps = $6 WHERE account_id = $1",
+                )
+                .bind(acc)
+                .bind(row.epoch.map(|e| e.0.to_vec()))
+                .bind(row.head_seq as i64)
+                .bind(row.log_horizon as i64)
+                .bind(row.event_count as i64)
+                .bind(jumps_to_bytes(&row.jumps)),
+            )?;
+        }
+        Ok(())
+    }
+}
+
+#[derive(Default)]
+struct RecordCols {
+    rtype: Vec<i32>,
+    id: Vec<Vec<u8>>,
+    bucket: Vec<i16>,
+    status: Vec<i16>,
+    ver: Vec<Option<i64>>,
+    ver_ev: Vec<Option<Vec<u8>>>,
+    last_ev: Vec<Option<Vec<u8>>>,
+}
+
+#[derive(Default)]
+struct FieldCols {
+    rtype: Vec<i32>,
+    id: Vec<Vec<u8>>,
+    field: Vec<i64>,
+    bucket: Vec<i16>,
+    value: Vec<Vec<u8>>,
+    ver: Vec<Option<i64>>,
+    ver_ev: Vec<Option<Vec<u8>>>,
+    last_ev: Vec<Option<Vec<u8>>>,
+}
+
+#[derive(Default)]
+struct TagCols {
+    rtype: Vec<i32>,
+    id: Vec<Vec<u8>>,
+    tag: Vec<String>,
+    bucket: Vec<i16>,
+}
+
+/// A record with its fields and tags, in one statement.
+const RECORD_SQL: &str = "SELECT r.status, r.ver, r.ver_ev, r.last_ev, f.fs, f.vals, f.vers, f.vevs, f.levs, t.tags
+     FROM records r
+     LEFT JOIN LATERAL (
+       SELECT array_agg(field ORDER BY field) fs, array_agg(value ORDER BY field) vals,
+              array_agg(ver ORDER BY field) vers, array_agg(ver_ev ORDER BY field) vevs,
+              array_agg(last_ev ORDER BY field) levs
+       FROM fields x WHERE x.account_id = r.account_id AND x.rtype = r.rtype AND x.id = r.id) f ON true
+     LEFT JOIN LATERAL (
+       SELECT array_agg(tag) tags FROM tags y
+       WHERE y.account_id = r.account_id AND y.rtype = r.rtype AND y.id = r.id) t ON true
+     WHERE r.account_id = $1 AND r.rtype = $2 AND r.id = $3";
+
+fn record_from(r: &PgRow) -> Result<Record> {
+    let g = |e| db(e);
+    let mut rec = record_head_from(r, 0)?;
+    let fs: Option<Vec<i64>> = r.try_get(4).map_err(g)?;
+    let vals: Option<Vec<Vec<u8>>> = r.try_get(5).map_err(g)?;
+    let vers: Option<Vec<Option<i64>>> = r.try_get(6).map_err(g)?;
+    let vevs: Option<Vec<Option<Vec<u8>>>> = r.try_get(7).map_err(g)?;
+    let levs: Option<Vec<Option<Vec<u8>>>> = r.try_get(8).map_err(g)?;
+    let tags: Option<Vec<String>> = r.try_get(9).map_err(g)?;
+    let fields = fs
+        .unwrap_or_default()
+        .into_iter()
+        .zip(vals.unwrap_or_default())
+        .zip(vers.unwrap_or_default())
+        .zip(vevs.unwrap_or_default())
+        .zip(levs.unwrap_or_default());
+    for ((((f, value), v), ve), le) in fields {
+        rec.fields.insert(
+            f as u32,
+            Field {
+                value,
+                version: ver_from(v, ve)?,
+                last_event: ev_from(le)?,
+            },
+        );
+    }
+    rec.tags.extend(tags.unwrap_or_default());
+    Ok(rec)
 }
 
 impl StateRead for PgTx {
     fn record(&mut self, key: &RecordKey) -> Result<Option<Record>> {
-        let acc = self.account.clone();
-        let Some(r) = self.fetch_optional(
-            query::<Postgres>("SELECT status, ver, ver_ev, last_ev FROM records WHERE account_id = $1 AND rtype = $2 AND id = $3")
-                .bind(acc.clone())
+        if let Some(r) = self.c.records.get(key) {
+            return Ok(r.clone());
+        }
+        let r = self.q_opt(
+            query::<Postgres>(RECORD_SQL)
+                .bind(self.account.clone())
                 .bind(key.rtype as i32)
                 .bind(key.id.0.clone()),
-        )?
-        else {
-            return Ok(None);
-        };
-        let mut rec = record_head_from(&r, 0)?;
-        for r in self.fetch_all(
-            query::<Postgres>(
-                "SELECT field, value, ver, ver_ev, last_ev FROM fields WHERE account_id = $1 AND rtype = $2 AND id = $3",
-            )
-            .bind(acc.clone())
-            .bind(key.rtype as i32)
-            .bind(key.id.0.clone()),
-        )? {
-            let (f, x) = field_from(&r, 0)?;
-            rec.fields.insert(f, x);
-        }
-        for r in self.fetch_all(
-            query::<Postgres>(
-                "SELECT tag FROM tags WHERE account_id = $1 AND rtype = $2 AND id = $3",
-            )
-            .bind(acc)
-            .bind(key.rtype as i32)
-            .bind(key.id.0.clone()),
-        )? {
-            rec.tags.insert(r.try_get(0).map_err(db)?);
-        }
-        Ok(Some(rec))
+        )?;
+        let rec = r.as_ref().map(record_from).transpose()?;
+        self.c.records.insert(key.clone(), rec.clone());
+        Ok(rec)
     }
 
     fn card_event(&mut self, id: &EventId) -> Result<Option<CardEvent>> {
-        let r = self.fetch_optional(
+        if let Some(e) = self.c.card_events.get(id) {
+            return Ok(e.clone());
+        }
+        // A card event has the ID of a stored event.
+        if self.known_absent(id) {
+            return Ok(None);
+        }
+        let r = self.q_opt(
             query::<Postgres>(AssertSqlSafe(format!(
                 "SELECT {CARD_EVENT_COLS} FROM card_events WHERE account_id = $1 AND event_id = $2"
             )))
             .bind(self.account.clone())
             .bind(id.to_bytes().to_vec()),
         )?;
-        r.as_ref().map(card_event_from).transpose()
+        let e = r.as_ref().map(card_event_from).transpose()?;
+        self.c.card_events.insert(*id, e.clone());
+        Ok(e)
     }
 
     fn card_events(&mut self, card: &RecordId) -> Result<Vec<CardEvent>> {
-        let rows = self.fetch_all(
+        let rows = self.q_all(
             query::<Postgres>(AssertSqlSafe(format!(
                 "SELECT {CARD_EVENT_COLS} FROM card_events WHERE account_id = $1 AND card = $2 ORDER BY event_id"
             )))
             .bind(self.account.clone())
             .bind(card.0.clone()),
         )?;
-        rows.iter().map(card_event_from).collect()
+        // Stored rows, with what this transaction wrote or read on top.
+        let mut out: Vec<CardEvent> = rows
+            .iter()
+            .map(card_event_from)
+            .collect::<Result<Vec<_>>>()?
+            .into_iter()
+            .filter(|e| !self.c.card_events.contains_key(&e.id))
+            .collect();
+        out.extend(
+            self.c
+                .card_events
+                .values()
+                .flatten()
+                .filter(|e| e.card == *card)
+                .cloned(),
+        );
+        out.sort_by_key(|e| e.id);
+        Ok(out)
     }
 
     fn remap(&mut self, old: &RecordId) -> Result<Option<Remap>> {
-        let r = self.fetch_optional(
+        if let Some(r) = self.c.remaps.get(old) {
+            return Ok(r.clone());
+        }
+        let r = self.q_opt(
             query::<Postgres>("SELECT new, seq FROM remaps WHERE account_id = $1 AND old = $2")
                 .bind(self.account.clone())
                 .bind(old.0.clone()),
         )?;
-        r.map(|r| {
-            Ok(Remap {
-                old: old.clone(),
-                new: RecordId(r.try_get(0).map_err(db)?),
-                seq: r.try_get::<i64, _>(1).map_err(db)? as u64,
+        let r = r
+            .map(|r| {
+                Ok::<_, Error>(Remap {
+                    old: old.clone(),
+                    new: RecordId(r.try_get(0).map_err(db)?),
+                    seq: r.try_get::<i64, _>(1).map_err(db)? as u64,
+                })
             })
-        })
-        .transpose()
+            .transpose()?;
+        self.c.remaps.insert(old.clone(), r.clone());
+        Ok(r)
     }
 
     fn card_state(&mut self, card: &RecordId) -> Result<Option<CardState>> {
-        let r = self.fetch_optional(
+        if let Some(s) = self.c.card_states.get(card) {
+            return Ok(s.clone());
+        }
+        let r = self.q_opt(
             query::<Postgres>("SELECT schedule, memory, answered FROM card_state WHERE account_id = $1 AND card = $2")
                 .bind(self.account.clone())
                 .bind(card.0.clone()),
         )?;
-        r.map(|r| {
-            Ok(CardState {
-                schedule: r.try_get(0).map_err(db)?,
-                memory: r.try_get(1).map_err(db)?,
-                answered: r.try_get(2).map_err(db)?,
+        let s = r
+            .map(|r| {
+                Ok::<_, Error>(CardState {
+                    schedule: r.try_get(0).map_err(db)?,
+                    memory: r.try_get(1).map_err(db)?,
+                    answered: r.try_get(2).map_err(db)?,
+                })
             })
-        })
-        .transpose()
+            .transpose()?;
+        self.c.card_states.insert(card.clone(), s.clone());
+        Ok(s)
     }
 }
 
 impl StateStore for PgTx {
     fn put_record(&mut self, key: &RecordKey, rec: Option<&Record>) -> Result<()> {
         self.check_write()?;
-        let acc = self.account.clone();
-        let rtype = key.rtype as i32;
-        let id = key.id.0.clone();
-        let b = key.bucket() as i16;
-        self.exec(
-            query::<Postgres>(
-                "DELETE FROM fields WHERE account_id = $1 AND rtype = $2 AND id = $3",
-            )
-            .bind(acc.clone())
-            .bind(rtype)
-            .bind(id.clone()),
-        )?;
-        self.exec(
-            query::<Postgres>("DELETE FROM tags WHERE account_id = $1 AND rtype = $2 AND id = $3")
-                .bind(acc.clone())
-                .bind(rtype)
-                .bind(id.clone()),
-        )?;
-        let Some(r) = rec else {
-            return self.exec(
-                query::<Postgres>(
-                    "DELETE FROM records WHERE account_id = $1 AND rtype = $2 AND id = $3",
-                )
-                .bind(acc)
-                .bind(rtype)
-                .bind(id),
-            );
-        };
-        let (v, ve) = ver_cols(&r.version);
-        self.exec(
-            query::<Postgres>(
-                "INSERT INTO records (account_id, rtype, id, bucket, status, ver, ver_ev, last_ev)
-                 VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
-                 ON CONFLICT (account_id, rtype, id) DO UPDATE SET
-                   status = EXCLUDED.status, ver = EXCLUDED.ver, ver_ev = EXCLUDED.ver_ev, last_ev = EXCLUDED.last_ev",
-            )
-            .bind(acc.clone())
-            .bind(rtype)
-            .bind(id.clone())
-            .bind(b)
-            .bind(r.status as i16)
-            .bind(v)
-            .bind(ve)
-            .bind(ev_col(&r.last_event)),
-        )?;
-        for (f, x) in &r.fields {
-            let (v, ve) = ver_cols(&x.version);
-            self.exec(
-                query::<Postgres>(
-                    "INSERT INTO fields (account_id, rtype, id, field, bucket, value, ver, ver_ev, last_ev)
-                     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)",
-                )
-                .bind(acc.clone())
-                .bind(rtype)
-                .bind(id.clone())
-                .bind(*f as i64)
-                .bind(b)
-                .bind(x.value.clone())
-                .bind(v)
-                .bind(ve)
-                .bind(ev_col(&x.last_event)),
-            )?;
-        }
-        for t in &r.tags {
-            self.exec(
-                query::<Postgres>("INSERT INTO tags (account_id, rtype, id, tag, bucket) VALUES ($1, $2, $3, $4, $5)")
-                    .bind(acc.clone())
-                    .bind(rtype)
-                    .bind(id.clone())
-                    .bind(t.clone())
-                    .bind(b),
-            )?;
-        }
+        self.c.records.insert(key.clone(), rec.cloned());
+        self.c.dirty_records.insert(key.clone());
         Ok(())
     }
 
     fn put_card_event(&mut self, e: &CardEvent) -> Result<()> {
         self.check_write()?;
-        let b = self.cb(&e.card);
-        self.exec(
-            query::<Postgres>(
-                "INSERT INTO card_events (account_id, event_id, card, bucket, seq, kind, time, grade, duration, state_before, state, live)
-                 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
-                 ON CONFLICT (account_id, event_id) DO UPDATE SET
-                   card = EXCLUDED.card, bucket = EXCLUDED.bucket, seq = EXCLUDED.seq, kind = EXCLUDED.kind,
-                   time = EXCLUDED.time, grade = EXCLUDED.grade, duration = EXCLUDED.duration,
-                   state_before = EXCLUDED.state_before, state = EXCLUDED.state, live = EXCLUDED.live",
-            )
-            .bind(self.account.clone())
-            .bind(e.id.to_bytes().to_vec())
-            .bind(e.card.0.clone())
-            .bind(b)
-            .bind(e.seq as i64)
-            .bind(e.kind.code() as i16)
-            .bind(e.time)
-            .bind(e.grade as i16)
-            .bind(e.duration_ms as i64)
-            .bind(e.state_before.clone())
-            .bind(e.state.clone())
-            .bind(e.live),
-        )
+        self.c.card_events.insert(e.id, Some(e.clone()));
+        self.c.dirty_card_events.insert(e.id);
+        Ok(())
     }
 
     fn delete_card_event(&mut self, id: &EventId) -> Result<()> {
         self.check_write()?;
-        self.exec(
-            query::<Postgres>("DELETE FROM card_events WHERE account_id = $1 AND event_id = $2")
-                .bind(self.account.clone())
-                .bind(id.to_bytes().to_vec()),
-        )
+        self.c.card_events.insert(*id, None);
+        self.c.dirty_card_events.insert(*id);
+        Ok(())
     }
 
     fn put_remap(&mut self, old: &RecordId, r: Option<&Remap>) -> Result<()> {
         self.check_write()?;
-        let acc = self.account.clone();
-        match r {
-            Some(r) => {
-                let b = self.cb(old);
-                self.exec(
-                    query::<Postgres>(
-                        "INSERT INTO remaps (account_id, old, new, bucket, seq) VALUES ($1, $2, $3, $4, $5)
-                         ON CONFLICT (account_id, old) DO UPDATE SET new = EXCLUDED.new, bucket = EXCLUDED.bucket, seq = EXCLUDED.seq",
-                    )
-                    .bind(acc)
-                    .bind(old.0.clone())
-                    .bind(r.new.0.clone())
-                    .bind(b)
-                    .bind(r.seq as i64),
-                )
-            }
-            None => self.exec(
-                query::<Postgres>("DELETE FROM remaps WHERE account_id = $1 AND old = $2")
-                    .bind(acc)
-                    .bind(old.0.clone()),
-            ),
-        }
+        self.c.remaps.insert(old.clone(), r.cloned());
+        self.c.dirty_remaps.insert(old.clone());
+        Ok(())
     }
 
     fn put_rejection(&mut self, r: &Rejection) -> Result<()> {
         self.check_write()?;
-        self.exec(
-            query::<Postgres>(
-                "INSERT INTO rejections (account_id, event_id, bucket, seq, kind, reason) VALUES ($1, $2, $3, $4, $5, $6)
-                 ON CONFLICT (account_id, event_id) DO UPDATE SET
-                   bucket = EXCLUDED.bucket, seq = EXCLUDED.seq, kind = EXCLUDED.kind, reason = EXCLUDED.reason",
-            )
-            .bind(self.account.clone())
-            .bind(r.event.to_bytes().to_vec())
-            .bind(rejection_bucket(&r.event) as i16)
-            .bind(r.seq as i64)
-            .bind(r.kind as i32)
-            .bind(r.reason.clone()),
-        )
+        self.c.rejections.insert(r.event, r.clone());
+        Ok(())
     }
 
     fn put_card_state(&mut self, card: &RecordId, s: Option<&CardState>) -> Result<()> {
         self.check_write()?;
-        let acc = self.account.clone();
-        match s {
-            Some(s) => {
-                let b = self.cb(card);
-                self.exec(
-                    query::<Postgres>(
-                        "INSERT INTO card_state (account_id, card, bucket, schedule, memory, answered) VALUES ($1, $2, $3, $4, $5, $6)
-                         ON CONFLICT (account_id, card) DO UPDATE SET
-                           bucket = EXCLUDED.bucket, schedule = EXCLUDED.schedule, memory = EXCLUDED.memory, answered = EXCLUDED.answered",
-                    )
-                    .bind(acc)
-                    .bind(card.0.clone())
-                    .bind(b)
-                    .bind(s.schedule.clone())
-                    .bind(s.memory.clone())
-                    .bind(s.answered),
-                )
-            }
-            None => self.exec(
-                query::<Postgres>("DELETE FROM card_state WHERE account_id = $1 AND card = $2")
-                    .bind(acc)
-                    .bind(card.0.clone()),
-            ),
-        }
+        self.c.card_states.insert(card.clone(), s.cloned());
+        self.c.dirty_card_states.insert(card.clone());
+        Ok(())
     }
 
     fn bucket_digest(&mut self, b: u8) -> Result<Digest> {
@@ -855,36 +1294,22 @@ impl StateStore for PgTx {
 
     fn put_bucket_digest(&mut self, b: u8, d: &Digest) -> Result<()> {
         self.check_write()?;
-        let acc = self.account.clone();
+        let m = self.load_digests()?;
         if *d == Digest::ZERO {
-            self.exec(
-                query::<Postgres>(
-                    "DELETE FROM digest_buckets WHERE account_id = $1 AND bucket = $2",
-                )
-                .bind(acc)
-                .bind(b as i16),
-            )?;
-            self.load_digests()?.remove(&b);
+            m.remove(&b);
         } else {
-            self.exec(
-                query::<Postgres>(
-                    "INSERT INTO digest_buckets (account_id, bucket, digest) VALUES ($1, $2, $3)
-                     ON CONFLICT (account_id, bucket) DO UPDATE SET digest = EXCLUDED.digest",
-                )
-                .bind(acc)
-                .bind(b as i16)
-                .bind(d.0.to_vec()),
-            )?;
-            self.load_digests()?.insert(b, *d);
+            m.insert(b, *d);
         }
+        self.c.dirty_digests.insert(b);
         Ok(())
     }
 
     fn bucket_contents(&mut self, b: u8) -> Result<BucketContents> {
+        self.flush()?;
         let acc = self.account.clone();
         let bb = b as i16;
         // Records with fields and tags, in key order (rtype, then id bytes).
-        let heads = self.fetch_all(
+        let heads = self.q_all(
             query::<Postgres>(
                 "SELECT rtype, id, status, ver, ver_ev, last_ev FROM records WHERE account_id = $1 AND bucket = $2 ORDER BY rtype, id",
             )
@@ -905,7 +1330,7 @@ impl StateStore for PgTx {
                 record_head_from(r, 2)?,
             ));
         }
-        for r in self.fetch_all(
+        for r in self.q_all(
             query::<Postgres>(
                 "SELECT rtype, id, field, value, ver, ver_ev, last_ev FROM fields WHERE account_id = $1 AND bucket = $2",
             )
@@ -917,7 +1342,7 @@ impl StateStore for PgTx {
             let i = *index.get(&k).ok_or_else(|| Error::Storage("field without record".into()))?;
             records[i].1.fields.insert(f, x);
         }
-        for r in self.fetch_all(
+        for r in self.q_all(
             query::<Postgres>(
                 "SELECT rtype, id, tag FROM tags WHERE account_id = $1 AND bucket = $2",
             )
@@ -987,7 +1412,8 @@ impl StateStore for PgTx {
     }
 
     fn card_states(&mut self, b: u8) -> Result<Vec<(RecordId, CardState)>> {
-        let rows = self.fetch_all(
+        self.flush()?;
+        let rows = self.q_all(
             query::<Postgres>(
                 "SELECT card, schedule, memory, answered FROM card_state WHERE account_id = $1 AND bucket = $2 ORDER BY card",
             )
@@ -1010,6 +1436,7 @@ impl StateStore for PgTx {
 
     fn clear_bucket(&mut self, b: u8) -> Result<()> {
         self.check_write()?;
+        self.flush()?;
         for t in [
             "records",
             "fields",
@@ -1020,7 +1447,7 @@ impl StateStore for PgTx {
             "rejections",
             "digest_buckets",
         ] {
-            self.exec(
+            self.q_exec(
                 query::<Postgres>(AssertSqlSafe(format!(
                     "DELETE FROM {t} WHERE account_id = $1 AND bucket = $2"
                 )))
@@ -1028,6 +1455,7 @@ impl StateStore for PgTx {
                 .bind(b as i16),
             )?;
         }
+        self.invalidate();
         self.load_digests()?.remove(&b);
         Ok(())
     }
@@ -1038,7 +1466,7 @@ impl ServerTx for PgTx {
         if let Some(r) = &self.row {
             return Ok(r.clone());
         }
-        let r = self.fetch_optional(
+        let r = self.q_opt(
             query::<Postgres>(AssertSqlSafe(format!(
                 "SELECT {ACCOUNT_COLS} FROM accounts WHERE account_id = $1"
             )))
@@ -1055,55 +1483,49 @@ impl ServerTx for PgTx {
 
     fn put_account(&mut self, row: &AccountRow) -> Result<()> {
         self.check_write()?;
-        self.exec(
-            query::<Postgres>(
-                "UPDATE accounts SET epoch = $2, head_seq = $3, log_horizon = $4, event_count = $5, jumps = $6 WHERE account_id = $1",
-            )
-            .bind(self.account.clone())
-            .bind(row.epoch.map(|e| e.0.to_vec()))
-            .bind(row.head_seq as i64)
-            .bind(row.log_horizon as i64)
-            .bind(row.event_count as i64)
-            .bind(jumps_to_bytes(&row.jumps)),
-        )?;
         self.row = Some(row.clone());
+        self.c.account = true;
         Ok(())
     }
 
     fn device(&mut self, id: &DeviceId) -> Result<Option<DeviceRow>> {
-        let r = self.fetch_optional(
+        if let Some(d) = self.c.devices.get(id) {
+            return Ok(d.clone());
+        }
+        let r = self.q_opt(
             query::<Postgres>("SELECT high_seq, last_seen, push_token FROM devices WHERE account_id = $1 AND device_id = $2")
                 .bind(self.account.clone())
                 .bind(id.0.to_vec()),
         )?;
-        r.map(|r| {
-            Ok(DeviceRow {
-                device_id: *id,
-                high_seq: r.try_get::<i64, _>(0).map_err(db)? as u64,
-                last_seen: r.try_get::<Option<i64>, _>(1).map_err(db)?.unwrap_or(0),
-                push_token: r.try_get(2).map_err(db)?,
+        let d = r
+            .map(|r| {
+                Ok::<_, Error>(DeviceRow {
+                    device_id: *id,
+                    high_seq: r.try_get::<i64, _>(0).map_err(db)? as u64,
+                    last_seen: r.try_get::<Option<i64>, _>(1).map_err(db)?.unwrap_or(0),
+                    push_token: r.try_get(2).map_err(db)?,
+                })
             })
-        })
-        .transpose()
+            .transpose()?;
+        self.c.devices.insert(*id, d.clone());
+        Ok(d)
     }
 
     fn put_device(&mut self, row: &DeviceRow) -> Result<()> {
         self.check_write()?;
-        // Push columns belong to the registration endpoint.
-        self.exec(
-            query::<Postgres>(
-                "INSERT INTO devices (account_id, device_id, high_seq, last_seen) VALUES ($1, $2, $3, $4)
-                 ON CONFLICT (account_id, device_id) DO UPDATE SET high_seq = EXCLUDED.high_seq, last_seen = EXCLUDED.last_seen",
-            )
-            .bind(self.account.clone())
-            .bind(row.device_id.0.to_vec())
-            .bind(row.high_seq as i64)
-            .bind(row.last_seen),
-        )
+        self.c.devices.insert(row.device_id, Some(row.clone()));
+        self.c.dirty_devices.insert(row.device_id);
+        Ok(())
     }
 
     fn event_by_id(&mut self, id: &EventId) -> Result<Option<StoredEvent>> {
-        let r = self.fetch_optional(
+        if let Some(i) = self.c.event_index.get(id) {
+            return Ok(Some(self.c.events[*i].clone()));
+        }
+        if self.known_absent(id) {
+            return Ok(None);
+        }
+        let r = self.q_opt(
             query::<Postgres>(AssertSqlSafe(format!(
                 "SELECT {EVENT_COLS} FROM events WHERE account_id = $1 AND device_id = $2 AND device_seq = $3"
             )))
@@ -1115,7 +1537,13 @@ impl ServerTx for PgTx {
     }
 
     fn event_at(&mut self, seq: Seq) -> Result<Option<StoredEvent>> {
-        let r = self.fetch_optional(
+        // New events have the highest seqs, in order.
+        if let Some(first) = self.c.events.first()
+            && seq >= first.seq
+        {
+            return Ok(self.c.events.get((seq - first.seq) as usize).cloned());
+        }
+        let r = self.q_opt(
             query::<Postgres>(AssertSqlSafe(format!(
                 "SELECT {EVENT_COLS} FROM events WHERE account_id = $1 AND seq = $2"
             )))
@@ -1127,11 +1555,12 @@ impl ServerTx for PgTx {
 
     fn events_after(&mut self, after: Seq, max_bytes: usize) -> Result<(Vec<StoredEvent>, bool)> {
         const CHUNK: i64 = 256;
+        self.flush()?;
         let mut out: Vec<StoredEvent> = Vec::new();
         let mut size = 0;
         let mut from = after;
         loop {
-            let rows = self.fetch_all(
+            let rows = self.q_all(
                 query::<Postgres>(AssertSqlSafe(format!(
                     "SELECT {EVENT_COLS} FROM events WHERE account_id = $1 AND seq > $2 ORDER BY seq LIMIT $3"
                 )))
@@ -1156,7 +1585,8 @@ impl ServerTx for PgTx {
     }
 
     fn group_members(&mut self, group: &GroupId) -> Result<Vec<StoredEvent>> {
-        let rows = self.fetch_all(
+        self.flush()?;
+        let rows = self.q_all(
             query::<Postgres>(AssertSqlSafe(format!(
                 "SELECT {EVENT_COLS} FROM events e
                  WHERE account_id = $1 AND group_id = $2 AND pending
@@ -1171,16 +1601,21 @@ impl ServerTx for PgTx {
     }
 
     fn group_ended(&mut self, group: &GroupId) -> Result<bool> {
-        let row = self.fetch_optional(
+        if let Some(e) = self.c.groups_ended.get(group) {
+            return Ok(*e);
+        }
+        let row = self.q_opt(
             query::<Postgres>("SELECT 1 AS one FROM events WHERE account_id = $1 AND group_id = $2 AND group_end LIMIT 1")
                 .bind(self.account.clone())
                 .bind(group.to_vec()),
         )?;
+        self.c.groups_ended.insert(*group, row.is_some());
         Ok(row.is_some())
     }
 
     fn open_group_members(&mut self) -> Result<Vec<StoredEvent>> {
-        let rows = self.fetch_all(
+        self.flush()?;
+        let rows = self.q_all(
             query::<Postgres>(AssertSqlSafe(format!(
                 "SELECT {EVENT_COLS} FROM events e
                  WHERE account_id = $1 AND group_id IS NOT NULL AND pending
@@ -1195,36 +1630,31 @@ impl ServerTx for PgTx {
 
     fn insert_event(&mut self, ev: &StoredEvent) -> Result<()> {
         self.check_write()?;
-        self.exec(
-            query::<Postgres>(
-                "INSERT INTO events (account_id, seq, device_id, device_seq, kind, kind_version, body, body_hash, outcome,
-                                     pending, group_id, group_end, device_time, server_time)
-                 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)",
-            )
-            .bind(self.account.clone())
-            .bind(ev.seq as i64)
-            .bind(ev.id.device.0.to_vec())
-            .bind(ev.id.seq as i64)
-            .bind(ev.kind as i32)
-            .bind(ev.kind_version as i16)
-            .bind(ev.bytes.as_ref().map(|b| b.to_vec()))
-            .bind(ev.body_hash.to_vec())
-            .bind(ev.outcome.to_bytes())
-            .bind(ev.outcome.is_pending())
-            .bind(ev.group_id.map(|g| g.to_vec()))
-            .bind(ev.group_end)
-            .bind(ev.device_time)
-            .bind(ev.server_time),
-        )
+        if let Some(last) = self.c.events.last()
+            && ev.seq != last.seq + 1
+        {
+            return Err(Error::Storage(format!(
+                "event seq {} after {}",
+                ev.seq, last.seq
+            )));
+        }
+        if let (Some(g), true) = (ev.group_id, ev.group_end) {
+            self.c.groups_ended.insert(g, true);
+        }
+        self.c.event_index.insert(ev.id, self.c.events.len());
+        self.c.events.push(ev.clone());
+        Ok(())
     }
 
     fn drop_body(&mut self, seq: Seq) -> Result<()> {
         self.check_write()?;
-        self.exec(
+        self.flush()?;
+        self.q_exec(
             query::<Postgres>("UPDATE events SET body = NULL WHERE account_id = $1 AND seq = $2")
                 .bind(self.account.clone())
                 .bind(seq as i64),
         )
+        .map(|_| ())
     }
 
     fn adjust_media_ref(&mut self, sha: &Hash, delta: i64, now: i64) -> Result<()> {
@@ -1234,8 +1664,9 @@ impl ServerTx for PgTx {
     }
 
     fn savepoint(&mut self) -> Result<()> {
+        self.flush()?;
         let name = format!("sp{}", self.saved.len());
-        self.exec(query::<Postgres>(AssertSqlSafe(format!(
+        self.q_exec(query::<Postgres>(AssertSqlSafe(format!(
             "SAVEPOINT {name}"
         ))))?;
         self.saved.push(Saved {
@@ -1252,11 +1683,14 @@ impl ServerTx for PgTx {
             .saved
             .pop()
             .ok_or_else(|| Error::Storage("no savepoint".into()))?;
-        self.exec(query::<Postgres>(AssertSqlSafe(format!(
+        // Writes since the savepoint: unsent ones are dropped, sent ones
+        // roll back; the caches may hold either, so they go too.
+        self.c = Cache::default();
+        self.q_exec(query::<Postgres>(AssertSqlSafe(format!(
             "ROLLBACK TO SAVEPOINT {}",
             s.name
         ))))?;
-        self.exec(query::<Postgres>(AssertSqlSafe(format!(
+        self.q_exec(query::<Postgres>(AssertSqlSafe(format!(
             "RELEASE SAVEPOINT {}",
             s.name
         ))))?;
@@ -1271,24 +1705,27 @@ impl ServerTx for PgTx {
             .saved
             .pop()
             .ok_or_else(|| Error::Storage("no savepoint".into()))?;
-        self.exec(query::<Postgres>(AssertSqlSafe(format!(
+        self.q_exec(query::<Postgres>(AssertSqlSafe(format!(
             "RELEASE SAVEPOINT {}",
             s.name
         ))))
+        .map(|_| ())
     }
 
     fn commit(mut self) -> Result<()> {
+        self.flush()?;
         let mut media = std::mem::take(&mut self.media);
         // Stable: the changes of one blob keep their order.
         media.sort_by_key(|m| m.0);
         for (sha, delta, now) in media {
+            let rt = self.rt.clone();
             let count: i64 = run(
-                &self.rt,
+                &rt,
                 query_scalar::<Postgres, i64>(ADJUST_REF_SQL)
                     .bind(sha.to_vec())
                     .bind(delta)
                     .bind(now)
-                    .fetch_one(&mut **self.tx.as_mut().expect("open transaction")),
+                    .fetch_one(self.conn()),
             )?;
             if count < 0 {
                 return Err(Error::Storage(format!(
@@ -1297,16 +1734,15 @@ impl ServerTx for PgTx {
                 )));
             }
             // The same change for this account: download access (§10).
-            run(
-                &self.rt,
+            let account = self.account.clone();
+            self.q_exec(
                 query::<Postgres>(
                     "INSERT INTO account_media (account_id, sha256, ref_count) VALUES ($1, $2, $3)
                      ON CONFLICT (account_id, sha256) DO UPDATE SET ref_count = account_media.ref_count + EXCLUDED.ref_count",
                 )
-                .bind(self.account.clone())
+                .bind(account)
                 .bind(sha.to_vec())
-                .bind(delta)
-                .execute(&mut **self.tx.as_mut().expect("open transaction")),
+                .bind(delta),
             )?;
         }
         let rt = self.rt.clone();

@@ -40,7 +40,7 @@ use inza_sync::outcome::Outcome;
 use inza_sync::protocol::{EventResult, Message, RepairReport, SyncRequest, SyncResponse};
 use inza_sync::server::live::end_cursor;
 use inza_sync::server::{Server, ServerConfig, ServerError, ServerStore, ServerTx};
-use inza_sync::types::{AccountId, DeviceId, EventId, Hash, Seq};
+use inza_sync::types::{AccountId, DeviceId, EventId, Hash, RecordKey, Seq};
 use inza_sync::wire::{self, CONTENT_TYPE_CBOR, CONTENT_TYPE_CBOR_ZSTD, MAX_DECOMPRESSED_BYTES};
 use serde::Deserialize;
 use sqlx_core::query::query;
@@ -228,8 +228,12 @@ impl AppState {
         let a = account.clone();
         let device = req.device_id;
         let cursor = req.cursor;
+        let card_type = self.inner.hooks.card_type();
         let resp = self
-            .blocking(move |mut s| s.handle_sync(&a, &req, now_ms()))
+            .blocking(move |mut s| {
+                s.store.prefetch(batch_keys(&req.batch, card_type));
+                s.handle_sync(&a, &req, now_ms())
+            })
             .await?;
         if let SyncResponse::Ok(ok) = &resp {
             self.inner.hub.synced(account, device, end_cursor(ok));
@@ -298,6 +302,35 @@ impl AppState {
             }
         });
     }
+}
+
+/// The records that the events of a batch name: their targets and cards.
+/// Events that do not decode name nothing (the sync logic rejects them).
+fn batch_keys(batch: &[Vec<u8>], card_type: inza_sync::types::RecordType) -> Vec<RecordKey> {
+    let card = |c: &inza_sync::types::RecordId| RecordKey {
+        rtype: card_type,
+        id: c.clone(),
+    };
+    let mut keys = Vec::new();
+    for b in batch {
+        let Ok(ev) = inza_sync::event::Event::decode(b) else {
+            continue;
+        };
+        match &ev.body {
+            EventBody::RecordCreate { key, .. }
+            | EventBody::RecordEdit { key, .. }
+            | EventBody::RecordDelete { key, .. }
+            | EventBody::RecordArchive { key, .. }
+            | EventBody::RecordRestore { key, .. }
+            | EventBody::TagsChange { key, .. } => keys.push(key.clone()),
+            EventBody::Review { card: c, .. } | EventBody::ScheduleSet { card: c, .. } => {
+                keys.push(card(c))
+            }
+            EventBody::CardRemap { old, new } => keys.extend([card(old), card(new)]),
+            _ => {}
+        }
+    }
+    keys
 }
 
 /// A token bucket per account for sync requests (§9.7). The sync logic
