@@ -2,6 +2,11 @@
 //! headless renderer (Metal on macOS, WGPU on Linux), with no window on
 //! screen and no screen-recording permission.
 //!
+//! `--screenshot-app <dir>` renders the app screens instead, on a fresh
+//! account in a temporary directory with the DECK_DESIGN §13 example
+//! (crates/deck/tests/fixtures/kaishi) imported:
+//!   <dir>/app/<screen>__<light|dark>.png   (1180×880)
+//!
 //! Output, for the shared screenshot comparison:
 //!   <dir>/<light|dark>/<fixture>__<variant or "default">__<front|back>.png
 //!     one card, 560 px wide, on the page ground with a 16 px margin
@@ -48,12 +53,8 @@ impl Render for CardShot {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p = AppTheme::palette(cx);
         let ctx = Ctx {
-            p,
-            width: CARD_WIDTH - 50.0,
-            hint_open: false,
-            on_toggle_hint: None,
-            input: None,
             comparisons: self.comparisons.clone(),
+            ..Ctx::plain(p, CARD_WIDTH - 50.0)
         };
         let height = self.height.clone();
         div().size_full().bg(p.bg).p(px(MARGIN)).child(
@@ -189,4 +190,164 @@ fn shoot_card(
     let cropped = image::imageops::crop_imm(&image, 0, 0, image.width(), crop).to_image();
     cropped.save(file).with_context(|| file.display().to_string())?;
     Ok(())
+}
+
+// ---- app screens ----
+
+/// The DECK_DESIGN §13 example package in this checkout.
+pub fn kaishi_dir() -> std::path::PathBuf {
+    std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../crates/deck/tests/fixtures/kaishi")
+}
+
+fn copy_dir(from: &Path, to: &Path) -> Result<()> {
+    std::fs::create_dir_all(to)?;
+    for e in std::fs::read_dir(from)? {
+        let e = e?;
+        let target = to.join(e.file_name());
+        if e.file_type()?.is_dir() {
+            copy_dir(&e.path(), &target)?;
+        } else {
+            std::fs::copy(e.path(), target)?;
+        }
+    }
+    Ok(())
+}
+
+fn settle(cx: &mut HeadlessAppContext, handle: AnyWindowHandle) -> Result<()> {
+    for _ in 0..3 {
+        cx.run_until_parked();
+        cx.update_window(handle, |_, window, cx| {
+            window.refresh();
+            window.draw(cx).clear(cx);
+        })?;
+    }
+    Ok(())
+}
+
+pub fn run_app(dir: &Path) -> Result<()> {
+    use std::sync::{Arc, Mutex};
+
+    use crate::account::Account;
+    use crate::app::{InzaApp, Screen};
+
+    let tmp = std::env::temp_dir().join(format!("inza-desktop-shots-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&tmp);
+    let acct = Account::open(tmp.join("account")).map_err(anyhow::Error::msg)?;
+    let mut store = acct.open_store().map_err(anyhow::Error::msg)?;
+    // The example's image is a 4×3 placeholder; draw a real picture in its
+    // place, so the shots show a decoded image at its natural size.
+    let v1 = tmp.join("kaishi");
+    copy_dir(&kaishi_dir(), &v1)?;
+    std::fs::write(v1.join("assets/images/jikosyoukai_man.webp"), demo_picture()?)?;
+    let prepared = inza_core::import::prepare_path(&v1)?;
+    store.apply_import(&prepared, &Default::default())?;
+    // A learner edit, then an updated package that changes the same field
+    // and drops a note: the preview shows a conflict and a missing note.
+    let key = "example/kaishi:oxygen";
+    let mut note = store.note(key)?.note;
+    if let inza_core::deck::NoteBody::PromptResponse(pr) = &mut note.body {
+        pr.answer = vec![inza_core::deck::Part::html("O (oxygen)")];
+    }
+    store.edit_note(key, note, &Default::default(), &Default::default())?;
+    let pkg = tmp.join("kaishi-v2");
+    copy_dir(&v1, &pkg)?;
+    let notes = pkg.join("notes/0001-0250.yaml");
+    let yaml = std::fs::read_to_string(&notes)?
+        .replace("answer: O}", "answer: O₂ (the element is O)}");
+    let cut = yaml.find("  # A typed answer").unwrap_or(yaml.len());
+    std::fs::write(&notes, &yaml[..cut])?;
+
+    let store = Arc::new(Mutex::new(store));
+    let acct = Arc::new(Mutex::new(acct));
+    let mut cx = HeadlessAppContext::with_platform(
+        gpui_headless::current_platform(true).text_system(),
+        Arc::new(gpui_kit::assets::Assets),
+        gpui_headless::current_headless_renderer,
+    );
+    cx.update(|cx| {
+        gpui_kit::init(cx);
+        theme::load_fonts(cx);
+    });
+    let out = dir.join("app");
+    std::fs::create_dir_all(&out)?;
+    let mut count = 0;
+    for dark in [false, true] {
+        let scheme = if dark { "dark" } else { "light" };
+        acct.lock().unwrap().cfg.theme = if dark {
+            crate::account::ThemeChoice::Dark
+        } else {
+            crate::account::ThemeChoice::Light
+        };
+        cx.update(|cx| AppTheme::set(dark, cx));
+        let slot: Rc<std::cell::RefCell<Option<Entity<InzaApp>>>> = Default::default();
+        let (s2, a2, slot2) = (store.clone(), acct.clone(), slot.clone());
+        let handle = open(&mut cx, 1180.0, 880.0, move |window, cx| {
+            let e = cx.new(|cx| InzaApp::new(s2, a2, false, window, cx));
+            *slot2.borrow_mut() = Some(e.clone());
+            e
+        })?;
+        let app = slot.borrow().clone().context("no app view")?;
+        let mut shoot = |cx: &mut HeadlessAppContext, name: &str, f: &dyn Fn(&mut InzaApp, &mut Window, &mut Context<InzaApp>)| -> Result<()> {
+            cx.update_window(handle, |_, window, cx| app.update(cx, |a, cx| f(a, window, cx)))?;
+            settle(cx, handle)?;
+            let image = cx.capture_screenshot(handle)?;
+            image.save(out.join(format!("{name}__{scheme}.png")))?;
+            count += 1;
+            Ok(())
+        };
+        shoot(&mut cx, "decks", &|a, w, cx| a.go(Screen::Decks, w, cx))?;
+        shoot(&mut cx, "study-front", &|a, w, cx| a.start_study(Some("example/kaishi".into()), w, cx))?;
+        // The second card of the queue has the image and audio on its back.
+        shoot(&mut cx, "study-back", &|a, w, cx| a.reveal(w, cx))?;
+        shoot(&mut cx, "study-next-front", &|a, w, cx| a.answer(3, w, cx))?;
+        shoot(&mut cx, "study-next-back", &|a, w, cx| a.reveal(w, cx))?;
+        shoot(&mut cx, "study-undo", &|a, w, cx| a.undo(w, cx))?;
+        let pkg2 = pkg.clone();
+        shoot(&mut cx, "import-preview", &move |a, w, cx| {
+            a.go(Screen::Import, w, cx);
+            a.prepare_package(pkg2.clone(), w, cx);
+        })?;
+        shoot(&mut cx, "browse", &|a, w, cx| a.go(Screen::Browse, w, cx))?;
+        shoot(&mut cx, "settings", &|a, w, cx| a.go(Screen::Settings, w, cx))?;
+        shoot(&mut cx, "palette", &|a, w, cx| {
+            a.go(Screen::Decks, w, cx);
+            a.open_palette(w, cx);
+        })?;
+        close(&mut cx, handle);
+    }
+    // The undo above left the account as after the import and one answer
+    // undone; nothing else to clean but the temporary directory.
+    let _ = std::fs::remove_dir_all(&tmp);
+    println!("inza-desktop: wrote {count} app screenshots to {}", out.display());
+    Ok(())
+}
+
+/// A 480×320 lossless WebP: sky, sun, and hills.
+fn demo_picture() -> Result<Vec<u8>> {
+    let (w, h) = (480u32, 320u32);
+    let img = image::RgbaImage::from_fn(w, h, |x, y| {
+        let (fx, fy) = (x as f32, y as f32);
+        let hill1 = 230.0 + 30.0 * (fx / 70.0).sin();
+        let hill2 = 260.0 + 22.0 * (fx / 45.0 + 1.3).cos();
+        let sun = ((fx - 360.0).powi(2) + (fy - 80.0).powi(2)).sqrt();
+        let px = if fy > hill2 {
+            [62, 122, 74]
+        } else if fy > hill1 {
+            [96, 158, 98]
+        } else if sun < 34.0 {
+            [255, 196, 84]
+        } else {
+            let t = fy / 230.0;
+            [(120.0 + 90.0 * t) as u8, (170.0 + 60.0 * t) as u8, (230.0 - 10.0 * t) as u8]
+        };
+        image::Rgba([px[0], px[1], px[2], 255])
+    });
+    let mut out = Vec::new();
+    image::codecs::webp::WebPEncoder::new_lossless(&mut out).encode(
+        img.as_raw(),
+        w,
+        h,
+        image::ExtendedColorType::Rgba8,
+    )?;
+    Ok(out)
 }

@@ -6,13 +6,14 @@
 
 use std::collections::HashMap;
 use std::rc::Rc;
+use std::sync::Arc;
 
 use gpui_kit::component::input::{Input, InputState};
 use gpui_kit::*;
 use inza_render::{
-    Baseline, Block, BlockAttrs, Card, DefinitionKind, DiffKind, Dir, Field, Inline, MaskNode,
-    MaskState, MediaKind, MediaPlacement, MediaSlot, NoteType, OcclusionNode, PartNode, Section,
-    Shape, Style, TableCell, TypedComparison,
+    Baseline, Block, BlockAttrs, Card, DefinitionKind, DiffKind, Dir, Field, FrontSize, Inline,
+    MaskNode, MaskState, MediaKind, MediaPlacement, MediaSlot, NoteType, OcclusionNode, PartNode,
+    Section, Shape, Style, TableCell, TypedComparison,
 };
 
 use crate::text::{Align, Item, Para, RichText, Run};
@@ -20,6 +21,9 @@ use crate::theme::{FONT_CARD, FONT_MONO, FONT_UI, Palette};
 
 /// A callback that opens or closes the hint.
 pub type Toggle = Rc<dyn Fn(&mut Window, &mut App)>;
+
+/// A callback that plays the audio or video with this asset path.
+pub type Play = Rc<dyn Fn(&str, &mut Window, &mut App)>;
 
 /// What the painter needs besides the card tree.
 pub struct Ctx {
@@ -32,6 +36,27 @@ pub struct Ctx {
     pub input: Option<Entity<InputState>>,
     /// Comparisons for the typed results on a back.
     pub comparisons: HashMap<u32, TypedComparison>,
+    /// Decoded images by asset path (`MediaSlot::src`). A missing entry
+    /// draws a placeholder of the image's size.
+    pub images: HashMap<String, Arc<RenderImage>>,
+    /// Plays audio and video; without it the buttons are inert.
+    pub on_play: Option<Play>,
+}
+
+impl Ctx {
+    /// A painter context with no live parts (screenshots, previews).
+    pub fn plain(p: Palette, width: f32) -> Ctx {
+        Ctx {
+            p,
+            width,
+            hint_open: false,
+            on_toggle_hint: None,
+            input: None,
+            comparisons: HashMap::new(),
+            images: HashMap::new(),
+            on_play: None,
+        }
+    }
 }
 
 /// The text style a block inherits.
@@ -44,14 +69,21 @@ struct Env {
     line_height: f32,
     align: Align,
     rtl: bool,
+    /// The direction is given (a part's language or a `dir` attribute), so
+    /// paragraphs do not guess it from their first strong character.
+    dir_set: bool,
 }
 
 impl Env {
     fn with(&self, attrs: &BlockAttrs) -> Env {
+        self.with_dir(attrs.dir)
+    }
+
+    fn with_dir(&self, dir: Option<Dir>) -> Env {
         let mut env = self.clone();
-        match attrs.dir {
-            Some(Dir::Rtl) => env.rtl = true,
-            Some(Dir::Ltr) => env.rtl = false,
+        match dir {
+            Some(Dir::Rtl) => (env.rtl, env.dir_set) = (true, true),
+            Some(Dir::Ltr) => (env.rtl, env.dir_set) = (false, true),
             _ => {}
         }
         env
@@ -124,13 +156,14 @@ pub fn face(card: &Card, ctx: &Ctx) -> AnyElement {
             line_height: 1.5,
             align: Align::Center,
             rtl: false,
+            dir_set: false,
         };
         items.push((16.0, parts(&card.personal, &env, ctx)));
     }
     stack(items).into_any_element()
 }
 
-fn env_for(field: Field, answer_area: bool, parts: &[PartNode], p: &Palette) -> Env {
+fn env_for(field: Field, answer_area: bool, front_size: FrontSize, p: &Palette) -> Env {
     let base = Env {
         size: 26.0,
         weight: FontWeight::NORMAL,
@@ -139,6 +172,7 @@ fn env_for(field: Field, answer_area: bool, parts: &[PartNode], p: &Palette) -> 
         line_height: 38.0 / 26.0,
         align: Align::Center,
         rtl: false,
+        dir_set: false,
     };
     match (field, answer_area) {
         (Field::Hint | Field::Extra, _) => Env {
@@ -154,15 +188,26 @@ fn env_for(field: Field, answer_area: bool, parts: &[PartNode], p: &Palette) -> 
             line_height: 30.0 / 22.0,
             ..base
         },
-        // `.t-card-word`: 500 72/1.2.
-        (_, false) if is_word(parts) => Env {
-            size: 72.0,
-            weight: FontWeight::MEDIUM,
-            line_height: 1.2,
-            ..base
+        // The size role comes from the core (`Card::front_size`), so every
+        // painter sizes the same card the same way; the back keeps the
+        // front's role, so the front does not jump on the reveal.
+        (_, false) => match front_size {
+            // `.t-card-word`: 500 72/1.2.
+            FrontSize::Word => Env {
+                size: 72.0,
+                weight: FontWeight::MEDIUM,
+                line_height: 1.2,
+                ..base
+            },
+            // `.t-card-sentence`: 400 26/38.
+            FrontSize::Sentence => base,
+            // Card body text (the web reference: 400 20/30).
+            FrontSize::Normal => Env {
+                size: 20.0,
+                line_height: 1.5,
+                ..base
+            },
         },
-        // `.t-card-sentence`: 400 26/38.
-        (_, false) => base,
     }
 }
 
@@ -177,29 +222,6 @@ fn plain_text(inline: &Inline) -> String {
     }
 }
 
-/// A front that is one short word, like 私, shows at the word size.
-fn is_word(parts: &[PartNode]) -> bool {
-    let [part] = parts else { return false };
-    let [Block::Paragraph { inlines, .. }] = part.blocks.as_slice() else {
-        return false;
-    };
-    let mut text = String::new();
-    for inline in inlines {
-        match inline {
-            Inline::Text { text: t, style } => {
-                if style.code || style.kbd || style.samp {
-                    return false;
-                }
-                text.push_str(t);
-            }
-            Inline::Ruby { base, .. } => text.extend(base.iter().map(plain_text)),
-            _ => return false,
-        }
-    }
-    let n = text.trim().chars().count();
-    n > 0 && n <= 6
-}
-
 fn section_view(section: &Section, answer_area: bool, card: &Card, ctx: &Ctx) -> AnyElement {
     let p = &ctx.p;
     match section {
@@ -208,7 +230,7 @@ fn section_view(section: &Section, answer_area: bool, card: &Card, ctx: &Ctx) ->
             collapsed,
             parts: list,
         } => {
-            let env = env_for(*field, answer_area, list, p);
+            let env = env_for(*field, answer_area, card.front_size, p);
             let content = parts(list, &env, ctx);
             if *collapsed {
                 hint(content, ctx)
@@ -342,7 +364,7 @@ fn is_rtl_text(text: &str) -> bool {
 }
 
 fn part_view(part: &PartNode, base: &Env, ctx: &Ctx) -> AnyElement {
-    let mut env = base.clone();
+    let mut env = base.with_dir(part.dir);
     let centered = is_simple(&part.blocks);
     env.align = if centered { Align::Center } else { Align::Start };
     let mut items: Vec<(f32, AnyElement)> = Vec::new();
@@ -602,7 +624,7 @@ fn para(env: &Env, wrap: bool) -> Para {
 
 fn paragraph(inlines: &[Inline], env: &Env, p: &Palette) -> AnyElement {
     let mut env = env.clone();
-    if !env.rtl {
+    if !env.dir_set {
         let text: String = inlines.iter().map(plain_text).collect();
         env.rtl = is_rtl_text(&text);
     }
@@ -750,6 +772,7 @@ fn typed_result(expected: Option<String>, comparison: Option<&TypedComparison>, 
         line_height: 30.0 / 22.0,
         align: Align::Center,
         rtl: false,
+        dir_set: false,
     };
     let base = run_for(&Style::default(), &env, p);
     let line = |items: Vec<Item>| RichText::new(items, para(&env, true));
@@ -866,12 +889,37 @@ fn picture_icon(color: Hsla) -> impl IntoElement {
     .h(px(26.0))
 }
 
+/// The drawn size of an image or video: its natural size (from the core,
+/// else the decoded image), at most the content width and `max_h` tall
+/// (`.cf-img`: max-width 100%, max-height 320px), keeping the aspect ratio.
+fn fit(natural: Option<(f32, f32)>, fallback_aspect: f32, max_w: f32, max_h: f32) -> (f32, f32) {
+    let (w, h) = match natural {
+        Some((w, h)) if w > 0.0 && h > 0.0 => (w, h),
+        _ => (max_w, max_w * fallback_aspect),
+    };
+    let scale = (max_w / w).min(max_h / h).min(1.0);
+    ((w * scale).round(), (h * scale).round())
+}
+
+fn slot_size(slot: &MediaSlot) -> Option<(f32, f32)> {
+    Some((slot.width? as f32, slot.height? as f32))
+}
+
 fn media(slot: &MediaSlot, ctx: &Ctx) -> AnyElement {
     let p = &ctx.p;
+    let on_play = ctx.on_play.clone();
+    let src = slot.src.clone();
+    let click = move |el: Stateful<Div>| match on_play {
+        Some(play) => el
+            .cursor_pointer()
+            .on_click(move |_, window, cx| play(&src, window, cx)),
+        None => el,
+    };
     match slot.kind {
         // `.btn--sm`, pill: play icon and the label.
         MediaKind::Audio => {
             let mut b = div()
+                .id(SharedString::from(format!("play-{}", slot.key)))
                 .h(px(36.0))
                 .min_w(px(36.0))
                 .pl(px(12.0))
@@ -885,38 +933,55 @@ fn media(slot: &MediaSlot, ctx: &Ctx) -> AnyElement {
                 .border_color(p.line_strong)
                 .rounded_full()
                 .shadow(shadow(p))
+                .hover(|s| s.bg(p.hover))
                 .child(play_triangle(10.0, p.ink));
             if let Some(label) = &slot.label {
                 b = b.child(ui_text(label.clone(), 14.0, FontWeight::MEDIUM, p.ink).whitespace_nowrap());
             }
-            b.into_any_element()
+            click(b).into_any_element()
         }
         MediaKind::Image => {
-            let w = ctx.width.min(360.0);
-            div()
-                .w(px(w))
-                .h(px((w * 0.75).round()))
-                .flex_none()
-                .bg(p.sunk)
-                .rounded(px(10.0))
-                .flex()
-                .flex_col()
-                .items_center()
-                .justify_center()
-                .gap(px(8.0))
-                .px(px(16.0))
-                .child(picture_icon(p.ink3))
-                .child(
-                    ui_text(slot.alt.clone().unwrap_or_default(), 13.0, FontWeight::NORMAL, p.ink3)
-                        .text_center(),
-                )
-                .into_any_element()
+            let image = ctx.images.get(&slot.src).cloned();
+            let natural = slot_size(slot).or_else(|| {
+                image.as_ref().map(|i| {
+                    let s = i.size(0);
+                    (s.width.0 as f32, s.height.0 as f32)
+                })
+            });
+            let (w, h) = fit(natural, 0.75, ctx.width, 320.0);
+            match image {
+                Some(image) => img(ImageSource::Render(image))
+                    .w(px(w))
+                    .h(px(h))
+                    .flex_none()
+                    .rounded(px(10.0))
+                    .into_any_element(),
+                None => div()
+                    .w(px(w))
+                    .h(px(h.max(80.0)))
+                    .flex_none()
+                    .bg(p.sunk)
+                    .rounded(px(10.0))
+                    .flex()
+                    .flex_col()
+                    .items_center()
+                    .justify_center()
+                    .gap(px(8.0))
+                    .px(px(16.0))
+                    .child(picture_icon(p.ink3))
+                    .child(
+                        ui_text(slot.alt.clone().unwrap_or_default(), 13.0, FontWeight::NORMAL, p.ink3)
+                            .text_center(),
+                    )
+                    .into_any_element(),
+            }
         }
         MediaKind::Video => {
-            let w = ctx.width.min(420.0);
-            div()
+            let (w, h) = fit(slot_size(slot), 9.0 / 16.0, ctx.width.min(560.0), 320.0);
+            let b = div()
+                .id(SharedString::from(format!("play-{}", slot.key)))
                 .w(px(w))
-                .h(px((w * 9.0 / 16.0).round()))
+                .h(px(h))
                 .flex_none()
                 .bg(p.sunk)
                 .rounded(px(10.0))
@@ -943,8 +1008,8 @@ fn media(slot: &MediaSlot, ctx: &Ctx) -> AnyElement {
                     13.0,
                     FontWeight::NORMAL,
                     p.ink3,
-                ))
-                .into_any_element()
+                ));
+            click(b).into_any_element()
         }
     }
 }
@@ -961,7 +1026,7 @@ pub fn shadow(p: &Palette) -> Vec<BoxShadow> {
 
 // ── Occlusion ────────────────────────────────────────────────────────────
 
-/// The occlusion image (a placeholder frame until media loads) with every
+/// The occlusion image (a placeholder frame while the blob is not here) with every
 /// mask drawn in its state:
 /// - covered: an opaque grey fill with a thin outline,
 /// - active: the same fill with a focus-orange outline (the asked mask),
@@ -995,6 +1060,27 @@ fn occlusion_view(node: &OcclusionNode, ctx: &Ctx) -> AnyElement {
     .left_0()
     .w(px(w))
     .h(px(h));
+    let backdrop: AnyElement = match ctx.images.get(&node.src) {
+        Some(image) => img(ImageSource::Render(image.clone()))
+            .absolute()
+            .top_0()
+            .left_0()
+            .w(px(w))
+            .h(px(h))
+            .into_any_element(),
+        None => div()
+            .absolute()
+            .top(px(10.0))
+            .left_0()
+            .w(px(w))
+            .flex()
+            .flex_col()
+            .items_center()
+            .gap(px(4.0))
+            .child(picture_icon(p.ink3))
+            .child(ui_text(node.alt.clone(), 13.0, FontWeight::NORMAL, p.ink3))
+            .into_any_element(),
+    };
     div()
         .relative()
         .w(px(w))
@@ -1003,19 +1089,7 @@ fn occlusion_view(node: &OcclusionNode, ctx: &Ctx) -> AnyElement {
         .rounded(px(10.0))
         .overflow_hidden()
         .bg(p.sunk)
-        .child(
-            div()
-                .absolute()
-                .top(px(10.0))
-                .left_0()
-                .w(px(w))
-                .flex()
-                .flex_col()
-                .items_center()
-                .gap(px(4.0))
-                .child(picture_icon(p.ink3))
-                .child(ui_text(node.alt.clone(), 13.0, FontWeight::NORMAL, p.ink3)),
-        )
+        .child(backdrop)
         .child(overlay)
         .into_any_element()
 }
@@ -1100,6 +1174,26 @@ pub fn chrome(title: impl Into<SharedString>, card: &Card, face: AnyElement, p: 
         .rounded_full()
         .bg(p.sunk)
         .child(ui_text(kind, 13.0, FontWeight::MEDIUM, p.ink2).line_height(px(16.0)));
+    chrome_with(title, badge.into_any_element(), face, false, p)
+}
+
+/// `.card` with any badge. `top` keeps the face at the top (the study
+/// screen: the front stays where it is on the reveal).
+pub fn chrome_with(
+    title: impl Into<SharedString>,
+    badge: AnyElement,
+    face: AnyElement,
+    top: bool,
+    p: &Palette,
+) -> Div {
+    let mut body = div()
+        .flex_1()
+        .flex()
+        .flex_col()
+        .px(px(24.0))
+        .pb(px(40.0))
+        .child(face);
+    body = if top { body.pt(px(40.0)) } else { body.justify_center().pt(px(24.0)) };
     div()
         .flex()
         .flex_col()
@@ -1122,15 +1216,5 @@ pub fn chrome(title: impl Into<SharedString>, card: &Card, face: AnyElement, p: 
                 .child(legend(title, p))
                 .child(badge),
         )
-        .child(
-            div()
-                .flex_1()
-                .flex()
-                .flex_col()
-                .justify_center()
-                .px(px(24.0))
-                .pt(px(24.0))
-                .pb(px(40.0))
-                .child(face),
-        )
+        .child(body)
 }

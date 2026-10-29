@@ -370,20 +370,14 @@ impl Render for Gallery {
                 .map(|b| fixtures::comparisons(b, &typed))
                 .unwrap_or_default();
             let ctx_front = Ctx {
-                p,
-                width: CARD_WIDTH - 50.0,
                 hint_open: self.hint_open,
                 on_toggle_hint: Some(toggle),
                 input: Some(self.input.clone()),
-                comparisons: HashMap::new(),
+                ..Ctx::plain(p, CARD_WIDTH - 50.0)
             };
             let ctx_back = Ctx {
-                p,
-                width: CARD_WIDTH - 50.0,
-                hint_open: false,
-                on_toggle_hint: None,
-                input: None,
                 comparisons,
+                ..Ctx::plain(p, CARD_WIDTH - 50.0)
             };
 
             main = main.child(

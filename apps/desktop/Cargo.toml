@@ -6,21 +6,52 @@ rust-version.workspace = true
 license = "MIT"
 
 [features]
-# `--screenshot <dir>`: renders every fixture offscreen with GPUI's headless
-# Metal renderer (macOS) or WGPU (Linux). It needs GPUI's test support, so it
-# is not part of the default build.
-screenshot = ["dep:gpui-headless", "dep:image", "dep:anyhow"]
+# `--screenshot <dir>`: renders every fixture and the app screens offscreen
+# with GPUI's headless Metal renderer (macOS) or WGPU (Linux). It needs
+# GPUI's test support, so it is not part of the default build.
+screenshot = ["dep:gpui-headless", "dep:anyhow"]
 
 [dependencies]
 anyhow = { version = "1", optional = true }
+base64 = "0.22"
+directories = "6"
+futures = "0.3"
+getrandom = "0.3"
 gpui-kit = "0.8.1"
 # GPUI's headless renderer, behind its `test-support` feature. Enabled on the
 # platform crate directly: `gpui-kit/test-support` also names GPUI Fast,
 # whose exact pins conflict with the GPUI release gpui-kit 0.8.1 uses.
 gpui-headless = { package = "gpui-pre-platform", version = "=0.3.10", features = ["test-support"], optional = true }
-image = { version = "0.25", default-features = false, features = ["png"], optional = true }
+iana-time-zone = "0.1"
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp", "gif"] }
+inza-core = { path = "../../crates/core" }
 inza-math = { path = "../../crates/math" }
 inza-render = { path = "../../crates/render" }
+# Same client as the CLI (blocking, rustls).
+reqwest = { version = "0.13", default-features = false, features = ["blocking", "json", "rustls", "form"] }
+rodio = { version = "0.23", default-features = false, features = ["playback", "mp3", "mp4", "vorbis", "flac", "wav"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 unicode-linebreak = "0.1.5"
+
+[target.'cfg(target_os = "macos")'.dependencies]
+# The menu bar item (NSStatusItem). GPUI has no status item API; these are
+# the objc2 crates GPUI's macOS platform already uses.
+objc2 = "0.6"
+objc2-app-kit = { version = "0.3.2", features = [
+    "NSApplication",
+    "NSButton",
+    "NSCell",
+    "NSControl",
+    "NSImage",
+    "NSMenu",
+    "NSMenuItem",
+    "NSResponder",
+    "NSRunningApplication",
+    "NSStatusBar",
+    "NSStatusBarButton",
+    "NSStatusItem",
+    "NSView",
+    "NSWindow",
+] }
+objc2-foundation = { version = "0.3.2", features = ["NSString", "NSThread", "NSObject"] }

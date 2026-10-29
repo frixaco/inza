@@ -56,13 +56,21 @@ pub struct Palette {
     pub orange_ink: Hsla,
     pub focus: Hsla,
     pub again: Hsla,
+    pub hard: Hsla,
     pub good: Hsla,
+    pub easy: Hsla,
+    pub again_press: Hsla,
+    pub hard_press: Hsla,
+    pub good_press: Hsla,
+    pub easy_press: Hsla,
     pub on_good: Hsla,
+    pub on_hard: Hsla,
     pub again_ink: Hsla,
     pub hard_ink: Hsla,
     pub good_ink: Hsla,
     pub easy_ink: Hsla,
     pub heat2: Hsla,
+    pub scrim: Hsla,
 }
 
 fn hex(value: u32) -> Hsla {
@@ -93,13 +101,21 @@ impl Palette {
             orange_ink: ld(0x953200, 0xff7a33),
             focus: ld(0xd14800, 0xff7a33),
             again: ld(0xc1272d, 0xc62f33),
+            hard: ld(0xf2b630, 0xe9ad27),
             good: ld(0x2c7a45, 0x2f7f49),
+            easy: ld(0x1d5fc4, 0x2563c9),
+            again_press: ld(0xa01f24, 0xa82529),
+            hard_press: ld(0xdba224, 0xcf9719),
+            good_press: ld(0x21613a, 0x23663a),
+            easy_press: ld(0x174fa6, 0x1d52ab),
             on_good: hex(0xffffff),
+            on_hard: hex(0x1c1b19),
             again_ink: ld(0xa81f24, 0xff8077),
             hard_ink: ld(0x7a4f00, 0xf2c14e),
             good_ink: ld(0x1d6535, 0x73d394),
             easy_ink: ld(0x1a55b0, 0x82b8ff),
             heat2: ld(0xa19d94, 0x615f59),
+            scrim: if dark { hexa(0x000000a6) } else { hexa(0x1c1b1966) },
         }
     }
 
@@ -178,6 +194,12 @@ impl AppTheme {
         theme.caret = p.focus;
         theme.muted_foreground = p.ink3;
         theme.selection = p.focus.opacity(0.25);
+        theme.popover = p.surface;
+        theme.popover_foreground = p.ink;
+        theme.secondary = p.surface;
+        theme.secondary_foreground = p.ink;
+        theme.accent = p.hover;
+        theme.accent_foreground = p.ink;
         cx.refresh_windows();
     }
 }
