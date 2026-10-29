@@ -86,7 +86,11 @@ fun syncLine(status: SyncStatus, signedIn: Boolean, nowMs: Long): SyncLine? {
     return when (val o = status.outcome) {
         null -> last?.let(::SyncLine)
         is SyncOutcome.Synced -> SyncLine(listOfNotNull(last, o.waiting.takeIf { it > 0 }?.let { count(it, "change") + " waiting" }).joinToString(" · "))
-        SyncOutcome.UpdateRequired -> SyncLine("Update Inza to sync: the server has changes this version cannot read. Your changes are kept.", warn = true)
+        is SyncOutcome.UpdateRequired -> if (o.serverTooNew) {
+            SyncLine("Update Inza to sync: the server has changes this version cannot read. Your changes are kept.", warn = true)
+        } else {
+            SyncLine("Update Inza to sync: the server no longer accepts this version. Your changes are kept.", warn = true)
+        }
         SyncOutcome.SignInExpired -> SyncLine("Sign in again to sync. Your changes are kept.", warn = true)
         is SyncOutcome.WillRetry -> SyncLine("${o.message} Trying again ${inLabel(o.atMs, nowMs)}.")
         is SyncOutcome.Failed -> SyncLine("Sync failed: ${o.message}", warn = true)

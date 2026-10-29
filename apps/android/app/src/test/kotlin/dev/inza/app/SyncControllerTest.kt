@@ -20,6 +20,10 @@ import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import okhttp3.OkHttpClient
+import okhttp3.WebSocket
+import okhttp3.WebSocketListener
+import okio.ByteString
+import okio.ByteString.Companion.toByteString
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
 import org.junit.After
@@ -78,7 +82,10 @@ class SyncControllerTest {
         error("unexpected call ${method.name}")
     } as AccountStoreInterface
 
-    private fun TestScope.fakeStore(onSync: (HttpTransport) -> SyncSummary): AccountStoreInterface =
+    /** Live messages the store applied, in order. */
+    private val applied = mutableListOf<List<Byte>>()
+
+    private fun TestScope.fakeStore(onLive: (ByteArray) -> String = { "done" }, onSync: (HttpTransport) -> SyncSummary): AccountStoreInterface =
         object : AccountStoreInterface by unused {
             override fun sync(http: HttpTransport): SyncSummary {
                 syncs += testScheduler.currentTime
@@ -86,7 +93,53 @@ class SyncControllerTest {
             }
 
             override fun syncMedia(http: HttpTransport, optionsJson: String) = """{"uploaded":0,"downloaded":0}"""
+
+            override fun liveRequest() = REQUEST
+
+            override fun liveMessage(bytes: ByteArray): String {
+                applied += bytes.toList()
+                return onLive(bytes)
+            }
         }
+
+    /** Runs the worker until [done] holds; socket events arrive on OkHttp's threads in real time. */
+    private fun TestScope.until(what: String, done: () -> Boolean) {
+        val end = System.nanoTime() + 10_000_000_000
+        while (true) {
+            runCurrent()
+            if (done()) return
+            check(System.nanoTime() < end) { "timed out: $what" }
+            Thread.sleep(5)
+        }
+    }
+
+    /** A live socket on the mock server: answers each request with [REPLY] unless [answer] is false. */
+    private inner class ServerSocket(val answer: Boolean = true, val closeWith: Int? = null) : WebSocketListener() {
+        @Volatile var socket: WebSocket? = null
+        val requests = java.util.concurrent.atomic.AtomicInteger()
+        @Volatile var closed = false
+
+        override fun onOpen(webSocket: WebSocket, response: okhttp3.Response) {
+            socket = webSocket
+        }
+
+        override fun onMessage(webSocket: WebSocket, bytes: ByteString) {
+            requests.incrementAndGet()
+            if (answer) webSocket.send(REPLY.toByteString())
+            closeWith?.let { webSocket.close(it, "token expired") }
+        }
+
+        override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {
+            webSocket.close(code, null)
+            closed = true
+        }
+
+        override fun onFailure(webSocket: WebSocket, t: Throwable, response: okhttp3.Response?) {
+            closed = true
+        }
+    }
+
+    private fun upgrade(listener: ServerSocket) = server.enqueue(MockResponse().withWebSocketUpgrade(listener))
 
     private fun TestScope.controller(
         store: AccountStoreInterface,
@@ -236,7 +289,9 @@ class SyncControllerTest {
 
         sync.syncNow()
         runCurrent()
-        assertEquals(SyncOutcome.UpdateRequired, sync.status.value.outcome)
+        assertEquals(SyncOutcome.UpdateRequired(serverTooNew = false), sync.status.value.outcome)
+        val line = dev.inza.app.ui.syncLine(sync.status.value, signedIn = true, nowMs = EPOCH)!!.text
+        assertTrue("426 is this version, not the server's changes: $line", line.contains("no longer accepts this version"))
         advanceTimeBy(30 * 60_000)
         assertEquals(2, syncs.size)
     }
@@ -253,8 +308,125 @@ class SyncControllerTest {
         assertNull(sync.status.value.outcome)
     }
 
+    @Test
+    fun theLiveSocketCarriesSyncsAndPushesWhileTheAppIsOpen() = runTest {
+        val first = ServerSocket()
+        upgrade(first)
+        val (sync, core) = controller(fakeStore { ok })
+        sync.setForeground(true)
+        // One POST reaches the head, then the socket opens and its first request registers it.
+        until("socket registered") { first.requests.get() == 1 && applied.size == 1 }
+        assertEquals(listOf(0L), syncs)
+        assertTrue(sync.live.value)
+        assertEquals(REPLY.toList(), applied[0])
+        assertEquals("GET /v1/sync/live HTTP/1.1", server.takeRequest().requestLine)
+
+        // A push applies at once, with no POST.
+        val revision = core.changes.value
+        first.socket!!.send(PUSH.toByteString())
+        until("push applied") { applied.size == 2 }
+        assertEquals(PUSH.toList(), applied[1])
+        assertTrue(core.changes.value > revision)
+
+        // A local change goes as a socket message; no poll while the socket is open.
+        core.onLocalChange()
+        advanceTimeBy(2_000)
+        until("change sent") { first.requests.get() == 2 && applied.size == 3 }
+        advanceTimeBy(3 * FIVE_MIN)
+        runCurrent()
+        assertEquals(listOf(0L), syncs)
+        assertTrue(sync.status.value.outcome is SyncOutcome.Synced)
+
+        // The background sends at once, over the socket, then closes it.
+        sync.setForeground(false)
+        until("socket closed") { first.closed && !sync.live.value }
+        assertEquals(3, first.requests.get())
+        assertEquals(listOf(0L), syncs)
+    }
+
+    @Test
+    fun aPushThatDoesNotFollowTheCursorRunsOneSyncRound() = runTest {
+        val first = ServerSocket()
+        upgrade(first)
+        val (sync, _) = controller(fakeStore(onLive = { if (it.contentEquals(PUSH)) "again" else "done" }) { ok })
+        sync.setForeground(true)
+        until("socket registered") { applied.size == 1 }
+        first.socket!!.send(PUSH.toByteString())
+        // The round goes over the open socket (§8.5: one sync request, the same body as the POST).
+        until("one more round") { first.requests.get() == 2 && applied.size == 3 }
+        assertEquals(listOf(0L), syncs)
+        assertTrue(sync.live.value)
+    }
+
+    @Test
+    fun aSocketThatStopsAnsweringFallsBackToPostThenOpensAgainWithBackoff() = runTest {
+        // Draws the whole bound, so the wait is known.
+        val most = object : Random() {
+            override fun nextBits(bitCount: Int) = error("not used")
+            override fun nextLong(until: Long) = until - 1
+        }
+        val first = ServerSocket(answer = false)
+        upgrade(first)
+        val second = ServerSocket()
+        upgrade(second)
+        val (sync, core) = controller(fakeStore { ok }, random = most)
+        sync.setForeground(true)
+        until("first request sent") { first.requests.get() == 1 }
+        // Half-open: the request gets no answer.
+        advanceTimeBy(SyncController.LIVE_REPLY_MS)
+        until("POST after the silent socket") { syncs.size == 2 }
+        assertEquals(SyncController.LIVE_REPLY_MS, syncs[1])
+        until("socket given up") { first.closed && !sync.live.value }
+        assertTrue(sync.status.value.outcome is SyncOutcome.Synced)
+
+        // The socket opens again after its backoff (up to 1 s), after one more POST.
+        val closedAt = testScheduler.currentTime
+        advanceTimeBy(999)
+        runCurrent()
+        assertEquals(2, syncs.size)
+        advanceTimeBy(1)
+        until("second socket registered") { second.requests.get() == 1 && sync.live.value }
+        assertEquals(listOf(0L, SyncController.LIVE_REPLY_MS, closedAt + 1_000), syncs)
+
+        core.onLocalChange()
+        advanceTimeBy(2_000)
+        until("change over the new socket") { second.requests.get() == 2 }
+        assertEquals(3, syncs.size)
+    }
+
+    @Test
+    fun aTokenThatRunsOutOpensTheSocketAgainAtOnce() = runTest {
+        val first = ServerSocket(closeWith = SyncController.CLOSE_TOKEN_EXPIRED)
+        upgrade(first)
+        val second = ServerSocket()
+        upgrade(second)
+        val (sync, _) = controller(fakeStore { ok })
+        sync.setForeground(true)
+        until("second socket registered") { second.requests.get() == 1 && sync.live.value }
+        assertEquals("no backoff after 4001", listOf(0L, 0L), syncs)
+    }
+
+    @Test
+    fun liveRepliesAndPushesAreToldApart() {
+        assertEquals(true, dev.inza.app.sync.isLiveReply(REPLY))
+        assertEquals(false, dev.inza.app.sync.isLiveReply(PUSH))
+        // A map of 24 entries has its length in the next byte.
+        assertEquals(false, dev.inza.app.sync.isLiveReply(byteArrayOf(0xb8.toByte(), 24, 0x00, 0x40)))
+        assertEquals(true, dev.inza.app.sync.isLiveReply(byteArrayOf(0xbf.toByte(), 0x00, 0x01)))
+        assertNull("a zstd frame", dev.inza.app.sync.isLiveReply(byteArrayOf(0x28, 0xb5.toByte(), 0x2f, 0xfd.toByte(), 0)))
+        assertNull(dev.inza.app.sync.isLiveReply(ByteArray(0)))
+    }
+
     private companion object {
         const val FIVE_MIN = 5 * 60_000L
+
+        val REQUEST = byteArrayOf(0xa0.toByte())
+
+        /** `{0: 0}`: an answer (an integer at key 0). */
+        val REPLY = byteArrayOf(0xa1.toByte(), 0x00, 0x00)
+
+        /** `{0: h''}`: a push (the epoch, bytes, at key 0). */
+        val PUSH = byteArrayOf(0xa1.toByte(), 0x00, 0x40)
 
         /** Wall time at the start of each test; the clock is EPOCH + virtual time. */
         const val EPOCH = 1_800_000_000_000L
