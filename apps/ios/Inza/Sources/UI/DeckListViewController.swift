@@ -81,9 +81,8 @@ final class DeckListViewController: UITableViewController, UIDocumentPickerDeleg
     /// expanded (iPad, wide windows), else pushed on this stack. The deck
     /// column stays a list.
     private func push(_ controller: UIViewController) {
-        if let split = splitViewController, !split.isCollapsed {
-            split.setViewController(RootViewController.nav(controller, large: false), for: .secondary)
-            split.show(.secondary)
+        if let root = splitViewController as? RootViewController {
+            root.showDetail(controller)
         } else {
             navigationController?.pushViewController(controller, animated: true)
         }
