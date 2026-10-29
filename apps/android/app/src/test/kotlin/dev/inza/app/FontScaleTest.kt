@@ -46,7 +46,7 @@ class FontScaleTest {
 
     @Test
     fun countsBadgesAndGradesKeepTheirTextWhole() {
-        val counts = DueCounts(new = 999, learning = 20, review = 120)
+        val counts = DueCounts(new = 999, learning = 20, review = 12_345)
         compose.setContent {
             InzaTheme(false) {
                 CompositionLocalProvider(LocalDensity provides Density(LocalDensity.current.density, fontScale = 2f)) {
@@ -64,6 +64,7 @@ class FontScaleTest {
         }
         assertEquals("one line of legends", height("legend-line"), height("head"), 0.5f)
         assertEquals("one line of counts", height("count-line"), height("counts"), 0.5f)
+        assertInside(text("12,345"), compose.onNodeWithTag("counts").getBoundsInRoot())
         assertInside(text("learning"), compose.onNodeWithTag("badge").getBoundsInRoot())
         val good = compose.onNodeWithContentDescription("Good, 10mo").getBoundsInRoot()
         assertInside(text("Good"), good)

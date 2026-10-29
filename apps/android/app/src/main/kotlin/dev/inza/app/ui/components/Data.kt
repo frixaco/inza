@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -95,12 +96,15 @@ fun CountsRow(counts: DueCounts, cell: Dp = 44.dp, fontSize: Int = 15, current: 
                 textAlign = TextAlign.End,
                 fontFeatureSettings = "tnum",
             )
-            Box(Modifier.width(countCell(cell, fontSize)), contentAlignment = Alignment.CenterEnd) {
+            // A count wider than the column (four digits and more at a large font) widens its cell, with
+            // a gap before it so it does not run into its neighbour; it never breaks.
+            Box(Modifier.widthIn(min = countCell(cell, fontSize)).padding(start = 8.dp), contentAlignment = Alignment.CenterEnd) {
                 T(
                     "%,d".format(n),
                     style,
                     if (n == 0) c.ink3 else color,
                     if (i == current) Modifier.underline(color) else Modifier,
+                    maxLines = 1,
                 )
             }
         }

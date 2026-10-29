@@ -57,6 +57,9 @@ import dev.inza.cardview.theme.InzaTheme
 import dev.inza.cardview.theme.LocalInzaColors
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonPrimitive
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.unit.Density
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -185,6 +188,12 @@ class PhoneScreenScreenshotTest {
     @Test fun home() = capture(compose, "phone_home") { Home() }
 
     @Test fun homeEmpty() = capture(compose, "phone_home_empty") { Home(state = HomeState(decks = emptyList())) }
+
+    /** The largest system font with four- and five-digit counts: each count stays on one line. */
+    @Test fun homeLargeFont() = capture(compose, "phone_home_font200") {
+        val big = homeState.copy(decks = decks.map { it.copy(counts = DueCounts(it.counts.new, 1_204, 12_345)) })
+        CompositionLocalProvider(LocalDensity provides Density(LocalDensity.current.density, fontScale = 2f)) { Home(state = big) }
+    }
 
     @Test fun homeSyncWarning() = capture(compose, "phone_home_sync_warning") {
         Home(state = homeState.copy(issues = 0, syncLine = SyncLine("Sign in again to sync. Your changes are kept.", warn = true)))
