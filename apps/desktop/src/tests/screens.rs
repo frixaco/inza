@@ -1,0 +1,399 @@
+//! Navigation, the note editor, import, browse, deck options, stats, and
+//! the palette.
+
+use gpui_kit::TestAppContext;
+
+use super::{keys_deck, open, open_with, plain_deck};
+use crate::app::Route;
+use crate::screens::browse::BrowseView;
+use crate::screens::deck::DeckView;
+use crate::screens::edit::EditView;
+use crate::screens::import::ImportView;
+use crate::screens::stats::StatsView;
+use crate::state::StateEvent;
+
+#[gpui_kit::test]
+fn screen_keys_open_screens_and_escape_returns_to_decks(cx: &mut TestAppContext) {
+    let mut h = open(cx);
+    for (keys, screen) in [
+        ("secondary-2", "browse"),
+        ("secondary-3", "stats"),
+        ("secondary-4", "conflicts"),
+        ("secondary-,", "settings"),
+        ("i", "import"),
+    ] {
+        h.keys(keys);
+        assert_eq!(h.showing(), screen, "{keys}");
+        // Browse opens with the focus in its search: the first Esc leaves
+        // the field.
+        if screen == "browse" {
+            h.keys("escape");
+        }
+        h.keys("escape");
+        assert_eq!(h.showing(), "decks", "Esc from {screen}");
+    }
+    // ↵ on Decks studies every deck; Esc on Decks stays.
+    h.keys("enter");
+    assert_eq!(h.showing(), "study");
+    h.keys("secondary-1 escape");
+    assert_eq!(h.showing(), "decks");
+}
+
+/// The editor returns to where it opened: the study session goes on with
+/// the same card and count; Browse keeps the selected card.
+#[gpui_kit::test]
+fn the_editor_returns_to_the_screen_it_opened_from(cx: &mut TestAppContext) {
+    let mut h = open_with(cx, &[plain_deck("test/plain", "Plain", "p", 3)]);
+    h.go(Route::Study(None));
+    h.keys("space 3");
+    let before = h.card();
+    h.keys("e");
+    assert_eq!(h.showing(), "edit");
+    h.keys("escape");
+    assert_eq!(h.showing(), "study");
+    assert_eq!(h.card(), before);
+
+    h.go(Route::Browse(None));
+    h.keys("escape down down enter");
+    assert_eq!(h.showing(), "edit");
+    h.keys("escape");
+    assert_eq!(h.showing(), "browse");
+    let browse = h.page::<BrowseView>();
+    let selected = browse.read_with(h.cx, |b, _| b.selected_card().map(str::to_string));
+    let second = h.store(|s| s.search(&Default::default()).unwrap()[1].card_id.clone());
+    assert_eq!(selected, Some(second));
+    // The list has the focus again.
+    h.keys("down");
+    assert_eq!(browse.read_with(h.cx, |b, _| b.selected_index()), Some(2));
+}
+
+/// Leaving the editor with unsaved edits needs a second Esc and keeps the
+/// stored note; ⌘↵ saves, also from inside a field.
+#[gpui_kit::test]
+fn unsaved_edits_need_a_second_escape(cx: &mut TestAppContext) {
+    let mut h = open(cx);
+    h.go(Route::Edit("test/keys:oxygen".into()));
+    let edit = h.page::<EditView>();
+    let prompt = edit.read_with(h.cx, |e, _| e.part_input(0));
+    h.focus(&prompt);
+    h.keys("secondary-a");
+    h.type_text("Oxygen?");
+    // The first Esc leaves the field, the second warns.
+    h.keys("escape escape");
+    assert_eq!(h.showing(), "edit");
+    assert!(edit.read_with(h.cx, |e, _| e.warned()));
+    // Another edit after the warning asks again.
+    h.focus(&prompt);
+    h.type_text("!");
+    h.keys("escape escape");
+    assert_eq!(h.showing(), "edit");
+    h.keys("escape");
+    assert_eq!(h.showing(), "decks");
+    assert_eq!(h.prompt("test/keys:oxygen"), "Symbol for oxygen?");
+
+    // ⌘↵ in a field saves; then Esc leaves the field and the screen.
+    h.go(Route::Edit("test/keys:oxygen".into()));
+    let edit = h.page::<EditView>();
+    let tags = edit.read_with(h.cx, |e, _| e.tags_input());
+    h.focus(&tags);
+    h.type_text("chem/elements");
+    h.keys("secondary-enter");
+    let tags = h.store(|s| s.note("test/keys:oxygen").unwrap().note.tags);
+    assert_eq!(tags, vec!["chem/elements".to_string()]);
+    h.keys("escape escape");
+    assert_eq!(h.showing(), "decks");
+}
+
+/// A save the core refuses (an empty required field) shows the error and
+/// keeps the edit unsaved, so leaving still warns.
+#[gpui_kit::test]
+fn a_refused_save_keeps_the_edit_unsaved(cx: &mut TestAppContext) {
+    let mut h = open(cx);
+    h.go(Route::Edit("test/keys:oxygen".into()));
+    let edit = h.page::<EditView>();
+    let answer = edit.read_with(h.cx, |e, _| e.part_input(1));
+    h.focus(&answer);
+    h.keys("secondary-a backspace secondary-enter");
+    assert!(edit.read_with(h.cx, |e, _| e.error().is_some()));
+    h.keys("escape escape");
+    assert_eq!(h.showing(), "edit");
+    let note = h.store(|s| serde_json::to_value(s.note("test/keys:oxygen").unwrap().note));
+    assert_eq!(note.unwrap()["answer"][0]["html"], "O");
+}
+
+/// ⌘O, the dialog, the preview, then ⌘↵ writes the deck.
+#[gpui_kit::test]
+fn import_from_the_dialog_applies_with_cmd_enter(cx: &mut TestAppContext) {
+    let mut h = open(cx);
+    let path = plain_deck("test/new", "New deck", "n", 2).write(&h.dir.0.join("more"));
+    h.keys("secondary-o");
+    assert!(h.cx.did_prompt_for_paths());
+    h.cx.simulate_path_prompt_response(move |_| Some(vec![path]));
+    h.run();
+    assert_eq!(h.showing(), "import");
+    let import = h.page::<ImportView>();
+    assert_eq!(import.read_with(h.cx, |v, _| v.stage_name()), "preview");
+    h.keys("secondary-enter");
+    h.run();
+    assert_eq!(import.read_with(h.cx, |v, _| v.stage_name()), "done");
+    let decks = h.state.read_with(h.cx, |s, _| {
+        s.overview
+            .decks
+            .iter()
+            .map(|d| (d.deck.title.clone(), d.counts.new))
+            .collect::<Vec<_>>()
+    });
+    assert_eq!(
+        decks,
+        vec![("Keys".to_string(), 2), ("New deck".to_string(), 2)]
+    );
+    // ⌘↵ again does not import twice.
+    h.keys("secondary-enter");
+    h.run();
+    assert_eq!(h.state.read_with(h.cx, |s, _| s.overview.decks.len()), 2);
+}
+
+/// Dropping a package opens its preview; ⌘↵ updates the deck that has
+/// its ID, and a learner edit stays (DECK §11).
+#[gpui_kit::test]
+fn reimport_by_drop_keeps_the_learner_edit(cx: &mut TestAppContext) {
+    let mut h = open(cx);
+    h.go(Route::Edit("test/keys:oxygen".into()));
+    let edit = h.page::<EditView>();
+    let prompt = edit.read_with(h.cx, |e, _| e.part_input(0));
+    h.focus(&prompt);
+    h.keys("secondary-a");
+    h.type_text("My oxygen");
+    h.keys("secondary-enter escape escape");
+
+    let mut pkg = keys_deck();
+    pkg.notes = pkg.notes.replace("answer: O}", "answer: \"O (8)\"}");
+    let path = pkg.write(&h.dir.0.join("v2"));
+    h.go(Route::Import(Some(path)));
+    h.run();
+    h.keys("secondary-enter");
+    h.run();
+    let import = h.page::<ImportView>();
+    assert_eq!(import.read_with(h.cx, |v, _| v.stage_name()), "done");
+    let note = h.store(|s| serde_json::to_value(s.note("test/keys:oxygen").unwrap().note));
+    let note = note.unwrap();
+    assert_eq!(note["prompt"][0]["html"], "My oxygen");
+    assert_eq!(note["answer"][0]["html"], "O (8)");
+    assert_eq!(h.state.read_with(h.cx, |s, _| s.overview.decks.len()), 1);
+}
+
+/// The list draws only the rows in view; ↓ keeps the selected row in
+/// view far down a long list.
+#[gpui_kit::test]
+fn browse_keeps_the_selected_row_in_view(cx: &mut TestAppContext) {
+    let mut h = open_with(cx, &[plain_deck("test/many", "Many", "m", 300)]);
+    h.go(Route::Browse(None));
+    h.keys("escape");
+    assert!(!h.drawn("row 299"), "rows out of view are not drawn");
+    for _ in 0..150 {
+        h.keys("down");
+    }
+    let browse = h.page::<BrowseView>();
+    assert_eq!(browse.read_with(h.cx, |b, _| b.selected_index()), Some(149));
+    let list = h.cx.debug_bounds("cards").expect("the list");
+    let row =
+        h.cx.debug_bounds("row 149")
+            .expect("the selected row is drawn");
+    assert!(
+        list.top() <= row.top() && row.bottom() <= list.bottom(),
+        "row {row:?} inside {list:?}"
+    );
+    assert!(!h.drawn("row 0"));
+    // ↑ goes back one; ↓ at the end stops at the last row.
+    h.keys("up");
+    assert_eq!(browse.read_with(h.cx, |b, _| b.selected_index()), Some(148));
+    for _ in 0..200 {
+        h.keys("down");
+    }
+    assert_eq!(browse.read_with(h.cx, |b, _| b.selected_index()), Some(299));
+    assert!(h.drawn("row 299"));
+}
+
+/// Search narrows the list; ← → move between the state tabs (design
+/// system B.4); S suspends and unsuspends the selected card.
+#[gpui_kit::test]
+fn browse_search_tabs_and_suspend(cx: &mut TestAppContext) {
+    let mut h = open_with(cx, &[plain_deck("test/many", "Many", "m", 30)]);
+    h.go(Route::Browse(None));
+    h.type_text("m 02");
+    let browse = h.page::<BrowseView>();
+    assert_eq!(browse.read_with(h.cx, |b, _| b.shown_count()), 10);
+    // ↵ in the search goes to the list and selects the first card.
+    h.keys("enter s");
+    assert_eq!(h.suspended(), 1);
+    assert_eq!(browse.read_with(h.cx, |b, _| b.shown_count()), 10);
+    // All → New → Learning → Review → Suspended.
+    h.keys("right right right right");
+    assert_eq!(browse.read_with(h.cx, |b, _| b.tab_name()), "Suspended");
+    assert_eq!(browse.read_with(h.cx, |b, _| b.shown_count()), 1);
+    h.keys("right");
+    assert_eq!(browse.read_with(h.cx, |b, _| b.tab_name()), "Suspended");
+    h.keys("down s");
+    assert_eq!(h.suspended(), 0);
+    assert_eq!(browse.read_with(h.cx, |b, _| b.shown_count()), 0);
+    h.keys("left left left");
+    assert_eq!(browse.read_with(h.cx, |b, _| b.tab_name()), "New");
+    assert_eq!(browse.read_with(h.cx, |b, _| b.shown_count()), 10);
+    // In the search field, ← and → move the cursor, not the tab.
+    let search = browse.read_with(h.cx, |b, _| b.search_input());
+    h.focus(&search);
+    h.keys("left");
+    assert_eq!(browse.read_with(h.cx, |b, _| b.tab_name()), "New");
+}
+
+fn preset_new_per_day(h: &mut super::Harness, deck: &str) -> u32 {
+    h.store(|s| s.deck_preset(deck).unwrap().preset.new_per_day)
+}
+
+/// Deck options save typed values, refuse invalid ones, and give a deck
+/// its own preset without changing the decks that shared it.
+#[gpui_kit::test]
+fn deck_options_save_validate_and_separate(cx: &mut TestAppContext) {
+    let mut h = open_with(
+        cx,
+        &[
+            plain_deck("test/a", "Alpha", "a", 2),
+            plain_deck("test/b", "Beta", "b", 2),
+        ],
+    );
+    let default = preset_new_per_day(&mut h, "test/b");
+    h.tall();
+    h.go(Route::Deck("test/a".into()));
+    let deck = h.page::<DeckView>();
+    let field = deck.read_with(h.cx, |d, _| d.new_per_day_input());
+    h.focus(&field);
+    h.keys("secondary-a");
+    h.type_text("abc");
+    h.click("button save");
+    assert!(deck.read_with(h.cx, |d, _| d.error().is_some()));
+    assert_eq!(preset_new_per_day(&mut h, "test/a"), default);
+
+    // Both decks use the default preset: give Alpha its own, then save.
+    h.focus(&field);
+    h.keys("secondary-a");
+    h.type_text("7");
+    h.click("button separate");
+    assert!(!h.drawn("button separate"), "no other deck shares it now");
+    assert_eq!(preset_new_per_day(&mut h, "test/a"), 7);
+    assert_eq!(preset_new_per_day(&mut h, "test/b"), default);
+    h.focus(&field);
+    h.keys("secondary-a");
+    h.type_text("9");
+    h.click("button save");
+    assert_eq!(
+        deck.read_with(h.cx, |d, _| d.error().map(str::to_string)),
+        None
+    );
+    assert_eq!(preset_new_per_day(&mut h, "test/a"), 9);
+    assert_eq!(preset_new_per_day(&mut h, "test/b"), default);
+
+    // Switches and segments change the preset on save.
+    h.click("switch bury-new");
+    h.click("seg leech-action-1");
+    h.click("button save");
+    let p = h.store(|s| s.deck_preset("test/a").unwrap().preset);
+    assert!(p.bury_new);
+    assert_eq!(p.leech_action, inza_core::sched::LeechAction::Suspend);
+}
+
+/// A sync that changes the preset shows in the form, unless the learner
+/// has unsaved edits there.
+#[gpui_kit::test]
+fn deck_options_follow_a_sync_unless_edited(cx: &mut TestAppContext) {
+    let mut h = open(cx);
+    h.tall();
+    h.go(Route::Deck("test/keys".into()));
+    let deck = h.page::<DeckView>();
+    let field = deck.read_with(h.cx, |d, _| d.new_per_day_input());
+    let synced = |h: &mut super::Harness, n: u32| {
+        h.store(|s| {
+            let mut p = s.deck_preset("test/keys").unwrap();
+            p.preset.new_per_day = n;
+            s.set_preset(&p).unwrap();
+        });
+        h.state.update(h.cx, |_, cx| cx.emit(StateEvent::Synced));
+        h.run();
+    };
+    synced(&mut h, 33);
+    let text = |h: &mut super::Harness| field.read_with(h.cx, |i, _| i.value().to_string());
+    assert_eq!(text(&mut h), "33");
+
+    h.focus(&field);
+    h.keys("secondary-a");
+    h.type_text("5");
+    synced(&mut h, 44);
+    assert_eq!(text(&mut h), "5");
+    h.click("button save");
+    assert_eq!(preset_new_per_day(&mut h, "test/keys"), 5);
+}
+
+/// Stats count today's reviews for the chosen deck or all decks.
+#[gpui_kit::test]
+fn stats_count_reviews_per_deck(cx: &mut TestAppContext) {
+    let mut h = open_with(
+        cx,
+        &[
+            plain_deck("test/a", "Alpha", "a", 2),
+            plain_deck("test/b", "Beta", "b", 2),
+        ],
+    );
+    h.go(Route::Study(Some("test/a".into())));
+    h.keys("space 3 space 1");
+    h.go(Route::Stats(None));
+    let reviews = |h: &mut super::Harness| {
+        let stats = h.page::<StatsView>();
+        stats.read_with(h.cx, |s, _| s.reviews_today())
+    };
+    assert_eq!(reviews(&mut h), Some(2));
+    h.go(Route::Stats(Some("test/b".into())));
+    assert_eq!(reviews(&mut h), Some(0));
+    // The deck menu switches to all decks.
+    h.click("select deck");
+    h.click("option 0");
+    assert_eq!(reviews(&mut h), Some(2));
+}
+
+#[gpui_kit::test]
+fn the_palette_runs_the_chosen_command(cx: &mut TestAppContext) {
+    let mut h = open(cx);
+    h.keys("secondary-k");
+    h.type_text("browse keys");
+    h.keys("enter");
+    assert_eq!(h.showing(), "browse");
+    // Esc closes the palette without running anything.
+    h.keys("secondary-k escape");
+    assert_eq!(h.showing(), "browse");
+    // ↓ moves to the next match: "Open stats", then "Open browse".
+    h.keys("escape secondary-k");
+    h.type_text("open");
+    h.keys("down down up enter");
+    assert_eq!(h.showing(), "browse");
+    // Study commands only show in a session.
+    h.keys("escape secondary-k");
+    h.type_text("bury");
+    h.keys("enter");
+    assert_eq!(h.showing(), "browse");
+    assert_eq!(h.count(inza_core::StateFilter::Buried), 0);
+}
+
+#[gpui_kit::test]
+fn escape_leaves_the_field_then_the_screen(cx: &mut TestAppContext) {
+    let mut h = open(cx);
+    h.go(Route::Browse(None));
+    assert_eq!(h.showing(), "browse");
+    // The search field has the focus; S is text there.
+    h.keys("s");
+    assert_eq!(h.suspended(), 0);
+    h.keys("backspace escape");
+    assert_eq!(h.showing(), "browse");
+    // In the list, ↓ selects and S suspends.
+    h.keys("down s");
+    assert_eq!(h.suspended(), 1);
+    h.keys("escape");
+    assert_eq!(h.showing(), "decks");
+}

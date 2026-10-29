@@ -385,6 +385,35 @@ pub fn run_app(dir: &Path) -> Result<()> {
         shoot(&mut cx, "settings", &|a, w, cx| {
             a.navigate(Route::Settings, w, cx)
         })?;
+        // A typed cloze: it answers the cards before it, and undo takes
+        // those answers back for the next scheme.
+        let skipped = Rc::new(std::cell::Cell::new(0));
+        let sk = skipped.clone();
+        shoot(&mut cx, "study-typed-cloze", &move |a, w, cx| {
+            a.navigate(Route::Study(Some("example/kaishi".into())), w, cx);
+            if let Some(s) = a.study().cloned() {
+                s.update(cx, |s, cx| {
+                    sk.set(s.skip_to_note("rust-move", w, cx));
+                    s.type_answer("moved", w, cx);
+                });
+            }
+        })?;
+        shoot(
+            &mut cx,
+            "study-typed-cloze-back",
+            &study(|s, w, cx| s.reveal(w, cx)),
+        )?;
+        cx.update_window(handle, |_, window, cx| {
+            app.update(cx, |a, cx| {
+                if let Some(s) = a.study().cloned() {
+                    s.update(cx, |s, cx| {
+                        for _ in 0..skipped.get() {
+                            s.undo(window, cx);
+                        }
+                    });
+                }
+            })
+        })?;
         shoot(&mut cx, "palette", &|a, w, cx| {
             a.navigate(Route::Decks, w, cx);
             w.dispatch_action(Box::new(TogglePalette), cx);

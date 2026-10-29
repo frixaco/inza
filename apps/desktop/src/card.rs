@@ -32,8 +32,13 @@ pub struct Ctx {
     pub width: f32,
     pub hint_open: bool,
     pub on_toggle_hint: Option<Toggle>,
-    /// The live field for a whole-field typed answer.
-    pub input: Option<Entity<InputState>>,
+    /// The live fields of the typed answers, by slot. A whole-field slot
+    /// (`Section::TypedInput`) draws its field in place; the fields of
+    /// slots inside the text (a typed cloze) go below the front, and the
+    /// text shows what they hold.
+    pub inputs: Vec<(u32, Entity<InputState>)>,
+    /// What each typed field holds, by slot.
+    pub typed: HashMap<u32, String>,
     /// Comparisons for the typed results on a back.
     pub comparisons: HashMap<u32, TypedComparison>,
     /// Decoded images by asset path (`MediaSlot::src`). A missing entry
@@ -51,7 +56,8 @@ impl Ctx {
             width,
             hint_open: false,
             on_toggle_hint: None,
-            input: None,
+            inputs: Vec::new(),
+            typed: HashMap::new(),
             comparisons: HashMap::new(),
             images: HashMap::new(),
             on_play: None,
@@ -132,6 +138,26 @@ pub fn face(card: &Card, ctx: &Ctx) -> AnyElement {
     let mut items: Vec<(f32, AnyElement)> = Vec::new();
     for section in &card.front {
         items.push((20.0, section_view(section, false, card, ctx)));
+    }
+    let inline_fields: Vec<_> = ctx
+        .inputs
+        .iter()
+        .filter(|(slot, _)| {
+            !card
+                .front
+                .iter()
+                .any(|s| matches!(s, Section::TypedInput { slot: s } if s == slot))
+        })
+        .map(|(_, input)| typed_field(input, ctx))
+        .collect();
+    if !inline_fields.is_empty() {
+        let col = div()
+            .flex()
+            .flex_col()
+            .items_center()
+            .gap(px(8.0))
+            .children(inline_fields);
+        items.push((20.0, col.into_any_element()));
     }
     if !card.note_media.is_empty() {
         let row = div()
@@ -250,14 +276,9 @@ fn section_view(section: &Section, answer_area: bool, card: &Card, ctx: &Ctx) ->
             .justify_center()
             .child(occlusion_view(occlusion, ctx))
             .into_any_element(),
-        Section::TypedInput { .. } => {
-            let field: AnyElement = match &ctx.input {
-                Some(input) => div()
-                    .w(px(ctx.width.min(420.0)))
-                    .font_family(FONT_CARD)
-                    .text_size(px(20.0))
-                    .child(Input::new(input).h(px(44.0)))
-                    .into_any_element(),
+        Section::TypedInput { slot } => {
+            let field: AnyElement = match ctx.inputs.iter().find(|(s, _)| s == slot) {
+                Some((_, input)) => typed_field(input, ctx),
                 None => div()
                     .w(px(ctx.width.min(420.0)))
                     .h(px(44.0))
@@ -290,6 +311,16 @@ fn section_view(section: &Section, answer_area: bool, card: &Card, ctx: &Ctx) ->
             col.into_any_element()
         }
     }
+}
+
+/// The live field of a typed answer.
+fn typed_field(input: &Entity<InputState>, ctx: &Ctx) -> AnyElement {
+    div()
+        .w(px(ctx.width.min(420.0)))
+        .font_family(FONT_CARD)
+        .text_size(px(20.0))
+        .child(Input::new(input).h(px(44.0)))
+        .into_any_element()
 }
 
 /// A collapsed section: a ghost button (`.btn--ghost.btn--sm`) that opens it.
@@ -467,7 +498,7 @@ fn blocks_col(blocks: &[Block], env: &Env, ctx: &Ctx, centered: bool) -> Div {
 fn block(block: &Block, env: &Env, ctx: &Ctx, centered: bool) -> AnyElement {
     let p = &ctx.p;
     match block {
-        Block::Paragraph { inlines, attrs } => paragraph(inlines, &env.with(attrs), p),
+        Block::Paragraph { inlines, attrs } => paragraph(inlines, &env.with(attrs), ctx),
         Block::Heading {
             level,
             inlines,
@@ -478,7 +509,7 @@ fn block(block: &Block, env: &Env, ctx: &Ctx, centered: bool) -> AnyElement {
             e.size = sizes[(*level as usize).clamp(1, 6) - 1];
             e.weight = FontWeight::BOLD;
             e.line_height = 1.25;
-            paragraph(inlines, &e, p)
+            paragraph(inlines, &e, ctx)
         }
         Block::Blockquote { blocks, attrs } => {
             let mut e = env.with(attrs);
@@ -512,7 +543,7 @@ fn block(block: &Block, env: &Env, ctx: &Ctx, centered: bool) -> AnyElement {
             e.align = Align::Start;
             e.rtl = false;
             e.color = p.ink;
-            let mut items = inline_items(inlines, &e, p);
+            let mut items = inline_items(inlines, &e, ctx);
             // A trailing newline in `pre` makes no extra line.
             if let Some(Item::Text(text, _)) = items.last_mut() {
                 while text.ends_with('\n') {
@@ -688,13 +719,13 @@ fn para(env: &Env, wrap: bool) -> Para {
     }
 }
 
-fn paragraph(inlines: &[Inline], env: &Env, p: &Palette) -> AnyElement {
+fn paragraph(inlines: &[Inline], env: &Env, ctx: &Ctx) -> AnyElement {
     let mut env = env.clone();
     if !env.dir_set {
         let text: String = inlines.iter().map(plain_text).collect();
         env.rtl = is_rtl_text(&text);
     }
-    RichText::new(inline_items(inlines, &env, p), para(&env, true)).into_any_element()
+    RichText::new(inline_items(inlines, &env, ctx), para(&env, true)).into_any_element()
 }
 
 /// The run of a text node with this style.
@@ -776,7 +807,8 @@ fn math_item(mathml: &str, run: &Run, p: &Palette, display: bool) -> Item {
     }
 }
 
-fn inline_items(inlines: &[Inline], env: &Env, p: &Palette) -> Vec<Item> {
+fn inline_items(inlines: &[Inline], env: &Env, ctx: &Ctx) -> Vec<Item> {
+    let p = &ctx.p;
     let mut out = Vec::new();
     for inline in inlines {
         match inline {
@@ -787,7 +819,7 @@ fn inline_items(inlines: &[Inline], env: &Env, p: &Palette) -> Vec<Item> {
             Inline::Ruby { base, annotation } => {
                 let base_runs: Vec<(String, Run)> = base
                     .iter()
-                    .flat_map(|i| inline_items(std::slice::from_ref(i), env, p))
+                    .flat_map(|i| inline_items(std::slice::from_ref(i), env, ctx))
                     .filter_map(|item| match item {
                         Item::Text(t, r) => Some((t, r)),
                         _ => None,
@@ -820,8 +852,10 @@ fn inline_items(inlines: &[Inline], env: &Env, p: &Palette) -> Vec<Item> {
                 run.color = p.orange_ink;
                 out.push(Item::Text(text.clone(), run));
             }
-            Inline::Input { placeholder, .. } => out.push(Item::Field {
-                text: None,
+            Inline::Input {
+                slot, placeholder, ..
+            } => out.push(Item::Field {
+                text: ctx.typed.get(slot).cloned(),
                 placeholder: placeholder.clone().unwrap_or_default(),
                 run: run_for(&Style::default(), env, p),
                 placeholder_color: p.ink3,

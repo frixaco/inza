@@ -15,7 +15,6 @@
 use std::io::{Read, Write};
 use std::net::TcpListener;
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use base64::Engine as _;
@@ -67,13 +66,13 @@ fn random_b64(n: usize) -> Res<String> {
 
 // ---- sign-in ----
 
-const CANCELLED: &str = "Sign-in cancelled.";
+pub const CANCELLED: &str = "Sign-in cancelled.";
 
-/// Sleeps up to `d`, waking early when `cancel` is set. False: cancelled.
-fn wait(d: Duration, cancel: &AtomicBool) -> bool {
+/// Sleeps up to `d`, waking early when `cancel` says so. False: cancelled.
+fn wait(d: Duration, cancel: &dyn Fn() -> bool) -> bool {
     let end = Instant::now() + d;
     while Instant::now() < end {
-        if cancel.load(Ordering::SeqCst) {
+        if cancel() {
             return false;
         }
         std::thread::sleep(
@@ -81,17 +80,17 @@ fn wait(d: Duration, cancel: &AtomicBool) -> bool {
                 .min(Duration::from_millis(100)),
         );
     }
-    !cancel.load(Ordering::SeqCst)
+    !cancel()
 }
 
 /// Signs in and stores the token in the account. `user` is the name for the
-/// dev issuer. Setting `cancel` stops a sign-in that waits for the browser
-/// or a device code.
+/// dev issuer. `cancel` turning true stops a sign-in that waits for the
+/// browser or a device code.
 pub fn login(
     acct: &Mutex<Account>,
     user: &str,
     prompt: &dyn Fn(Prompt),
-    cancel: &AtomicBool,
+    cancel: &dyn Fn() -> bool,
 ) -> Res<()> {
     let (server, client_id) = {
         let a = lock(acct);
@@ -171,7 +170,7 @@ fn pkce(
     client_id: &str,
     server: &str,
     prompt: &dyn Fn(Prompt),
-    cancel: &AtomicBool,
+    cancel: &dyn Fn() -> bool,
 ) -> Res<Value> {
     let listener = TcpListener::bind("127.0.0.1:0").map_err(|e| format!("loopback: {e}"))?;
     let port = listener.local_addr().map_err(|e| e.to_string())?.port();
@@ -263,7 +262,7 @@ fn device(
     client_id: &str,
     server: &str,
     prompt: &dyn Fn(Prompt),
-    cancel: &AtomicBool,
+    cancel: &dyn Fn() -> bool,
 ) -> Res<Value> {
     let r: Value = c
         .post(device_ep)
@@ -523,6 +522,17 @@ fn sync_error(e: inza_core::Error) -> SyncError {
             SyncErrorKind::NeedsAction,
             "The server needs a newer version of Inza. Update Inza to sync again.",
         ),
+        // SYNC §9.7: wait at least as long as the server asks.
+        inza_core::Error::Sync(E::Http {
+            status: 429,
+            retry_after_ms,
+        }) => SyncError {
+            retry_after: retry_after_ms.map(Duration::from_millis),
+            ..SyncError::new(
+                SyncErrorKind::Failed,
+                "The server is busy; Inza tries again soon.",
+            )
+        },
         inza_core::Error::Sync(E::Http { status, .. }) => SyncError::new(
             SyncErrorKind::Failed,
             format!("The server answered with HTTP {status}."),

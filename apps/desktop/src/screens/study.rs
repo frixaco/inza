@@ -10,7 +10,7 @@ use std::time::Instant;
 
 use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::*;
-use inza_core::render::{Section, Side, TypedComparison};
+use inza_core::render::{Side, TypedComparison};
 use inza_core::sched::{AllAnswers, DueCounts, Grade, QueueEntry, QueueEntryKind};
 use inza_core::{ShownCard, StudyFilter};
 
@@ -81,9 +81,12 @@ pub struct StudyView {
     /// What undo undoes, if anything.
     undo_label: Option<String>,
     hint_open: bool,
-    typed: Entity<InputState>,
+    /// The typed-answer fields; the card on screen uses the first
+    /// `typed_slots.len()`, one per slot.
+    typed: Vec<Entity<InputState>>,
+    typed_slots: Vec<u32>,
     error: Option<String>,
-    _subs: [Subscription; 2],
+    _subs: Vec<Subscription>,
 }
 
 impl StudyView {
@@ -97,22 +100,15 @@ impl StudyView {
             Some(id) => state.read(cx).overview.deck_title(id),
             None => "All decks".to_string(),
         };
-        let typed = cx.new(|cx| InputState::new(window, cx).placeholder("Type the answer"));
-        let subs = [
-            cx.subscribe_in(&typed, window, |this, _, ev: &InputEvent, window, cx| {
-                if matches!(ev, InputEvent::PressEnter { .. }) {
-                    this.reveal(window, cx);
-                }
-            }),
-            cx.subscribe_in(
+        let subs =
+            vec![cx.subscribe_in(
                 &state,
                 window,
                 |this, _, ev: &StateEvent, window, cx| match ev {
                     StateEvent::Synced => this.after_sync(window, cx),
                     StateEvent::MediaFetched => this.reload_media(cx),
                 },
-            ),
-        ];
+            )];
         let mut view = StudyView {
             state,
             focus: cx.focus_handle(),
@@ -127,7 +123,8 @@ impl StudyView {
             steps: Vec::new(),
             undo_label: None,
             hint_open: false,
-            typed,
+            typed: Vec::new(),
+            typed_slots: Vec::new(),
             error: None,
             _subs: subs,
         };
@@ -144,15 +141,98 @@ impl StudyView {
         self.card.as_ref().map(|c| c.entry.card_id.as_str())
     }
 
-    /// The typed-answer field, for tests.
+    /// The first typed-answer field, for tests.
     #[cfg(test)]
     pub fn typed_text(&self, cx: &App) -> String {
-        self.typed.read(cx).value().to_string()
+        self.typed
+            .first()
+            .map_or_else(String::new, |i| i.read(cx).value().to_string())
+    }
+
+    /// Makes `n` empty typed-answer fields ready. ↵ in any of them shows
+    /// the answer.
+    fn typed_fields(&mut self, n: usize, window: &mut Window, cx: &mut Context<Self>) {
+        while self.typed.len() < n {
+            let input = cx.new(|cx| InputState::new(window, cx).placeholder("Type the answer"));
+            self._subs.push(cx.subscribe_in(
+                &input,
+                window,
+                |this, _, ev: &InputEvent, window, cx| match ev {
+                    InputEvent::PressEnter { .. } => this.reveal(window, cx),
+                    // A typed cloze shows the text in place as it is typed.
+                    InputEvent::Change => cx.notify(),
+                    _ => {}
+                },
+            ));
+            self.typed.push(input);
+        }
+        for input in &self.typed {
+            input.update(cx, |i, cx| i.set_value("", window, cx));
+        }
     }
 
     #[cfg(test)]
     pub fn tally(&self) -> [u32; 4] {
         self.tally
+    }
+
+    #[cfg(test)]
+    pub fn counts(&self) -> DueCounts {
+        self.counts
+    }
+
+    /// After the reveal: (typed, correct) per typed slot, in slot order.
+    #[cfg(test)]
+    pub fn typed_results(&self) -> Vec<(String, bool)> {
+        let Some(back) = self.card.as_ref().and_then(|c| c.back.as_ref()) else {
+            return Vec::new();
+        };
+        let mut slots: Vec<_> = back.comparisons.iter().collect();
+        slots.sort_by_key(|(slot, _)| **slot);
+        slots
+            .into_iter()
+            .map(|(_, c)| (c.typed.clone(), c.correct))
+            .collect()
+    }
+
+    /// The card tree of the front on screen, as JSON.
+    #[cfg(test)]
+    pub fn front_json(&self) -> String {
+        self.card
+            .as_ref()
+            .map(|c| serde_json::to_string(&c.front.card).unwrap())
+            .unwrap_or_default()
+    }
+
+    /// Answers Good until the card of this note shows; returns how many
+    /// answers that took (screenshots).
+    #[cfg(feature = "screenshot")]
+    pub fn skip_to_note(
+        &mut self,
+        note_id: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> usize {
+        let suffix = format!(":{note_id}");
+        let mut n = 0;
+        while let Some(card) = &self.card {
+            if card.front.note_key.ends_with(&suffix) || n == 50 {
+                break;
+            }
+            self.reveal(window, cx);
+            self.answer(Grade::Good, window, cx);
+            n += 1;
+        }
+        n
+    }
+
+    /// Types into the first typed-answer field (screenshots).
+    #[cfg(feature = "screenshot")]
+    pub fn type_answer(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(input) = self.typed.first() {
+            input.update(cx, |i, cx| i.set_value(text.to_string(), window, cx));
+        }
+        cx.notify();
     }
 
     /// Shows the next card of the queue, or the end of the session.
@@ -166,7 +246,6 @@ impl StudyView {
 
     fn show(&mut self, entry: Option<QueueEntry>, window: &mut Window, cx: &mut Context<Self>) {
         self.hint_open = false;
-        self.typed.update(cx, |i, cx| i.set_value("", window, cx));
         let state = self.state.clone();
         let shown = state.update(cx, |state, _| {
             let mut store = state.store();
@@ -199,21 +278,16 @@ impl StudyView {
             back: None,
             shown_at: Instant::now(),
         });
+        self.typed_slots = self
+            .card
+            .as_ref()
+            .map(|c| c.front.card.typed.iter().map(|t| t.slot).collect())
+            .unwrap_or_default();
+        self.typed_fields(self.typed_slots.len(), window, cx);
+        self.focus_card(window, cx);
         let Some(card) = &self.card else {
-            self.focus.focus(window, cx);
             return cx.notify();
         };
-        let has_typed = card
-            .front
-            .card
-            .front
-            .iter()
-            .any(|s| matches!(s, Section::TypedInput { .. }));
-        if has_typed {
-            self.typed.update(cx, |i, cx| i.focus(window, cx));
-        } else {
-            self.focus.focus(window, cx);
-        }
         let state = self.state.read(cx);
         state.fetch_missing(&card.front);
         if card.front.autoplay {
@@ -228,7 +302,7 @@ impl StudyView {
             return;
         }
         let id = card.entry.card_id.clone();
-        let typed = self.typed.read(cx).value().to_string();
+        let typed = self.typed_values(cx);
         let revealed = self.state.update(cx, |state, _| {
             let mut store = state.store();
             let back = store.show_card(&id, Side::Back)?;
@@ -241,7 +315,10 @@ impl StudyView {
                 .filter_map(|slot| {
                     Some((
                         slot.slot,
-                        inza_core::compare_typed(&typed, slot.expected.as_deref()?),
+                        inza_core::compare_typed(
+                            typed.get(&slot.slot).map_or("", String::as_str),
+                            slot.expected.as_deref()?,
+                        ),
                     ))
                 })
                 .collect();
@@ -269,6 +346,26 @@ impl StudyView {
         }
         self.focus.focus(window, cx);
         cx.notify();
+    }
+
+    /// The focus goes to the first typed-answer field of the card before
+    /// the reveal, else to the screen (for Space and 1–4).
+    pub fn focus_card(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        match self.typed.first() {
+            Some(input) if !self.typed_slots.is_empty() && !self.is_revealed() => {
+                input.update(cx, |i, cx| i.focus(window, cx))
+            }
+            _ => self.focus.focus(window, cx),
+        }
+    }
+
+    /// What each typed-answer field of the card holds, by slot.
+    fn typed_values(&self, cx: &App) -> HashMap<u32, String> {
+        self.typed_slots
+            .iter()
+            .zip(&self.typed)
+            .map(|(slot, input)| (*slot, input.read(cx).value().to_string()))
+            .collect()
     }
 
     pub fn answer(&mut self, grade: Grade, window: &mut Window, cx: &mut Context<Self>) {
@@ -742,7 +839,13 @@ impl Render for StudyView {
                     Ctx {
                         hint_open: self.hint_open,
                         on_toggle_hint: Some(toggle),
-                        input: Some(self.typed.clone()),
+                        inputs: self
+                            .typed_slots
+                            .iter()
+                            .copied()
+                            .zip(self.typed.iter().cloned())
+                            .collect(),
+                        typed: self.typed_values(cx),
                         images: card.front_images.clone(),
                         on_play: Some(play),
                         ..Ctx::plain(p, FACE_WIDTH)

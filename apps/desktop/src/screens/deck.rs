@@ -149,6 +149,16 @@ impl DeckView {
         view
     }
 
+    #[cfg(test)]
+    pub fn new_per_day_input(&self) -> Entity<InputState> {
+        self.fields.new_per_day.clone()
+    }
+
+    #[cfg(test)]
+    pub fn error(&self) -> Option<&str> {
+        self.error.as_deref()
+    }
+
     /// Reads the deck and its preset into the form.
     fn load(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let r = (|| -> inza_core::Result<(Deck, Vec<String>, PresetView)> {
@@ -254,7 +264,8 @@ impl DeckView {
     fn separate(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(deck) = &self.deck else { return };
         let r = self.read_form(cx).and_then(|mut p| {
-            p.id = format!("deck:{}", deck.id);
+            // Record IDs cannot contain `:` (DECK §5).
+            p.id = format!("deck-{}", deck.id);
             p.name = deck.title.clone();
             let mut s = self.state.read(cx).store();
             s.set_preset(&p)

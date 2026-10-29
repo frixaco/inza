@@ -142,7 +142,10 @@ fn button_frame(
     size: Size,
 ) -> Stateful<Div> {
     let (h, pad, font) = size.metrics();
+    let id = id.into();
     div()
+        // Tests click buttons by ID (`VisualTestContext::debug_bounds`).
+        .debug_selector(|| format!("button {id}"))
         .id(id)
         .h(px(h))
         .px(px(pad))
@@ -230,7 +233,9 @@ pub fn switch(id: impl Into<ElementId>, on: bool, p: &Palette) -> Stateful<Div> 
             spread_radius: px(0.0),
             inset: false,
         }]);
+    let id = id.into();
     div()
+        .debug_selector(|| format!("switch {id}"))
         .id(id)
         .relative()
         .flex_none()
@@ -395,6 +400,7 @@ pub fn seg(
     for (i, (label, on, handler)) in options.into_iter().enumerate() {
         let ink = p.ink;
         let mut b = div()
+            .debug_selector(|| format!("seg {id}-{i}"))
             .id(ElementId::Name(format!("{id}-{i}").into()))
             .h(px(32.0))
             .px(px(12.0))
@@ -787,7 +793,9 @@ pub fn select(
 ) -> Div {
     let toggle = on_open.clone();
     let edge = p.ink3;
+    let id = id.into();
     let field = div()
+        .debug_selector(|| format!("select {id}"))
         .id(id)
         .w(px(width))
         .h(px(44.0))
@@ -832,6 +840,7 @@ pub fn select(
             let hover = p.hover;
             menu = menu.child(
                 div()
+                    .debug_selector(|| format!("option {i}"))
                     .id(("option", i))
                     .h(px(36.0))
                     .px(px(10.0))
