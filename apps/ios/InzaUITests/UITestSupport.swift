@@ -22,7 +22,19 @@ func shot(_ app: XCUIApplication, _ name: String, _ appearance: String) {
     guard let dir = screenshotDir else { return }
     try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
     let url = dir.appendingPathComponent("\(isPad ? "ipad" : "iphone")-\(appearance)-\(name).png")
-    try? app.screenshot().pngRepresentation.write(to: url)
+    // In landscape `app.screenshot()` draws the turned screen into a
+    // landscape image and cuts half of it off. The screen shot is whole;
+    // its PNG data is turned, but the image knows its orientation, so
+    // drawing it once makes it upright.
+    guard XCUIDevice.shared.orientation.isLandscape else {
+        try? app.screenshot().pngRepresentation.write(to: url)
+        return
+    }
+    let image = XCUIScreen.main.screenshot().image
+    let format = UIGraphicsImageRendererFormat()
+    format.scale = image.scale
+    let upright = UIGraphicsImageRenderer(size: image.size, format: format).image { _ in image.draw(at: .zero) }
+    try? upright.pngData()?.write(to: url)
 }
 
 @MainActor
@@ -129,22 +141,7 @@ struct ServerAPI {
     var signIn: [String] { ["-devSignIn", account, "-server", server.absoluteString] }
 
     private func post(_ path: String, _ body: Any, token: String?) throws -> Any {
-        var request = URLRequest(url: server.appendingPathComponent(path))
-        request.httpMethod = "POST"
-        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        if let token { request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization") }
-        request.httpBody = try JSONSerialization.data(withJSONObject: body)
-        let done = DispatchSemaphore(value: 0)
-        nonisolated(unsafe) var result: (Data?, Int, Error?) = (nil, 0, nil)
-        URLSession.shared.dataTask(with: request) { data, response, error in
-            result = (data, (response as? HTTPURLResponse)?.statusCode ?? 0, error)
-            done.signal()
-        }.resume()
-        done.wait()
-        if let error = result.2 { throw error }
-        let object = try JSONSerialization.jsonObject(with: result.0 ?? Data())
-        guard result.1 == 200 else { throw NSError(domain: "ServerAPI", code: result.1, userInfo: ["body": object]) }
-        return object
+        try postJSON(server.appendingPathComponent(path), body, token: token)
     }
 
     /// A core operation as the server device; returns its `result`.
@@ -172,5 +169,51 @@ struct ServerAPI {
         guard let prompt = try note(key)?["prompt"] else { return nil }
         if let s = prompt as? String { return s }
         return ((prompt as? [[String: Any]])?.first)?["html"] as? String
+    }
+}
+
+/// A blocking JSON POST; the answer must be 200.
+func postJSON(_ url: URL, _ body: Any, token: String? = nil) throws -> Any {
+    var request = URLRequest(url: url)
+    request.httpMethod = "POST"
+    request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+    if let token { request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization") }
+    request.httpBody = try JSONSerialization.data(withJSONObject: body)
+    let done = DispatchSemaphore(value: 0)
+    nonisolated(unsafe) var result: (Data?, Int, Error?) = (nil, 0, nil)
+    URLSession.shared.dataTask(with: request) { data, response, error in
+        result = (data, (response as? HTTPURLResponse)?.statusCode ?? 0, error)
+        done.signal()
+    }.resume()
+    done.wait()
+    if let error = result.2 { throw error }
+    let object = try JSONSerialization.jsonObject(with: result.0 ?? Data())
+    guard result.1 == 200 else { throw NSError(domain: "postJSON", code: result.1, userInfo: ["body": object]) }
+    return object
+}
+
+/// The fault proxy of scripts/test-ios.sh (fault-proxy.py) in front of the
+/// server. An app signed in through `server` can be taken offline.
+struct FaultProxy {
+    let server: URL
+    let control: URL
+
+    static func fromEnvironment() throws -> FaultProxy {
+        let env = ProcessInfo.processInfo.environment
+        guard let s = env["INZA_FAULT_SERVER"].flatMap(URL.init(string:)), let c = env["INZA_FAULT_PROXY"].flatMap(URL.init(string:)) else {
+            throw XCTSkip("run scripts/test-ios.sh (or set TEST_RUNNER_INZA_FAULT_SERVER and TEST_RUNNER_INZA_FAULT_PROXY)")
+        }
+        return FaultProxy(server: s, control: c)
+    }
+
+    /// Offline: new connections are refused and open ones (the live
+    /// socket) are reset. Online: every fault is removed.
+    func offline(_ on: Bool) throws {
+        if on {
+            _ = try postJSON(URL(string: "\(control.absoluteString)/refuse?route=server&on=1")!, [:])
+            _ = try postJSON(URL(string: "\(control.absoluteString)/drop?route=server")!, [:])
+        } else {
+            _ = try postJSON(URL(string: "\(control.absoluteString)/reset")!, [:])
+        }
     }
 }

@@ -79,6 +79,7 @@ final class SettingsViewController: ScrollingFormViewController, UITextFieldDele
         if let name = sync.account {
             let signOut = InzaButton("Sign out", kind: .ghost, size: .sm) { [weak self] in
                 self?.sync.signOut()
+                SyncController.shared.closeLive()
                 self?.render()
             }
             let how = sync.method == .dev ? "development sign-in" : (URL(string: sync.serverURL)?.host ?? sync.serverURL)

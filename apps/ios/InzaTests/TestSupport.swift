@@ -248,3 +248,157 @@ func doneSummary(unacked: UInt32 = 0) -> SyncSummary {
 }
 
 let emptyMediaReport = #"{"uploaded":0,"already_on_server":0,"too_large":[],"upload_failed":[],"downloaded":0,"unavailable":[],"download_failed":[]}"#
+
+/// A thread-safe counter.
+final class Counter: @unchecked Sendable {
+    private let lock = NSLock()
+    private var n = 0
+    var value: Int { lock.withLock { n } }
+    func increment() { lock.withLock { n += 1 } }
+}
+
+/// One device of an account on the test server: its own database,
+/// settings and controller, signed in. `posts` counts `POST /v1/sync`
+/// syncs; with `live`, the controller opens real live sockets.
+@MainActor
+final class TestDevice {
+    let core: AppCore
+    let sync: SyncController
+    var settings: SyncSettings { sync.settings }
+    let posts = Counter()
+
+    init(dir: URL, name: String, account: String, server: URL,
+         configuration: URLSessionConfiguration = .ephemeral, live: Bool = false) async throws {
+        core = makeCore(in: dir, name: "\(name).sqlite")
+        var engine = SyncEngine.core(core)
+        let events = engine.events
+        let posts = posts
+        engine.events = { t in
+            posts.increment()
+            return try await events(t)
+        }
+        sync = SyncController(core: core, settings: isolatedSettings(), configuration: configuration, engine: engine)
+        if live {
+            sync.openSocket = { url, token in URLSessionLiveSocket(url: url, token: token, configuration: configuration) }
+        }
+        try await sync.signIn(subject: account, server: server.absoluteString)
+    }
+
+    /// Ends the socket and removes the settings.
+    func destroy() {
+        sync.closeLive()
+        sync.stopPeriodic()
+        sync.settings.destroy()
+    }
+}
+
+/// Polls an async `condition` until it holds, for up to `timeout`
+/// seconds; returns the time it took, or nil after a failure.
+@MainActor
+@discardableResult
+func eventuallyAsync(_ what: String, timeout: TimeInterval = 5, _ condition: () async throws -> Bool) async rethrows -> TimeInterval? {
+    let start = Date()
+    while try await !condition() {
+        if Date().timeIntervalSince(start) > timeout {
+            XCTFail("timed out: \(what)")
+            return nil
+        }
+        try? await Task.sleep(for: .milliseconds(20))
+    }
+    return Date().timeIntervalSince(start)
+}
+
+/// A dev-issuer token for `subject` that expires in `ttl` seconds.
+func devToken(_ server: URL, _ subject: String, ttl: Int) async throws -> String {
+    var request = URLRequest(url: server.appendingPathComponent("dev-issuer/token"))
+    request.httpMethod = "POST"
+    request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+    request.httpBody = try JSONSerialization.data(withJSONObject: ["sub": subject, "ttl_s": ttl])
+    let (data, _) = try await URLSession.shared.data(for: request)
+    let object = try JSONSerialization.jsonObject(with: data) as? [String: Any]
+    return try XCTUnwrap(object?["access_token"] as? String)
+}
+
+/// Prints a measured number in the test log (`INZA-NUMBER name: value`),
+/// for the stress and fault reports.
+func recordNumber(_ name: String, _ value: Double, _ unit: String) {
+    print("INZA-NUMBER \(name): \(String(format: "%.3f", value)) \(unit)")
+}
+
+/// Writes an Open Deck package folder with `count` notes, 1000 per file;
+/// `note(i)` is the YAML list item of note i (default: a short
+/// prompt_response). `assets` are files under `assets/`.
+func writeDeck(in dir: URL, id: String, title: String, count: Int,
+               assets: [String: Data] = [:], note: (Int) -> String = { i in
+                   "  - {id: n\(i), type: prompt_response, tags: [stress/t\(i % 20)], prompt: \"Question \(i) about item \(i * 7)\", answer: \"Answer \(i)\"}\n"
+               }) throws -> URL {
+    let root = dir.appendingPathComponent("deck-\(UUID().uuidString)", isDirectory: true)
+    let notes = root.appendingPathComponent("notes", isDirectory: true)
+    try FileManager.default.createDirectory(at: notes, withIntermediateDirectories: true)
+    try "format: open-deck\nid: \(id)\ntitle: \(title)\n".write(to: root.appendingPathComponent("deck.yaml"), atomically: true, encoding: .utf8)
+    var file = 0
+    for start in stride(from: 0, to: max(count, 1), by: 1000) {
+        var yaml = "notes:\n"
+        if count == 0 { yaml = "notes: []\n" }
+        for i in start..<min(count, start + 1000) { yaml += note(i) }
+        try yaml.write(to: notes.appendingPathComponent(String(format: "%05d.yaml", file)), atomically: true, encoding: .utf8)
+        file += 1
+    }
+    for (path, data) in assets {
+        let url = root.appendingPathComponent("assets/\(path)")
+        try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try data.write(to: url)
+    }
+    return root
+}
+
+/// Imports a package folder; returns its deck ID.
+@discardableResult
+func importDeck(at url: URL, into core: AppCore) async throws -> String {
+    let package = try prepareImport(path: url.path)
+    let json = try await core.run { try $0.applyImport(package: package, choicesJson: ImportChoices().json) }
+    return try AppCore.decode(ImportReport.self, json).deckId
+}
+
+/// The fault proxy of scripts/test-ios.sh (fault-proxy.py), or a skip.
+struct FaultProxy {
+    /// The sync server through the proxy.
+    let server: URL
+    let control: URL
+
+    static func fromEnvironment() throws -> FaultProxy {
+        let env = ProcessInfo.processInfo.environment
+        guard let server = env["INZA_FAULT_SERVER"].flatMap(URL.init(string:)),
+              let control = env["INZA_FAULT_PROXY"].flatMap(URL.init(string:)) else {
+            throw XCTSkip("run scripts/test-ios.sh to test with the fault proxy")
+        }
+        return FaultProxy(server: server, control: control)
+    }
+
+    /// One control call (see fault-proxy.py).
+    @discardableResult
+    func post(_ path: String, _ query: [String: String] = [:]) async throws -> [String: Any] {
+        var c = URLComponents(url: control.appendingPathComponent(path), resolvingAgainstBaseURL: false)!
+        c.queryItems = query.map { URLQueryItem(name: $0.key, value: $0.value) }
+        var request = URLRequest(url: c.url!)
+        request.httpMethod = path == "stats" ? "GET" : "POST"
+        request.timeoutInterval = 120
+        let (data, response) = try await URLSession.shared.data(for: request)
+        XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200, "proxy \(path): \(String(decoding: data, as: UTF8.self))")
+        return (try? JSONSerialization.jsonObject(with: data) as? [String: Any]) ?? [:]
+    }
+
+    /// Adds a rule; `drop` resets the open connections, so the next
+    /// request goes on a new one.
+    func rule(_ mode: String, route: String = "server", match: String = "", count: Int = 1, drop: Bool = true, _ more: [String: String] = [:]) async throws {
+        var q = more
+        q["mode"] = mode
+        q["route"] = route
+        q["match"] = match
+        q["count"] = String(count)
+        if drop { q["drop"] = "1" }
+        try await post("rule", q)
+    }
+
+    func reset() async throws { try await post("reset") }
+}

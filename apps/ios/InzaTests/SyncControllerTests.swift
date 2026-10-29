@@ -14,11 +14,27 @@ final class FakeEngine {
     /// Each call's `Task.isCancelled` at its end.
     private(set) var cancelledAtEnd: [Bool] = []
     var behavior: (URLSessionTransport) async throws -> SyncSummary = { _ in doneSummary() }
+    /// Live messages the core got, and its answer to each.
+    private(set) var liveMessages: [Data] = []
+    var liveAnswer: (Data) -> String = { _ in "done" }
+    private(set) var liveRequests = 0
 
     var engine: SyncEngine {
         SyncEngine(
             events: { t in try await self.run(t) },
-            media: { _, _ in emptyMediaReport })
+            media: { _, _ in emptyMediaReport },
+            liveRequest: { await self.nextLiveRequest() },
+            liveMessage: { await self.apply($0) })
+    }
+
+    private func nextLiveRequest() -> Data {
+        liveRequests += 1
+        return Data([0xA1, 0x01, UInt8(liveRequests)])
+    }
+
+    private func apply(_ data: Data) -> String {
+        liveMessages.append(data)
+        return liveAnswer(data)
     }
 
     private func run(_ t: URLSessionTransport) async throws -> SyncSummary {

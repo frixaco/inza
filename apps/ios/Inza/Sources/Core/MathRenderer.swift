@@ -112,11 +112,15 @@ final class MathView: UIView {
         CGSize(width: ceil(layout.width), height: ceil(layout.ascent) + ceil(layout.descent))
     }
 
+    /// Display math wider than the line scales down to fit, but not below
+    /// this; a wider formula keeps this scale and scrolls (the host view).
+    static let minimumScale: CGFloat = 0.6
+
     override func sizeThatFits(_ size: CGSize) -> CGSize {
         let natural = naturalSize
         guard display, size.width > 0, natural.width > size.width else { return natural }
-        let scale = size.width / natural.width
-        return CGSize(width: size.width, height: ceil(natural.height * scale))
+        let scale = max(Self.minimumScale, size.width / natural.width)
+        return CGSize(width: max(size.width, ceil(natural.width * scale)), height: ceil(natural.height * scale))
     }
 
     override func draw(_ rect: CGRect) {

@@ -19,6 +19,15 @@ final class AppDelegate: UIResponder, UIApplicationDelegate {
                 _ = try? await SyncController.shared.sync()
             }
         }
+        // Debug and UI tests: `-importPath <folder>` imports a package
+        // at launch, with no preview (the fault tests kill the app during it).
+        if let path = UserDefaults.standard.string(forKey: "importPath") {
+            Task { @MainActor in
+                let package = try await AppCore.shared.detached { try prepareImport(path: path) }
+                _ = try await AppCore.shared.run { try $0.applyImport(package: package, choicesJson: ImportChoices().json) }
+                AppCore.localChange()
+            }
+        }
         CardFonts.register()
         let title = CardFonts.ui(17, weight: 600)
         let large = CardFonts.ui(34, weight: 600)
@@ -64,14 +73,17 @@ final class SceneDelegate: UIResponder, UIWindowSceneDelegate {
 
     func sceneDidBecomeActive(_ scene: UIScene) {
         // SYNC §8.8: sync at start and on return to the foreground, then
-        // every 5 minutes while open.
+        // every 5 minutes while open and no live socket is open.
+        SyncController.shared.enterForeground()
         SyncController.shared.syncSoon(after: 0)
         SyncController.shared.startPeriodic()
     }
 
     func sceneDidEnterBackground(_ scene: UIScene) {
-        // SYNC §8.7: send pending changes at once when the app leaves.
+        // SYNC §8.7: send pending changes at once when the app leaves;
+        // the live socket closes.
         SyncController.shared.stopPeriodic()
+        SyncController.shared.enterBackground()
         guard SyncSettings.standard.isSignedIn else { return }
         let task = UIApplication.shared.beginBackgroundTask(withName: "sync")
         Task {

@@ -118,6 +118,56 @@ final class DeckUITests: XCTestCase {
         app.terminate()
     }
 
+    /// Browse: Set due date and Delete review history (SYNC §5.2). The
+    /// first card studied is oxygen; deleting its history makes it new
+    /// again (SYNC §7); a due date in 3 days takes a new card out of today.
+    @MainActor
+    func testSetDueDateAndDeleteReviewHistory() throws {
+        let app = launch()
+        app.importSampleFromEmptyState()
+        app.buttons["Show answer"].tap()
+        app.buttons["Good"].tap()
+        app.showDecks()
+        let deck = app.deckRow("Kaishi 1.5k")
+        waitUntil(10, "one card in learning") { (deck.value as? String)?.hasPrefix("6 new, 1 learning") == true }
+
+        app.decksMenu("Browse cards")
+        let row = app.staticTexts["Symbol for oxygen?"]
+        XCTAssertTrue(row.waitForExistence(timeout: 10))
+        row.press(forDuration: 1)
+        app.buttons["Delete review history…"].tap()
+        XCTAssertTrue(app.alerts["Delete review history?"].waitForExistence(timeout: 5))
+        shot(app, "70-delete-history", appearance)
+        app.alerts.buttons["Delete history"].tap()
+        app.showDecks()
+        waitUntil(10, "the card is new again") { (deck.value as? String)?.hasPrefix("7 new, 0 learning") == true }
+
+        app.decksMenu("Browse cards")
+        XCTAssertTrue(row.waitForExistence(timeout: 10))
+        row.press(forDuration: 1)
+        app.buttons["Set due date…"].tap()
+        let alert = app.alerts["Set due date"]
+        XCTAssertTrue(alert.waitForExistence(timeout: 5))
+        alert.textFields.firstMatch.typeText("x")
+        alert.buttons["Set"].tap()
+        XCTAssertTrue(app.alerts["Could not set the due date"].waitForExistence(timeout: 5), "a wrong text says why")
+        app.alerts.buttons.firstMatch.tap()
+
+        row.press(forDuration: 1)
+        app.buttons["Set due date…"].tap()
+        alert.textFields.firstMatch.typeText("3")
+        shot(app, "71-set-due", appearance)
+        alert.buttons["Set"].tap()
+
+        app.showDecks()
+        waitUntil(10, "due in 3 days: out of today") {
+            (deck.value as? String)?.hasPrefix("6 new, 0 learning, 0 to review") == true
+        }
+        app.terminate()
+    }
+
+    private var appearance: String { ProcessInfo.processInfo.environment["INZA_APPEARANCE"] ?? "light" }
+
     /// The back of the Japanese card: meaning, reading, the example with
     /// its audio and image, translation and notes, with no empty band
     /// between them.

@@ -65,20 +65,26 @@ final class CardTextView: UITextView {
 
     required init?(coder: NSCoder) { fatalError() }
 
-    /// The width of the text on one line, without wrapping.
-    var naturalWidth: CGFloat {
+    /// The width of the text on one line, without wrapping. The text never
+    /// changes after init (a trait change builds new views).
+    private(set) lazy var naturalWidth: CGFloat = {
         let rect = attributedText.boundingRect(
             with: CGSize(width: 100_000, height: CGFloat.greatestFiniteMagnitude),
             options: [.usesLineFragmentOrigin, .usesFontLeading], context: nil)
         return ceil(rect.width) + 1
-    }
+    }()
+
+    private var sizes: [CGFloat: CGSize] = [:]
 
     /// Width: the natural width, at most the proposed width. Height: the
-    /// laid-out height at that width.
+    /// laid-out height at that width. Each width is measured once.
     override func sizeThatFits(_ size: CGSize) -> CGSize {
         let width = min(naturalWidth, size.width)
+        if let s = sizes[width] { return s }
         let fit = super.sizeThatFits(CGSize(width: width, height: .greatestFiniteMagnitude))
-        return CGSize(width: width, height: ceil(fit.height))
+        let s = CGSize(width: width, height: ceil(fit.height))
+        sizes[width] = s
+        return s
     }
 }
 

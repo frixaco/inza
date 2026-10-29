@@ -89,3 +89,42 @@ final class SplitViewTests: XCTestCase {
         XCTAssertTrue(top(.secondary) is PlaceholderViewController)
     }
 }
+
+/// The window turns (rotation, a resized iPad window): the study dock's
+/// "Show answer" keeps its title in the middle. Before pass 3 the title
+/// stayed at the top left after an animated resize.
+@MainActor
+final class RotationTests: XCTestCase {
+    func testAnswerBarTitleStaysCentredAfterRotation() async throws {
+        let dir = try temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let core = makeCore(in: dir)
+        try await importSample(into: core)
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let window = UIWindow(windowScene: scene)
+        window.frame = CGRect(x: 0, y: 0, width: 402, height: 874)
+        let study = StudyViewController(deck: nil, core: core)
+        window.rootViewController = UINavigationController(rootViewController: study)
+        window.isHidden = false
+        defer { window.isHidden = true }
+        func button(in v: UIView) -> InzaButton? {
+            if let b = v as? InzaButton, b.configuration?.title == "Show answer" { return b }
+            return v.subviews.lazy.compactMap(button(in:)).first
+        }
+        await eventually("the card shows", timeout: 20) { button(in: study.view).map { !$0.isHidden } ?? false }
+        for size in [CGSize(width: 874, height: 402), CGSize(width: 402, height: 874)] {
+            window.rootViewController?.traitOverrides.verticalSizeClass = size.width > size.height ? .compact : .regular
+            UIView.animate(withDuration: 0.3) {
+                window.frame = CGRect(origin: .zero, size: size)
+                window.layoutIfNeeded()
+            }
+            try await Task.sleep(for: .milliseconds(600))
+            window.layoutIfNeeded()
+            let b = try XCTUnwrap(button(in: study.view))
+            let label = try XCTUnwrap(b.titleLabel)
+            let centre = label.convert(CGPoint(x: label.bounds.midX, y: label.bounds.midY), to: b)
+            XCTAssertEqual(centre.x, b.bounds.midX, accuracy: 2, "\(size)")
+            XCTAssertEqual(centre.y, b.bounds.midY, accuracy: 2, "\(size)")
+        }
+    }
+}

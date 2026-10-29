@@ -47,6 +47,7 @@ final class TableGridView: UIView {
                 header: cell.header))
         }
         rowCount += 1
+        geometries = [:]
     }
 
     private struct Geometry {
@@ -116,14 +117,24 @@ final class TableGridView: UIView {
         return Geometry(columnX: columnX, columnWidth: widths, rowY: rowY, rowHeight: heights, captionHeight: captionHeight, height: height)
     }
 
+    /// Geometry by width; measuring every cell is the slow part.
+    private var geometries: [CGFloat: Geometry] = [:]
+
+    private func cachedGeometry(width: CGFloat) -> Geometry {
+        if let g = geometries[width] { return g }
+        let g = geometry(width: width)
+        geometries[width] = g
+        return g
+    }
+
     override func sizeThatFits(_ size: CGSize) -> CGSize {
-        let g = geometry(width: size.width)
+        let g = cachedGeometry(width: size.width)
         return CGSize(width: min(size.width, g.tableWidth), height: g.height)
     }
 
     override func layoutSubviews() {
         super.layoutSubviews()
-        let g = geometry(width: bounds.width)
+        let g = cachedGeometry(width: bounds.width)
         let rtl = effectiveUserInterfaceLayoutDirection == .rightToLeft
         let tableWidth = g.tableWidth
         caption?.frame = CGRect(x: 0, y: 0, width: bounds.width, height: max(0, g.captionHeight - captionGap))
@@ -155,4 +166,8 @@ final class TableGridView: UIView {
             path.stroke()
         }
     }
+}
+
+extension TableGridView: SizeCaching {
+    func clearSizeCache() { geometries = [:] }
 }
