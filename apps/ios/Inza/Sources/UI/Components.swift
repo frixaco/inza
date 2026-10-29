@@ -53,6 +53,7 @@ final class InzaButton: UIButton {
     enum Size { case sm, md, lg, xl }
 
     let kind: Kind
+    private var minimumHeight: CGFloat = 0
 
     init(_ title: String, kind: Kind = .normal, size: Size = .md, image: String? = nil, action: (() -> Void)? = nil) {
         self.kind = kind
@@ -97,11 +98,25 @@ final class InzaButton: UIButton {
             c.baseForegroundColor = legend
             button.configuration = c
         }
-        heightAnchor.constraint(greaterThanOrEqualToConstant: height).isActive = true
+        // The minimum height through the intrinsic size, not a constraint:
+        // a configured button placed by frame (the study dock) with a
+        // constraint of its own no longer centres its title after a resize
+        // (it stayed top-left after a rotation).
+        minimumHeight = height
         if let action { addAction(UIAction { _ in action() }, for: .primaryActionTriggered) }
     }
 
     required init?(coder: NSCoder) { fatalError() }
+
+    override var intrinsicContentSize: CGSize {
+        let size = super.intrinsicContentSize
+        return CGSize(width: size.width, height: max(size.height, minimumHeight))
+    }
+
+    override func sizeThatFits(_ size: CGSize) -> CGSize {
+        let fit = super.sizeThatFits(size)
+        return CGSize(width: fit.width, height: max(fit.height, minimumHeight))
+    }
 
     func setTitle(_ title: String) {
         guard var c = configuration else { return }
