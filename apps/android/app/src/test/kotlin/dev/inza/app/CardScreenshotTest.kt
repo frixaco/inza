@@ -97,7 +97,7 @@ class GalleryScreenshotTest {
         val fixtures = dir.listFiles { f -> f.name.endsWith(".expected.json") }!!.sortedBy { it.name }
             .map { parseFixture(it.name.removeSuffix(".expected.json"), it.readText()) }
         var dark by mutableStateOf(false)
-        compose.setContent { FixtureGallery(fixtures, dark, onToggleTheme = {}, hooks = testHooks) }
+        compose.setContent { InzaTheme(dark) { FixtureGallery(fixtures, testHooks) } }
         val out = File("build/outputs/roborazzi/gallery").apply { mkdirs() }
         for (d in listOf(false, true)) {
             dark = d

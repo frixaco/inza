@@ -107,6 +107,27 @@ abstract class CargoNdkBuild @Inject constructor(private val exec: ExecOperation
     }
 }
 
+/**
+ * Builds inza-ffi for this machine, so JVM unit tests run the real core
+ * (UniFFI loads it through `uniffi.component.inza_ffi.libraryOverride`).
+ */
+abstract class CargoHostBuild @Inject constructor(private val exec: ExecOperations) : DefaultTask() {
+    @get:Input abstract val cargo: Property<String>
+    @get:Internal abstract val repoDir: DirectoryProperty
+    @get:Internal abstract val cargoTargetDir: Property<String>
+    @get:Internal abstract val jobs: Property<String>
+
+    @TaskAction
+    fun build() {
+        exec.exec {
+            commandLine(cargo.get(), "build", "-p", "inza-ffi", "--lib", "--release")
+            workingDir = repoDir.get().asFile
+            environment("CARGO_TARGET_DIR", cargoTargetDir.get())
+            environment("CARGO_BUILD_JOBS", jobs.get())
+        }
+    }
+}
+
 /** Generates the UniFFI Kotlin bindings from the built library (library mode). */
 abstract class UniffiKotlinBindings @Inject constructor(private val exec: ExecOperations) : DefaultTask() {
     @get:InputDirectory
@@ -153,6 +174,18 @@ val rustAbis = providers.gradleProperty("inza.abis").orElse("arm64-v8a,x86_64").
 val cargoBin = providers.gradleProperty("inza.cargo").orElse("cargo")
 val cargoTarget = providers.environmentVariable("CARGO_TARGET_DIR").orElse(repo.dir(".targets/android").asFile.absolutePath)
 val cargoJobs = providers.environmentVariable("CARGO_BUILD_JOBS").orElse("4")
+val hostLibrary = cargoTarget.map { dir ->
+    val os = System.getProperty("os.name").lowercase()
+    "$dir/release/" + if ("mac" in os) "libinza_ffi.dylib" else if ("windows" in os) "inza_ffi.dll" else "libinza_ffi.so"
+}
+
+val cargoHost = tasks.register<CargoHostBuild>("cargoHost") {
+    cargo.set(cargoBin)
+    repoDir.set(repo)
+    cargoTargetDir.set(cargoTarget)
+    jobs.set(cargoJobs)
+    doNotTrackState("cargo tracks the Rust inputs itself")
+}
 
 android {
     namespace = "dev.inza.app"
@@ -165,6 +198,12 @@ android {
         targetSdk = 36
         versionCode = 1
         versionName = "0.1.0"
+        // The OAuth client of the issuer behind the server (-Pinza.clientId=...); empty for the dev issuer.
+        buildConfigField("String", "OAUTH_CLIENT_ID", "\"${providers.gradleProperty("inza.clientId").getOrElse("")}\"")
+    }
+
+    buildFeatures {
+        buildConfig = true
     }
 
     compileOptions {
@@ -179,6 +218,10 @@ android {
                 // Screenshot tests read the fixtures straight from the Rust crate.
                 test.inputs.dir(cardFixtures).withPathSensitivity(PathSensitivity.RELATIVE)
                 test.systemProperty("inza.fixtures", cardFixtures.asFile.absolutePath)
+                // The real core, built for this machine, and the sample deck for tests that import it.
+                test.dependsOn(cargoHost)
+                test.systemProperty("uniffi.component.inza_ffi.libraryOverride", hostLibrary.get())
+                test.systemProperty("inza.sampleDeck", sampleDeck.asFile.absolutePath)
                 test.maxHeapSize = "2g"
                 test.systemProperty("robolectric.graphicsMode", "NATIVE")
                 test.systemProperty("robolectric.pixelCopyRenderMode", "hardware")
@@ -232,6 +275,7 @@ dependencies {
     implementation(libs.kotlinx.serialization.json)
     implementation(libs.kotlinx.coroutines.android)
     implementation(libs.okhttp)
+    implementation(libs.androidsvg)
     // UniFFI's Kotlin bindings call the native library through JNA.
     implementation("${libs.jna.get()}@aar")
     implementation(libs.compose.ui.tooling.preview)
@@ -240,6 +284,8 @@ dependencies {
 
     testImplementation(platform(libs.compose.bom))
     testImplementation(libs.junit)
+    // JNA's jar carries the host's native dispatch library, which the Android aar does not.
+    testImplementation(libs.jna)
     testImplementation(libs.robolectric)
     testImplementation(libs.androidx.test.core)
     testImplementation(libs.compose.ui.test.junit4)

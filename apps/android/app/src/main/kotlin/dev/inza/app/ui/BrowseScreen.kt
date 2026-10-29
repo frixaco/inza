@@ -1,5 +1,6 @@
 package dev.inza.app.ui
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -7,98 +8,155 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import dev.inza.app.core.CardRow
-import dev.inza.app.core.ShownCard
-import dev.inza.app.core.daysLabel
+import dev.inza.app.core.Phase
+import dev.inza.app.core.SearchQuery
 import dev.inza.app.core.userMessage
+import dev.inza.app.media.CardMediaRenderer
+import dev.inza.app.ui.components.Badge
+import dev.inza.app.ui.components.BadgeKind
+import dev.inza.app.ui.components.Btn
+import dev.inza.app.ui.components.BtnSize
+import dev.inza.app.ui.components.ButtonRow
+import dev.inza.app.ui.components.Centered
+import dev.inza.app.ui.components.DangerBtn
+import dev.inza.app.ui.components.Divider
+import dev.inza.app.ui.components.EmptyState
+import dev.inza.app.ui.components.ErrorText
+import dev.inza.app.ui.components.Field
+import dev.inza.app.ui.components.Screen
+import dev.inza.app.ui.components.T
+import dev.inza.app.ui.components.Tabs
+import dev.inza.app.ui.components.TwoPane
+import dev.inza.app.ui.components.Type
 import dev.inza.cardview.CardSurface
 import dev.inza.cardview.CardView
 import dev.inza.cardview.CardViewHooks
+import dev.inza.cardview.model.PlayItem
 import dev.inza.cardview.theme.InzaFonts
 import dev.inza.cardview.theme.LocalInzaColors
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 
-private val browseTabs = listOf("All" to null, "New" to "new", "Learning" to "learning", "Review" to "review", "Suspended" to "suspended")
+/** The browser's tabs. Each filters the one search result, so their counts agree with it. */
+enum class BrowseTab(val label: String, val matches: (CardRow) -> Boolean) {
+    All("All", { true }),
+    New("New", { !it.suspended && it.phase == Phase.New }),
+    Learning("Learning", { !it.suspended && (it.phase == Phase.Learning || it.phase == Phase.Relearning) }),
+    Review("Review", { !it.suspended && it.phase == Phase.Review }),
+    Suspended("Suspended", { it.suspended }),
+}
 
-/** Cards with a text search and state tabs; a card opens its preview (beside the list on tablets). */
+/** Cards with a text search and state tabs. A card opens its preview and actions (beside the list on tablets). */
 @Composable
-fun BrowseScreen(services: Services, deckId: String?, wide: Boolean, onBack: () -> Unit) {
-    val c = LocalInzaColors.current
+fun BrowseScreen(ctx: ScreenContext, deckId: String?) {
+    val core = ctx.graph.core
+    var text by remember { mutableStateOf("") }
     var query by remember { mutableStateOf("") }
     var tab by remember { mutableIntStateOf(0) }
-    var rows by remember { mutableStateOf<List<CardRow>?>(null) }
-    var counts by remember { mutableStateOf<List<Int?>>(browseTabs.map { null }) }
-    var error by remember { mutableStateOf<String?>(null) }
-    var selected by remember { mutableStateOf<CardRow?>(null) }
-    LaunchedEffect(query, tab, services.revision) {
-        delay(150) // let typing settle
-        try {
-            rows = services.core.search(deckId, query, browseTabs[tab].second)
-            counts = browseTabs.map { (_, state) -> services.core.search(deckId, query, state, limit = 0).size }
-            error = null
-        } catch (e: Exception) {
-            error = e.userMessage()
+    var selected by remember { mutableStateOf<String?>(null) }
+    LaunchedEffect(text) {
+        delay(200) // Let typing settle before searching.
+        query = text.trim()
+    }
+    val rows by core.observe(deckId, query) { search(SearchQuery(deck = deckId, text = query.ifEmpty { null })) }
+    val deckTitle by core.observe(deckId) { deckId?.let { deck(it).title } }
+    val all = rows.value
+    val shown = all?.filter(BrowseTab.entries[tab].matches)
+    // A card that left the result (deleted, or another search) leaves the preview.
+    val current = selected?.let { id -> all?.firstOrNull { it.cardId == id } }
+
+    val list = @Composable {
+        BrowseList(
+            text = text,
+            onText = { text = it },
+            tab = tab,
+            onTab = { tab = it },
+            counts = BrowseTab.entries.map { t -> all?.count(t.matches) },
+            rows = shown,
+            error = rows.error?.message,
+            selected = current?.cardId,
+            onSelect = { selected = it.cardId },
+        )
+    }
+    val title = deckTitle.value?.let { "Browse · $it" } ?: "Browse"
+    if (ctx.wide) {
+        Screen(title, ctx.nav::pop, "browse") {
+            TwoPane(
+                listWidth = 440.dp,
+                list = { list() },
+                detail = {
+                    if (current == null) EmptyState("Choose a card", "Its answer side shows here, with what you can do with it.")
+                    else CardDetail(ctx, current)
+                },
+            )
+        }
+    } else if (current == null) {
+        Screen(title, ctx.nav::pop, "browse") { list() }
+    } else {
+        BackHandler { selected = null }
+        Screen(current.sortField.ifBlank { "Card" }, { selected = null }, "browse-card", backLabel = "Cards") {
+            CardDetail(ctx, current)
         }
     }
-    val list = @Composable { modifier: Modifier ->
-        Column(modifier) {
-            Centered(max = if (wide) 10_000.dp else 760.dp) {
-                Field(query, { query = it }, "Search text", Modifier.fillMaxWidth())
-                Spacer(Modifier.height(8.dp))
-                Tabs(browseTabs.mapIndexed { i, (label, _) -> label to counts[i]?.let { "%,d".format(it) } }, tab, { tab = it })
-                error?.let { T(it, Type.small, c.againInk) }
-            }
-            LazyColumn(Modifier.fillMaxSize()) {
-                items(rows.orEmpty(), key = { it.cardId }) { row ->
-                    Centered(max = if (wide) 10_000.dp else 760.dp) {
-                        BrowseRow(row, row.cardId == selected?.cardId) { selected = row }
-                    }
-                }
-                if (rows?.isEmpty() == true) item { Centered { Spacer(Modifier.height(24.dp)); T("No cards match.", Type.body, c.ink3) } }
-            }
+}
+
+@Composable
+fun BrowseList(
+    text: String,
+    onText: (String) -> Unit,
+    tab: Int,
+    onTab: (Int) -> Unit,
+    counts: List<Int?>,
+    rows: List<CardRow>?,
+    error: String?,
+    selected: String?,
+    onSelect: (CardRow) -> Unit,
+) {
+    val c = LocalInzaColors.current
+    Column(Modifier.fillMaxSize()) {
+        Centered {
+            Field(text, onText, "Search cards", Modifier.fillMaxWidth(), imeAction = ImeAction.Search)
+            Spacer(Modifier.height(4.dp))
+            Tabs(BrowseTab.entries.mapIndexed { i, t -> t.label to counts[i]?.let(::number) }, tab, onTab)
+            error?.let { T(it, Type.small, c.againInk, Modifier.padding(vertical = 8.dp)) }
         }
-    }
-    Column(Modifier.fillMaxSize().testTag("browse")) {
-        TopBar("Browse", onBack)
-        if (wide) {
-            Row(Modifier.fillMaxSize()) {
-                list(Modifier.width(420.dp).fillMaxHeight())
-                Box(Modifier.width(1.dp).fillMaxHeight().background(c.line))
-                Box(Modifier.weight(1f).fillMaxHeight()) {
-                    selected?.let { CardPreview(services, it) } ?: Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                        T("Choose a card to preview it.", Type.body, c.ink3)
-                    }
+        when {
+            rows == null -> {}
+            rows.isEmpty() -> EmptyState(if (text.isBlank()) "No cards here" else "No cards match", if (text.isBlank()) null else "The search looks in every field of a note.")
+            else -> LazyColumn(Modifier.fillMaxSize().testTag("browse-list")) {
+                items(rows, key = { it.cardId }) { row ->
+                    Centered { BrowseRow(row, row.cardId == selected) { onSelect(row) } }
                 }
-            }
-        } else {
-            val s = selected
-            if (s == null) list(Modifier.fillMaxSize()) else Column {
-                Btn("‹  Cards", { selected = null }, Modifier.padding(horizontal = 8.dp), kind = BtnKind.Ghost, size = BtnSize.Sm)
-                CardPreview(services, s)
+                item { Spacer(Modifier.height(32.dp)) }
             }
         }
     }
@@ -110,46 +168,83 @@ private fun BrowseRow(row: CardRow, selected: Boolean, onClick: () -> Unit) {
     Row(
         Modifier
             .fillMaxWidth()
-            .background(if (selected) c.hover else androidx.compose.ui.graphics.Color.Transparent)
-            .clickable(onClick = onClick)
-            .heightIn(min = 56.dp)
+            .background(if (selected) c.hover else Color.Transparent)
+            .clickable(role = Role.Button, onClick = onClick)
+            .heightIn(min = 60.dp)
             .padding(vertical = 8.dp, horizontal = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        Column(Modifier.weight(1f)) {
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
             T(row.sortField.ifBlank { row.noteKey }, TextStyle(fontFamily = InzaFonts.card, fontSize = 17.sp, lineHeight = 24.sp), c.ink, maxLines = 1)
-            T(listOf(row.noteKey.substringAfter(':'), row.variant.ifEmpty { "forward" }, row.noteType).joinToString(" · "), Type.meta, c.ink3, maxLines = 1)
+            T(listOfNotNull(row.noteKey.substringAfter(':'), row.variant.ifEmpty { null }, row.tags.takeIf { it.isNotEmpty() }?.joinToString(" ")).joinToString(" · "), Type.meta, c.ink3, maxLines = 1)
         }
-        when {
-            row.suspended -> Badge("suspended", BadgeKind.Suspended)
-            row.phase == "new" -> Badge("new", BadgeKind.New)
-            row.phase == "learning" || row.phase == "relearning" -> Badge("learning", BadgeKind.Learn)
-            else -> Badge(daysLabel(row.intervalDays), BadgeKind.Review)
-        }
+        RowBadge(row)
     }
     Divider()
 }
 
-/** A card's back (front and answer), read only. */
 @Composable
-private fun CardPreview(services: Services, row: CardRow) {
+private fun RowBadge(row: CardRow) = when {
+    row.suspended -> Badge("suspended", BadgeKind.Suspended)
+    row.buried -> Badge("buried", BadgeKind.Suspended)
+    row.phase == Phase.New -> Badge("new", BadgeKind.New)
+    row.phase == Phase.Learning || row.phase == Phase.Relearning -> Badge("learning", BadgeKind.Learn)
+    else -> Badge(daysLabel(row.intervalDays), BadgeKind.Review)
+}
+
+/** A card's answer side, read only, with what can be done to it. */
+@Composable
+private fun CardDetail(ctx: ScreenContext, row: CardRow) {
     val c = LocalInzaColors.current
-    var shown by remember(row.cardId) { mutableStateOf<ShownCard?>(null) }
-    var error by remember(row.cardId) { mutableStateOf<String?>(null) }
-    LaunchedEffect(row.cardId, services.revision) {
-        try {
-            shown = services.core.show(row.cardId, back = true)
-        } catch (e: Exception) {
-            error = e.userMessage()
+    val graph = ctx.graph
+    val scope = rememberCoroutineScope()
+    val revision by graph.core.changes.collectAsState()
+    val loaded by graph.core.observe(row.cardId) { show(row.cardId, back = true) }
+    fun act(done: String, block: suspend () -> Unit) {
+        scope.launch {
+            try {
+                block()
+                ctx.notify(Notice(done, "Undo" to { scope.launch { runCatching { graph.core.undo() } } }))
+            } catch (e: Exception) {
+                ctx.notify(e.userMessage())
+            }
         }
     }
-    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-        error?.let { T(it, Type.small, c.againInk) }
-        val s = shown ?: return@Column
-        T("${s.deckTitle} · ${row.reps} reviews · ${row.lapses} lapses", Type.meta, c.ink3)
-        Spacer(Modifier.height(8.dp))
-        val hooks = remember(s) { CardViewHooks(media = services.mediaRenderer(s.media), math = services.math, comparer = services.previewHooks.comparer) }
-        CardSurface(Modifier.fillMaxWidth()) { CardView(s.card, Modifier.fillMaxWidth(), hooks = hooks) }
+    Column(
+        Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+        Column(Modifier.widthIn(max = 760.dp).fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            loaded.error?.let { ErrorText(it) }
+            val shown = loaded.value ?: return@Column
+            T(
+                listOf(shown.deckTitle, count(row.reps, "review"), count(row.lapses, "lapse")).joinToString(" · "),
+                Type.meta,
+                c.ink3,
+            )
+            val hooks = remember(shown, revision) {
+                CardViewHooks(
+                    media = CardMediaRenderer(graph.media, shown.media, graph.playback, revision),
+                    math = graph.math,
+                    onPlay = { slot -> graph.playback.play(listOf(PlayItem(slot.key, slot.kind, slot.src)), shown.media) },
+                    comparer = graph.previewHooks.comparer,
+                )
+            }
+            CardSurface(Modifier.fillMaxWidth()) { CardView(shown.card, Modifier.fillMaxWidth(), hooks = hooks) }
+            ButtonRow {
+                Btn("Edit note", { ctx.nav.push(Route.EditNote(row.noteKey)) }, size = BtnSize.Sm)
+                if (row.suspended) {
+                    Btn("Unsuspend", { act("Unsuspended.") { graph.core.suspendCards(listOf(row.cardId), false) } }, size = BtnSize.Sm)
+                } else {
+                    Btn("Suspend", { act("Suspended.") { graph.core.suspendCards(listOf(row.cardId), true) } }, size = BtnSize.Sm)
+                }
+                if (row.buried) Btn("Unbury", { act("Unburied.") { graph.core.unbury(listOf(row.cardId)) } }, size = BtnSize.Sm)
+                if (row.phase != Phase.New) Btn("Forget", { act("The card is new again.") { graph.core.forget(listOf(row.cardId)) } }, size = BtnSize.Sm)
+            }
+            Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.CenterEnd) {
+                DangerBtn("Delete note", "Delete the note and its cards?", { act("Deleted the note.") { graph.core.deleteNote(row.noteKey) } }, size = BtnSize.Sm)
+            }
+        }
     }
 }

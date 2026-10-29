@@ -9,21 +9,54 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.test.junit4.ComposeContentTestRule
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.unit.dp
 import com.github.takahirom.roborazzi.captureRoboImage
+import dev.inza.app.core.CardRow
+import dev.inza.app.core.Conflict
+import dev.inza.app.core.ConflictField
+import dev.inza.app.core.ConflictKind
+import dev.inza.app.core.DeckSummary
 import dev.inza.app.core.DeckView
 import dev.inza.app.core.DueCounts
+import dev.inza.app.core.FieldConflict
+import dev.inza.app.core.ForecastDay
+import dev.inza.app.core.Grade
+import dev.inza.app.core.ImportChoices
+import dev.inza.app.core.ImportPreview
+import dev.inza.app.core.MissingNote
+import dev.inza.app.core.NoteUpdate
+import dev.inza.app.core.Phase
+import dev.inza.app.core.Pick
+import dev.inza.app.core.QueueKind
+import dev.inza.app.core.Rejection
 import dev.inza.app.core.ShownCard
-import dev.inza.app.ui.DeckItem
+import dev.inza.app.core.Stats
+import dev.inza.app.core.SyncIssues
+import dev.inza.app.core.TargetMode
+import dev.inza.app.core.TargetPreview
+import dev.inza.app.core.TrueRetention
+import dev.inza.app.ui.BrowseList
+import dev.inza.app.ui.HomeActions
 import dev.inza.app.ui.HomeContent
 import dev.inza.app.ui.HomeState
+import dev.inza.app.ui.ImportPreviewContent
+import dev.inza.app.ui.IssuesContent
+import dev.inza.app.ui.StatsContent
+import dev.inza.app.ui.StudyActions
 import dev.inza.app.ui.StudyContent
-import dev.inza.app.ui.TwoPane
+import dev.inza.app.ui.StudyView
+import dev.inza.app.ui.SyncLine
+import dev.inza.app.ui.components.EmptyState
+import dev.inza.app.ui.components.TwoPane
 import dev.inza.cardview.CardViewState
 import dev.inza.cardview.model.Side
 import dev.inza.cardview.theme.InzaTheme
 import dev.inza.cardview.theme.LocalInzaColors
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonPrimitive
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -40,44 +73,93 @@ private fun shown(fixture: String, side: Side): ShownCard {
     return ShownCard("c1", "example/kaishi:$fixture", "example/kaishi", "Kaishi 1.5k", card, emptyMap(), autoplay = false)
 }
 
+private val decks = listOf(
+    DeckSummary(DeckView("example/kaishi", "Kaishi 1.5k"), DueCounts(18, 6, 83)),
+    DeckSummary(DeckView("med/antibiotics", "Pharmacology · Antibiotics"), DueCounts(0, 3, 12)),
+    DeckSummary(DeckView("rust/borrow", "Rust borrowing"), DueCounts(0, 0, 0)),
+)
+
 private val homeState = HomeState(
-    decks = listOf(
-        DeckItem(DeckView("example/kaishi", "Kaishi 1.5k"), DueCounts(18, 6, 83)),
-        DeckItem(DeckView("med/antibiotics", "Pharmacology · Antibiotics"), DueCounts(0, 3, 12)),
-        DeckItem(DeckView("rust/borrow", "Rust borrowing"), DueCounts(0, 0, 0)),
-    ),
+    decks = decks,
     total = DueCounts(18, 9, 95),
+    issues = 1,
+    syncLine = SyncLine("Synced 4 min ago"),
+    signedIn = true,
 )
 
 @Composable
-private fun Home(selected: String? = null) =
-    HomeContent(homeState, selected, { _, _ -> }, {}, {}, {}, {}, {}, {})
+private fun Home(selected: String? = null, state: HomeState = homeState) = HomeContent(state, HomeActions(), selected)
+
+private val intervals = mapOf(Grade.Again to "1m", Grade.Hard to "6m", Grade.Good to "10m", Grade.Easy to "4d")
 
 @Composable
-private fun Study(side: Side, wide: Boolean) {
-    val card = shown("02-kaishi-watashi", side)
-    StudyContent(
-        title = "Kaishi 1.5k",
-        counts = DueCounts(18, 6, 83),
-        currentQueue = 0,
-        shown = card,
-        cardState = CardViewState(),
-        hooks = testHooks,
-        revealed = side == Side.Back,
-        intervals = listOf("1m", "6m", "11m", "9d"),
-        finished = false,
-        canUndo = true,
-        message = null,
-        wide = wide,
-        onBack = if (wide) null else ({}),
-        onReveal = {},
-        onGrade = {},
-        onUndo = {},
-        onReplay = {},
-    )
-}
+private fun Study(view: StudyView, wide: Boolean, counts: DueCounts = DueCounts(18, 6, 83)) = StudyContent(
+    title = "Kaishi 1.5k",
+    view = view,
+    counts = counts,
+    canUndo = true,
+    error = null,
+    cardState = CardViewState(),
+    hooks = testHooks,
+    wide = wide,
+    onBack = if (wide) null else ({}),
+    actions = StudyActions(),
+)
 
-private fun capture(compose: androidx.compose.ui.test.junit4.ComposeContentTestRule, dir: String, content: @Composable () -> Unit) {
+private fun card(side: Side) = StudyView.Card(
+    shown("02-kaishi-watashi", side),
+    QueueKind.New,
+    revealed = side == Side.Back,
+    intervals = if (side == Side.Back) intervals else emptyMap(),
+)
+
+private val preview = ImportPreview(
+    packageId = "example/kaishi",
+    title = "Kaishi 1.5k",
+    target = TargetPreview("example/kaishi", TargetMode.Update, TargetMode.Update, listOf(DeckView("example/kaishi", "Kaishi 1.5k"))),
+    added = listOf("kaishi-0251", "kaishi-0252"),
+    updated = listOf(
+        NoteUpdate(
+            "kaishi-0002-私",
+            packageFields = listOf("prompt"),
+            conflicts = listOf(FieldConflict("answer", JsonPrimitive("I (polite)"), JsonPrimitive("I (polite, general)"), Pick.Learner)),
+        ),
+    ),
+    unchanged = List(240) { "n$it" },
+    missing = listOf(MissingNote("kaishi-0100")),
+)
+
+private val rows = listOf(
+    CardRow("c1", "example/kaishi", "example/kaishi:oxygen", noteType = "prompt_response", sortField = "Symbol for oxygen?", phase = Phase.Review, intervalDays = 12),
+    CardRow("c2", "example/kaishi", "example/kaishi:kaishi-0002-私", noteType = "prompt_response", sortField = "私", tags = listOf("jlpt/n5", "pronoun"), phase = Phase.New),
+    CardRow("c3", "example/kaishi", "example/kaishi:kaishi-0002-私", variant = "reverse", sortField = "I (polite, general)", phase = Phase.Learning),
+    CardRow("c4", "example/kaishi", "example/kaishi:wa-topic", variant = "c1", sortField = "私は学生です。", phase = Phase.Review, suspended = true),
+)
+
+private val stats = Stats(
+    due = DueCounts(18, 6, 83),
+    totalCards = 1_501,
+    newCards = 1_214,
+    learningCards = 8,
+    reviewCards = 276,
+    suspendedCards = 3,
+    reviewsToday = 64,
+    timeTodayMs = 9 * 60_000 + 30_000,
+    forecast = List(30) { ForecastDay(it, learning = if (it < 2) 6 - it * 3 else 0, review = 20 + (it * 7) % 23) },
+    retention = TrueRetention(120, 14, 80, 6, 0.913f, 0.896f, 0.93f),
+)
+
+private val issues = SyncIssues(
+    rejected = listOf(Rejection(3, "The note breaks a rule of the deck format: a cloze note needs at least one cloze.")),
+    conflicts = listOf(
+        Conflict(
+            "ab12", "note", "example/kaishi:oxygen", ConflictKind.Field,
+            listOf(ConflictField(4, "answer", JsonPrimitive("O"), JsonPrimitive("O (oxygen)")), ConflictField(9, "tags", JsonArray(listOf(JsonPrimitive("chem"))), JsonArray(emptyList()))),
+        ),
+    ),
+)
+
+private fun capture(compose: ComposeContentTestRule, name: String, content: @Composable () -> Unit) {
     var dark by mutableStateOf(false)
     compose.setContent {
         InzaTheme(dark) {
@@ -88,7 +170,7 @@ private fun capture(compose: androidx.compose.ui.test.junit4.ComposeContentTestR
     for (d in listOf(false, true)) {
         dark = d
         compose.waitForIdle()
-        compose.onNodeWithTag("screen").captureRoboImage(File(out, "${dir}__${if (d) "dark" else "light"}.png").path)
+        compose.onNodeWithTag("screen").captureRoboImage(File(out, "${name}__${if (d) "dark" else "light"}.png").path)
     }
 }
 
@@ -102,9 +184,31 @@ class PhoneScreenScreenshotTest {
 
     @Test fun home() = capture(compose, "phone_home") { Home() }
 
-    @Test fun studyFront() = capture(compose, "phone_study_front") { Study(Side.Front, wide = false) }
+    @Test fun homeEmpty() = capture(compose, "phone_home_empty") { Home(state = HomeState(decks = emptyList())) }
 
-    @Test fun studyBack() = capture(compose, "phone_study_back") { Study(Side.Back, wide = false) }
+    @Test fun homeSyncWarning() = capture(compose, "phone_home_sync_warning") {
+        Home(state = homeState.copy(issues = 0, syncLine = SyncLine("Sign in again to sync. Your changes are kept.", warn = true)))
+    }
+
+    @Test fun studyFront() = capture(compose, "phone_study_front") { Study(card(Side.Front), wide = false) }
+
+    @Test fun studyBack() = capture(compose, "phone_study_back") { Study(card(Side.Back), wide = false) }
+
+    @Test fun studyWaiting() = capture(compose, "phone_study_waiting") {
+        Study(StudyView.Waiting(System.currentTimeMillis() + 7 * 60_000), wide = false, counts = DueCounts(0, 0, 0))
+    }
+
+    @Test fun studyDone() = capture(compose, "phone_study_done") { Study(StudyView.Done, wide = false, counts = DueCounts(0, 0, 0)) }
+
+    @Test fun importPreview() = capture(compose, "phone_import") { ImportPreviewContent(preview, ImportChoices(), {}, {}) }
+
+    @Test fun browse() = capture(compose, "phone_browse") {
+        BrowseList("", {}, 0, {}, listOf(4, 1, 1, 1, 1), rows, null, null, {})
+    }
+
+    @Test fun stats() = capture(compose, "phone_stats") { StatsContent(stats, 30) {} }
+
+    @Test fun issues() = capture(compose, "phone_issues") { IssuesContent(issues) { _, _, _ -> } }
 }
 
 /** The tablet layout: the deck list beside the study pane. */
@@ -116,6 +220,10 @@ class TabletScreenScreenshotTest {
     val compose = createComposeRule()
 
     @Test fun homeAndStudy() = capture(compose, "tablet_home_study") {
-        TwoPane(left = { Home(selected = "example/kaishi") }, right = { Study(Side.Back, wide = true) })
+        TwoPane(420.dp, list = { Home(selected = "example/kaishi") }, detail = { Study(card(Side.Back), wide = true) })
+    }
+
+    @Test fun homeNoDeck() = capture(compose, "tablet_home_empty_pane") {
+        TwoPane(420.dp, list = { Home() }, detail = { EmptyState("Choose a deck", "Its cards show here, one at a time.") })
     }
 }

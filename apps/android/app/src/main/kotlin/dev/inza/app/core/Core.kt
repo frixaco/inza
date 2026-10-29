@@ -1,146 +1,250 @@
 package dev.inza.app.core
 
-import android.content.Context
 import dev.inza.cardview.MathEngine
 import dev.inza.cardview.TypedComparer
 import dev.inza.cardview.model.CardJson
 import dev.inza.cardview.model.TypedComparison
-import dev.inza.ffi.AccountStore
-import dev.inza.ffi.InzaException
+import dev.inza.ffi.AccountStoreInterface
 import dev.inza.ffi.PreparedPackage
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.withContext
+import kotlinx.serialization.KSerializer
+import kotlinx.serialization.Serializable
 import kotlinx.serialization.builtins.ListSerializer
+import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
-import kotlinx.serialization.json.contentOrNull
-import kotlinx.serialization.json.jsonObject
-import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
 import kotlinx.serialization.json.putJsonArray
 import kotlinx.serialization.json.putJsonObject
-import java.io.File
+
+/** A browser search (`SearchQuery`). A [limit] of 0 means no limit. */
+@Serializable
+data class SearchQuery(
+    val deck: String? = null,
+    val text: String? = null,
+    val state: StateFilter? = null,
+    val limit: Int = 0,
+)
+
+/** A deck with today's counts. */
+data class DeckSummary(val deck: DeckView, val counts: DueCounts)
 
 /**
- * The account on this device: the Rust core's [AccountStore] (one SQLite
- * database). Every call is blocking in the core, so each runs on one
- * background thread, in order.
+ * The account on this device, through the Rust core's [AccountStoreInterface]
+ * (one SQLite connection). Core calls block, so they run on one background
+ * thread, in order.
+ *
+ * Every write goes through this class, which bumps [changes] after it; screens
+ * reload on [changes] instead of being told by whoever wrote. The sync worker
+ * has its own connection and reports its pulls with [remoteChanged].
  */
 @OptIn(ExperimentalCoroutinesApi::class)
-class Core(private val store: AccountStore) {
-    private val io: CoroutineDispatcher = Dispatchers.IO.limitedParallelism(1)
+class Core(
+    private val store: AccountStoreInterface,
+    private val thread: CoroutineDispatcher = Dispatchers.IO.limitedParallelism(1),
+) {
+    private val revision = MutableStateFlow(0L)
 
-    suspend fun <T> run(block: AccountStore.() -> T): T = withContext(io) { store.block() }
+    /** Increases after every change to the account, local or pulled. */
+    val changes: StateFlow<Long> = revision.asStateFlow()
+
+    /** Called after each local write; the sync worker debounces on it. */
+    @Volatile var onLocalChange: () -> Unit = {}
+
+    /** The pulled events of a sync changed the account. */
+    fun remoteChanged() {
+        revision.value++
+    }
+
+    private suspend fun <T> read(block: AccountStoreInterface.() -> T): T = withContext(thread) { store.block() }
+
+    private suspend fun <T> write(block: AccountStoreInterface.() -> T): T = read(block).also {
+        revision.value++
+        onLocalChange()
+    }
+
+    private fun AccountStoreInterface.op(name: String, args: JsonObject = JsonObject(emptyMap())): String =
+        call(name, args.toString())
+
+    private fun <T> decode(serializer: KSerializer<T>, json: String): T = AppJson.decodeFromString(serializer, json)
 
     private fun filter(deck: String?): String =
         if (deck == null) "{}" else buildJsonObject { putJsonArray("decks") { add(JsonPrimitive(deck)) } }.toString()
 
-    private fun call(op: String, args: JsonObject = JsonObject(emptyMap())): String = store.call(op, args.toString())
+    private fun cards(ids: List<String>) = buildJsonObject { put("cards", JsonArray(ids.map(::JsonPrimitive))) }
 
-    suspend fun decks(): List<DeckView> = run {
-        AppJson.decodeFromString(ListSerializer(DeckView.serializer()), call("decks")).filter { it.status == "live" }
+    // ── Decks ──────────────────────────────────────────────────────────
+
+    suspend fun decks(): List<DeckView> = read { liveDecks() }
+
+    private fun AccountStoreInterface.liveDecks(): List<DeckView> =
+        decode(ListSerializer(DeckView.serializer()), op("decks")).filter { it.status == RecordStatus.Live }
+
+    suspend fun deck(id: String): DeckView = read { decode(DeckView.serializer(), op("deck", buildJsonObject { put("id", id) })) }
+
+    /**
+     * Every live deck with its own counts, and the counts of all decks
+     * together (which user-wide limits can make smaller than the sum).
+     */
+    suspend fun summaries(): Pair<List<DeckSummary>, DueCounts> = read {
+        val decks = liveDecks().map { DeckSummary(it, queueOf(it.id).counts) }
+        decks to queueOf(null).counts
     }
 
-    suspend fun queue(deck: String?): StudyQueue = run {
-        AppJson.decodeFromString(StudyQueue.serializer(), studyQueue(filter(deck)))
+    suspend fun deleteDeck(id: String) = write { op("delete_deck", buildJsonObject { put("id", id) }) }
+
+    /** Gives the deck its own preset, starting from [from], and returns it. */
+    suspend fun separatePreset(deck: DeckView, from: PresetView): PresetView = write {
+        val own = from.copy(id = "deck:${deck.id}", name = deck.title)
+        op("set_preset", buildJsonObject { put("preset", AppJson.encodeToJsonElement(PresetView.serializer(), own)) })
+        op("edit_deck", buildJsonObject {
+            put("id", deck.id)
+            putJsonObject("edit") { put("preset", own.id) }
+        })
+        own
     }
 
-    suspend fun counts(deck: String?): DueCounts = queue(deck).counts
+    suspend fun exportZip(deckId: String, includePersonal: Boolean): ByteArray = read { exportZip(deckId, includePersonal) }
 
-    suspend fun nextCard(deck: String?): String? = run { nextCard(filter(deck)) }
+    // ── Study ──────────────────────────────────────────────────────────
 
-    suspend fun show(cardId: String, back: Boolean): ShownCard = run { decodeShown(renderCard(cardId, back)) }
+    private fun AccountStoreInterface.queueOf(deck: String?): StudyQueue = decode(StudyQueue.serializer(), studyQueue(filter(deck)))
 
-    suspend fun previewAnswers(cardId: String): AllAnswers = run {
-        AppJson.decodeFromString(AllAnswers.serializer(), previewAnswers(cardId))
+    suspend fun queue(deck: String?): StudyQueue = read { queueOf(deck) }
+
+    /**
+     * The queue and the card to show now from it (sched `next_card`), read
+     * together so they agree. The entry is null when nothing is due within
+     * the learn-ahead limit.
+     */
+    suspend fun next(deck: String?): Pair<StudyQueue, QueueEntry?> = read {
+        val queue = queueOf(deck)
+        val id = nextCard(filter(deck))
+        queue to id?.let { id -> (queue.learning + queue.main).firstOrNull { it.cardId == id } ?: QueueEntry(id) }
     }
 
-    suspend fun answer(cardId: String, grade: Int, durationMs: Long, deck: String?): AnswerResult = run {
-        val ms = durationMs.coerceIn(0, 60L * 60 * 1000).toUInt()
-        AppJson.decodeFromString(AnswerResult.serializer(), answer(cardId, grade.toUByte(), ms, filter(deck)))
+    suspend fun show(cardId: String, back: Boolean): ShownCard = read { decodeShown(renderCard(cardId, back)) }
+
+    suspend fun previewAnswers(cardId: String): AllAnswers = read { decode(AllAnswers.serializer(), previewAnswers(cardId)) }
+
+    suspend fun answer(cardId: String, grade: Grade, durationMs: Long, deck: String?): AnswerResult = write {
+        val ms = durationMs.coerceIn(0, MAX_ANSWER_MS).toUInt()
+        decode(AnswerResult.serializer(), answer(cardId, grade.number.toUByte(), ms, filter(deck)))
     }
 
-    suspend fun undo(): String = run { undo() }
+    /** Undoes the last operation and returns its label, such as `Answer card`. */
+    suspend fun undo(): String = write { undo() }
 
-    suspend fun undoLabel(): String? = run {
-        AppJson.parseToJsonElement(call("undo_label")).let { (it as? JsonPrimitive)?.contentOrNull }
+    /** The label of the operation [undo] would undo, or null. */
+    suspend fun undoLabel(): String? = read {
+        (AppJson.parseToJsonElement(op("undo_label")) as? JsonPrimitive)?.takeIf { it.isString }?.content
     }
 
-    suspend fun prepareZip(bytes: ByteArray): PreparedPackage = withContext(io) { dev.inza.ffi.prepareImportZip(bytes) }
-
-    suspend fun previewImport(pkg: PreparedPackage, choices: ImportChoicesState): ImportPreview = run {
-        AppJson.decodeFromString(ImportPreview.serializer(), previewImport(pkg, choices.toJson()))
+    suspend fun suspendCards(ids: List<String>, suspended: Boolean) = write {
+        op("suspend", JsonObject(cards(ids) + ("suspended" to JsonPrimitive(suspended))))
     }
 
-    suspend fun applyImport(pkg: PreparedPackage, choices: ImportChoicesState): ImportReport = run {
-        AppJson.decodeFromString(ImportReport.serializer(), applyImport(pkg, choices.toJson()))
+    suspend fun bury(ids: List<String>) = write { op("bury", cards(ids)) }
+
+    suspend fun unbury(ids: List<String>) = write { op("unbury", cards(ids)) }
+
+    /** Makes the cards new again; their review history stays. */
+    suspend fun forget(ids: List<String>) = write { op("forget", cards(ids)) }
+
+    // ── Notes and browsing ─────────────────────────────────────────────
+
+    suspend fun search(query: SearchQuery): List<CardRow> = read {
+        val args = buildJsonObject { put("query", AppJson.encodeToJsonElement(SearchQuery.serializer(), query)) }
+        decode(ListSerializer(CardRow.serializer()), op("search", args))
     }
 
-    suspend fun search(deck: String?, text: String?, state: String?, limit: Int = 500): List<CardRow> = run {
-        val query = buildJsonObject {
-            putJsonObject("query") {
-                deck?.let { put("deck", it) }
-                text?.takeIf { it.isNotBlank() }?.let { put("text", it) }
-                state?.let { put("state", it) }
-                put("limit", limit)
-            }
-        }
-        AppJson.decodeFromString(ListSerializer(CardRow.serializer()), call("search", query))
+    suspend fun note(key: String): NoteView = read { decode(NoteView.serializer(), op("note", buildJsonObject { put("key", key) })) }
+
+    /** Saves a note in the deck format; validation problems come back as an error of kind `deck`. */
+    suspend fun editNote(key: String, note: JsonObject) = write {
+        op("edit_note", buildJsonObject {
+            put("key", key)
+            put("note", note)
+        })
     }
 
-    suspend fun conflicts(): List<ConflictEntry> = run {
-        AppJson.decodeFromString(ListSerializer(ConflictEntry.serializer()), call("conflicts", buildJsonObject { put("open_only", true) }))
+    suspend fun deleteNote(key: String) = write { op("delete_note", buildJsonObject { put("key", key) }) }
+
+    suspend fun stats(deck: String?, days: Int): Stats = read {
+        val args = AppJson.parseToJsonElement(filter(deck)).let { buildJsonObject { put("filter", it); put("days", days) } }
+        decode(Stats.serializer(), op("stats", args))
     }
 
-    /** Resolves a conflict with one side (`current` or `proposed`) for every field. */
-    suspend fun resolveConflict(conflict: ConflictEntry, choice: String) = run {
-        val args = buildJsonObject {
+    // ── Settings ───────────────────────────────────────────────────────
+
+    suspend fun deckPreset(deckId: String): PresetView = read {
+        decode(PresetView.serializer(), op("deck_preset", buildJsonObject { put("id", deckId) }))
+    }
+
+    suspend fun setPreset(preset: PresetView) = write {
+        op("set_preset", buildJsonObject { put("preset", AppJson.encodeToJsonElement(PresetView.serializer(), preset)) })
+    }
+
+    /** Trains FSRS parameters for the preset on this device's review history. */
+    suspend fun optimize(presetId: String): OptimizeResult = write {
+        decode(OptimizeResult.serializer(), op("optimize", buildJsonObject { put("preset", presetId) }))
+    }
+
+    suspend fun userSettings(): UserSettingsView = read { decode(UserSettingsView.serializer(), op("user_settings")) }
+
+    suspend fun setUserSettings(view: UserSettingsView) = write {
+        op("set_user_settings", buildJsonObject { put("settings", AppJson.encodeToJsonElement(UserSettingsView.serializer(), view)) })
+    }
+
+    // ── Sync issues ────────────────────────────────────────────────────
+
+    suspend fun issues(): SyncIssues = read { decode(SyncIssues.serializer(), op("issues")) }
+
+    /** Keeps one side of each field; [restore] brings back a deleted record with its edit. */
+    suspend fun resolveConflict(conflict: Conflict, choices: Map<Int, ConflictSide>, restore: Boolean = false) = write {
+        op("resolve_conflict", buildJsonObject {
             put("id", conflict.id)
             putJsonObject("choices") {
-                for (f in conflict.fields) putJsonObject(f.fieldId.toString()) { put("choice", choice) }
+                for ((field, side) in choices) putJsonObject(field.toString()) { put("choice", side.wire) }
             }
-        }
-        call("resolve_conflict", args)
+            put("restore", restore)
+        })
     }
 
-    suspend fun userSettings(): JsonObject = run { AppJson.parseToJsonElement(call("user_settings")).jsonObject }
+    // ── Import ─────────────────────────────────────────────────────────
 
-    suspend fun setTypedAnswers(on: Boolean) = run {
-        val current = AppJson.parseToJsonElement(call("user_settings")).jsonObject
-        val next = JsonObject(current + ("typed_answers" to JsonPrimitive(on)))
-        call("set_user_settings", buildJsonObject { put("settings", next) })
+    /** Reads and validates a package file. Nothing is written. */
+    suspend fun prepareImport(path: String): PreparedPackage = withContext(Dispatchers.IO) { dev.inza.ffi.prepareImport(path) }
+
+    suspend fun previewImport(pkg: PreparedPackage, choices: ImportChoices): ImportPreview = read {
+        decode(ImportPreview.serializer(), previewImport(pkg, choices.toJson()))
     }
 
-    suspend fun media(sha256: String): ByteArray? = run { getMedia(sha256) }
-
-    suspend fun sync(http: dev.inza.ffi.HttpTransport): SyncResult = run {
-        val s = sync(http)
-        SyncResult(s.rounds.toInt(), s.done, s.backoff, s.blocked, s.unacked.toInt())
+    /** Applies the import in one transaction. */
+    suspend fun applyImport(pkg: PreparedPackage, choices: ImportChoices): ImportReport = write {
+        decode(ImportReport.serializer(), applyImport(pkg, choices.toJson()))
     }
 
-    /** Media sync after [sync]: upload what the server lacks, then download per [download] (`none`, `due_soon`). */
-    suspend fun syncMedia(http: dev.inza.ffi.HttpTransport, download: String): MediaSyncReport = run {
-        val options = buildJsonObject { put("download", download) }.toString()
-        AppJson.decodeFromString(MediaSyncReport.serializer(), syncMedia(http, options))
-    }
+    // ── Media ──────────────────────────────────────────────────────────
 
-    /** One blob on demand: local bytes, else a checked download; null while the server has no copy. */
-    suspend fun fetchMedia(http: dev.inza.ffi.HttpTransport, sha256: String): ByteArray? = run { fetchMedia(http, sha256) }
+    suspend fun media(sha256: String): ByteArray? = read { getMedia(sha256) }
 
-    suspend fun mediaStatus(): MediaStatus = run { AppJson.decodeFromString(MediaStatus.serializer(), mediaStatus()) }
+    suspend fun mediaStatus(): MediaStatus = read { decode(MediaStatus.serializer(), mediaStatus()) }
 
     companion object {
-        fun open(context: Context): Core {
-            val dir = File(context.filesDir, "account").apply { mkdirs() }
-            return Core(AccountStore.open(File(dir, "inza.sqlite").absolutePath))
-        }
+        /** A learner who leaves a card open is not slower at it: an hour is the most one answer counts. */
+        const val MAX_ANSWER_MS = 60L * 60 * 1000
     }
 }
 
-/** The core's MathML layout engine and its STIX Two Math font. */
+/** The core's MathML layout engine and its OpenType MATH font. */
 object CoreMathEngine : MathEngine {
     override fun layout(mathml: String, fontSizePx: Float): String? =
         runCatching { dev.inza.ffi.mathLayout(mathml, fontSizePx) }.getOrNull()
@@ -153,24 +257,3 @@ object CoreTypedComparer : TypedComparer {
     override fun compare(typed: String, expected: String): TypedComparison =
         CardJson.decodeFromString(TypedComparison.serializer(), dev.inza.ffi.compareTyped(typed, expected))
 }
-
-/** The message of a core error for the learner (the core's `message`, not the binding's debug text). */
-fun Throwable.userMessage(): String {
-    if (this is InzaException.Failed) {
-        val parsed = runCatching { AppJson.parseToJsonElement(json).jsonObject }.getOrNull()
-        val problems = parsed?.get("problems")?.toString()?.takeIf { it != "null" }
-        val text = parsed?.get("message")?.jsonPrimitive?.contentOrNull ?: detail
-        return if (problems != null && kind == "deck") "$text\n${problemsText(parsed)}" else text
-    }
-    return message ?: javaClass.simpleName
-}
-
-private fun problemsText(error: JsonObject): String =
-    (error["problems"] as? kotlinx.serialization.json.JsonArray).orEmpty().take(8).joinToString("\n") { p ->
-        val o = p as? JsonObject ?: return@joinToString p.toString()
-        listOfNotNull(
-            o["file"]?.jsonPrimitive?.contentOrNull,
-            o["note"]?.jsonPrimitive?.contentOrNull,
-            o["message"]?.jsonPrimitive?.contentOrNull,
-        ).joinToString(" · ").ifEmpty { o.toString() }
-    }
