@@ -12,7 +12,6 @@ use std::time::{Duration, SystemTime};
 
 use futures::StreamExt as _;
 use gpui_kit::*;
-use inza_core::browse::SearchQuery;
 use inza_core::sched::DueCounts;
 use inza_core::{DeckView, RecordStatus, ShownCard, Store, StudyFilter};
 
@@ -415,51 +414,29 @@ impl AppState {
     }
 }
 
-/// Each store call reads every card, so the overview makes a fixed number
-/// of them, plus one per deck answered in today, not two per deck. The
-/// lock is taken per call, so a study answer waits for one call at most.
+/// The lock is taken per call, so a study answer waits for one call at most.
 fn read_overview(store: &Mutex<Store>) -> inza_core::Result<Overview> {
     let s = || lock(store);
-    let mut counts: HashMap<String, DueCounts> = s()
+    // Counts, answers today and cards of every deck in one call.
+    let mut counts: HashMap<String, inza_core::DeckCounts> = s()
         .deck_counts()?
         .into_iter()
-        .map(|d| (d.deck_id, d.counts))
+        .map(|d| (d.deck_id.clone(), d))
         .collect();
-    // Cards per deck, and the decks with a card answered at some time.
-    let mut cards: HashMap<String, (u32, bool)> = HashMap::new();
-    let rows = s().search(&SearchQuery::default())?;
-    for row in rows {
-        let e = cards.entry(row.deck_id).or_default();
-        e.0 += 1;
-        e.1 |= row.reps > 0;
-    }
     let mut decks: Vec<DeckRow> = s()
         .decks()?
         .into_iter()
         .filter(|d| d.status == RecordStatus::Live)
-        .map(|deck| DeckRow {
-            counts: counts.remove(&deck.id).unwrap_or_default(),
-            cards: cards.get(&deck.id).map_or(0, |c| c.0),
-            done: 0,
-            deck,
+        .map(|deck| {
+            let c = counts.remove(&deck.id);
+            DeckRow {
+                counts: c.as_ref().map(|c| c.counts).unwrap_or_default(),
+                cards: c.as_ref().map_or(0, |c| c.total_cards),
+                done: c.map_or(0, |c| c.reviews_today),
+                deck,
+            }
         })
         .collect();
-    // Answers today, per deck: decks with answered cards first, until they
-    // add up to the total (a forgotten card has no reps but its answers
-    // still count).
-    let mut left = s().stats(&StudyFilter::default(), 1)?.reviews_today;
-    decks.sort_by_key(|r| !cards.get(&r.deck.id).is_some_and(|c| c.1));
-    for r in &mut decks {
-        if left == 0 {
-            break;
-        }
-        let filter = StudyFilter {
-            decks: vec![r.deck.id.clone()],
-            tags: Vec::new(),
-        };
-        r.done = s().stats(&filter, 1)?.reviews_today;
-        left = left.saturating_sub(r.done);
-    }
     decks.sort_by_cached_key(|r| r.deck.title.to_lowercase());
     // One lock per statement: a guard lives to the end of its statement.
     let all = s().queue(&StudyFilter::default())?.counts;
