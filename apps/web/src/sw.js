@@ -4,6 +4,8 @@
 // a version of the build.
 //
 // - Install: every build file except fonts goes into this version's cache.
+//   Build files have hashed names, so a copy in the HTTP cache (the page
+//   has just loaded them, and the wasm) is used without a request.
 // - Pages: the network first, else the cached app shell (`/`), so an
 //   online reload always gets the newest build.
 // - Build files (hashed names): the cache first; on a miss the network,
@@ -16,7 +18,8 @@ const CACHE = `inza-${VERSION}`
 const NO_CACHE = ['/v1/', '/.well-known/', '/dev-issuer/']
 
 self.addEventListener('install', (e) => {
-  e.waitUntil(caches.open(CACHE).then((c) => c.addAll(['/', ...PRECACHE])).then(() => self.skipWaiting()))
+  const req = (f) => (f.startsWith('/assets/') ? new Request(f, { cache: 'force-cache' }) : f)
+  e.waitUntil(caches.open(CACHE).then((c) => c.addAll(['/', ...PRECACHE.map(req)])).then(() => self.skipWaiting()))
 })
 
 self.addEventListener('activate', (e) => {

@@ -82,7 +82,14 @@ function App() {
     core.start()
     setReady(true)
     // Offline start and navigation (src/sw.js); the dev server has none.
-    if (import.meta.env.PROD) navigator.serviceWorker?.register('/sw.js').catch((e) => console.warn('inza: no service worker:', e))
+    // Registered once the database is open (or after 5 s in a tab that
+    // does not hold it): its precache then reads the wasm from the HTTP
+    // cache instead of downloading 11 MB a second time next to the worker.
+    if (import.meta.env.PROD && navigator.serviceWorker) {
+      Promise.race([core.opened, new Promise((ok) => setTimeout(ok, 5_000))])
+        .then(() => navigator.serviceWorker.register('/sw.js'))
+        .catch((e) => console.warn('inza: no service worker:', e))
+    }
   }, [])
 
   useEffect(() => {

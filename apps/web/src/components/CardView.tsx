@@ -3,6 +3,11 @@
 // nodes to elements. Web is the visual reference for the native painters.
 // Math uses the browser's MathML from the tree's sanitized MathML source.
 
+// The card font (--font-card), only where cards are drawn: its CSS is most
+// of the app's CSS (styles.css).
+import '@fontsource/zen-kaku-gothic-new/400.css'
+import '@fontsource/zen-kaku-gothic-new/500.css'
+import '@fontsource/zen-kaku-gothic-new/700.css'
 import { Fragment, type ReactNode, useState } from 'react'
 import type {
   Block, CardTree, Inline, MediaInfo, MediaSlot, OcclusionNode, PartNode, Section, Style, TypedComparison,

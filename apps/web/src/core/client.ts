@@ -62,6 +62,10 @@ class Core {
   /** The database could not be opened: every call fails with this. */
   fatal: CoreFailure | null = null
   persisted: boolean | null = null
+  /** Resolves when this tab opened the database (or failed to): the wasm
+   *  and the app files are then in the HTTP cache. */
+  opened: Promise<void>
+  private markOpened!: () => void
   /** Until the tab that holds the database reports, sync is in progress. */
   status: SyncStatus = { state: session() ? 'syncing' : 'signed_out', lastSync: null, unacked: 0 }
 
@@ -76,6 +80,10 @@ class Core {
   private answered = new Set<string>()
   private sync: SyncLoop | null = null
   private changeListeners = new Set<(ops: string[]) => void>()
+
+  constructor() {
+    this.opened = new Promise((ok) => (this.markOpened = ok))
+  }
   private statusListeners = new Set<() => void>()
 
   start() {
@@ -114,6 +122,7 @@ class Core {
     } catch (e) {
       this.fatal = (e as CoreCallError).core
     }
+    this.markOpened()
     // The browser may delete OPFS data unless storage is persistent (SYNC §9.8).
     navigator.storage?.persist?.().then((p) => (this.persisted = p))
     this.sync = new SyncLoop(
