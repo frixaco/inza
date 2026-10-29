@@ -19,7 +19,11 @@ pub struct ForecastDay {
 /// cards count today. Suspended cards are left out; buried cards count on
 /// the day they come back. Daily limits are not applied. Invalid schedules
 /// count as [`crate::build_queue`] treats them.
-pub fn forecast(cards: &[QueueCard], day: &DayContext, days: u32) -> Vec<ForecastDay> {
+pub fn forecast<'a>(
+    cards: impl IntoIterator<Item = &'a QueueCard>,
+    day: &DayContext,
+    days: u32,
+) -> Vec<ForecastDay> {
     let mut out: Vec<ForecastDay> = (0..days)
         .map(|i| ForecastDay {
             day: day.today + i as i32,

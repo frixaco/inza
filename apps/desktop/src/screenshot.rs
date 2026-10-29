@@ -387,17 +387,35 @@ pub fn run_app(dir: &Path) -> Result<()> {
         })?;
         // A typed cloze: it answers the cards before it, and undo takes
         // those answers back for the next scheme.
-        let skipped = Rc::new(std::cell::Cell::new(0));
-        let sk = skipped.clone();
-        shoot(&mut cx, "study-typed-cloze", &move |a, w, cx| {
-            a.navigate(Route::Study(Some("example/kaishi".into())), w, cx);
-            if let Some(s) = a.study().cloned() {
-                s.update(cx, |s, cx| {
-                    sk.set(s.skip_to_note("rust-move", w, cx));
-                    s.type_answer("moved", w, cx);
-                });
-            }
+        // Answers run off the main thread: each waits for the executor.
+        let mut skipped = 0;
+        let on_app = |cx: &mut HeadlessAppContext, f: Step| -> Result<()> {
+            cx.update_window(handle, |_, window, cx| {
+                app.update(cx, |a, cx| f(a, window, cx))
+            })?;
+            settle(cx, handle)
+        };
+        on_app(&mut cx, &|a, w, cx| {
+            a.navigate(Route::Study(Some("example/kaishi".into())), w, cx)
         })?;
+        while skipped < 50 {
+            let done = cx.update(|cx| {
+                app.read(cx)
+                    .study()
+                    .is_none_or(|s| s.read(cx).shows_note("rust-move"))
+            });
+            if done {
+                break;
+            }
+            on_app(&mut cx, &study(|s, w, cx| s.reveal(w, cx)))?;
+            on_app(&mut cx, &study(|s, w, cx| s.answer(Grade::Good, w, cx)))?;
+            skipped += 1;
+        }
+        shoot(
+            &mut cx,
+            "study-typed-cloze",
+            &study(|s, w, cx| s.type_answer("moved", w, cx)),
+        )?;
         shoot(
             &mut cx,
             "study-typed-cloze-back",
@@ -407,7 +425,7 @@ pub fn run_app(dir: &Path) -> Result<()> {
             app.update(cx, |a, cx| {
                 if let Some(s) = a.study().cloned() {
                     s.update(cx, |s, cx| {
-                        for _ in 0..skipped.get() {
+                        for _ in 0..skipped {
                             s.undo(window, cx);
                         }
                     });

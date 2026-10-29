@@ -220,8 +220,12 @@ fn browse_keeps_the_selected_row_in_view(cx: &mut TestAppContext) {
 fn browse_search_tabs_and_suspend(cx: &mut TestAppContext) {
     let mut h = open_with(cx, &[plain_deck("test/many", "Many", "m", 30)]);
     h.go(Route::Browse(None));
-    h.type_text("m 02");
     let browse = h.page::<BrowseView>();
+    // The search waits for the typing to pause: one search, not one per
+    // key.
+    h.cx.simulate_input("m 0");
+    assert_eq!(browse.read_with(h.cx, |b, _| b.shown_count()), 30);
+    h.type_text("2");
     assert_eq!(browse.read_with(h.cx, |b, _| b.shown_count()), 10);
     // ↵ in the search goes to the list and selects the first card.
     h.keys("enter s");
@@ -396,6 +400,20 @@ fn escape_leaves_the_field_then_the_screen(cx: &mut TestAppContext) {
     assert_eq!(h.suspended(), 1);
     h.keys("escape");
     assert_eq!(h.showing(), "decks");
+}
+
+/// The deck list reads the numbers again when the answers pause, not
+/// after each one, and at once when it opens.
+#[gpui_kit::test]
+fn the_deck_list_counts_answers_when_it_opens(cx: &mut TestAppContext) {
+    let mut h = open_with(cx, &[plain_deck("test/a", "A", "a", 3)]);
+    h.go(Route::Study(Some("test/a".into())));
+    h.keys("space 3");
+    let done = |h: &mut super::Harness| h.state.read_with(h.cx, |s, _| s.overview.decks[0].done);
+    assert_eq!(done(&mut h), 0, "no read per answer");
+    h.keys("escape");
+    assert_eq!(h.showing(), "decks");
+    assert_eq!(done(&mut h), 1);
 }
 
 /// The deck list reads every deck in a few store calls; each row still has

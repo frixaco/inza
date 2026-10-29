@@ -42,24 +42,37 @@ impl Out {
 }
 
 pub fn print_json<T: Serialize + ?Sized>(value: &T) {
-    match serde_json::to_string_pretty(value) {
-        Ok(s) => stdout_line(s),
-        // Only maps with non-string keys fail; no output type has one.
-        Err(e) => panic!("output does not serialize as JSON: {e}"),
+    // Straight into one buffer: no copy of the whole text, and one write
+    // per buffer, not one per line (stdout flushes at each line break).
+    let mut out = std::io::BufWriter::with_capacity(1 << 16, std::io::stdout().lock());
+    let r = serde_json::to_writer_pretty(&mut out, value)
+        .map_err(|e| match e.io_error_kind() {
+            Some(kind) => std::io::Error::from(kind),
+            // Only maps with non-string keys fail; no output type has one.
+            None => panic!("output does not serialize as JSON: {e}"),
+        })
+        .and_then(|()| writeln!(out))
+        .and_then(|()| out.flush());
+    if let Err(e) = r {
+        write_failed(e);
     }
 }
 
 /// Writes one line to stdout. A closed pipe (`inza note list | head`) ends
 /// the program quietly instead of panicking.
 pub fn stdout_line(s: impl Display) {
-    let mut out = std::io::stdout().lock();
+    let mut out = std::io::BufWriter::with_capacity(1 << 16, std::io::stdout().lock());
     if let Err(e) = writeln!(out, "{s}").and_then(|()| out.flush()) {
-        if e.kind() == std::io::ErrorKind::BrokenPipe {
-            std::process::exit(0);
-        }
-        eprintln!("error: cannot write the output: {e}");
-        std::process::exit(1);
+        write_failed(e);
     }
+}
+
+fn write_failed(e: std::io::Error) -> ! {
+    if e.kind() == std::io::ErrorKind::BrokenPipe {
+        std::process::exit(0);
+    }
+    eprintln!("error: cannot write the output: {e}");
+    std::process::exit(1);
 }
 
 /// ANSI text styles; plain text when off.

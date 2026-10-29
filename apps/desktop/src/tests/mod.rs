@@ -123,6 +123,8 @@ pub fn open_with<'a>(cx: &'a mut TestAppContext, decks: &[Pkg]) -> Harness<'a> {
     let state = cx.new(|cx| AppState::new(store, acct, false, cx));
     let s = state.clone();
     let (app, cx) = cx.add_window_view(|window, cx| InzaApp::new(s, window, cx));
+    // The first read of the overview.
+    cx.run_until_parked();
     Harness {
         app,
         state,
@@ -140,9 +142,14 @@ impl Harness<'_> {
         self.cx.simulate_keystrokes(keys);
     }
 
-    /// Text typed into the focused field.
+    /// Text typed into the focused field, then a pause (a search waits
+    /// for one).
     pub fn type_text(&mut self, text: &str) {
         self.cx.simulate_input(text);
+        self.cx
+            .executor()
+            .advance_clock(std::time::Duration::from_secs(1));
+        self.cx.run_until_parked();
     }
 
     /// Clicks the middle of the element with this debug selector, such as

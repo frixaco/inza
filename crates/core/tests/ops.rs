@@ -376,3 +376,37 @@ fn tags_change_and_rename_with_children() {
     assert!(tags.iter().all(|(t, _)| t != "jlptx"), "{tags:?}");
     assert!(tags.contains(&("new".to_string(), 2)), "{tags:?}");
 }
+
+/// A full disk names the cause (not "cannot rollback - no transaction is
+/// active"), keeps the store as it was, and the store works again when
+/// there is space.
+#[test]
+fn a_full_disk_names_the_cause_and_changes_nothing() {
+    let (mut s, _clock) = new_store();
+    let notes: String = (0..400)
+        .map(|i| format!("  - {{id: n{i}, type: prompt_response, prompt: 'Question {i}', answer: 'Answer {i}'}}\n"))
+        .collect();
+    let p = prepare(&package("me/full", "Full", &notes));
+    let pages: i64 = s
+        .device()
+        .connection()
+        .query_row("PRAGMA page_count", [], |r| r.get(0))
+        .unwrap();
+    s.device()
+        .connection()
+        .pragma_update(None, "max_page_count", pages + 2)
+        .unwrap();
+    let e = s
+        .apply_import(&p, &Default::default())
+        .unwrap_err()
+        .to_string();
+    assert!(e.contains("full"), "{e}");
+    assert!(!e.contains("rollback"), "{e}");
+    assert!(s.decks().unwrap().is_empty());
+    s.device()
+        .connection()
+        .pragma_update(None, "max_page_count", 1_000_000)
+        .unwrap();
+    s.apply_import(&p, &Default::default()).unwrap();
+    assert_eq!(s.deck_notes("me/full", false).unwrap().len(), 400);
+}

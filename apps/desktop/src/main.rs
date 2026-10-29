@@ -10,6 +10,8 @@
 mod account;
 mod app;
 mod audio;
+#[cfg(feature = "screenshot")]
+mod bench;
 mod card;
 mod fixtures;
 mod gallery;
@@ -49,6 +51,8 @@ struct Args {
     revealed: bool,
     screenshot: Option<String>,
     screenshot_app: Option<String>,
+    bench: Option<String>,
+    notes: usize,
 }
 
 const HELP: &str = "inza-desktop [--dark] [--data-dir <dir>] [--import <package>]
@@ -60,7 +64,11 @@ inza-desktop --gallery [--fixture <name>] [--revealed]
 inza-desktop --screenshot <dir> | --screenshot-app <dir>
     Renders the card fixtures, or the app screens on a temporary account
     with the DECK_DESIGN §13 example, offscreen
-    (build with --features screenshot).";
+    (build with --features screenshot).
+inza-desktop --bench <dir> [--notes N]
+    Times launch, study, browse, and heavy cards offscreen on a generated
+    collection of N notes (default 50 000), kept in <dir>
+    (build with --features screenshot, in release).";
 
 fn parse_args() -> Args {
     let mut args = Args {
@@ -72,6 +80,8 @@ fn parse_args() -> Args {
         revealed: false,
         screenshot: None,
         screenshot_app: None,
+        bench: None,
+        notes: 50_000,
     };
     let mut it = std::env::args().skip(1);
     while let Some(arg) = it.next() {
@@ -87,6 +97,8 @@ fn parse_args() -> Args {
             "--import" => args.import = it.next().map(PathBuf::from),
             "--screenshot" => args.screenshot = it.next(),
             "--screenshot-app" => args.screenshot_app = it.next(),
+            "--bench" => args.bench = it.next(),
+            "--notes" => args.notes = it.next().and_then(|n| n.parse().ok()).unwrap_or(args.notes),
             "-h" | "--help" => {
                 println!("{HELP}");
                 std::process::exit(0);
@@ -263,6 +275,21 @@ fn menus(cx: &mut App) {
 
 fn main() {
     let args = parse_args();
+    if let Some(dir) = &args.bench {
+        #[cfg(feature = "screenshot")]
+        {
+            if let Err(err) = bench::run(std::path::Path::new(dir), args.notes) {
+                eprintln!("inza-desktop: bench failed: {err:#}");
+                std::process::exit(1);
+            }
+            return;
+        }
+        #[cfg(not(feature = "screenshot"))]
+        {
+            eprintln!("inza-desktop: --bench {dir} needs the `screenshot` feature");
+            std::process::exit(2);
+        }
+    }
     if let Some((dir, app)) = args
         .screenshot
         .clone()

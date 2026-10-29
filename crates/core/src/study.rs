@@ -15,6 +15,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::codec::{self, NULL, enc};
 use crate::error::{Result, invalid, not_found};
+use crate::index::StudyIndex;
 use crate::model::{self, CardRecordView, DeckView, NoteView, PresetView};
 use crate::render_map::render_note;
 use crate::schema::{self, CARD, DECK, NOTE, card as cf};
@@ -69,10 +70,25 @@ pub struct AnswerResult {
 pub struct DeckCounts {
     pub deck_id: String,
     pub counts: sched::DueCounts,
+    /// Answers in this deck today (`stats` `reviews_today` of the deck).
+    pub reviews_today: u32,
+    /// Live cards of live notes in this deck (`stats` `total_cards`).
+    pub total_cards: u32,
 }
 
-/// `(new, review)` answers today per deck, then the totals.
-type DoneToday = (BTreeMap<String, (u32, u32)>, u32, u32);
+/// Answers today in one deck.
+#[derive(Clone, Copy, Debug, Default)]
+struct DoneDeck {
+    /// New cards answered (each card once).
+    new: u32,
+    /// Review and interday learning answers.
+    review: u32,
+    /// Every answer.
+    all: u32,
+}
+
+/// Answers today per deck, then the new and review totals.
+type DoneToday = (BTreeMap<String, DoneDeck>, u32, u32);
 
 /// One loaded card with its note and deck.
 pub(crate) struct Loaded {
@@ -107,27 +123,23 @@ impl Store {
     /// winning card events, so every device builds the same queue).
     pub fn queue(&mut self, filter: &StudyFilter) -> Result<StudyQueue> {
         let req = self.queue_request(filter)?;
-        Ok(sched::build_queue(&req))
+        let ix = self.index()?;
+        Ok(sched::build_queue_of(&req, &queue_cards(&ix, &req)))
     }
 
     /// The due counts of every live deck, by deck ID: for each deck the
     /// counts of `queue` with a filter of that deck alone (its own limits,
-    /// the user limits, and burying), from one read of the records.
+    /// the user limits, and burying), with its answers today and its card
+    /// count, as `stats` of that deck gives them.
     pub fn deck_counts(&mut self) -> Result<Vec<DeckCounts>> {
-        let req = self.queue_request(&StudyFilter::default())?;
-        let mut by_deck: BTreeMap<&str, Vec<QueueCard>> = BTreeMap::new();
-        for c in &req.cards {
-            by_deck
-                .entry(c.deck_id.as_str())
-                .or_default()
-                .push(c.clone());
-        }
+        let (req, done) = self.queue_request_today(&StudyFilter::default())?;
+        let ix = self.index()?;
         Ok(req
             .decks
             .iter()
             .map(|d| {
                 let one = QueueRequest {
-                    cards: by_deck.remove(d.deck_id.as_str()).unwrap_or_default(),
+                    cards: Vec::new(),
                     decks: vec![d.clone()],
                     tag_filter: Vec::new(),
                     user: req.user.clone(),
@@ -135,12 +147,21 @@ impl Store {
                     user_reviews_done_today: req.user_reviews_done_today,
                     day: req.day,
                 };
+                let cards = queue_cards(&ix, &one);
                 DeckCounts {
                     deck_id: d.deck_id.clone(),
-                    counts: sched::build_queue(&one).counts,
+                    counts: sched::build_queue_of(&one, &cards).counts,
+                    reviews_today: done.get(&d.deck_id).map_or(0, |t| t.all),
+                    total_cards: cards.len() as u32,
                 }
             })
             .collect())
+    }
+
+    /// Live notes per deck ID, of every deck (also archived ones); a deck
+    /// with no live note is left out.
+    pub fn deck_note_counts(&self) -> Result<BTreeMap<String, u32>> {
+        Ok(self.index()?.live_notes_per_deck())
     }
 
     /// The next card of a queue.
@@ -150,90 +171,76 @@ impl Store {
         Ok(sched::next_card(&q, now))
     }
 
+    /// The queue request of a filter with no cards: the cards come from
+    /// the study index ([`queue_cards`]).
     pub(crate) fn queue_request(&mut self, filter: &StudyFilter) -> Result<QueueRequest> {
+        Ok(self.queue_request_today(filter)?.0)
+    }
+
+    /// [`Store::queue_request`] with the answers today per deck.
+    fn queue_request_today(
+        &mut self,
+        filter: &StudyFilter,
+    ) -> Result<(QueueRequest, BTreeMap<String, DoneDeck>)> {
         let day = self.today()?;
         let user = self.user_settings()?;
-        let decks: Vec<DeckView> = self
+        let mut decks: Vec<DeckView> = self
             .records(DECK)?
             .iter()
             .filter(|(_, r)| r.status == Status::Live)
             .map(|(id, r)| DeckView::from_record(id, r))
             .filter(|d| filter.decks.is_empty() || filter.decks.contains(&d.id))
             .collect();
-        let mut ordered = decks.clone();
         if !filter.decks.is_empty() {
-            ordered.sort_by_key(|d| filter.decks.iter().position(|x| *x == d.id));
-        }
-        let selected: BTreeSet<&str> = decks.iter().map(|d| d.id.as_str()).collect();
-        let notes = self.records(NOTE)?;
-        let states = self.card_states()?;
-        let mut cards = Vec::new();
-        for (id, rec) in self.records(CARD)? {
-            if rec.status != Status::Live {
-                continue;
-            }
-            let c = CardRecordView::from_record(&id, &rec);
-            if !selected.contains(c.deck_id.as_str()) {
-                continue;
-            }
-            let nkey = schema::note_key(&c.deck_id, &c.note_id);
-            let Some(n) = notes.get(&nkey.id).filter(|n| n.status == Status::Live) else {
-                continue;
-            };
-            cards.push(QueueCard {
-                card_id: c.id.clone(),
-                note_id: schema::id_str(&nkey.id),
-                deck_id: c.deck_id.clone(),
-                tags: n.tags.iter().cloned().collect(),
-                schedule: self.schedule_of(&c, states.get(&id)),
-                flags: c.flags(),
-            });
+            decks.sort_by_key(|d| filter.decks.iter().position(|x| *x == d.id));
         }
         let (per_deck, user_new, user_rev) = self.done_today(&day)?;
         let mut deck_today = Vec::new();
-        for d in &ordered {
+        for d in &decks {
             let p = self.preset(&d.preset)?;
-            let (n, r) = per_deck.get(&d.id).copied().unwrap_or((0, 0));
+            let t = per_deck.get(&d.id).copied().unwrap_or_default();
             deck_today.push(DeckToday {
                 deck_id: d.id.clone(),
                 preset: p.preset,
-                new_done_today: n,
-                reviews_done_today: r,
+                new_done_today: t.new,
+                reviews_done_today: t.review,
             });
         }
-        Ok(QueueRequest {
-            cards,
+        let req = QueueRequest {
+            cards: Vec::new(),
             decks: deck_today,
             tag_filter: filter.tags.clone(),
             user: user.settings,
             user_new_done_today: user_new,
             user_reviews_done_today: user_rev,
             day,
-        })
+        };
+        Ok((req, per_deck))
     }
 
-    /// New and review answers today, per deck and in total.
+    /// Answers today, per deck and in total.
     fn done_today(&self, day: &DayContext) -> Result<DoneToday> {
-        let mut per: BTreeMap<String, (u32, u32)> = BTreeMap::new();
+        let mut per: BTreeMap<String, DoneDeck> = BTreeMap::new();
         let (mut tn, mut tr) = (0, 0);
         let mut seen_new = BTreeSet::new();
         for (card, _, _, before, _) in self.reviews_since(day.day_start_ms)? {
-            let Ok(b) = codec::decode_schedule(&before) else {
-                continue;
-            };
             let deck = schema::parse_card_id(&schema::id_str(&card))
                 .map(|x| x.0)
                 .unwrap_or_default();
             let e = per.entry(deck).or_default();
+            e.all += 1;
+            let Ok(b) = codec::decode_schedule(&before) else {
+                continue;
+            };
             match (b.phase, b.due) {
                 (Phase::New, _) => {
                     if seen_new.insert(card) {
-                        e.0 += 1;
+                        e.new += 1;
                         tn += 1;
                     }
                 }
                 (Phase::Review, _) | (_, sched::Due::Day { .. }) => {
-                    e.1 += 1;
+                    e.review += 1;
                     tr += 1;
                 }
                 _ => {}
@@ -309,33 +316,26 @@ impl Store {
     /// Review cards of the preset due on each of the next 91 days, and the
     /// days siblings are due.
     fn load_balance(&self, l: &Loaded, preset: &str, day: &DayContext) -> Result<LoadBalanceInfo> {
-        let decks: BTreeSet<String> = self
+        let decks: Vec<String> = self
             .records(DECK)?
             .iter()
             .map(|(id, r)| DeckView::from_record(id, r))
             .filter(|d| d.preset == preset)
             .map(|d| d.id)
             .collect();
-        let states = self.card_states()?;
+        let ix = self.index()?;
         let mut due = vec![0u32; 91];
         let mut siblings = Vec::new();
-        for (id, rec) in self.records(CARD)? {
-            if rec.status != Status::Live {
+        for c in decks.iter().flat_map(|d| ix.deck_cards(d)) {
+            if c.status != Status::Live {
                 continue;
             }
-            let c = CardRecordView::from_record(&id, &rec);
-            if !decks.contains(&c.deck_id) {
-                continue;
-            }
-            let s = self.schedule_of(&c, states.get(&id));
+            let (q, s) = (&c.queue, &c.queue.schedule);
             if let (Phase::Review, sched::Due::Day { day: d }) = (s.phase, s.due) {
                 let off = d - day.today;
                 if (0..91).contains(&off) {
                     due[off as usize] += 1;
-                    if c.note_id == l.card.note_id
-                        && c.deck_id == l.card.deck_id
-                        && c.id != l.card.id
-                    {
+                    if q.note_id == l.note.key && q.card_id != l.card.id {
                         siblings.push(off as u32);
                     }
                 }
@@ -528,45 +528,34 @@ impl Store {
 
     /// Repositions new cards in the new-card order.
     pub fn reposition(&mut self, card_ids: &[String], spec: RepositionSpec) -> Result<()> {
-        let states = self.card_states()?;
         let mut selected = Vec::new();
         let mut others = Vec::new();
         let mut views = BTreeMap::new();
         let want: BTreeSet<&str> = card_ids.iter().map(String::as_str).collect();
-        for (id, rec) in self.records(CARD)? {
-            if rec.status != Status::Live {
+        for c in self.index()?.cards() {
+            let s = &c.queue.schedule;
+            if c.status != Status::Live || s.phase != Phase::New {
                 continue;
             }
-            let c = CardRecordView::from_record(&id, &rec);
-            let s = self.schedule_of(&c, states.get(&id));
             let sched::Due::New { position } = s.due else {
                 continue;
             };
-            if s.phase != Phase::New {
-                continue;
-            }
+            let id = &c.queue.card_id;
             let np = NewPosition {
-                card_id: c.id.clone(),
+                card_id: id.clone(),
                 position,
             };
-            if want.contains(c.id.as_str()) {
+            if want.contains(id.as_str()) {
                 selected.push(np)
             } else {
                 others.push(np)
             }
-            views.insert(
-                c.id.clone(),
-                (
-                    c,
-                    s,
-                    states.contains_key(&id) && states[&id].schedule.is_some(),
-                ),
-            );
+            views.insert(id.clone(), (s.clone(), c.has_schedule));
         }
         let mut bodies = Vec::new();
         for np in sched::reposition(&selected, &others, spec) {
-            let (c, s, has_events) = &views[&np.card_id];
-            let rid = RecordId::from(c.id.as_str());
+            let (s, has_events) = &views[&np.card_id];
+            let rid = RecordId::from(np.card_id.as_str());
             if *has_events {
                 bodies.push(Body::ScheduleSet {
                     card: rid,
@@ -586,6 +575,17 @@ impl Store {
         self.commit_undoable("Reposition", bodies, true)?;
         Ok(())
     }
+}
+
+/// The cards of a queue request's decks that can be studied, from the
+/// index.
+pub(crate) fn queue_cards<'a>(ix: &'a StudyIndex, req: &QueueRequest) -> Vec<&'a QueueCard> {
+    req.decks
+        .iter()
+        .flat_map(|d| ix.deck_cards(&d.deck_id))
+        .filter(|c| ix.studyable(c))
+        .map(|c| &c.queue)
+        .collect()
 }
 
 /// Compares a typed answer with the expected one (DECK §8 Typed answers).

@@ -270,15 +270,29 @@ pub async fn build(cfg: &Config, push: Arc<dyn PushSender>) -> Result<(Router, A
     #[cfg_attr(not(feature = "dev-issuer"), allow(unused_mut))]
     let mut auth_cfg = cfg.auth.clone();
     #[cfg(feature = "dev-issuer")]
-    let dev = cfg.dev_issuer.then(|| {
-        let d = dev_issuer::DevIssuer::new(auth_cfg.issuer.clone(), auth_cfg.audiences[0].clone());
+    let dev = match cfg.dev_issuer {
+        false => None,
+        true => Some(
+            dev_issuer::DevIssuer::load(
+                &pool,
+                auth_cfg.issuer.clone(),
+                auth_cfg.audiences[0].clone(),
+            )
+            .await?,
+        ),
+    };
+    #[cfg(feature = "dev-issuer")]
+    if dev.is_some() {
         if auth_cfg.jwks_url.is_none() {
             // Fetch the keys from this process, not through PUBLIC_URL.
-            auth_cfg.jwks_url = Some(format!("http://127.0.0.1:{}{}/jwks", cfg.port, dev_issuer::PATH));
+            auth_cfg.jwks_url = Some(format!(
+                "http://127.0.0.1:{}{}/jwks",
+                cfg.port,
+                dev_issuer::PATH
+            ));
         }
         tracing::warn!(issuer = %auth_cfg.issuer, "DEV ISSUER ENABLED: anyone can mint tokens. Never use in production.");
-        d
-    });
+    }
     let auth = AuthContext {
         verifier: Verifier::new(auth_cfg),
         public_url: cfg.public_url.clone(),

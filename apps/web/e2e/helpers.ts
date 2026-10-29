@@ -125,6 +125,23 @@ export function manifest(id: string, title: string): string {
   return `format: open-deck\nid: ${id}\ntitle: ${title}\n`
 }
 
+/** The deck `stress/big` ("Big deck") with `n` notes over 40 files, with
+ *  tags and a cloze every tenth note. */
+export function bigDeck(n: number): string {
+  const files: Record<string, string> = { 'deck.yaml': manifest('stress/big', 'Big deck') }
+  const per = Math.ceil(n / 40)
+  for (let f = 0; f < 40; f++) {
+    const lines: string[] = []
+    for (let i = f * per; i < Math.min(n, (f + 1) * per); i++) {
+      lines.push(i % 10 === 9
+        ? `  - {id: c${i}, type: cloze, tags: [big/t${i % 7}], text: 'Fact ${i}: the <span data-cloze="c1">answer ${i}</span> is here.'}`
+        : `  - {id: n${i}, type: prompt_response, tags: [big/t${i % 7}], prompt: 'Question number ${i}', answer: 'Answer ${i}'}`)
+    }
+    files[`notes/f${String(f).padStart(2, '0')}.yaml`] = lines.length ? `notes:\n${lines.join('\n')}\n` : 'notes: []\n'
+  }
+  return writeDeck(files)
+}
+
 /** A device: a browser context with its own OPFS database, and one tab. */
 export async function device(browser: Browser, opts: { slowCoreMs?: number; baseURL?: string } = {}): Promise<{ ctx: BrowserContext; page: Page }> {
   const ctx = await browser.newContext(opts.baseURL ? { baseURL: opts.baseURL } : {})

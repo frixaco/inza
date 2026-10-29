@@ -142,7 +142,8 @@ fn operations_round_trip_through_json() {
     let counts = call(&mut s, "deck_counts", &json!({})).unwrap();
     assert_eq!(
         counts,
-        json!([{"deck_id": "me/api", "counts": {"new": 2, "learning": 0, "review": 0}}])
+        json!([{"deck_id": "me/api", "counts": {"new": 2, "learning": 0, "review": 0},
+            "reviews_today": 0, "total_cards": 2}])
     );
     assert_eq!(call(&mut s, "conflicts", &json!({})).unwrap(), json!([]));
 }

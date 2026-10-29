@@ -12,6 +12,24 @@ import { SyncLoop } from './sync'
 
 const TAB = crypto.randomUUID()
 
+/** One worker operation, recorded for the performance test
+ *  (e2e/perf.spec.ts) when localStorage `inza.perf` is set: the whole
+ *  round trip, the time inside the worker, and (mode `bytes`) the size of
+ *  the answer as JSON. */
+export interface PerfOp {
+  op: string
+  at: number
+  ms: number
+  workerMs: number
+  bytes: number
+}
+const PERF_MODE = typeof localStorage === 'undefined' ? null : localStorage.getItem('inza.perf')
+/** `bytes` also measures answer sizes; that costs main-thread time, so the
+ *  timing runs use `1`. */
+const PERF = PERF_MODE === '1' || PERF_MODE === 'bytes'
+const perfOps: PerfOp[] = []
+if (PERF) (globalThis as { __inzaPerf?: PerfOp[] }).__inzaPerf = perfOps
+
 /** True when a failed write looks like a full storage: SQLite's own
  *  errors for it (after one, SQLite has already rolled back, so the core's
  *  rollback fails), or a quota that is (nearly) used up. */
@@ -44,6 +62,10 @@ class Core {
   /** The database could not be opened: every call fails with this. */
   fatal: CoreFailure | null = null
   persisted: boolean | null = null
+  /** Resolves when this tab opened the database (or failed to): the wasm
+   *  and the app files are then in the HTTP cache. */
+  opened: Promise<void>
+  private markOpened!: () => void
   /** Until the tab that holds the database reports, sync is in progress. */
   status: SyncStatus = { state: session() ? 'syncing' : 'signed_out', lastSync: null, unacked: 0 }
 
@@ -58,6 +80,10 @@ class Core {
   private answered = new Set<string>()
   private sync: SyncLoop | null = null
   private changeListeners = new Set<(ops: string[]) => void>()
+
+  constructor() {
+    this.opened = new Promise((ok) => (this.markOpened = ok))
+  }
   private statusListeners = new Set<() => void>()
 
   start() {
@@ -92,9 +118,11 @@ class Core {
     this.ready = this.open(databaseName())
     try {
       await this.ready
+      if (PERF) performance.mark('inza:db-open')
     } catch (e) {
       this.fatal = (e as CoreCallError).core
     }
+    this.markOpened()
     // The browser may delete OPFS data unless storage is persistent (SYNC §9.8).
     navigator.storage?.persist?.().then((p) => (this.persisted = p))
     this.sync = new SyncLoop(
@@ -127,7 +155,7 @@ class Core {
    *  still hold the OPFS files for a moment, so failures are retried. */
   private async open(name: string): Promise<void> {
     for (let attempt = 0; ; attempt++) {
-      const r = await this.toWorker('open', { name })
+      const r = await this.toWorker('open', { name, perf: PERF })
       if (r.ok) return
       if (attempt === 4) throw new CoreCallError(r.error)
       await new Promise((ok) => setTimeout(ok, 250 * 2 ** attempt))
@@ -160,7 +188,15 @@ class Core {
   private toWorker(op: string, args: Record<string, unknown> = {}, transfer: Transferable[] = []): Promise<WorkerResponse> {
     const id = this.workerSeq++
     return new Promise((resolve) => {
-      this.workerWaiting.set(id, resolve)
+      const t = performance.now()
+      this.workerWaiting.set(id, !PERF ? resolve : (r) => {
+        const ms = performance.now() - t
+        const name = op === 'call' ? `call:${String(args.op)}` : op
+        const v = r.ok ? r.value : null
+        const bytes = PERF_MODE !== 'bytes' || v == null ? 0 : v instanceof ArrayBuffer ? v.byteLength : JSON.stringify(v).length
+        perfOps.push({ op: name, at: t, ms, workerMs: (r.ok && r.ms) || 0, bytes })
+        resolve(r)
+      })
       this.worker!.postMessage({ id, op, args } satisfies WorkerRequest, transfer)
     })
   }
@@ -308,3 +344,4 @@ class Core {
 }
 
 export const core = new Core()
+if (PERF) (globalThis as { __inzaCore?: Core }).__inzaCore = core
