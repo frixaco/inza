@@ -222,48 +222,19 @@ impl InzaStore {
     /// `GET /v1/sync/live`. The socket starts pushing after it.
     #[wasm_bindgen(js_name = liveRequest)]
     pub fn live_request(&mut self) -> R<Vec<u8>> {
-        let req = self
-            .store
-            .device_mut()
-            .build_request()
-            .map_err(|e| err(e.into()))?;
-        Ok(inza_sync::wire::encode(&req).bytes)
+        self.store.live_request().map_err(err)
     }
 
     /// Handles one live-channel message from the server: a reply
     /// (`SyncResponse`) or a push (bare `SyncOk`, applied only if its
     /// `from_cursor` is the device cursor). Returns `"done"` when it was
     /// applied and nothing is left; anything else (`"again"`, `"snapshot"`,
-    /// ...) means: run one `sync` over HTTP.
+    /// `"reidentify"`, `"repair"`, `"backoff"`, `"blocked"`) means: run one
+    /// `sync` over HTTP.
     #[wasm_bindgen(js_name = liveMessage)]
     pub fn live_message(&mut self, bytes: &[u8]) -> R<String> {
-        use inza_sync::device::Next;
-        use inza_sync::protocol::{SyncOk, SyncResponse};
-        use inza_sync::wire::{self, CONTENT_TYPE_CBOR, CONTENT_TYPE_CBOR_ZSTD};
-        let ct = if bytes.starts_with(&[0x28, 0xB5, 0x2F, 0xFD]) {
-            CONTENT_TYPE_CBOR_ZSTD
-        } else {
-            CONTENT_TYPE_CBOR
-        };
-        let dev = self.store.device_mut();
-        let next = match wire::decode::<SyncResponse>(ct, bytes) {
-            Ok(resp) => dev.handle_response(resp),
-            Err(_) => {
-                let ok: SyncOk = wire::decode(ct, bytes).map_err(|e| err(e.into()))?;
-                dev.handle_live(ok)
-            }
-        }
-        .map_err(|e| err(e.into()))?;
-        Ok(match next {
-            Next::Done => "done",
-            Next::Again => "again",
-            Next::Snapshot => "snapshot",
-            Next::Reidentify(_) => "reidentify",
-            Next::Repair => "repair",
-            Next::Backoff => "backoff",
-            Next::Blocked => "blocked",
-        }
-        .to_string())
+        let next = self.store.live_message(bytes).map_err(err)?;
+        Ok(inza_core::http::next_name(next).to_string())
     }
 
     /// `MediaStatus` JSON: `local`, `pending_upload`, `missing`,
