@@ -62,15 +62,18 @@ final class QuoteView: UIView {
     private let indent: CGFloat = 16
 
     override func sizeThatFits(_ size: CGSize) -> CGSize {
-        let fit = content.sizeThatFits(CGSize(width: size.width - indent, height: size.height))
+        let i = Nesting.indent(indent, width: size.width)
+        let fit = content.sizeThatFits(CGSize(width: size.width - i, height: size.height))
         return CGSize(width: size.width, height: fit.height)
     }
 
     override func layoutSubviews() {
         super.layoutSubviews()
         let rtl = effectiveUserInterfaceLayoutDirection == .rightToLeft
+        let i = Nesting.indent(indent, width: bounds.width)
+        bar.isHidden = i == 0
         bar.frame = CGRect(x: rtl ? bounds.width - 3 : 0, y: 0, width: 3, height: bounds.height)
-        content.frame = CGRect(x: rtl ? 0 : indent, y: 0, width: bounds.width - indent, height: bounds.height)
+        content.frame = CGRect(x: rtl ? 0 : i, y: 0, width: bounds.width - i, height: bounds.height)
     }
 }
 
@@ -89,14 +92,16 @@ final class IndentView: UIView {
     required init?(coder: NSCoder) { fatalError() }
 
     override func sizeThatFits(_ size: CGSize) -> CGSize {
-        let fit = content.sizeThatFits(CGSize(width: size.width - indent, height: size.height))
+        let i = Nesting.indent(indent, width: size.width)
+        let fit = content.sizeThatFits(CGSize(width: size.width - i, height: size.height))
         return CGSize(width: size.width, height: fit.height)
     }
 
     override func layoutSubviews() {
         super.layoutSubviews()
         let rtl = effectiveUserInterfaceLayoutDirection == .rightToLeft
-        content.frame = CGRect(x: rtl ? 0 : indent, y: 0, width: bounds.width - indent, height: bounds.height)
+        let i = Nesting.indent(indent, width: bounds.width)
+        content.frame = CGRect(x: rtl ? 0 : i, y: 0, width: bounds.width - i, height: bounds.height)
     }
 }
 
@@ -136,27 +141,31 @@ final class ListView: UIView {
     }
 
     private func layout(width: CGFloat, apply: Bool) -> CGFloat {
-        let gutter = self.gutter
         let rtl = effectiveUserInterfaceLayoutDirection == .rightToLeft
-        let contentWidth = max(0, width - gutter - gap)
+        // Too deep to indent again: each marker goes on its own line above
+        // its item, so the text keeps a readable width.
+        let stacked = Nesting.indent(self.gutter + gap, width: width) == 0
+        let gutter = stacked ? width : self.gutter
+        let contentWidth = stacked ? width : max(0, width - gutter - gap)
         var y: CGFloat = 0
         for (index, row) in rows.enumerated() {
             if index > 0 { y += itemSpacing }
-            let contentHeight = ceil(row.content.sizeThatFits(CGSize(width: contentWidth, height: .greatestFiniteMagnitude)).height)
             var markerHeight: CGFloat = 0
             if let marker = row.marker {
                 let fit = marker.sizeThatFits(CGSize(width: gutter, height: .greatestFiniteMagnitude))
                 markerHeight = ceil(fit.height)
                 if apply {
                     // Markers align to the end of the gutter, next to the text.
-                    let x = rtl ? width - gutter : gutter - fit.width
+                    let x = stacked ? (rtl ? width - fit.width : 0) : (rtl ? width - gutter : gutter - fit.width)
                     marker.frame = CGRect(x: x, y: y, width: fit.width, height: markerHeight)
                 }
             }
+            let top = stacked ? y + markerHeight : y
+            let contentHeight = ceil(row.content.sizeThatFits(CGSize(width: contentWidth, height: .greatestFiniteMagnitude)).height)
             if apply {
-                row.content.frame = CGRect(x: rtl ? 0 : gutter + gap, y: y, width: contentWidth, height: contentHeight)
+                row.content.frame = CGRect(x: rtl || stacked ? 0 : gutter + gap, y: top, width: contentWidth, height: contentHeight)
             }
-            y += max(contentHeight, markerHeight)
+            y = stacked ? top + contentHeight : y + max(contentHeight, markerHeight)
         }
         return y
     }
@@ -208,14 +217,21 @@ final class MathPlaceholderView: UIView {
     }
 }
 
-/// A view from a `CardMathRenderer`, centered on its own line.
+/// A view from a `CardMathRenderer`, centered on its own line. A formula
+/// wider than the line (the renderer scales it down only so far) scrolls
+/// sideways, like a code block.
 final class HostedMathView: UIView {
     let content: UIView
+    private let scroll = UIScrollView()
 
     init(_ content: UIView) {
         self.content = content
         super.init(frame: .zero)
-        addSubview(content)
+        scroll.showsVerticalScrollIndicator = false
+        scroll.alwaysBounceVertical = false
+        scroll.hideScrollEdgeEffects()
+        scroll.addSubview(content)
+        addSubview(scroll)
     }
 
     required init?(coder: NSCoder) { fatalError() }
@@ -227,8 +243,22 @@ final class HostedMathView: UIView {
 
     override func layoutSubviews() {
         super.layoutSubviews()
+        scroll.frame = bounds
         let fit = content.sizeThatFits(bounds.size)
-        let width = min(fit.width, bounds.width)
-        content.frame = CGRect(x: (bounds.width - width) / 2, y: 0, width: width, height: bounds.height)
+        let width = ceil(fit.width)
+        let x = width < bounds.width ? (bounds.width - width) / 2 : 0
+        content.frame = CGRect(x: x, y: 0, width: width, height: bounds.height)
+        scroll.contentSize = CGSize(width: max(width, bounds.width), height: bounds.height)
+    }
+}
+
+/// How deep nesting stays readable: a quote, an indent or a list indents
+/// only while its content keeps at least `minimumContent` points. Past
+/// that (dozens of nested quotes), the text would get no width at all.
+enum Nesting {
+    static let minimumContent: CGFloat = 160
+
+    static func indent(_ indent: CGFloat, width: CGFloat) -> CGFloat {
+        width - indent >= minimumContent ? indent : 0
     }
 }

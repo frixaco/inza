@@ -15,17 +15,29 @@ final class ColumnView: UIView {
     }
 
     private(set) var items: [Item] = []
-    var padding: UIEdgeInsets = .zero
+
+    var padding: UIEdgeInsets = .zero {
+        didSet { sizes = [:] }
+    }
 
     func add(_ view: UIView, spacing: CGFloat = 0, align: Align = .fill, maxWidth: CGFloat? = nil) {
         items.append(Item(view: view, spacing: spacing, align: align, maxWidth: maxWidth))
         addSubview(view)
+        sizes = [:]
     }
 
     var isEmpty: Bool { items.isEmpty }
 
+    /// Measured sizes by width. Parents measure their children on every
+    /// pass, so without this a nested card measures each text many times
+    /// (a 1500-paragraph card took 15 s). `invalidateCardLayout` clears it.
+    private var sizes: [CGFloat: CGSize] = [:]
+
     override func sizeThatFits(_ size: CGSize) -> CGSize {
-        layout(width: size.width, apply: false)
+        if let s = sizes[size.width] { return s }
+        let s = layout(width: size.width, apply: false)
+        sizes[size.width] = s
+        return s
     }
 
     override func layoutSubviews() {
@@ -61,12 +73,22 @@ final class ColumnView: UIView {
     }
 }
 
+/// A view that keeps its measured sizes until `invalidateCardLayout`.
+protocol SizeCaching: UIView {
+    func clearSizeCache()
+}
+
+extension ColumnView: SizeCaching {
+    func clearSizeCache() { sizes = [:] }
+}
+
 /// Finds the enclosing card and asks it to lay out again (after a hint opens
-/// or an image loads).
+/// or an image loads). Every container on the way forgets its sizes.
 extension UIView {
     func invalidateCardLayout() {
         var view: UIView? = self
         while let current = view {
+            (current as? SizeCaching)?.clearSizeCache()
             current.setNeedsLayout()
             current.invalidateIntrinsicContentSize()
             if let card = current as? CardView {
