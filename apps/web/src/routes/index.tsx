@@ -93,8 +93,8 @@ function Decks() {
             <div className="counts__row counts__row--head"><span>New</span><span>Lrn</span><span>Due</span></div>
           </div>
           {data.rows.map((r) => (
+            <div key={r.deck.id} className="deck-item">
             <Link
-              key={r.deck.id}
               to="/study"
               search={{ deck: r.deck.id }}
               className="deck-row"
@@ -116,6 +116,8 @@ function Decks() {
               </div>
               <Meter done={r.done} left={r.total} />
             </Link>
+            <Link to="/deck/$id" params={{ id: r.deck.id }} className="btn btn--ghost btn--sm deck-item__opts" aria-label={`${r.deck.title} options`}>Options</Link>
+            </div>
           ))}
         </div>
       ) : null}

@@ -211,7 +211,7 @@ function Study() {
   })
 
   const shown = revealed && cur?.back ? cur.back : cur?.front
-  const urls = useMediaUrls(shown?.media)
+  const [urls, mediaSettled] = useMediaUrls(shown?.media)
 
   // Autoplay (DECK §11 Rendering): front media when the card appears, the
   // newly visible media on the reveal.
@@ -223,11 +223,11 @@ function Study() {
   useEffect(() => {
     if (!autoKey || played.current === autoKey || !shown) return
     const list = shown.card.autoplay ?? []
-    if (list.length && list.every((p) => urls[p.src] || !shown.media[p.src]?.available)) {
+    if (list.length && mediaSettled) {
       played.current = autoKey
       playList(list, urls)
     }
-  }, [autoKey, shown, urls])
+  }, [autoKey, shown, urls, mediaSettled])
 
   const onPlay = (m: MediaSlot) => playList([{ key: m.key, kind: m.kind, src: m.src }], urls)
 

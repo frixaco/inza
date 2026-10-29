@@ -49,6 +49,8 @@ export function Palette({ onClose }: { onClose: () => void }) {
     () => [
       ...decks.map(({ d, left }) => ({ verb: 'Study', deck: d.title, meta: `${fmtInt(left)} left`, run: go(() => nav({ to: '/study', search: { deck: d.id } })) })),
       ...decks.map(({ d, counts }) => ({ verb: 'Browse', deck: d.title, meta: counts, run: go(() => nav({ to: '/browse', search: { deck: d.id } })) })),
+      ...decks.map(({ d }) => ({ verb: 'Options', deck: d.title, meta: '', run: go(() => nav({ to: '/deck/$id', params: { id: d.id } })) })),
+      { verb: 'Open', deck: 'stats', meta: '', run: go(() => nav({ to: '/stats', search: { deck: undefined } })) },
       { verb: 'Import', deck: 'deck package…', meta: '', run: go(() => nav({ to: '/import' })) },
       { verb: 'Open', deck: 'conflicts', meta: '', run: go(() => nav({ to: '/conflicts' })) },
       { verb: 'Open', deck: 'settings', meta: '', run: go(() => nav({ to: '/settings' })) },

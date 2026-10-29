@@ -50,6 +50,7 @@ function Shell({ children }: { children: ReactNode }) {
 const NAV = [
   { to: '/', label: 'Decks' },
   { to: '/browse', label: 'Browse' },
+  { to: '/stats', label: 'Stats' },
   { to: '/import', label: 'Import' },
   { to: '/conflicts', label: 'Conflicts' },
   { to: '/settings', label: 'Settings' },

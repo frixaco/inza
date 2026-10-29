@@ -268,3 +268,14 @@ a.badge { text-decoration: none; }
   .grades { gap: 6px; }
   .hide-sm { display: none; }
 }
+
+/* ── Deck row options link (a sibling of the row link, no nested anchors) ── */
+.deck-item { position: relative; }
+.deck-item .deck-row__text { padding-right: 76px; }
+.deck-item__opts { position: absolute; top: 32px; right: 164px; transform: translateY(-50%); }
+
+/* ── Stats forecast ────────────────────────────────────────── */
+.forecast { display: flex; align-items: flex-end; gap: 3px; height: 120px; }
+.forecast__day { flex: 1 1 0; height: 100%; display: flex; align-items: flex-end; }
+.forecast__day i { width: 100%; min-height: 1px; background: var(--heat-3); border-radius: 2px 2px 0 0; }
+.forecast__day i.is-today-bar { background: var(--ink); }

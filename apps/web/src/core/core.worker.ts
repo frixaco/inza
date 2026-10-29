@@ -33,14 +33,20 @@ function request(
   range: string | null,
   body: Uint8Array,
 ): { status: number; contentType: string; body: Uint8Array; retryAfterMs?: number } {
+  // An absolute URL is a presigned object-store URL (media, SYNC §10): sent
+  // as it is, never with the JWT (the URL carries its own signature).
+  const absolute = path.startsWith('https://') || path.startsWith('http://')
   const xhr = new XMLHttpRequest()
-  xhr.open(method, auth.base + path, false)
+  xhr.open(method, absolute ? path : auth.base + path, false)
   xhr.responseType = 'arraybuffer'
-  if (auth.token) xhr.setRequestHeader('Authorization', `Bearer ${auth.token}`)
-  if (contentType) xhr.setRequestHeader('Content-Type', contentType)
+  if (!absolute && auth.token) xhr.setRequestHeader('Authorization', `Bearer ${auth.token}`)
+  if (contentType && !absolute) xhr.setRequestHeader('Content-Type', contentType)
   if (range) xhr.setRequestHeader('Range', range)
   try {
-    xhr.send(method === 'GET' ? null : (body as Uint8Array<ArrayBuffer>))
+    // A PUT body as a Blob with no type, so the browser adds no Content-Type
+    // header that the presigned signature does not cover.
+    const payload = method === 'GET' ? null : method === 'PUT' ? new Blob([body as Uint8Array<ArrayBuffer>]) : (body as Uint8Array<ArrayBuffer>)
+    xhr.send(payload)
   } catch (e) {
     lastStatus = 0
     throw new HttpError(`server unreachable: ${(e as Error).message}`)
@@ -143,6 +149,18 @@ const handlers: Record<string, Handler> = {
       throw new Error(JSON.stringify({ ...err, status: lastStatus }))
     }
   },
+  // Media after an event sync: upload what the server lacks, prefetch the
+  // media of cards due soon (none on cellular or Save-Data).
+  syncMedia: (a) => json(need().syncMedia(request, JSON.stringify({ download: a.download ?? 'none' }))),
+  // One blob on demand: local bytes, else a checked download; null while no
+  // device has uploaded it yet.
+  fetchMedia: (a) => {
+    const b = need().fetchMedia(request, a.sha256)
+    return b ? b.buffer : null
+  },
+  mediaStatus: () => json(need().mediaStatus()),
+  liveRequest: () => need().liveRequest().buffer,
+  liveMessage: (a) => need().liveMessage(new Uint8Array(a.bytes)),
 }
 
 self.onmessage = async (ev: MessageEvent<WorkerRequest>) => {

@@ -90,7 +90,8 @@ class Core {
     window.addEventListener('storage', (e) => {
       if (e.key === 'inza.session') this.syncSoon(0)
     })
-    setInterval(() => this.syncSoon(0), PERIOD_MS)
+    // Every 5 minutes while open, if no live socket (SYNC §8.8).
+    setInterval(() => !this.live && this.syncSoon(0), PERIOD_MS)
     this.syncSoon(0)
     return new Promise<void>(() => {}) // hold the lock while the tab lives
   }
@@ -106,6 +107,12 @@ class Core {
   /** Runs an operation in this tab's worker (leader only). */
   private async execRaw(op: string, args: Record<string, unknown>): Promise<WorkerResponse> {
     await this.workerReady
+    if (op === 'fetchMedia') {
+      // An on-demand download talks to the server: give the worker a token.
+      const token = session() ? await getToken() : null
+      if (!token) return { id: 0, ok: true, value: null }
+      await this.toWorker('setAuth', { base: authConfig.server, token })
+    }
     const transfer = Object.values(args).filter((v): v is ArrayBuffer => v instanceof ArrayBuffer)
     const r = await this.toWorker(op, args, transfer)
     if (r.ok && WRITE_OPS.has(opKey(op, args))) {
@@ -165,6 +172,10 @@ class Core {
         this.post({ type: 'changed', ops: ['sync'] })
         this.emitChanged(['sync'])
         if (!rep.done) this.syncSoon(1_000)
+        else {
+          await this.syncMedia()
+          this.openLive()
+        }
       } else {
         this.failures++
         const offline = r.error.status === 0 && !navigator.onLine
@@ -191,6 +202,77 @@ class Core {
     if (!token) return { id: 0, ok: false, error: { kind: 'auth', message: 'Sign in again', status: 401 } }
     await this.toWorker('setAuth', { base: authConfig.server, token })
     return this.execRaw('sync', {})
+  }
+
+  /** Media sync after an event sync (SYNC §10): uploads blobs the server
+   *  lacks; prefetches the media of cards due soon, except on cellular or
+   *  with Save-Data, where media comes on demand only. */
+  private async syncMedia() {
+    const c = (navigator as Navigator & { connection?: { type?: string; saveData?: boolean } }).connection
+    const download = c && (c.saveData || c.type === 'cellular') ? 'none' : 'due_soon'
+    const r = await this.toWorker('syncMedia', { download })
+    if (!r.ok) {
+      console.warn('inza: media sync failed', r.error.message)
+      return
+    }
+    const rep = r.value as { downloaded: number; uploaded: number }
+    if (rep.downloaded) {
+      this.post({ type: 'changed', ops: ['media'] })
+      this.emitChanged(['media'])
+    }
+  }
+
+  // ---- live channel (SYNC §8.7) ----
+
+  private ws: WebSocket | null = null
+  private wsFailures = 0
+  private wsTimer: ReturnType<typeof setTimeout> | null = null
+
+  /** True while the live socket is open (then the 5-minute poll pauses). */
+  get live(): boolean {
+    return this.ws?.readyState === WebSocket.OPEN
+  }
+
+  /** Opens `GET /v1/sync/live`. Its first message is a sync request; then
+   *  the server pushes new events. A push applies only if its `from_cursor`
+   *  is the device cursor (the core checks); else one POST /v1/sync runs.
+   *  On failure: POST as usual, and the socket opens again with backoff. */
+  private async openLive() {
+    if (this.ws || this.wsTimer || !session() || typeof WebSocket === 'undefined') return
+    const token = await getToken()
+    if (!token || this.ws) return
+    const base = authConfig.server || location.origin
+    const ws = new WebSocket(`${base.replace(/^http/, 'ws')}/v1/sync/live?access_token=${encodeURIComponent(token)}`)
+    ws.binaryType = 'arraybuffer'
+    this.ws = ws
+    ws.onopen = async () => {
+      const r = await this.toWorker('liveRequest', {})
+      if (r.ok && ws.readyState === WebSocket.OPEN) ws.send(r.value as ArrayBuffer)
+    }
+    ws.onmessage = async (e: MessageEvent<ArrayBuffer>) => {
+      if (!(e.data instanceof ArrayBuffer)) return
+      this.wsFailures = 0
+      const r = await this.toWorker('liveMessage', { bytes: e.data }, [e.data])
+      if (r.ok && r.value === 'done') {
+        this.setStatus({ ...this.status, state: 'idle', lastSync: Date.now(), message: undefined })
+        this.post({ type: 'changed', ops: ['sync'] })
+        this.emitChanged(['sync'])
+        this.syncMedia()
+      } else {
+        this.syncSoon(0)
+      }
+    }
+    ws.onclose = (e) => {
+      if (this.ws === ws) this.ws = null
+      if (!session()) return
+      // 4001: the token expired; open again at once with a new one.
+      const delay = e.code === 4001 ? 0 : Math.random() * Math.min(PERIOD_MS, 1_000 * 2 ** Math.min(++this.wsFailures, 12))
+      this.wsTimer = setTimeout(() => {
+        this.wsTimer = null
+        if (e.code === 4001) getToken(true).then(() => this.openLive())
+        else this.syncSoon(0) // POST first; a successful sync opens the socket again
+      }, delay)
+    }
   }
 
   private setStatus(s: SyncStatus) {

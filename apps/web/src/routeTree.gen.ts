@@ -14,7 +14,9 @@ import { Route as BrowseRouteImport } from './routes/browse'
 import { Route as ConflictsRouteImport } from './routes/conflicts'
 import { Route as ImportRouteImport } from './routes/import'
 import { Route as SettingsRouteImport } from './routes/settings'
+import { Route as StatsRouteImport } from './routes/stats'
 import { Route as StudyRouteImport } from './routes/study'
+import { Route as DeckIdRouteImport } from './routes/deck.$id'
 import { Route as EditKeyRouteImport } from './routes/edit.$key'
 
 const IndexRoute = IndexRouteImport.update({
@@ -42,9 +44,19 @@ const SettingsRoute = SettingsRouteImport.update({
   path: '/settings',
   getParentRoute: () => rootRouteImport,
 } as any)
+const StatsRoute = StatsRouteImport.update({
+  id: '/stats',
+  path: '/stats',
+  getParentRoute: () => rootRouteImport,
+} as any)
 const StudyRoute = StudyRouteImport.update({
   id: '/study',
   path: '/study',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const DeckIdRoute = DeckIdRouteImport.update({
+  id: '/deck/$id',
+  path: '/deck/$id',
   getParentRoute: () => rootRouteImport,
 } as any)
 const EditKeyRoute = EditKeyRouteImport.update({
@@ -59,7 +71,9 @@ export interface FileRoutesByFullPath {
   '/conflicts': typeof ConflictsRoute
   '/import': typeof ImportRoute
   '/settings': typeof SettingsRoute
+  '/stats': typeof StatsRoute
   '/study': typeof StudyRoute
+  '/deck/$id': typeof DeckIdRoute
   '/edit/$key': typeof EditKeyRoute
 }
 export interface FileRoutesByTo {
@@ -68,7 +82,9 @@ export interface FileRoutesByTo {
   '/conflicts': typeof ConflictsRoute
   '/import': typeof ImportRoute
   '/settings': typeof SettingsRoute
+  '/stats': typeof StatsRoute
   '/study': typeof StudyRoute
+  '/deck/$id': typeof DeckIdRoute
   '/edit/$key': typeof EditKeyRoute
 }
 export interface FileRoutesById {
@@ -78,7 +94,9 @@ export interface FileRoutesById {
   '/conflicts': typeof ConflictsRoute
   '/import': typeof ImportRoute
   '/settings': typeof SettingsRoute
+  '/stats': typeof StatsRoute
   '/study': typeof StudyRoute
+  '/deck/$id': typeof DeckIdRoute
   '/edit/$key': typeof EditKeyRoute
 }
 export interface FileRouteTypes {
@@ -89,7 +107,9 @@ export interface FileRouteTypes {
     | '/conflicts'
     | '/import'
     | '/settings'
+    | '/stats'
     | '/study'
+    | '/deck/$id'
     | '/edit/$key'
   fileRoutesByTo: FileRoutesByTo
   to:
@@ -98,7 +118,9 @@ export interface FileRouteTypes {
     | '/conflicts'
     | '/import'
     | '/settings'
+    | '/stats'
     | '/study'
+    | '/deck/$id'
     | '/edit/$key'
   id:
     | '__root__'
@@ -107,7 +129,9 @@ export interface FileRouteTypes {
     | '/conflicts'
     | '/import'
     | '/settings'
+    | '/stats'
     | '/study'
+    | '/deck/$id'
     | '/edit/$key'
   fileRoutesById: FileRoutesById
 }
@@ -117,7 +141,9 @@ export interface RootRouteChildren {
   ConflictsRoute: typeof ConflictsRoute
   ImportRoute: typeof ImportRoute
   SettingsRoute: typeof SettingsRoute
+  StatsRoute: typeof StatsRoute
   StudyRoute: typeof StudyRoute
+  DeckIdRoute: typeof DeckIdRoute
   EditKeyRoute: typeof EditKeyRoute
 }
 
@@ -158,11 +184,25 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof SettingsRouteImport
       parentRoute: typeof rootRouteImport
     }
+    '/stats': {
+      id: '/stats'
+      path: '/stats'
+      fullPath: '/stats'
+      preLoaderRoute: typeof StatsRouteImport
+      parentRoute: typeof rootRouteImport
+    }
     '/study': {
       id: '/study'
       path: '/study'
       fullPath: '/study'
       preLoaderRoute: typeof StudyRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/deck/$id': {
+      id: '/deck/$id'
+      path: '/deck/$id'
+      fullPath: '/deck/$id'
+      preLoaderRoute: typeof DeckIdRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/edit/$key': {
@@ -181,7 +221,9 @@ const rootRouteChildren: RootRouteChildren = {
   ConflictsRoute: ConflictsRoute,
   ImportRoute: ImportRoute,
   SettingsRoute: SettingsRoute,
+  StatsRoute: StatsRoute,
   StudyRoute: StudyRoute,
+  DeckIdRoute: DeckIdRoute,
   EditKeyRoute: EditKeyRoute,
 }
 export const routeTree = rootRouteImport

@@ -375,6 +375,61 @@ export interface UserSettingsView {
   typed_answers: boolean
 }
 
+export interface PresetView {
+  id: string
+  name: string
+  autoplay: boolean
+  preset: {
+    new_per_day: number
+    reviews_per_day: number
+    learning_steps_mins: number[]
+    relearning_steps_mins: number[]
+    maximum_interval_days: number
+    desired_retention: number
+    fsrs_parameters: number[]
+    leech_threshold: number
+    leech_action: 'tag' | 'suspend'
+    bury_new: boolean
+    bury_reviews: boolean
+    bury_interday_learning: boolean
+    order: {
+      new_gather: 'deck' | 'position_ascending' | 'position_descending' | 'random_notes' | string
+      review_order: string
+      new_review_mix: string
+      interday_learning_mix: string
+    }
+  }
+}
+
+export interface Stats {
+  due: DueCounts
+  total_cards: number
+  new_cards: number
+  learning_cards: number
+  review_cards: number
+  suspended_cards: number
+  archived_cards: number
+  reviews_today: number
+  time_today_ms: number
+  forecast: { day: number; learning: number; review: number }[]
+  retention: {
+    young_passed: number
+    young_failed: number
+    mature_passed: number
+    mature_failed: number
+    retention: number | null
+    young_retention: number | null
+    mature_retention: number | null
+  }
+}
+
+export interface MediaStatus {
+  local: number
+  pending_upload: number
+  missing: number
+  missing_due_soon: number
+}
+
 // ---- import ----
 
 export type Pick = 'learner' | 'package'

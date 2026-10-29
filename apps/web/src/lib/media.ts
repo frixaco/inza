@@ -1,6 +1,7 @@
-// Media blobs on this device as object URLs, and sequential playback.
-// Blobs that are not on this device show a placeholder (SYNC §10); on-demand
-// download through /v1/media is not wired in the web client yet.
+// Media blobs as object URLs, and sequential playback. A blob that is not
+// on this device shows a placeholder while the core downloads it on demand
+// (`fetchMedia`, SYNC §10); it is tried again after the next sync when no
+// device has uploaded it yet.
 
 import { useEffect, useState } from 'react'
 import { core } from '../core/client'
@@ -14,10 +15,11 @@ const MIME: Record<string, string> = {
 
 const cache = new Map<string, Promise<string | null>>()
 
-function blobUrl(sha256: string, path: string): Promise<string | null> {
-  let p = cache.get(sha256)
+function blobUrl(info: MediaInfo, path: string): Promise<string | null> {
+  let p = cache.get(info.sha256)
   if (!p) {
-    p = core.run<ArrayBuffer | null>('media', { sha256 }).then(
+    // Local bytes directly; else the core downloads and checks the blob.
+    p = core.run<ArrayBuffer | null>(info.available ? 'media' : 'fetchMedia', { sha256: info.sha256 }).then(
       (buf) => {
         if (!buf) return null
         const ext = path.split('.').pop()?.toLowerCase() ?? ''
@@ -25,34 +27,40 @@ function blobUrl(sha256: string, path: string): Promise<string | null> {
       },
       () => null,
     )
-    cache.set(sha256, p)
+    // Not there yet (offline, or not uploaded): forget it, so it is tried again.
+    p.then((u) => u || cache.delete(info.sha256))
+    cache.set(info.sha256, p)
   }
   return p
 }
 
-/** Asset path → object URL, for the available media of a shown card. */
-export function useMediaUrls(media: Record<string, MediaInfo> | undefined): Record<string, string> {
+/** Asset path → object URL for the media of a shown card, and whether every
+ *  lookup has finished (so autoplay can wait for downloads). */
+export function useMediaUrls(media: Record<string, MediaInfo> | undefined): [Record<string, string>, boolean] {
   const [urls, setUrls] = useState<Record<string, string>>({})
-  const key = media ? Object.entries(media).map(([k, v]) => `${k}=${v.sha256}:${v.available}`).join('|') : ''
+  const [settledKey, setSettledKey] = useState<string | null>(null)
+  const [round, setRound] = useState(0)
+  const key = media ? Object.entries(media).map(([k, v]) => `${k}=${v.sha256}`).join('|') : ''
+
+  // Missing blobs may arrive with a sync (another device uploaded them).
+  useEffect(() => core.onChanged((ops) => (ops.includes('sync') || ops.includes('media')) && setRound((r) => r + 1)), [])
+
   useEffect(() => {
     if (!media) return
     let live = true
-    Promise.all(
-      Object.entries(media)
-        .filter(([, v]) => v.available)
-        .map(async ([path, v]) => [path, await blobUrl(v.sha256, path)] as const),
-    ).then((pairs) => {
+    Promise.all(Object.entries(media).map(async ([path, v]) => [path, await blobUrl(v, path)] as const)).then((pairs) => {
       if (!live) return
       const out: Record<string, string> = {}
       for (const [p, u] of pairs) if (u) out[p] = u
       setUrls(out)
+      setSettledKey(key)
     })
     return () => {
       live = false
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [key])
-  return urls
+  }, [key, round])
+  return [urls, settledKey === key]
 }
 
 let current: HTMLMediaElement | null = null
