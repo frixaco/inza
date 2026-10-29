@@ -1,0 +1,7 @@
+# With the repository's docker-compose.yml: the server's public URLs go
+# through the fault proxy, as the emulator sees the host (10.0.2.2).
+services:
+  server:
+    environment:
+      PUBLIC_URL: http://10.0.2.2:18520
+      S3_PUBLIC_ENDPOINT: http://10.0.2.2:18522

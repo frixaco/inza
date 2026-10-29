@@ -10,7 +10,7 @@ import androidx.compose.ui.test.SemanticsNodeInteraction
 import androidx.compose.ui.test.captureToImage
 import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasText
-import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
@@ -53,18 +53,18 @@ class EndToEndTest {
     @get:Rule
     val compose = createAndroidComposeRule<MainActivity>()
 
-    private val instrumentation = InstrumentationRegistry.getInstrumentation()
+    private val d = Driver(compose)
+    private val instrumentation = d.instrumentation
 
     /** A screenshot of each failure, to see what the screen showed. */
     @get:Rule
     val onFailure = object : org.junit.rules.TestWatcher() {
         override fun failed(e: Throwable, description: org.junit.runner.Description) {
-            instrumentation.uiAutomation.takeScreenshot()?.let { save(it, "failed-${description.methodName}") }
+            d.screenshot("failed-${description.methodName}")
         }
     }
-    private val app = instrumentation.targetContext.applicationContext as InzaApplication
-    private val graph get() = app.graph.getOrThrow()
-    private val server: String? = InstrumentationRegistry.getArguments().getString("server")
+    private val graph get() = d.graph
+    private val server: String? = d.server
 
     @Before
     fun clean() {
@@ -77,17 +77,10 @@ class EndToEndTest {
     @After
     fun release() {
         Intents.release()
-        shell("cmd connectivity airplane-mode disable")
+        d.shell("cmd connectivity airplane-mode disable")
     }
 
-    private fun shell(command: String) {
-        instrumentation.uiAutomation.executeShellCommand(command).close()
-    }
-
-    private fun waitFor(text: String, timeoutMs: Long = 20_000): SemanticsNodeInteraction {
-        compose.waitUntil(timeoutMs) { compose.onAllNodes(hasText(text, substring = true)).fetchSemanticsNodes().isNotEmpty() }
-        return compose.onAllNodes(hasText(text, substring = true))[0]
-    }
+    private fun waitFor(text: String, timeoutMs: Long = 20_000) = d.waitFor(text, timeoutMs)
 
     /**
      * This run's deck ID. A deck deleted by an earlier run keeps its notes'
@@ -96,39 +89,13 @@ class EndToEndTest {
      */
     private val deckId = "test/media-${System.currentTimeMillis()}"
 
-    /** Zips the androidTest asset folder [name], with this run's deck ID, into a file of the app, as a picker would hand it over. */
-    private fun packageFile(name: String): File {
-        val assets = instrumentation.context.assets
-        val out = File(instrumentation.targetContext.filesDir, "test/$name.zip").apply { parentFile!!.mkdirs() }
-        fun walk(path: String): List<String> = assets.list(path)!!.flatMap { child ->
-            val p = "$path/$child"
-            if (assets.list(p)!!.isEmpty()) listOf(p) else walk(p)
-        }
-        ZipOutputStream(out.outputStream()).use { zip ->
-            for (path in walk(name)) {
-                zip.putNextEntry(ZipEntry(path.removePrefix("$name/")))
-                if (path.endsWith("/deck.yaml")) {
-                    zip.write(assets.open(path).use { String(it.readBytes()) }.replace("id: test/media", "id: $deckId").toByteArray())
-                } else {
-                    assets.open(path).use { it.copyTo(zip) }
-                }
-                zip.closeEntry()
-            }
-        }
-        return out
-    }
+    private fun importPicked(name: String, title: String) = d.importPicked(d.packageFile(name, deckId), title)
 
-    private fun answerPicker(action: String, uri: Uri) {
-        intending(hasAction(action)).respondWith(Instrumentation.ActivityResult(Activity.RESULT_OK, Intent().setData(uri)))
-    }
+    private fun answerPicker(action: String, uri: Uri) = d.answerPicker(action, uri)
 
-    private fun importPicked(name: String, title: String) {
-        answerPicker(Intent.ACTION_OPEN_DOCUMENT, Uri.fromFile(packageFile(name)))
-        waitFor("Import a deck").performClick()
-        compose.waitUntil(20_000) { compose.onAllNodes(androidx.compose.ui.test.hasTestTag("apply")).fetchSemanticsNodes().isNotEmpty() }
-        compose.onNodeWithTag("apply").performScrollTo().performClick()
-        waitFor("Imported $title.")
-    }
+    private fun save(bitmap: Bitmap, name: String) = d.save(bitmap, name)
+
+    private fun shell(command: String) = d.shell(command)
 
     @Test
     fun aPickedPackageImportsAndExportsWithItsIds() {
@@ -233,17 +200,7 @@ class EndToEndTest {
         compose.waitUntil(60_000) { (graph.sync.status.value.outcome as? SyncOutcome.Synced)?.waiting == 0 }
         waitFor("Synced just now")
         compose.waitUntil(30_000) { runBlocking { graph.core.mediaStatus().pendingUpload } == 0 }
-    }
-
-    private fun distinctColors(bitmap: Bitmap): Int {
-        val pixels = IntArray(bitmap.width * bitmap.height)
-        bitmap.copy(Bitmap.Config.ARGB_8888, false).getPixels(pixels, 0, bitmap.width, 0, 0, bitmap.width, bitmap.height)
-        return pixels.toSet().size
-    }
-
-    /** Keeps a screenshot for a person to look at (`adb pull` from the app's files). */
-    private fun save(bitmap: Bitmap, name: String) {
-        val dir = File(instrumentation.targetContext.getExternalFilesDir(null), "e2e").apply { mkdirs() }
-        File(dir, "$name.png").outputStream().use { bitmap.compress(Bitmap.CompressFormat.PNG, 100, it) }
+        // The app is open, so the live socket opens again too.
+        d.until("live socket open again") { graph.sync.live.value }
     }
 }
