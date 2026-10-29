@@ -656,3 +656,32 @@ fn jitter() -> u64 {
     use std::hash::BuildHasher;
     std::collections::hash_map::RandomState::new().hash_one(())
 }
+
+#[cfg(test)]
+mod props {
+    use super::*;
+    use proptest::prelude::*;
+
+    proptest! {
+        #[test]
+        fn retry_after_seconds_never_overflow(n in any::<u64>(), pad in " {0,2}") {
+            prop_assert_eq!(retry_after_ms(&format!("{pad}{n}{pad}")), Some(n.saturating_mul(1000)));
+        }
+
+        #[test]
+        fn retry_after_takes_any_text(s in ".*") {
+            let _ = retry_after_ms(&s);
+        }
+    }
+
+    #[test]
+    fn retry_after_dates() {
+        assert_eq!(retry_after_ms("Wed, 21 Oct 2015 07:28:00 GMT"), Some(0));
+        let later =
+            httpdate::fmt_http_date(std::time::SystemTime::now() + Duration::from_secs(120));
+        let ms = retry_after_ms(&later).unwrap();
+        assert!((100_000..=120_000).contains(&ms), "{ms}");
+        assert_eq!(retry_after_ms("-5"), None);
+        assert_eq!(retry_after_ms("soon"), None);
+    }
+}

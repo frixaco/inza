@@ -402,3 +402,105 @@ mod tests {
         );
     }
 }
+
+#[cfg(test)]
+mod props {
+    use super::*;
+    use proptest::prelude::*;
+
+    fn unknown_at(text: &str) -> (Option<u32>, Option<u32>) {
+        let e = Source {
+            text: text.into(),
+            name: "--note".into(),
+            dir: ".".into(),
+        }
+        .parse()
+        .unwrap_err();
+        let p = e
+            .problems
+            .iter()
+            .find(|p| p.code == ErrorCode::FieldUnknown)
+            .unwrap_or_else(|| panic!("no unknown field in {:?}", e.problems));
+        (p.line, p.column)
+    }
+
+    proptest! {
+        /// A problem points at its line and column of the text as given,
+        /// whatever comes before the note and whether it has an `id`.
+        #[test]
+        fn block_note_problems_keep_their_lines(
+            lead in proptest::collection::vec(prop_oneof![Just(""), Just("# c"), Just("  ")], 0..4),
+            start in any::<bool>(),
+            with_id in any::<bool>(),
+            at in 0usize..4,
+        ) {
+            let mut fields = vec!["type: prompt_response", "prompt: P", "answer: A"];
+            if with_id {
+                fields.insert(0, "id: x");
+            }
+            let at = at.min(fields.len());
+            fields.insert(at, "zzz: q");
+            let mut lines: Vec<&str> = lead.clone();
+            if start {
+                lines.push("---");
+            }
+            let first = lines.len();
+            lines.extend(&fields);
+            let text = lines.join("\n");
+            prop_assert_eq!(
+                unknown_at(&text),
+                (Some((first + at + 1) as u32), Some(1)),
+                "{}", text
+            );
+        }
+
+        #[test]
+        fn flow_note_problems_keep_their_columns(
+            pad in " {0,3}",
+            with_id in any::<bool>(),
+            at in 0usize..3,
+        ) {
+            let mut fields = vec!["type: prompt_response", "prompt: P", "answer: A"];
+            if with_id {
+                fields.insert(0, "id: x");
+            }
+            let at = at.min(fields.len());
+            fields.insert(at, "zzz: q");
+            let text = format!("{pad}{{{}}}", fields.join(", "));
+            let col = text.find("zzz").unwrap() as u32 + 1;
+            prop_assert_eq!(unknown_at(&text), (Some(1), Some(col)), "{}", text);
+        }
+
+        #[test]
+        fn multi_line_flow_note_problems_keep_their_positions(
+            breaks in proptest::collection::vec(any::<bool>(), 4),
+            with_id in any::<bool>(),
+            at in 0usize..3,
+        ) {
+            let mut fields = vec!["type: prompt_response", "prompt: \"{P}\"", "answer: A"];
+            if with_id {
+                fields.insert(0, "id: x");
+            }
+            let at = at.min(fields.len());
+            fields.insert(at, "zzz: q");
+            let mut text = String::from("{");
+            for (i, f) in fields.iter().enumerate() {
+                if i > 0 {
+                    text.push_str(if breaks[i - 1] { ",\n  " } else { ", " });
+                }
+                text.push_str(f);
+            }
+            text.push('}');
+            let i = text.find("zzz").unwrap();
+            let line = text[..i].matches('\n').count() as u32 + 1;
+            let col = (i - text[..i].rfind('\n').map_or(0, |n| n + 1)) as u32 + 1;
+            prop_assert_eq!(unknown_at(&text), (Some(line), Some(col)), "{}", text);
+        }
+
+        /// Any text parses to one note or problems; never a panic.
+        #[test]
+        fn any_text_is_a_note_or_problems(text in ".{0,80}") {
+            let _ = Source { text, name: "--note".into(), dir: ".".into() }.parse();
+        }
+    }
+}

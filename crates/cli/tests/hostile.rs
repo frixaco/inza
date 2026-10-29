@@ -88,3 +88,34 @@ fn pipes_and_devices_never_block_a_package_read() {
         "usage",
     );
 }
+
+#[test]
+fn values_may_start_with_a_hyphen_after_an_equals_sign() {
+    let e = Env::new();
+    e.ok(&["deck", "create", "me/h", "H"]);
+    assert_eq!(
+        e.ok(&["deck", "edit", "me/h", "--title=-5 days"])["title"],
+        "-5 days"
+    );
+    e.ok(&[
+        "note",
+        "add",
+        "me/h",
+        "--note={id: a, type: prompt_response, prompt: P, answer: '-1'}",
+    ]);
+    e.ok(&["note", "edit", "me/h:a", "--set=answer=-2"]);
+    let v = e.ok(&["note", "show", "me/h:a"]);
+    assert_eq!(v["note"]["answer"][0]["html"], "-2");
+    assert_eq!(
+        e.ok(&["card", "list", "--text=-2"])
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+    // Without `=`, an option never takes the next flag as its text: an
+    // unquoted empty variable must not set the title to `--json`.
+    let o = e.run(&["deck", "edit", "me/h", "--title", "--json"]);
+    assert_eq!(o.status.code(), Some(2));
+    assert_eq!(e.ok(&["deck", "list"])[0]["title"], "-5 days");
+}

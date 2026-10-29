@@ -238,3 +238,37 @@ mod tests {
         assert!(Profile::open(Some(dir.path().into()), "default", None).is_err());
     }
 }
+
+#[cfg(test)]
+mod props {
+    use super::*;
+    use proptest::prelude::*;
+
+    proptest! {
+        /// A valid profile name is one segment under the profiles folder.
+        #[test]
+        fn profile_names_never_leave_the_profiles_folder(name in "[a-zA-Z0-9._/\\\\ -]{0,12}|.*") {
+            if check_name(&name).is_ok() {
+                let base = Path::new("/base/profiles");
+                let p = base.join(&name);
+                prop_assert_eq!(p.parent(), Some(base), "{}", name);
+                prop_assert!(name != "." && name != "..");
+            }
+        }
+
+        /// Normalizing is idempotent, keeps the scheme, and never leaves a
+        /// trailing `/` or whitespace; a URL without a host is refused.
+        #[test]
+        fn server_urls_normalize_once(s in "( |\t)?(https?://|ftp://|)[a-z0-9.:/ \t-]{0,20}/*( )?") {
+            match normalize_server(&s) {
+                Ok(n) => {
+                    prop_assert_eq!(normalize_server(&n).ok(), Some(n.clone()));
+                    prop_assert!(!n.ends_with('/') && n.trim() == n, "{:?}", n);
+                    let host = n.strip_prefix("https://").or_else(|| n.strip_prefix("http://"));
+                    prop_assert!(host.is_some_and(|h| !h.is_empty() && !h.contains(char::is_whitespace)), "{:?}", n);
+                }
+                Err(e) => prop_assert_eq!(e.kind, "usage"),
+            }
+        }
+    }
+}

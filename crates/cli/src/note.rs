@@ -192,7 +192,8 @@ fn each_note(
 }
 
 /// Replaces top-level fields (`--set FIELD=VALUE`; an empty value removes
-/// the field). The result goes through the deck parser like a note given as
+/// the field). VALUE is JSON when it parses as JSON, except a number, which
+/// is text. The result goes through the deck parser like a note given as
 /// text, so short forms work and problems read the same.
 pub fn set_fields(note: &format::Note, set: &[String]) -> Result<format::Note> {
     let mut v = serde_json::to_value(note).expect("a note serializes");
@@ -200,14 +201,18 @@ pub fn set_fields(note: &format::Note, set: &[String]) -> Result<format::Note> {
     for kv in set {
         let (k, val) = kv
             .split_once('=')
+            .filter(|(k, _)| !k.trim().is_empty())
             .ok_or_else(|| Error::usage(format!("--set {kv}: use FIELD=VALUE")))?;
         if k == "id" || k == "type" {
             return Err(Error::usage(format!(
                 "--set cannot change `{k}`; give the whole note instead"
             )));
         }
-        let val: Value =
-            serde_json::from_str(val).unwrap_or_else(|_| Value::String(val.to_string()));
+        // No top-level note field is a number, so `answer=42` is text.
+        let val = match serde_json::from_str(val) {
+            Ok(Value::Number(_)) | Err(_) => Value::String(val.to_string()),
+            Ok(v) => v,
+        };
         if val.is_null() || val == json!("") {
             obj.remove(k);
         } else {
@@ -387,8 +392,59 @@ mod tests {
         assert_eq!(v["tags"], json!(["a", "b"]));
         assert_eq!(n.id, "ox");
         assert!(set_fields(&note, &["id=x".into()]).is_err());
+        // A number is text: no top-level field is a number.
+        let n = set_fields(&note, &["answer=-2".into(), "prompt=42".into()]).unwrap();
+        let v = serde_json::to_value(&n).unwrap();
+        assert_eq!(
+            (&v["answer"][0]["html"], &v["prompt"][0]["html"]),
+            (&json!("-2"), &json!("42"))
+        );
+        assert_eq!(set_fields(&note, &["=x".into()]).unwrap_err().kind, "usage");
         // The result is validated like any note.
         let e = set_fields(&note, &["answer=<div class=\"x\">A</div>".into()]).unwrap_err();
         assert_eq!(e.kind, "deck");
+    }
+}
+
+#[cfg(test)]
+mod props {
+    use super::*;
+    use proptest::prelude::*;
+
+    fn note() -> format::Note {
+        Source {
+            text: "{id: ox, type: prompt_response, prompt: P, answer: A}".into(),
+            name: "test".into(),
+            dir: ".".into(),
+        }
+        .parse()
+        .unwrap()
+    }
+
+    proptest! {
+        /// Any FIELD=VALUE gives a valid note or an error; the note's ID
+        /// and type never change.
+        #[test]
+        fn set_never_changes_the_id_or_type(kvs in proptest::collection::vec(".{0,30}", 1..4)) {
+            let n = note();
+            if let Ok(m) = set_fields(&n, &kvs) {
+                prop_assert_eq!(&m.id, &n.id);
+                prop_assert_eq!(m.note_type(), n.note_type());
+            }
+        }
+
+        /// Plain text, numbers included, is the field's text.
+        #[test]
+        fn set_text_is_the_html(v in "[a-zA-Z0-9 .,!?-]{0,30}[a-zA-Z0-9]") {
+            let m = set_fields(&note(), &[format!("answer={v}")]).unwrap();
+            let j = serde_json::to_value(&m).unwrap();
+            prop_assert_eq!(&j["answer"], &json!([{"html": v}]));
+        }
+
+        #[test]
+        fn set_needs_a_field_name(k in "[ \t]*", v in ".{0,10}") {
+            let e = set_fields(&note(), &[format!("{k}={v}")]).unwrap_err();
+            prop_assert_eq!(e.kind, "usage");
+        }
     }
 }
