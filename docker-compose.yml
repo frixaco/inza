@@ -6,6 +6,10 @@
 #   curl -H "authorization: Bearer $TOKEN" localhost:8080/v1/sync/buckets -o /dev/null -w '%{http_code}\n'
 #
 # MinIO console: http://localhost:9001 (inza / inza-secret).
+#
+# Host ports are variables, so a second stack can run next to this one:
+#   INZA_PORT=18180 INZA_PG_PORT=18181 INZA_S3_PORT=18182 INZA_S3_CONSOLE_PORT=18183 \
+#     docker compose -p inza-2 up --build
 
 services:
   postgres:
@@ -14,10 +18,10 @@ services:
       POSTGRES_USER: inza
       POSTGRES_PASSWORD: inza
       POSTGRES_DB: inza
-    ports: ["5433:5432"]
+    ports: ["127.0.0.1:${INZA_PG_PORT:-5433}:5432"]
     volumes: [pgdata:/var/lib/postgresql/data]
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U inza"]
+      test: ["CMD-SHELL", "pg_isready -U inza -h 127.0.0.1"]
       interval: 2s
       retries: 30
 
@@ -29,8 +33,14 @@ services:
     environment:
       MINIO_ROOT_USER: inza
       MINIO_ROOT_PASSWORD: inza-secret
-    ports: ["9000:9000", "9001:9001"]
+    ports:
+      - "127.0.0.1:${INZA_S3_PORT:-9000}:9000"
+      - "127.0.0.1:${INZA_S3_CONSOLE_PORT:-9001}:9001"
     volumes: [miniodata:/data]
+    healthcheck:
+      test: ["CMD", "curl", "-fs", "http://127.0.0.1:9000/minio/health/live"]
+      interval: 2s
+      retries: 30
 
   server:
     build:
@@ -39,15 +49,15 @@ services:
         FEATURES: dev-issuer
     depends_on:
       postgres: { condition: service_healthy }
-      minio: { condition: service_started }
-    ports: ["8080:8080"]
+      minio: { condition: service_healthy }
+    ports: ["127.0.0.1:${INZA_PORT:-8080}:8080"]
     environment:
       PORT: "8080"
-      PUBLIC_URL: http://localhost:8080
+      PUBLIC_URL: http://localhost:${INZA_PORT:-8080}
       DATABASE_URL: postgres://inza:inza@postgres:5432/inza
       S3_ENDPOINT: http://minio:9000
       # Presigned URLs must name a host that devices reach.
-      S3_PUBLIC_ENDPOINT: http://localhost:9000
+      S3_PUBLIC_ENDPOINT: http://localhost:${INZA_S3_PORT:-9000}
       S3_BUCKET: inza-media
       S3_ACCESS_KEY_ID: inza
       S3_SECRET_ACCESS_KEY: inza-secret
