@@ -585,7 +585,7 @@ impl CoreOps {
         .map_err(storage)?;
         if r.rows_affected() == 0 {
             return Err(invalid(
-                "the confirmation token is unknown, expired, or was made for other arguments: call again without `confirm` for a new dry run",
+                "the confirmation token is unknown, expired, or was made for other arguments, or what the call would delete changed since the dry run: call again without `confirm` for a new dry run",
             ));
         }
         Ok(())

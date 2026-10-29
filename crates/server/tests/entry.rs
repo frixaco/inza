@@ -850,3 +850,71 @@ fn mcp_imports_a_package_with_media_as_large_as_the_api_takes() {
         .expect("downloadable");
     assert!(got == audio);
 }
+
+#[test]
+fn deleting_review_history_deletes_only_what_the_dry_run_listed() {
+    let ts = TestServer::start();
+    let tok = ts.token("alice");
+    let mut a = store();
+    a.apply_import(
+        &import::prepare_path(fixture()).unwrap(),
+        &ImportChoices::default(),
+    )
+    .unwrap();
+    a.answer(
+        "example/kaishi:oxygen:",
+        inza_core::sched::Grade::Good,
+        1500,
+        &Default::default(),
+    )
+    .unwrap();
+    sync(&mut a, &ts, &tok);
+    let args = json!({"deck": DECK, "idempotency_key": "hist-deck"});
+    let (st, dry) = api(
+        &ts,
+        &tok,
+        "/v1/api/tools/delete_review_history",
+        args.clone(),
+    );
+    assert_eq!(st, 200, "{dry}");
+    assert_eq!(dry["reviews"], 1, "{dry}");
+    // Another card of the deck gets a review after the dry run.
+    a.answer(
+        "example/kaishi:wa-topic:c1",
+        inza_core::sched::Grade::Good,
+        1500,
+        &Default::default(),
+    )
+    .unwrap();
+    sync(&mut a, &ts, &tok);
+    // The confirmation was for one review: it does not delete the new one.
+    let mut real = args.clone();
+    real["confirm"] = dry["confirm_token"].clone();
+    let (st, e) = api(&ts, &tok, "/v1/api/tools/delete_review_history", real);
+    assert_eq!(st, 422, "{e}");
+    sync(&mut a, &ts, &tok);
+    assert_eq!(
+        a.card_history("example/kaishi:wa-topic:c1").unwrap().len(),
+        1
+    );
+    assert_eq!(a.card_history("example/kaishi:oxygen:").unwrap().len(), 1);
+    // A new dry run lists both; its token deletes both.
+    let (_, dry) = api(
+        &ts,
+        &tok,
+        "/v1/api/tools/delete_review_history",
+        args.clone(),
+    );
+    assert_eq!(dry["reviews"], 2, "{dry}");
+    let mut real = args;
+    real["confirm"] = dry["confirm_token"].clone();
+    let (st, r) = api(&ts, &tok, "/v1/api/tools/delete_review_history", real);
+    assert_eq!(st, 200, "{r}");
+    assert_eq!(r["result"]["deleted_reviews"], 2, "{r}");
+    sync(&mut a, &ts, &tok);
+    assert!(
+        a.card_history("example/kaishi:wa-topic:c1")
+            .unwrap()
+            .is_empty()
+    );
+}

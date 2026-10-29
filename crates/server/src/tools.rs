@@ -1081,7 +1081,12 @@ async fn delete_history(
         })
         .await?;
     let reviews: usize = cards.iter().map(|(_, n)| n).sum();
-    let hash = args_hash(&a);
+    // The token confirms what the dry run listed: the arguments and the
+    // reviews of each card. A review added since then makes it fail, so
+    // nothing is deleted that the learner was not shown.
+    let hash = inza_sync::types::hex(&inza_sync::types::sha256(
+        format!("{}{}", args_hash(&a), json!(cards)).as_bytes(),
+    ));
     let Some(token) = opt_str(&a, "confirm")? else {
         let token = ops
             .new_confirm_token(account, "delete_review_history", &hash)
