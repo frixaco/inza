@@ -21,6 +21,7 @@ export default defineConfig({
     proxy: {
       '/v1': { target: server, ws: true, changeOrigin: true },
       '/dev-issuer': { target: server, changeOrigin: true },
+      '/.well-known': { target: server, changeOrigin: true },
     },
   },
   worker: { format: 'es' },
