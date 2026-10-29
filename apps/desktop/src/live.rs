@@ -5,8 +5,9 @@
 //! `Store::live_message`).
 //!
 //! The socket is blocking and lives on the sync thread. The worker polls it
-//! between triggers: a read waits at most [`POLL`], so a push reaches the
-//! store within a few milliseconds of its arrival.
+//! between triggers (every `LIVE_POLL`, sync.rs): a read waits at most
+//! [`POLL`], so a push reaches the store within a quarter second of its
+//! arrival.
 //!
 //! A socket can die without a close: a router drops the connection, a
 //! laptop sleeps, a proxy stops forwarding (half-open). The socket sends a

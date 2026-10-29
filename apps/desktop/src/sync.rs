@@ -41,8 +41,10 @@ const DEBOUNCE: Duration = Duration::from_secs(2);
 const PERIOD: Duration = Duration::from_secs(5 * 60);
 const BACKOFF_BASE: Duration = Duration::from_secs(1);
 const BACKOFF_CAP: Duration = Duration::from_secs(5 * 60);
-/// While the live socket is open, the worker reads it this often.
-const LIVE_POLL: Duration = Duration::from_millis(20);
+/// While the live socket is open, the worker reads it this often: a push
+/// waits at most this long (SYNC §1 allows 2 s), and an idle app wakes 4
+/// times a second, not 50.
+const LIVE_POLL: Duration = Duration::from_millis(250);
 /// A live request without a reply in this time falls back to POST.
 const LIVE_REPLY: Duration = Duration::from_secs(15);
 /// Socket rounds in a row that end with more to do before POST takes over.
