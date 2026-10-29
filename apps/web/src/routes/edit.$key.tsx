@@ -4,7 +4,7 @@ import { core, CoreCallError, errorMessage } from '../core/client'
 import { useCore } from '../core/hooks'
 import type { CoreError, Note, NoteView, Part } from '../core/types'
 import { nextClozeId } from '../lib/cloze'
-import { fmtInt, isMac } from '../lib/format'
+import { fmtInt, isMac, tooLargeText } from '../lib/format'
 
 export const Route = createFileRoute('/edit/$key')({ component: Edit })
 
@@ -123,7 +123,9 @@ function Edit() {
       ].filter(Boolean)
       setResult(said.length ? `Saved: ${said.join(', ')}.` : 'Saved.')
     } catch (e) {
-      setError(e instanceof CoreCallError ? e.core : { kind: 'internal', message: errorMessage(e) })
+      const err = e instanceof CoreCallError ? e.core : { kind: 'internal', message: errorMessage(e) }
+      const big = tooLargeText(err.message)
+      setError(big ? { ...err, message: big.replace('A note is', 'This note is') } : err)
     } finally {
       setBusy(false)
     }
