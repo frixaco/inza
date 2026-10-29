@@ -212,7 +212,7 @@ fn interactive(cx: &Ctx, s: &mut Store, filter: &StudyFilter) -> Result {
         stdout_line(format!(
             "\n{}  {}",
             counts_line(counts, a),
-            a.dim(&front.deck_title)
+            a.dim(&crate::paint::clean(&front.deck_title))
         ));
         stdout_line(format!(
             "\n{}\n",
@@ -227,9 +227,9 @@ fn interactive(cx: &Ctx, s: &mut Store, filter: &StudyFilter) -> Result {
         let mut typed: BTreeMap<u32, String> = BTreeMap::new();
         if front.card.typed.is_empty() {
             let keys = if has_hint {
-                "[Enter] show the answer · h hint · q quit "
+                "[Enter] show the answer · h hint · b bury · s suspend · u undo · q quit "
             } else {
-                "[Enter] show the answer · q quit "
+                "[Enter] show the answer · b bury · s suspend · u undo · q quit "
             };
             loop {
                 let Some(l) = ask(&mut lines, &a.dim(keys)) else {
@@ -249,7 +249,11 @@ fn interactive(cx: &Ctx, s: &mut Store, filter: &StudyFilter) -> Result {
                         };
                         stdout_line(format!("\n{}\n", open.card(&front.card)));
                     }
-                    _ => break,
+                    k => match session_key(k, s, &id, &mut session, &mut studied, a)? {
+                        Some(true) => continue 'cards,
+                        Some(false) => {}
+                        None => break,
+                    },
                 }
             }
         } else {
@@ -327,39 +331,16 @@ fn interactive(cx: &Ctx, s: &mut Store, filter: &StudyFilter) -> Result {
                 "2" => break Grade::Hard,
                 "3" | "" => break Grade::Good,
                 "4" => break Grade::Easy,
-                "u" => {
-                    // An undone answer brings its card back to the queue.
-                    let Some(was_answer) = session.pop() else {
-                        stdout_line(a.dim("Nothing to undo in this session."));
-                        continue;
-                    };
-                    let label = s.undo()?;
-                    if was_answer {
-                        studied -= 1;
-                    }
-                    stdout_line(a.dim(&format!("Undone: {label}.")));
-                }
-                "b" => {
-                    s.bury(std::slice::from_ref(&id))?;
-                    session.push(false);
-                    stdout_line(a.dim("Buried until tomorrow."));
-                }
-                "s" => {
-                    s.suspend(std::slice::from_ref(&id), true)?;
-                    session.push(false);
-                    stdout_line(a.dim("Suspended."));
-                }
                 "q" => {
                     bye(studied);
                     return Ok(());
                 }
-                _ => {
-                    stdout_line(a.dim("Press 1–4, Enter for Good, u, b, s, or q."));
-                    continue;
-                }
+                k => match session_key(k, s, &id, &mut session, &mut studied, a)? {
+                    Some(true) => continue 'cards,
+                    Some(false) => {}
+                    None => stdout_line(a.dim("Press 1–4, Enter for Good, u, b, s, or q.")),
+                },
             }
-            // After undo, bury, or suspend, the queue has changed.
-            continue 'cards;
         };
         let ms = started.elapsed().as_millis().min(u128::from(u32::MAX)) as u32;
         let r = s.answer(&id, g, ms, filter)?;
@@ -375,6 +356,44 @@ fn interactive(cx: &Ctx, s: &mut Store, filter: &StudyFilter) -> Result {
         }
         stdout_line(a.dim(&t));
     }
+}
+
+/// `u`, `b`, or `s` on the card `id`: `None` for another key; else
+/// whether the queue changed (`false` when there was nothing to undo).
+fn session_key(
+    key: &str,
+    s: &mut Store,
+    id: &str,
+    session: &mut Vec<bool>,
+    studied: &mut usize,
+    a: Ansi,
+) -> Result<Option<bool>> {
+    match key {
+        "u" => {
+            // An undone answer brings its card back to the queue.
+            let Some(was_answer) = session.pop() else {
+                stdout_line(a.dim("Nothing to undo in this session."));
+                return Ok(Some(false));
+            };
+            let label = s.undo()?;
+            if was_answer {
+                *studied -= 1;
+            }
+            stdout_line(a.dim(&format!("Undone: {label}.")));
+        }
+        "b" => {
+            s.bury(&[id.to_string()])?;
+            session.push(false);
+            stdout_line(a.dim("Buried until tomorrow."));
+        }
+        "s" => {
+            s.suspend(&[id.to_string()], true)?;
+            session.push(false);
+            stdout_line(a.dim("Suspended."));
+        }
+        _ => return Ok(None),
+    }
+    Ok(Some(true))
 }
 
 fn counts_line(c: DueCounts, a: Ansi) -> String {

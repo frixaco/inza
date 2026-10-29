@@ -35,11 +35,12 @@ pub fn login(
 
 pub fn logout(cx: &mut Ctx) -> Result {
     let p = cx.profile()?;
+    // The account stays: the local store is still its replica, and
+    // `inza login` accepts only this account again.
     p.cfg.token = None;
-    p.cfg.account = None;
     p.save()?;
     cx.out.emit(&json!({ "signed_out": true }), |_| {
-        "Signed out. The local store stays; `inza login` signs in again.".into()
+        "Signed out. The local store stays; `inza login` signs in to the same account again.".into()
     });
     Ok(())
 }
@@ -65,11 +66,11 @@ pub fn status(cx: &mut Ctx) -> Result {
         .server()
         .unwrap_or("(none: run `inza login --server URL`)")
         .to_string();
-    let account = p
-        .cfg
-        .account
-        .clone()
-        .unwrap_or_else(|| "(not signed in: run `inza login`)".into());
+    let account = match (&p.cfg.account, &p.cfg.token) {
+        (Some(a), Some(_)) => a.clone(),
+        (Some(a), None) => format!("{a} (signed out: run `inza login`)"),
+        (None, _) => "(not signed in: run `inza login`)".into(),
+    };
     cx.out.emit(&v, |a| {
         let row = |k: &str, v: String| format!("{}  {v}", a.bold(&format!("{k:<8}")));
         [
@@ -148,6 +149,14 @@ pub fn sync(cx: &mut Ctx, media: MediaArg) -> Result {
     });
     Ok(())
 }
+
+/// Conflict fields that are top-level keys of a note in the deck format;
+/// `--value` takes them as `inza note edit --set` does. Other fields
+/// (`masks/<id>`, newer fields) take JSON.
+const NOTE_KEYS: &[&str] = &[
+    "language", "media", "personal", "prompt", "answer", "hint", "typed", "reverse", "text",
+    "extra", "image", "hide",
+];
 
 #[derive(Serialize)]
 struct Rejected {
@@ -242,6 +251,20 @@ pub fn conflicts(cx: &mut Ctx, c: Option<ConflictsCmd>) -> Result {
             let mut choices = BTreeMap::new();
             for f in chosen {
                 let choice = match (&value, keep) {
+                    // A note field takes the deck format, as in
+                    // `inza note edit --set`: `answer=text` is content.
+                    (Some(v), _)
+                        if c.record_type == "note"
+                            && c.kind != "whole_record"
+                            && NOTE_KEYS.contains(&f.name.as_str()) =>
+                    {
+                        let note = s.note(&c.record_id)?.note;
+                        let edited = crate::note::set_fields(&note, &[format!("{}={v}", f.name)])?;
+                        let mut j = serde_json::to_value(&edited).expect("a note serializes");
+                        FieldChoice::Value {
+                            value: j.get_mut(&f.name).map(Value::take).unwrap_or(Value::Null),
+                        }
+                    }
                     (Some(v), _) => FieldChoice::Value {
                         value: serde_json::from_str(v).unwrap_or_else(|_| Value::String(v.clone())),
                     },
@@ -277,9 +300,10 @@ fn issues_text(i: &Issues, a: Ansi) -> String {
         let state = if c.open { "" } else { ", resolved" };
         t.push(format!(
             "{} {} {} ({}{state})",
-            a.bold(&c.id[..c.id.len().min(12)]),
+            // The whole ID: conflicts from one sync share a long prefix.
+            a.bold(&c.id),
             c.record_type,
-            c.record_id,
+            truncate(&c.record_id, 80),
             c.kind
         ));
         for f in &c.fields {
@@ -294,8 +318,19 @@ fn issues_text(i: &Issues, a: Ansi) -> String {
     if !i.conflicts.is_empty() {
         t.push(a.dim("Resolve with `inza conflicts resolve ID --keep current|proposed`."));
     }
+    if i.conflicts
+        .iter()
+        .any(|c| c.open && c.kind == "edit_on_deleted")
+    {
+        t.push(a.dim("For a record deleted on one device and edited on another, --restore brings it back with the edit."));
+    }
     for r in &i.rejected {
-        t.push(format!("{} {}: {}", a.yellow("rejected"), r.kind, r.reason));
+        t.push(format!(
+            "{} {}: {}",
+            a.yellow("rejected"),
+            r.kind,
+            crate::paint::clean(&r.reason)
+        ));
     }
     t.join("\n")
 }

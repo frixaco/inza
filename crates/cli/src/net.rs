@@ -175,6 +175,25 @@ pub struct SignedIn {
 /// Signs in and saves the sign-in in the profile.
 pub fn login(p: &mut Profile, how: Login) -> Result<SignedIn> {
     let server = p.require_server()?;
+    // The local store is a replica of one account on one server; sync
+    // never crosses accounts (SYNC_DESIGN §3). The account is known only
+    // after the sign-in; the server is known now.
+    let saved_server = p
+        .cfg
+        .server
+        .as_deref()
+        .map(|s| crate::profile::normalize_server(s).unwrap_or_else(|_| s.to_string()));
+    let other = |account: &str| match (&p.cfg.account, &saved_server) {
+        (Some(old), Some(old_server)) if old != account || *old_server != server => {
+            Err(Error::usage(format!(
+                "this profile holds account {old} on {old_server}; sign in to {account} on {server} with another --profile"
+            )))
+        }
+        _ => Ok(()),
+    };
+    if saved_server.as_deref().is_some_and(|s| s != server) {
+        other("an account")?;
+    }
     let c = http();
     let token = match how {
         Login::Token(t) => Token {
@@ -194,6 +213,7 @@ pub fn login(p: &mut Profile, how: Login) -> Result<SignedIn> {
             .bearer_auth(&token.access_token)
             .send(),
     )?;
+    other(&me.account)?;
     p.sign_in(me.account.clone(), token)?;
     Ok(SignedIn {
         server,
@@ -464,9 +484,7 @@ impl HttpClient for Http {
                 .map(str::to_string)
         };
         let content_type = header(reqwest::header::CONTENT_TYPE).unwrap_or_default();
-        let retry_after_ms = header(reqwest::header::RETRY_AFTER)
-            .and_then(|v| v.trim().parse::<u64>().ok())
-            .map(|s| s.saturating_mul(1000));
+        let retry_after_ms = header(reqwest::header::RETRY_AFTER).and_then(|v| retry_after_ms(&v));
         Ok(HttpResponse {
             status: r.status().as_u16(),
             content_type,
@@ -498,6 +516,20 @@ impl HttpClient for Http {
                 .collect()
         })
     }
+}
+
+/// A `Retry-After` value (RFC 9110 §10.2.3): seconds, or an HTTP date.
+/// A date in the past means no wait.
+fn retry_after_ms(v: &str) -> Option<u64> {
+    let v = v.trim();
+    if let Ok(s) = v.parse::<u64>() {
+        return Some(s.saturating_mul(1000));
+    }
+    let at = httpdate::parse_http_date(v).ok()?;
+    let wait = at
+        .duration_since(std::time::SystemTime::now())
+        .unwrap_or_default();
+    Some(u64::try_from(wait.as_millis()).unwrap_or(u64::MAX))
 }
 
 /// What `inza sync` did.
