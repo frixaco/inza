@@ -15,7 +15,7 @@ globalThis.localStorage = {
 
 const { codeChallenge, databaseName } = await import('./auth')
 const { isWrite } = await import('./protocol')
-const { backoffMs, failedStatus } = await import('./sync')
+const { backoffMs, failedStatus, liveReply } = await import('./sync')
 
 function signedInAs(account: string) {
   localStorage.setItem('inza.session', JSON.stringify({ account, name: account, dev: true, accessToken: 't', expiresAt: Date.now() + 3_600_000 }))
@@ -90,4 +90,22 @@ test('backoffMs: Retry-After wins; else full jitter under min(5 min, 2^n s)', ()
   }
   // Full jitter, not a fixed delay: large counts still give short waits.
   expect(Array.from({ length: 200 }, () => backoffMs(30)).some((ms) => ms < 150_000)).toBe(true)
+})
+
+describe('liveReply', () => {
+  // CBOR (RFC 8949): a2 = map of 2, 00 = key 0, then the value's major type.
+  test('a SyncResponse (key 0 is an integer) is a reply', () => {
+    expect(liveReply(new Uint8Array([0xa2, 0x00, 0x00, 0x01, 0xa0]))).toBe(true)
+    // A map of 24 or more entries puts its length in the next byte.
+    expect(liveReply(new Uint8Array([0xb8, 0x18, 0x00, 0x01]))).toBe(true)
+  })
+
+  test('a push (key 0 is the epoch, a byte string) is not', () => {
+    expect(liveReply(new Uint8Array([0xa9, 0x00, 0x50, 1, 2, 3]))).toBe(false)
+    expect(liveReply(new Uint8Array([0xb9, 0x00, 0x20, 0x00, 0x42, 1, 2]))).toBe(false)
+  })
+
+  test('a zstd frame cannot be told apart', () => {
+    expect(liveReply(new Uint8Array([0x28, 0xb5, 0x2f, 0xfd, 0x00]))).toBe(null)
+  })
 })
