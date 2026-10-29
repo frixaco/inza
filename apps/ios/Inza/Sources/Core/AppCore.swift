@@ -172,6 +172,19 @@ final class AppCore: @unchecked Sendable {
         try await perform("set_preset", ["preset": preset.raw])
     }
 
+    /// Gives `deck` options of its own: a copy of `preset` named after the
+    /// deck, with the ID `deck-<deck ID>` (an ID has no `:`, DECK §5).
+    /// Returns the new preset ID.
+    func separatePreset(_ preset: Preset, for deck: DeckInfo) async throws -> String {
+        var p = preset
+        let id = "deck-\(deck.id)"
+        p.raw["id"] = .string(id)
+        p.name = deck.title
+        try await setPreset(p)
+        try await perform("edit_deck", ["id": deck.id, "edit": ["preset": id]])
+        return id
+    }
+
     /// Trains FSRS parameters for a preset from its review history on this
     /// device. The core keeps them only when log loss improves.
     func optimize(preset: String) async throws -> OptimizeReport {

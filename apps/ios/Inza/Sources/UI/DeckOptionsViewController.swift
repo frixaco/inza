@@ -36,6 +36,7 @@ final class DeckOptionsViewController: ScrollingFormViewController {
         super.viewDidLoad()
         saveButton.addAction(UIAction { [weak self] _ in self?.save() }, for: .primaryActionTriggered)
         titleField.accessibilityLabel = "Deck title"
+        titleField.addAction(UIAction { [weak self] _ in self?.edited() }, for: .editingChanged)
         load()
     }
 
@@ -241,15 +242,10 @@ final class DeckOptionsViewController: ScrollingFormViewController {
 
     /// Gives this deck a preset of its own, starting from the current values.
     private func separate() {
-        guard var p = preset else { return }
-        let id = "deck:\(deck.id)"
-        p.raw["id"] = .string(id)
-        p.name = deck.title
+        guard let p = preset else { return }
         Task {
             do {
-                try await AppCore.shared.setPreset(p)
-                try await AppCore.shared.perform("edit_deck", ["id": deck.id, "edit": ["preset": id]])
-                deck.preset = id
+                deck.preset = try await AppCore.shared.separatePreset(p, for: deck)
                 AppCore.localChange()
                 load()
             } catch {

@@ -207,7 +207,7 @@ struct NoteDraft {
         }
         if let tags {
             let list = tags.split(whereSeparator: { $0 == " " || $0 == "," }).map(String.init)
-            out["tags"] = list.isEmpty ? nil : JSONValue(list)
+            out["tags"] = list.isEmpty ? JSONValue?.none : JSONValue(list)
         }
         return out.removingNulls()
     }
@@ -218,7 +218,7 @@ extension JSONValue {
     /// is left out, never written as null: DECK §1).
     func removingNulls() -> JSONValue {
         switch self {
-        case let .object(o): .object(o.compactMapValues { $0.isNull ? nil : $0.removingNulls() })
+        case let .object(o): .object(o.compactMapValues { $0.isNull ? JSONValue?.none : $0.removingNulls() })
         case let .array(a): .array(a.map { $0.removingNulls() })
         default: self
         }

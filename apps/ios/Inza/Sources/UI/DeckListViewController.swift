@@ -54,6 +54,9 @@ final class DeckListViewController: UITableViewController, UIDocumentPickerDeleg
             UIAction(title: "Sync issues", image: UIImage(systemName: "arrow.triangle.branch")) { [weak self] _ in
                 self?.push(ConflictsViewController())
             },
+            UIAction(title: "Archive", image: UIImage(systemName: "archivebox")) { [weak self] _ in
+                self?.push(ArchiveViewController())
+            },
         ]))
         more.accessibilityLabel = "More"
         let settings = UIBarButtonItem(image: UIImage(systemName: "gearshape"), primaryAction: UIAction { [weak self] _ in
@@ -269,6 +272,9 @@ final class DeckListViewController: UITableViewController, UIDocumentPickerDeleg
                     self?.push(StatsViewController(deckId: deck.id))
                 },
                 UIMenu(options: .displayInline, children: [
+                    UIAction(title: "Archive deck", image: UIImage(systemName: "archivebox")) { _ in
+                        self?.archive(deck)
+                    },
                     UIAction(title: "Delete deck…", image: UIImage(systemName: "trash"), attributes: .destructive) { _ in
                         self?.confirmDelete(deck)
                     },
@@ -285,6 +291,16 @@ final class DeckListViewController: UITableViewController, UIDocumentPickerDeleg
         }
         options.backgroundColor = Palette.ink2
         return UISwipeActionsConfiguration(actions: [options])
+    }
+
+    /// Takes the deck out of study and counts; Archive restores it.
+    private func archive(_ deck: DeckInfo) {
+        Task {
+            do {
+                try await AppCore.shared.perform("archive_deck", ["id": deck.id])
+                AppCore.localChange()
+            } catch { showError(error) }
+        }
     }
 
     private func confirmDelete(_ deck: DeckInfo) {
