@@ -15,6 +15,12 @@ type Stage =
 
 const plural = (n: number, word: string) => `${fmtInt(n)} ${word}${n === 1 ? '' : 's'}`
 
+/** Updated notes the import changes: a conflict that keeps the learner's
+ *  version changes nothing. */
+const changed = (p: ImportPreview) =>
+  p.updated.filter((u) => u.package_fields.length || u.tags_added.length || u.tags_removed.length || u.type_change || u.restored
+    || u.conflicts.some((c) => c.chosen === 'package'))
+
 function errOf(e: unknown): CoreError {
   return e instanceof CoreCallError ? e.core : { kind: 'internal', message: String((e as Error)?.message ?? e) }
 }
@@ -124,7 +130,7 @@ function Import() {
         deckId: r.deck_id,
         title: r.preview.title,
         added: r.preview.added.length,
-        updated: r.preview.updated.length,
+        updated: changed(r.preview).length,
       })
     } catch (e) {
       setError(errOf(e))
@@ -199,7 +205,7 @@ function Import() {
         <div className="empty">
           <p className="t-heading" style={{ margin: 0 }}>Imported {stage.title}</p>
           <p className="t-body" style={{ margin: 0 }}>
-            {fmtInt(stage.added)} notes added, {fmtInt(stage.updated)} updated.
+            {plural(stage.added, 'note')} added, {fmtInt(stage.updated)} updated.
           </p>
           <div className="row">
             <button className="btn btn--solid" onClick={() => nav({ to: '/study', search: { deck: stage.deckId } })}>Study</button>
@@ -288,7 +294,7 @@ function Preview({
   const conflicts = [...p.updated, ...p.learner_created].filter((u) => u.conflicts.length)
   const nConflicts = conflicts.reduce((a, u) => a + u.conflicts.length, 0)
   const asking = p.missing.filter((m) => !m.remembered)
-  const changedUpdates = p.updated.filter((u) => u.package_fields.length || u.tags_added.length || u.tags_removed.length || u.type_change || u.restored)
+  const changedUpdates = changed(p)
   const mode = p.target.mode
   const assetsN = p.assets.added.length + p.assets.replaced.length + p.assets.removed.length
 
