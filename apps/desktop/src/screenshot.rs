@@ -61,7 +61,12 @@ impl Render for CardShot {
             div()
                 .relative()
                 .w(px(CARD_WIDTH))
-                .child(card::chrome(self.title.clone(), &self.card, card::face(&self.card, &ctx), &p))
+                .child(card::chrome(
+                    self.title.clone(),
+                    &self.card,
+                    card::face(&self.card, &ctx),
+                    &p,
+                ))
                 .child(
                     canvas(
                         move |b, _, _| height.set(f32::from(b.size.height)),
@@ -90,7 +95,11 @@ fn window_options(width: f32, height: f32) -> WindowOptions {
 
 pub fn run(dir: &Path) -> Result<()> {
     let fixtures = Rc::new(fixtures::load());
-    anyhow::ensure!(!fixtures.is_empty(), "no fixtures in {}", fixtures::fixtures_dir().display());
+    anyhow::ensure!(
+        !fixtures.is_empty(),
+        "no fixtures in {}",
+        fixtures::fixtures_dir().display()
+    );
     let mut cx = HeadlessAppContext::with_platform(
         gpui_headless::current_platform(true).text_system(),
         Arc::new(gpui_kit::assets::Assets),
@@ -112,7 +121,11 @@ pub fn run(dir: &Path) -> Result<()> {
                     let file = folder.join(format!(
                         "{}__{}__{}.png",
                         fixture.name,
-                        if variant.is_empty() { "default" } else { variant },
+                        if variant.is_empty() {
+                            "default"
+                        } else {
+                            variant
+                        },
                         if side == Side::Front { "front" } else { "back" },
                     ));
                     shoot_card(&mut cx, fixture, variant, side, &file)?;
@@ -123,7 +136,9 @@ pub fn run(dir: &Path) -> Result<()> {
         let gallery_dir = dir.join("gallery");
         std::fs::create_dir_all(&gallery_dir)?;
         for name in GALLERY {
-            let Some(index) = fixtures.iter().position(|f| f.name == name) else { continue };
+            let Some(index) = fixtures.iter().position(|f| f.name == name) else {
+                continue;
+            };
             let fixtures = fixtures.clone();
             let handle = open(&mut cx, 1440.0, 900.0, move |window, cx| {
                 cx.new(|cx| Gallery::new(fixtures, index, true, window, cx))
@@ -134,7 +149,10 @@ pub fn run(dir: &Path) -> Result<()> {
             count += 1;
         }
     }
-    println!("inza-desktop: wrote {count} screenshots to {}", dir.display());
+    println!(
+        "inza-desktop: wrote {count} screenshots to {}",
+        dir.display()
+    );
     Ok(())
 }
 
@@ -144,7 +162,8 @@ fn open<V: Render + 'static>(
     height: f32,
     build: impl FnOnce(&mut Window, &mut App) -> Entity<V>,
 ) -> Result<AnyWindowHandle> {
-    let (handle, _) = cx.update(|cx| gpui_kit::open_window(window_options(width, height), cx, build))?;
+    let (handle, _) =
+        cx.update(|cx| gpui_kit::open_window(window_options(width, height), cx, build))?;
     // Two frames: the first lays out and measures, the second settles.
     for _ in 0..2 {
         cx.update_window(handle, |_, window, cx| {
@@ -174,7 +193,11 @@ fn shoot_card(
     let title = format!(
         "{} · {}",
         fixture.name,
-        if variant.is_empty() { "default" } else { variant }
+        if variant.is_empty() {
+            "default"
+        } else {
+            variant
+        }
     );
     let shot = CardShot {
         title,
@@ -182,13 +205,17 @@ fn shoot_card(
         comparisons,
         height: height.clone(),
     };
-    let handle = open(cx, CARD_WIDTH + MARGIN * 2.0, STAGE_HEIGHT, move |_, cx| cx.new(|_| shot))?;
+    let handle = open(cx, CARD_WIDTH + MARGIN * 2.0, STAGE_HEIGHT, move |_, cx| {
+        cx.new(|_| shot)
+    })?;
     let image = cx.capture_screenshot(handle)?;
     close(cx, handle);
     let scale = image.width() as f32 / (CARD_WIDTH + MARGIN * 2.0);
     let crop = (((height.get() + MARGIN * 2.0) * scale).ceil() as u32).min(image.height());
     let cropped = image::imageops::crop_imm(&image, 0, 0, image.width(), crop).to_image();
-    cropped.save(file).with_context(|| file.display().to_string())?;
+    cropped
+        .save(file)
+        .with_context(|| file.display().to_string())?;
     Ok(())
 }
 
@@ -196,7 +223,8 @@ fn shoot_card(
 
 /// The DECK_DESIGN §13 example package in this checkout.
 pub fn kaishi_dir() -> std::path::PathBuf {
-    std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../crates/deck/tests/fixtures/kaishi")
+    std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../../crates/deck/tests/fixtures/kaishi")
 }
 
 fn copy_dir(from: &Path, to: &Path) -> Result<()> {
@@ -225,10 +253,12 @@ fn settle(cx: &mut HeadlessAppContext, handle: AnyWindowHandle) -> Result<()> {
 }
 
 pub fn run_app(dir: &Path) -> Result<()> {
-    use std::sync::{Arc, Mutex};
+    use inza_core::sched::Grade;
 
-    use crate::account::Account;
-    use crate::app::{InzaApp, Screen};
+    use crate::account::{Account, ThemeChoice};
+    use crate::app::{InzaApp, Route, TogglePalette};
+    use crate::screens::study::StudyView;
+    use crate::state::AppState;
 
     let tmp = std::env::temp_dir().join(format!("inza-desktop-shots-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&tmp);
@@ -238,7 +268,10 @@ pub fn run_app(dir: &Path) -> Result<()> {
     // place, so the shots show a decoded image at its natural size.
     let v1 = tmp.join("kaishi");
     copy_dir(&kaishi_dir(), &v1)?;
-    std::fs::write(v1.join("assets/images/jikosyoukai_man.webp"), demo_picture()?)?;
+    std::fs::write(
+        v1.join("assets/images/jikosyoukai_man.webp"),
+        demo_picture()?,
+    )?;
     let prepared = inza_core::import::prepare_path(&v1)?;
     store.apply_import(&prepared, &Default::default())?;
     // A learner edit, then an updated package that changes the same field
@@ -252,13 +285,11 @@ pub fn run_app(dir: &Path) -> Result<()> {
     let pkg = tmp.join("kaishi-v2");
     copy_dir(&v1, &pkg)?;
     let notes = pkg.join("notes/0001-0250.yaml");
-    let yaml = std::fs::read_to_string(&notes)?
-        .replace("answer: O}", "answer: O₂ (the element is O)}");
+    let yaml =
+        std::fs::read_to_string(&notes)?.replace("answer: O}", "answer: O₂ (the element is O)}");
     let cut = yaml.find("  # A typed answer").unwrap_or(yaml.len());
     std::fs::write(&notes, &yaml[..cut])?;
 
-    let store = Arc::new(Mutex::new(store));
-    let acct = Arc::new(Mutex::new(acct));
     let mut cx = HeadlessAppContext::with_platform(
         gpui_headless::current_platform(true).text_system(),
         Arc::new(gpui_kit::assets::Assets),
@@ -268,57 +299,103 @@ pub fn run_app(dir: &Path) -> Result<()> {
         gpui_kit::init(cx);
         theme::load_fonts(cx);
     });
+    let state = cx.update(|cx| cx.new(|cx| AppState::new(store, acct, false, cx)));
     let out = dir.join("app");
     std::fs::create_dir_all(&out)?;
     let mut count = 0;
     for dark in [false, true] {
         let scheme = if dark { "dark" } else { "light" };
-        acct.lock().unwrap().cfg.theme = if dark {
-            crate::account::ThemeChoice::Dark
+        let theme = if dark {
+            ThemeChoice::Dark
         } else {
-            crate::account::ThemeChoice::Light
+            ThemeChoice::Light
         };
-        cx.update(|cx| AppTheme::set(dark, cx));
+        cx.update(|cx| {
+            state.update(cx, |s, cx| s.set_theme(theme, cx)).ok();
+            AppTheme::set(dark, cx);
+        });
         let slot: Rc<std::cell::RefCell<Option<Entity<InzaApp>>>> = Default::default();
-        let (s2, a2, slot2) = (store.clone(), acct.clone(), slot.clone());
+        let (state2, slot2) = (state.clone(), slot.clone());
         let handle = open(&mut cx, 1180.0, 880.0, move |window, cx| {
-            let e = cx.new(|cx| InzaApp::new(s2, a2, false, window, cx));
+            let e = cx.new(|cx| InzaApp::new(state2, window, cx));
             *slot2.borrow_mut() = Some(e.clone());
             e
         })?;
         let app = slot.borrow().clone().context("no app view")?;
-        let mut shoot = |cx: &mut HeadlessAppContext, name: &str, f: &dyn Fn(&mut InzaApp, &mut Window, &mut Context<InzaApp>)| -> Result<()> {
-            cx.update_window(handle, |_, window, cx| app.update(cx, |a, cx| f(a, window, cx)))?;
+        type Step<'a> = &'a dyn Fn(&mut InzaApp, &mut Window, &mut Context<InzaApp>);
+        let mut shoot = |cx: &mut HeadlessAppContext, name: &str, f: Step| -> Result<()> {
+            cx.update_window(handle, |_, window, cx| {
+                app.update(cx, |a, cx| f(a, window, cx))
+            })?;
             settle(cx, handle)?;
             let image = cx.capture_screenshot(handle)?;
             image.save(out.join(format!("{name}__{scheme}.png")))?;
             count += 1;
             Ok(())
         };
-        shoot(&mut cx, "decks", &|a, w, cx| a.go(Screen::Decks, w, cx))?;
-        shoot(&mut cx, "study-front", &|a, w, cx| a.start_study(Some("example/kaishi".into()), w, cx))?;
+        let study = |f: fn(&mut StudyView, &mut Window, &mut Context<StudyView>)| {
+            move |a: &mut InzaApp, w: &mut Window, cx: &mut Context<InzaApp>| {
+                if let Some(s) = a.study().cloned() {
+                    s.update(cx, |s, cx| f(s, w, cx));
+                }
+            }
+        };
+        shoot(&mut cx, "decks", &|a, w, cx| {
+            a.navigate(Route::Decks, w, cx)
+        })?;
+        shoot(&mut cx, "study-front", &|a, w, cx| {
+            a.navigate(Route::Study(Some("example/kaishi".into())), w, cx)
+        })?;
         // The second card of the queue has the image and audio on its back.
-        shoot(&mut cx, "study-back", &|a, w, cx| a.reveal(w, cx))?;
-        shoot(&mut cx, "study-next-front", &|a, w, cx| a.answer(3, w, cx))?;
-        shoot(&mut cx, "study-next-back", &|a, w, cx| a.reveal(w, cx))?;
-        shoot(&mut cx, "study-undo", &|a, w, cx| a.undo(w, cx))?;
+        shoot(&mut cx, "study-back", &study(|s, w, cx| s.reveal(w, cx)))?;
+        shoot(
+            &mut cx,
+            "study-next-front",
+            &study(|s, w, cx| s.answer(Grade::Good, w, cx)),
+        )?;
+        shoot(
+            &mut cx,
+            "study-next-back",
+            &study(|s, w, cx| s.reveal(w, cx)),
+        )?;
+        shoot(&mut cx, "study-undo", &study(|s, w, cx| s.undo(w, cx)))?;
+        shoot(&mut cx, "study-palette", &|_, w, cx| {
+            w.dispatch_action(Box::new(TogglePalette), cx)
+        })?;
+        shoot(&mut cx, "edit", &|a, w, cx| {
+            w.dispatch_action(Box::new(TogglePalette), cx);
+            a.navigate(Route::Edit("example/kaishi:oxygen".into()), w, cx)
+        })?;
         let pkg2 = pkg.clone();
         shoot(&mut cx, "import-preview", &move |a, w, cx| {
-            a.go(Screen::Import, w, cx);
-            a.prepare_package(pkg2.clone(), w, cx);
+            a.navigate(Route::Import(Some(pkg2.clone())), w, cx)
         })?;
-        shoot(&mut cx, "browse", &|a, w, cx| a.go(Screen::Browse, w, cx))?;
-        shoot(&mut cx, "settings", &|a, w, cx| a.go(Screen::Settings, w, cx))?;
+        shoot(&mut cx, "browse", &|a, w, cx| {
+            a.navigate(Route::Browse(None), w, cx)
+        })?;
+        shoot(&mut cx, "stats", &|a, w, cx| {
+            a.navigate(Route::Stats(None), w, cx)
+        })?;
+        shoot(&mut cx, "deck-options", &|a, w, cx| {
+            a.navigate(Route::Deck("example/kaishi".into()), w, cx)
+        })?;
+        shoot(&mut cx, "conflicts", &|a, w, cx| {
+            a.navigate(Route::Conflicts, w, cx)
+        })?;
+        shoot(&mut cx, "settings", &|a, w, cx| {
+            a.navigate(Route::Settings, w, cx)
+        })?;
         shoot(&mut cx, "palette", &|a, w, cx| {
-            a.go(Screen::Decks, w, cx);
-            a.open_palette(w, cx);
+            a.navigate(Route::Decks, w, cx);
+            w.dispatch_action(Box::new(TogglePalette), cx);
         })?;
         close(&mut cx, handle);
     }
-    // The undo above left the account as after the import and one answer
-    // undone; nothing else to clean but the temporary directory.
     let _ = std::fs::remove_dir_all(&tmp);
-    println!("inza-desktop: wrote {count} app screenshots to {}", out.display());
+    println!(
+        "inza-desktop: wrote {count} app screenshots to {}",
+        out.display()
+    );
     Ok(())
 }
 
@@ -338,7 +415,11 @@ fn demo_picture() -> Result<Vec<u8>> {
             [255, 196, 84]
         } else {
             let t = fy / 230.0;
-            [(120.0 + 90.0 * t) as u8, (170.0 + 60.0 * t) as u8, (230.0 - 10.0 * t) as u8]
+            [
+                (120.0 + 90.0 * t) as u8,
+                (170.0 + 60.0 * t) as u8,
+                (230.0 - 10.0 * t) as u8,
+            ]
         };
         image::Rgba([px[0], px[1], px[2], 255])
     });

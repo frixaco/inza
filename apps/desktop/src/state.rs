@@ -1,0 +1,386 @@
+//! What every screen shares: the account, its database, the sync worker,
+//! audio, decoded images, and the numbers the top bar, the deck list, and
+//! the menu bar item show.
+//!
+//! Screens hold an `Entity<AppState>`. A screen that writes calls
+//! [`AppState::changed`]; screens that show synced data subscribe to
+//! [`StateEvent`].
+
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex, MutexGuard};
+use std::time::SystemTime;
+
+use futures::StreamExt as _;
+use gpui_kit::*;
+use inza_core::sched::DueCounts;
+use inza_core::{DeckView, RecordStatus, ShownCard, Store, StudyFilter};
+
+use crate::account::{Account, ThemeChoice};
+use crate::audio::Audio;
+use crate::media::ImageCache;
+use crate::net::Prompt;
+use crate::sync::{Event, SyncHandle};
+
+/// Locks a mutex shared with the sync thread. A panic on that thread does
+/// not take the app down: the account stays valid, and SQLite rolled back
+/// the transaction that was open.
+pub fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// A deck with today's numbers (DeckRow).
+#[derive(Clone)]
+pub struct DeckRow {
+    pub deck: DeckView,
+    pub counts: DueCounts,
+    /// Answers today.
+    pub done: u32,
+    pub cards: u32,
+}
+
+impl DeckRow {
+    pub fn left(&self) -> u32 {
+        self.counts.new + self.counts.learning + self.counts.review
+    }
+}
+
+/// The numbers outside the screens.
+#[derive(Default)]
+pub struct Overview {
+    /// Live decks, by title.
+    pub decks: Vec<DeckRow>,
+    /// Every deck together.
+    pub all: DueCounts,
+    pub open_conflicts: usize,
+    /// Local changes the server has not confirmed.
+    pub unacked: usize,
+}
+
+impl Overview {
+    pub fn due(&self) -> u32 {
+        self.all.new + self.all.learning + self.all.review
+    }
+
+    pub fn deck_title(&self, id: &str) -> String {
+        self.decks
+            .iter()
+            .find(|r| r.deck.id == id)
+            .map_or_else(|| id.to_string(), |r| r.deck.title.clone())
+    }
+}
+
+#[derive(Default)]
+pub struct SyncStatus {
+    pub syncing: bool,
+    pub last_ok: Option<SystemTime>,
+    pub error: Option<SyncError>,
+    pub signing_in: bool,
+    pub prompt: Option<Prompt>,
+    pub sign_in_error: Option<String>,
+}
+
+/// Why a sync failed, for the learner.
+#[derive(Clone, Debug, PartialEq)]
+pub struct SyncError {
+    pub kind: SyncErrorKind,
+    pub message: String,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SyncErrorKind {
+    /// The server could not be reached.
+    Offline,
+    /// The server or the local database failed; it may pass.
+    Failed,
+    /// Only the learner can fix it: sign in again, update Inza.
+    NeedsAction,
+}
+
+impl SyncError {
+    pub fn new(kind: SyncErrorKind, message: impl Into<String>) -> SyncError {
+        SyncError {
+            kind,
+            message: message.into(),
+        }
+    }
+
+    /// Whether trying again later can succeed without the learner.
+    pub fn retry(&self) -> bool {
+        self.kind != SyncErrorKind::NeedsAction
+    }
+}
+
+/// What screens hear about besides their own writes.
+pub enum StateEvent {
+    /// A sync finished: records may have changed.
+    Synced,
+    /// Media that a shown card needed arrived.
+    MediaFetched,
+}
+
+pub struct AppState {
+    store: Arc<Mutex<Store>>,
+    acct: Arc<Mutex<Account>>,
+    sync: Option<SyncHandle>,
+    audio: Option<Audio>,
+    pub images: ImageCache,
+    pub overview: Overview,
+    pub sync_status: SyncStatus,
+    /// An error from reading the overview.
+    pub error: Option<String>,
+    _events: Option<Task<()>>,
+}
+
+impl EventEmitter<StateEvent> for AppState {}
+
+impl AppState {
+    /// `live`: start the sync worker, audio, and the menu bar item. Off for
+    /// offscreen screenshots and tests.
+    pub fn new(store: Store, acct: Account, live: bool, cx: &mut Context<Self>) -> Self {
+        let acct = Arc::new(Mutex::new(acct));
+        let (sync, events) = if live {
+            let (handle, mut events) = crate::sync::start(acct.clone());
+            let task = cx.spawn(async move |this, cx| {
+                while let Some(ev) = events.next().await {
+                    if this
+                        .update(cx, |this, cx| this.on_sync_event(ev, cx))
+                        .is_err()
+                    {
+                        break;
+                    }
+                }
+            });
+            (Some(handle), Some(task))
+        } else {
+            (None, None)
+        };
+        let mut state = AppState {
+            store: Arc::new(Mutex::new(store)),
+            acct,
+            sync,
+            audio: live.then(Audio::start),
+            images: ImageCache::default(),
+            overview: Overview::default(),
+            sync_status: SyncStatus::default(),
+            error: None,
+            _events: events,
+        };
+        state.reload(cx);
+        state
+    }
+
+    pub fn store(&self) -> MutexGuard<'_, Store> {
+        lock(&self.store)
+    }
+
+    /// The database for work off the main thread (import).
+    pub fn store_handle(&self) -> Arc<Mutex<Store>> {
+        self.store.clone()
+    }
+
+    pub fn account(&self) -> MutexGuard<'_, Account> {
+        lock(&self.acct)
+    }
+
+    pub fn signed_in(&self) -> bool {
+        self.account().signed_in()
+    }
+
+    /// Reloads the overview from the database.
+    pub fn reload(&mut self, cx: &mut Context<Self>) {
+        match read_overview(&mut lock(&self.store)) {
+            Ok(o) => {
+                self.overview = o;
+                self.error = None;
+            }
+            Err(e) => self.error = Some(e.to_string()),
+        }
+        if self.sync.is_some() {
+            crate::status::set_due(self.overview.due());
+        }
+        cx.notify();
+    }
+
+    /// A local change was written: refresh the numbers and sync soon
+    /// (SYNC §8.7 debounce).
+    pub fn changed(&mut self, cx: &mut Context<Self>) {
+        if let Some(s) = &self.sync {
+            s.changed();
+        }
+        self.reload(cx);
+    }
+
+    pub fn sync_now(&mut self, cx: &mut Context<Self>) {
+        if let Some(s) = &self.sync {
+            s.now();
+        }
+        cx.notify();
+    }
+
+    /// Sync at once: the app goes to the background (SYNC §8.7), or comes
+    /// back to the foreground (§8.8).
+    pub fn sync_on_focus_change(&self) {
+        if let Some(s) = &self.sync {
+            s.now();
+        }
+    }
+
+    pub fn sign_in(&mut self, user: String, cx: &mut Context<Self>) {
+        self.sync_status.signing_in = true;
+        self.sync_status.sign_in_error = None;
+        self.sync_status.prompt = None;
+        if let Some(s) = &self.sync {
+            s.sign_in(user);
+        }
+        cx.notify();
+    }
+
+    pub fn cancel_sign_in(&mut self, cx: &mut Context<Self>) {
+        if let Some(s) = &self.sync {
+            s.cancel_sign_in();
+        }
+        self.sync_status.signing_in = false;
+        self.sync_status.prompt = None;
+        cx.notify();
+    }
+
+    pub fn sign_out(&mut self, cx: &mut Context<Self>) -> Result<(), String> {
+        let r = {
+            let mut a = self.account();
+            a.sign_out();
+            a.save()
+        };
+        self.sync_status = SyncStatus::default();
+        cx.notify();
+        r
+    }
+
+    /// Saves the theme of this computer; the window follows it.
+    pub fn set_theme(&mut self, choice: ThemeChoice, cx: &mut Context<Self>) -> Result<(), String> {
+        let r = {
+            let mut a = self.account();
+            a.cfg.theme = choice;
+            a.save()
+        };
+        cx.notify();
+        r
+    }
+
+    /// Saves a new server URL; a token belongs to its server, so a change
+    /// signs out.
+    pub fn set_server(&mut self, url: &str, cx: &mut Context<Self>) -> Result<(), String> {
+        let url = url.trim().trim_end_matches('/');
+        let r = {
+            let mut a = self.account();
+            if a.server() != url {
+                a.sign_out();
+            }
+            a.cfg.server = (!url.is_empty()).then(|| url.to_string());
+            a.save()
+        };
+        cx.notify();
+        r
+    }
+
+    /// Asks the sync worker for blobs a shown side names but this device
+    /// lacks (SYNC §10, on demand).
+    pub fn fetch_missing(&self, shown: &ShownCard) {
+        let missing: Vec<String> = shown
+            .media
+            .values()
+            .filter(|m| !m.available)
+            .map(|m| m.sha256.clone())
+            .collect();
+        if let (Some(s), false) = (&self.sync, missing.is_empty()) {
+            s.fetch(missing);
+        }
+    }
+
+    /// Decoded images of a side, by asset path.
+    pub fn card_images(&mut self, shown: &ShownCard) -> HashMap<String, Arc<RenderImage>> {
+        let store = self.store.clone();
+        let store = lock(&store);
+        self.images.for_card(&store, &shown.card, &shown.media)
+    }
+
+    /// Plays these assets of a side in order, stopping what plays. Assets
+    /// not on this device are skipped.
+    pub fn play(&self, shown: &ShownCard, srcs: &[String]) {
+        let Some(audio) = &self.audio else { return };
+        let store = self.store();
+        let files = srcs
+            .iter()
+            .filter_map(|src| {
+                let info = shown.media.get(src)?;
+                store.get_media(&info.sha256).ok().flatten()
+            })
+            .collect();
+        audio.play(files);
+    }
+
+    pub fn stop_audio(&self) {
+        if let Some(a) = &self.audio {
+            a.stop();
+        }
+    }
+
+    fn on_sync_event(&mut self, ev: Event, cx: &mut Context<Self>) {
+        match ev {
+            Event::Started => self.sync_status.syncing = true,
+            Event::Finished(r) => {
+                self.sync_status.syncing = false;
+                match r {
+                    Ok(()) => {
+                        self.sync_status.error = None;
+                        self.sync_status.last_ok = Some(SystemTime::now());
+                    }
+                    Err(e) => self.sync_status.error = Some(e),
+                }
+                self.reload(cx);
+                cx.emit(StateEvent::Synced);
+            }
+            Event::Prompt(p) => {
+                match &p {
+                    Prompt::OpenUrl(url) => cx.open_url(url),
+                    Prompt::DeviceCode { uri, .. } => cx.open_url(uri),
+                }
+                self.sync_status.prompt = Some(p);
+            }
+            Event::SignedIn(r) => {
+                self.sync_status.signing_in = false;
+                self.sync_status.prompt = None;
+                self.sync_status.sign_in_error = r.err();
+            }
+            Event::MediaFetched => cx.emit(StateEvent::MediaFetched),
+        }
+        cx.notify();
+    }
+}
+
+fn read_overview(s: &mut Store) -> inza_core::Result<Overview> {
+    let mut decks = Vec::new();
+    for deck in s.decks()? {
+        if deck.status != RecordStatus::Live {
+            continue;
+        }
+        let filter = StudyFilter {
+            decks: vec![deck.id.clone()],
+            tags: Vec::new(),
+        };
+        let counts = s.queue(&filter)?.counts;
+        let stats = s.stats(&filter, 1)?;
+        decks.push(DeckRow {
+            deck,
+            counts,
+            done: stats.reviews_today,
+            cards: stats.total_cards,
+        });
+    }
+    decks.sort_by_cached_key(|r| r.deck.title.to_lowercase());
+    Ok(Overview {
+        decks,
+        all: s.queue(&StudyFilter::default())?.counts,
+        open_conflicts: s.conflicts(true)?.len(),
+        unacked: s.device().unacked()?,
+    })
+}

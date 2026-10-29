@@ -1,438 +1,527 @@
-//! Study: one card at a time. Space shows the answer, 1–4 grade (Again,
-//! Hard, Good, Easy; Good is the primary button), Z or ⌘Z undoes, E edits
-//! the note, R replays the audio. Autoplay follows the deck preset (DECK
-//! §11 Rendering).
+//! Study: one card at a time. Space shows the answer, then 1–4 grade
+//! (Again, Hard, Good, Easy; Space or ↵ is Good). Z or ⌘Z undoes, E edits
+//! the note, R replays the audio. Bury and suspend are in the palette.
+//! Autoplay follows the deck preset (DECK §11 Rendering).
 
 use std::collections::HashMap;
 use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Instant;
 
-use gpui_kit::component::input::InputState;
+use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::*;
 use inza_core::render::{Section, Side, TypedComparison};
 use inza_core::sched::{AllAnswers, DueCounts, Grade, QueueEntry, QueueEntryKind};
 use inza_core::{ShownCard, StudyFilter};
 
-use crate::app::{InzaApp, Screen, card_images, page, page_head};
+use crate::app::{Navigate, Route};
 use crate::card::{self, Ctx};
-use crate::theme::{FONT_MONO, FONT_UI, Palette};
+use crate::palette::Command;
+use crate::state::{AppState, StateEvent};
+use crate::theme::{AppTheme, FONT_MONO, Palette};
 use crate::ui::{self, Badge, Btn, Size};
+
+actions!(
+    study,
+    [
+        ShowAnswer,
+        Again,
+        Hard,
+        Good,
+        Easy,
+        Undo,
+        EditNote,
+        Replay,
+        BuryCard,
+        SuspendCard
+    ]
+);
 
 /// The width of the card face's content (`.cf`: max 640).
 const FACE_WIDTH: f32 = 640.0;
 
-pub struct Current {
-    pub id: String,
-    pub kind: QueueEntryKind,
-    pub front: ShownCard,
-    pub shown_at: Instant,
+/// The longest answer time a review records, as in Anki.
+const MAX_ANSWER_MS: u128 = 60_000;
+
+/// A card on screen.
+struct Shown {
+    entry: QueueEntry,
+    front: ShownCard,
+    front_images: HashMap<String, Arc<RenderImage>>,
+    /// After the reveal.
+    back: Option<Revealed>,
+    shown_at: Instant,
 }
 
-pub struct StudyState {
-    pub filter: StudyFilter,
-    pub title: String,
-    pub current: Option<Current>,
-    pub counts: DueCounts,
-    pub revealed: bool,
-    pub back: Option<ShownCard>,
-    pub answers: Option<AllAnswers>,
-    pub front_images: HashMap<String, Arc<RenderImage>>,
-    pub back_images: HashMap<String, Arc<RenderImage>>,
-    pub comparisons: HashMap<u32, TypedComparison>,
-    pub tally: [u32; 4],
-    /// Grades of this session, for undo.
-    pub history: Vec<u8>,
-    pub pressed: Option<u8>,
-    pub hint_open: bool,
-    pub typed: Entity<InputState>,
-    pub error: Option<String>,
+struct Revealed {
+    card: ShownCard,
+    images: HashMap<String, Arc<RenderImage>>,
+    answers: AllAnswers,
+    comparisons: HashMap<u32, TypedComparison>,
 }
 
-const GRADES: [(&str, u8); 4] = [("Again", 1), ("Hard", 2), ("Good", 3), ("Easy", 4)];
+/// A change this session made to a card, so undo can show the card again.
+struct Step {
+    /// The core's undo label of the change.
+    label: &'static str,
+    entry: QueueEntry,
+    grade: Option<Grade>,
+}
 
-impl InzaApp {
-    pub fn start_study(&mut self, deck: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
+pub struct StudyView {
+    state: Entity<AppState>,
+    focus: FocusHandle,
+    filter: StudyFilter,
+    title: String,
+    counts: DueCounts,
+    card: Option<Shown>,
+    /// Answers this session, per grade.
+    tally: [u32; 4],
+    steps: Vec<Step>,
+    /// What undo undoes, if anything.
+    undo_label: Option<String>,
+    hint_open: bool,
+    typed: Entity<InputState>,
+    error: Option<String>,
+    _subs: [Subscription; 2],
+}
+
+impl StudyView {
+    pub fn new(
+        state: Entity<AppState>,
+        deck: Option<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let title = match &deck {
-            Some(id) => self
-                .decks
-                .iter()
-                .find(|d| d.deck.id == *id)
-                .map_or(id.clone(), |d| d.deck.title.clone()),
+            Some(id) => state.read(cx).overview.deck_title(id),
             None => "All decks".to_string(),
         };
         let typed = cx.new(|cx| InputState::new(window, cx).placeholder("Type the answer"));
-        self.study = Some(StudyState {
+        let subs = [
+            cx.subscribe_in(&typed, window, |this, _, ev: &InputEvent, window, cx| {
+                if matches!(ev, InputEvent::PressEnter { .. }) {
+                    this.reveal(window, cx);
+                }
+            }),
+            cx.subscribe_in(
+                &state,
+                window,
+                |this, _, ev: &StateEvent, window, cx| match ev {
+                    StateEvent::Synced => this.after_sync(window, cx),
+                    StateEvent::MediaFetched => this.reload_media(cx),
+                },
+            ),
+        ];
+        let mut view = StudyView {
+            state,
+            focus: cx.focus_handle(),
             filter: StudyFilter {
                 decks: deck.into_iter().collect(),
                 tags: Vec::new(),
             },
             title,
-            current: None,
             counts: DueCounts::default(),
-            revealed: false,
-            back: None,
-            answers: None,
-            front_images: HashMap::new(),
-            back_images: HashMap::new(),
-            comparisons: HashMap::new(),
+            card: None,
             tally: [0; 4],
-            history: Vec::new(),
-            pressed: None,
+            steps: Vec::new(),
+            undo_label: None,
             hint_open: false,
             typed,
             error: None,
-        });
-        self.go(Screen::Study, window, cx);
-        self.study_next(window, cx);
+            _subs: subs,
+        };
+        view.next(window, cx);
+        view
     }
 
-    /// Shows the next card of the queue (or the done state).
-    pub fn study_next(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(filter) = self.study.as_ref().map(|s| s.filter.clone()) else { return };
-        let next = self.store().next_card(&filter);
+    pub fn is_revealed(&self) -> bool {
+        self.card.as_ref().is_some_and(|c| c.back.is_some())
+    }
+
+    /// The card on screen.
+    pub fn card_id(&self) -> Option<&str> {
+        self.card.as_ref().map(|c| c.entry.card_id.as_str())
+    }
+
+    /// Shows the next card of the queue, or the end of the session.
+    fn next(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let next = self.state.read(cx).store().next_card(&self.filter);
         match next {
-            Ok(entry) => self.study_show(entry, window, cx),
+            Ok(entry) => self.show(entry, window, cx),
+            Err(e) => self.error = Some(e.to_string()),
+        }
+    }
+
+    fn show(&mut self, entry: Option<QueueEntry>, window: &mut Window, cx: &mut Context<Self>) {
+        self.hint_open = false;
+        self.typed.update(cx, |i, cx| i.set_value("", window, cx));
+        let state = self.state.clone();
+        let shown = state.update(cx, |state, _| {
+            let mut store = state.store();
+            let counts = store.queue(&self.filter).map(|q| q.counts);
+            let front = entry
+                .as_ref()
+                .map(|e| store.show_card(&e.card_id, Side::Front))
+                .transpose();
+            self.undo_label = store.undo_label().ok().flatten();
+            drop(store);
+            let front = front?;
+            let images = front
+                .as_ref()
+                .map(|f| state.card_images(f))
+                .unwrap_or_default();
+            Ok::<_, inza_core::Error>((counts?, front, images))
+        });
+        let (counts, front, images) = match shown {
+            Ok(x) => x,
             Err(e) => {
-                if let Some(s) = &mut self.study {
-                    s.error = Some(e.to_string());
-                }
+                self.error = Some(e.to_string());
+                return cx.notify();
             }
+        };
+        self.counts = counts;
+        self.card = entry.zip(front).map(|(entry, front)| Shown {
+            entry,
+            front,
+            front_images: images,
+            back: None,
+            shown_at: Instant::now(),
+        });
+        let Some(card) = &self.card else {
+            self.focus.focus(window, cx);
+            return cx.notify();
+        };
+        let has_typed = card
+            .front
+            .card
+            .front
+            .iter()
+            .any(|s| matches!(s, Section::TypedInput { .. }));
+        if has_typed {
+            self.typed.update(cx, |i, cx| i.focus(window, cx));
+        } else {
+            self.focus.focus(window, cx);
+        }
+        let state = self.state.read(cx);
+        state.fetch_missing(&card.front);
+        if card.front.autoplay {
+            state.play(&card.front, &autoplay_srcs(&card.front));
         }
         cx.notify();
     }
 
-    fn study_show(&mut self, entry: Option<QueueEntry>, window: &mut Window, cx: &mut Context<Self>) {
-        let store = self.store.clone();
-        let Some(st) = &mut self.study else { return };
-        st.revealed = false;
-        st.back = None;
-        st.answers = None;
-        st.comparisons.clear();
-        st.back_images.clear();
-        st.pressed = None;
-        st.hint_open = false;
-        st.typed.update(cx, |i, cx| i.set_value("", window, cx));
-        let mut s = store.lock().unwrap();
-        let counts = s.queue(&st.filter).map(|q| q.counts);
-        drop(s);
-        match counts {
-            Ok(c) => st.counts = c,
-            Err(e) => st.error = Some(e.to_string()),
-        }
-        let Some(entry) = entry else {
-            st.current = None;
-            self.focus.focus(window, cx);
-            return;
-        };
-        let mut s = store.lock().unwrap();
-        match s.show_card(&entry.card_id, Side::Front) {
-            Ok(front) => {
-                st.front_images = card_images(&mut self.images, &s, &front);
-                let has_typed = front
-                    .card
-                    .front
-                    .iter()
-                    .any(|sec| matches!(sec, Section::TypedInput { .. }));
-                let auto = if front.autoplay { media_bytes(&s, &front) } else { Vec::new() };
-                drop(s);
-                if let Some(sync) = &self.sync {
-                    let missing = missing_media(&front);
-                    if !missing.is_empty() {
-                        sync.fetch(missing);
-                    }
-                }
-                st.current = Some(Current {
-                    id: entry.card_id,
-                    kind: entry.kind,
-                    front,
-                    shown_at: Instant::now(),
-                });
-                if has_typed {
-                    st.typed.update(cx, |i, cx| i.focus(window, cx));
-                } else {
-                    self.focus.focus(window, cx);
-                }
-                if let Some(a) = &self.audio {
-                    a.play(auto);
-                }
-            }
-            Err(e) => st.error = Some(e.to_string()),
-        }
-    }
-
     pub fn reveal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let store = self.store.clone();
-        let Some(st) = &mut self.study else { return };
-        let Some(cur) = &st.current else { return };
-        if st.revealed {
+        let Some(card) = &self.card else { return };
+        if card.back.is_some() {
             return;
         }
-        let mut s = store.lock().unwrap();
-        let back = s.show_card(&cur.id, Side::Back);
-        let answers = s.preview_answers(&cur.id);
-        match (back, answers) {
-            (Ok(back), Ok(answers)) => {
-                let typed = st.typed.read(cx).value().to_string();
-                st.comparisons = back
-                    .card
-                    .typed
-                    .iter()
-                    .filter_map(|slot| {
-                        let expected = slot.expected.as_deref()?;
-                        Some((slot.slot, inza_core::compare_typed(&typed, expected)))
-                    })
-                    .collect();
-                st.back_images = card_images(&mut self.images, &s, &back);
-                if let Some(sync) = &self.sync {
-                    let missing = missing_media(&back);
-                    if !missing.is_empty() {
-                        sync.fetch(missing);
-                    }
+        let id = card.entry.card_id.clone();
+        let typed = self.typed.read(cx).value().to_string();
+        let revealed = self.state.update(cx, |state, _| {
+            let mut store = state.store();
+            let back = store.show_card(&id, Side::Back)?;
+            let answers = store.preview_answers(&id)?;
+            drop(store);
+            let comparisons = back
+                .card
+                .typed
+                .iter()
+                .filter_map(|slot| {
+                    Some((
+                        slot.slot,
+                        inza_core::compare_typed(&typed, slot.expected.as_deref()?),
+                    ))
+                })
+                .collect();
+            let images = state.card_images(&back);
+            Ok::<_, inza_core::Error>(Revealed {
+                card: back,
+                images,
+                answers,
+                comparisons,
+            })
+        });
+        match revealed {
+            Ok(back) => {
+                let state = self.state.read(cx);
+                state.fetch_missing(&back.card);
+                let autoplay = autoplay_srcs(&back.card);
+                if back.card.autoplay && !autoplay.is_empty() {
+                    state.play(&back.card, &autoplay);
                 }
-                let auto = if back.autoplay { media_bytes(&s, &back) } else { Vec::new() };
-                st.back = Some(back);
-                st.answers = Some(answers);
-                st.revealed = true;
-                if let Some(a) = &self.audio
-                    && !auto.is_empty()
-                {
-                    a.play(auto);
+                if let Some(card) = &mut self.card {
+                    card.back = Some(back);
                 }
             }
-            (Err(e), _) | (_, Err(e)) => st.error = Some(e.to_string()),
+            Err(e) => self.error = Some(e.to_string()),
         }
-        drop(s);
         self.focus.focus(window, cx);
         cx.notify();
     }
 
-    pub fn answer(&mut self, grade: u8, window: &mut Window, cx: &mut Context<Self>) {
-        let store = self.store.clone();
-        let Some(st) = &mut self.study else { return };
-        let Some(cur) = &st.current else { return };
-        if !st.revealed {
+    pub fn answer(&mut self, grade: Grade, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(card) = self.card.as_ref().filter(|c| c.back.is_some()) else {
             return;
-        }
-        let Some(g) = Grade::from_number(grade as u32) else { return };
-        let ms = cur.shown_at.elapsed().as_millis().min(60_000) as u32;
-        st.pressed = Some(grade);
-        let r = store.lock().unwrap().answer(&cur.id, g, ms, &st.filter);
+        };
+        let ms = card.shown_at.elapsed().as_millis().min(MAX_ANSWER_MS) as u32;
+        let entry = card.entry.clone();
+        let r = self
+            .state
+            .read(cx)
+            .store()
+            .answer(&entry.card_id, grade, ms, &self.filter);
         match r {
             Ok(res) => {
-                st.tally[grade as usize - 1] += 1;
-                st.history.push(grade);
-                st.counts = res.counts;
-                let next = res.next;
-                self.study_show(next, window, cx);
-                self.changed(cx);
+                self.tally[grade.as_number() as usize - 1] += 1;
+                self.steps.push(Step {
+                    label: "Answer",
+                    entry,
+                    grade: Some(grade),
+                });
+                self.state.update(cx, |s, cx| s.changed(cx));
+                self.show(res.next, window, cx);
             }
-            Err(e) => st.error = Some(e.to_string()),
+            Err(e) => {
+                self.error = Some(e.to_string());
+                cx.notify();
+            }
         }
-        cx.notify();
     }
 
-    pub fn undo(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let r = self.store().undo();
+    /// Buries or suspends the card on screen, then shows the next one.
+    fn set_aside(&mut self, suspend: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(entry) = self.card.as_ref().map(|c| c.entry.clone()) else {
+            return;
+        };
+        let ids = [entry.card_id.clone()];
+        let r = {
+            let state = self.state.read(cx);
+            let mut store = state.store();
+            if suspend {
+                store.suspend(&ids, true)
+            } else {
+                store.bury(&ids)
+            }
+        };
         match r {
-            Ok(_) => {
-                if let Some(st) = &mut self.study
-                    && let Some(g) = st.history.pop()
-                {
-                    st.tally[g as usize - 1] = st.tally[g as usize - 1].saturating_sub(1);
+            Ok(()) => {
+                self.steps.push(Step {
+                    label: if suspend { "Suspend" } else { "Bury" },
+                    entry,
+                    grade: None,
+                });
+                self.state.update(cx, |s, cx| s.changed(cx));
+                self.next(window, cx);
+            }
+            Err(e) => {
+                self.error = Some(e.to_string());
+                cx.notify();
+            }
+        }
+    }
+
+    /// Undoes the last change. When it was this session's answer, bury, or
+    /// suspension, that card comes back.
+    pub fn undo(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let r = self.state.read(cx).store().undo();
+        match r {
+            Ok(label) => {
+                self.state.update(cx, |s, cx| s.changed(cx));
+                match self.steps.pop_if(|s| s.label == label) {
+                    Some(step) => {
+                        if let Some(g) = step.grade {
+                            let n = &mut self.tally[g.as_number() as usize - 1];
+                            *n = n.saturating_sub(1);
+                        }
+                        self.show(Some(step.entry), window, cx);
+                    }
+                    // Another change, such as a note edit: show the card
+                    // as it is now.
+                    None => self.refresh_card(window, cx),
                 }
-                self.study_next(window, cx);
-                self.changed(cx);
             }
             Err(inza_core::Error::NothingToUndo) => {}
             Err(e) => {
-                if let Some(st) = &mut self.study {
-                    st.error = Some(e.to_string());
-                }
+                self.error = Some(e.to_string());
+                cx.notify();
             }
         }
-        cx.notify();
     }
 
-    /// Plays the current side's autoplay list again.
-    pub fn replay(&mut self) {
-        let Some(st) = &self.study else { return };
-        let shown = if st.revealed { st.back.as_ref() } else { st.current.as_ref().map(|c| &c.front) };
-        if let (Some(shown), Some(a)) = (shown, &self.audio) {
-            a.play(media_bytes(&self.store(), shown));
+    /// Shows the current card again from its front (after an edit or an
+    /// undo); with no card, the next one.
+    pub fn refresh_card(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        match self.card.as_ref().map(|c| c.entry.clone()) {
+            Some(entry) => self.show(Some(entry), window, cx),
+            None => self.next(window, cx),
         }
     }
 
-    /// Plays one audio or video asset of the current card.
-    pub fn play_src(&mut self, src: &str) {
-        let Some(st) = &self.study else { return };
-        let shown = if st.revealed { st.back.as_ref() } else { st.current.as_ref().map(|c| &c.front) };
-        let Some(info) = shown.and_then(|s| s.media.get(src)) else { return };
-        if let (Ok(Some(bytes)), Some(a)) = (self.store().get_media(&info.sha256), &self.audio) {
-            a.play(vec![bytes]);
+    fn shown_side(&self) -> Option<&ShownCard> {
+        let card = self.card.as_ref()?;
+        Some(card.back.as_ref().map_or(&card.front, |b| &b.card))
+    }
+
+    fn replay(&mut self, _: &Replay, _: &mut Window, cx: &mut Context<Self>) {
+        if let Some(shown) = self.shown_side() {
+            self.state.read(cx).play(shown, &autoplay_srcs(shown));
         }
     }
 
-    pub fn study_key(&mut self, key: &str, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        let Some(st) = &self.study else { return false };
-        let revealed = st.revealed;
-        let note = st.current.as_ref().map(|c| c.front.note_key.clone());
-        match key {
-            "space" | "enter" => {
-                if st.current.is_none() {
-                    return false;
-                }
-                if revealed {
-                    self.answer(3, window, cx)
-                } else {
-                    self.reveal(window, cx)
-                }
-            }
-            "1" | "2" | "3" | "4" if revealed => self.answer(key.parse().unwrap_or(3), window, cx),
-            "z" => self.undo(window, cx),
-            "e" => match note {
-                Some(k) => self.open_edit(k, Screen::Study, window, cx),
-                None => return false,
-            },
-            "r" => self.replay(),
-            _ => return false,
-        }
-        true
-    }
-
-    /// After a sync: a new card may be due, the counts may have changed.
-    pub fn study_after_sync(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(st) = &self.study else { return };
-        if st.current.is_none() {
-            self.study_next(window, cx);
-        } else if let Ok(q) = self.store.lock().unwrap().queue(&st.filter)
-            && let Some(st) = &mut self.study
-        {
-            st.counts = q.counts;
+    fn play_src(&self, src: &str, cx: &App) {
+        if let Some(shown) = self.shown_side() {
+            self.state.read(cx).play(shown, &[src.to_string()]);
         }
     }
 
-    /// Media of the current card arrived: show it.
-    pub fn study_refresh_media(&mut self, cx: &mut Context<Self>) {
-        let store = self.store.clone();
-        let Some(st) = &mut self.study else { return };
-        let Some(cur) = &mut st.current else { return };
-        let mut s = store.lock().unwrap();
-        if let Ok(front) = s.show_card(&cur.id, Side::Front) {
-            st.front_images = card_images(&mut self.images, &s, &front);
-            cur.front.media = front.media;
+    fn edit_note(&mut self, _: &EditNote, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(card) = &self.card {
+            window.dispatch_action(
+                Box::new(Navigate(Route::Edit(card.front.note_key.clone()))),
+                cx,
+            );
         }
-        if let Some(back) = &mut st.back
-            && let Ok(b) = s.show_card(&cur.id, Side::Back)
-        {
-            st.back_images = card_images(&mut self.images, &s, &b);
-            back.media = b.media;
-        }
-        cx.notify();
     }
 
-    /// Re-renders the current card (after an edit).
-    pub fn study_refresh_card(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let entry = self.study.as_ref().and_then(|s| {
-            s.current.as_ref().map(|c| QueueEntry {
-                card_id: c.id.clone(),
-                note_id: String::new(),
-                deck_id: c.front.deck_id.clone(),
-                kind: c.kind,
-                due_ms: None,
-            })
+    /// Space and ↵: the answer, then Good.
+    fn space(&mut self, _: &ShowAnswer, window: &mut Window, cx: &mut Context<Self>) {
+        if self.is_revealed() {
+            self.answer(Grade::Good, window, cx);
+        } else {
+            self.reveal(window, cx);
+        }
+    }
+
+    /// After a sync: a card may be due now, and the counts may differ.
+    fn after_sync(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.card.is_none() {
+            return self.next(window, cx);
+        }
+        let queue = self.state.read(cx).store().queue(&self.filter);
+        if let Ok(q) = queue {
+            self.counts = q.counts;
+            cx.notify();
+        }
+    }
+
+    /// Media of the card on screen arrived: show it.
+    fn reload_media(&mut self, cx: &mut Context<Self>) {
+        let Some(id) = self.card_id().map(str::to_string) else {
+            return;
+        };
+        let reloaded = self.state.update(cx, |state, _| {
+            let front = state.store().show_card(&id, Side::Front).ok()?;
+            let back = state.store().show_card(&id, Side::Back).ok()?;
+            let images = (state.card_images(&front), state.card_images(&back));
+            Some((front.media, back.media, images))
         });
-        if entry.is_some() {
-            self.study_show(entry, window, cx);
+        let (Some((front_media, back_media, (front_images, back_images))), Some(card)) =
+            (reloaded, &mut self.card)
+        else {
+            return;
+        };
+        card.front.media = front_media;
+        card.front_images = front_images;
+        if let Some(back) = &mut card.back {
+            back.card.media = back_media;
+            back.images = back_images;
         }
+        cx.notify();
     }
 
-    pub fn render_study(&mut self, p: &Palette, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
-        let _ = window;
-        let Some(st) = &self.study else {
-            return page("study", false, div().child(ui::body("Nothing to study.", p))).into_any_element();
-        };
-        let answered: u32 = st.tally.iter().sum();
-        let left = st.counts.new + st.counts.learning + st.counts.review;
-        if let Some(e) = &st.error {
-            return page(
-                "study",
-                false,
-                div()
-                    .child(ui::notice(Some(p.again), p).child(ui::error_text(e.clone(), p)))
-                    .child(
-                        div().child(
-                            ui::button("back", "Back to decks", Btn::Default, Size::Md, p)
-                                .on_click(cx.listener(|this, _, window, cx| this.go(Screen::Decks, window, cx))),
-                        ),
-                    ),
-            )
-            .into_any_element();
+    /// The palette's commands for the card on screen.
+    pub fn commands(&self) -> Vec<Command> {
+        let mut out = Vec::new();
+        if let Some(label) = &self.undo_label {
+            out.push(Command::new("Undo", label.to_lowercase(), "Z", Undo));
         }
-        let Some(cur) = &st.current else {
-            let line = format!(
-                "{}{}",
-                if answered > 0 {
-                    format!("{} cards answered this session. ", ui::fmt_int(answered))
-                } else {
-                    String::new()
-                },
-                if st.counts.learning > 0 {
-                    format!("{} learning cards come back soon.", st.counts.learning)
-                } else {
-                    "Nothing else is due today.".to_string()
-                }
-            );
-            let mut row = div().flex().gap(px(8.0)).child(
-                ui::button("back", "Back to decks", Btn::Solid, Size::Md, p)
-                    .on_click(cx.listener(|this, _, window, cx| this.go(Screen::Decks, window, cx))),
-            );
-            if !st.history.is_empty() {
-                row = row.child(
-                    ui::button("undo", "Undo last answer", Btn::Ghost, Size::Md, p)
-                        .on_click(cx.listener(|this, _, window, cx| this.undo(window, cx))),
-                );
-            }
-            return page(
-                "study",
-                false,
-                div().child(page_head(st.title.clone(), p)).child(
-                    div()
-                        .flex()
-                        .flex_col()
-                        .items_start()
-                        .gap(px(16.0))
-                        .py(px(32.0))
-                        .child(ui::heading("Done for now.", p))
-                        .child(ui::body(line, p))
-                        .child(row),
-                ),
-            )
-            .into_any_element();
-        };
+        let Some(card) = &self.card else { return out };
+        out.push(Command::new("Edit", "note", "E", EditNote));
+        out.push(Command::new("Bury", "card until tomorrow", "", BuryCard));
+        out.push(Command::new("Suspend", "card", "", SuspendCard));
+        if !card.front.card.autoplay.is_empty() {
+            out.push(Command::new("Replay", "audio", "R", Replay));
+        }
+        out
+    }
+}
 
-        // Head: session count, counts with the current queue framed, meter.
-        let kind = cur.kind;
-        let lg = |n: u32, color: Hsla, current: bool| {
-            let mut d = div()
-                .relative()
-                .w(px(64.0))
+/// The asset paths a side plays on its own, in content order.
+fn autoplay_srcs(shown: &ShownCard) -> Vec<String> {
+    shown.card.autoplay.iter().map(|a| a.src.clone()).collect()
+}
+
+impl Focusable for StudyView {
+    fn focus_handle(&self, _: &App) -> FocusHandle {
+        self.focus.clone()
+    }
+}
+
+impl StudyView {
+    fn done_view(&self, p: &Palette, cx: &mut Context<Self>) -> Stateful<Div> {
+        let answered: u32 = self.tally.iter().sum();
+        let mut line = String::new();
+        if answered > 0 {
+            line.push_str(&format!(
+                "{} answered this session. ",
+                plural(answered, "card")
+            ));
+        }
+        line.push_str(&if self.counts.learning > 0 {
+            format!(
+                "{} come back soon.",
+                plural(self.counts.learning, "learning card")
+            )
+        } else {
+            "Nothing else is due today.".to_string()
+        });
+        let mut row = div().flex().gap(px(8.0)).child(
+            ui::button("back", "Back to decks", Btn::Solid, Size::Md, p).on_click(
+                |_, window, cx| window.dispatch_action(Box::new(Navigate(Route::Decks)), cx),
+            ),
+        );
+        if self.undo_label.is_some() {
+            row = row.child(ui::hint_side(
+                ui::button("undo", "Undo", Btn::Ghost, Size::Md, p)
+                    .on_click(cx.listener(|this, _, window, cx| this.undo(window, cx))),
+                "Z",
+                p,
+            ));
+        }
+        ui::page(
+            "study",
+            false,
+            div().child(ui::page_head(self.title.clone(), p)).child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .items_start()
+                    .gap(px(16.0))
+                    .py(px(32.0))
+                    .child(ui::heading("Done for now.", p))
+                    .child(ui::body(line, p))
+                    .child(row),
+            ),
+        )
+    }
+
+    /// The session count, the queue counts with the current queue marked,
+    /// and the progress meter.
+    fn head(&self, kind: QueueEntryKind, p: &Palette) -> Div {
+        let answered: u32 = self.tally.iter().sum();
+        let c = self.counts;
+        let total = answered + c.new + c.learning + c.review;
+        let count = |n: u32, color: Hsla, current: bool| {
+            ui::count(n, color, 64.0, 20.0, current, p)
                 .px(px(8.0))
-                .flex()
-                .justify_end()
-                .font_family(FONT_UI)
-                .text_size(px(20.0))
                 .line_height(px(36.0))
-                .font_weight(if n > 0 { FontWeight::SEMIBOLD } else { FontWeight::NORMAL })
-                .text_color(if n > 0 { color } else { p.ink3 })
-                .child(ui::fmt_int(n));
-            if current && n > 0 {
-                d = d.child(div().absolute().bottom_0().left_0().w_full().h(px(2.0)).bg(color));
-            }
-            d
         };
-        let total = answered + left;
-        let head = div()
+        let learning = matches!(
+            kind,
+            QueueEntryKind::Learning | QueueEntryKind::InterdayLearning
+        );
+        div()
             .flex()
             .flex_col()
             .gap(px(8.0))
@@ -447,179 +536,67 @@ impl InzaApp {
                             .flex()
                             .items_baseline()
                             .gap(px(6.0))
-                            .child(ui::text(ui::fmt_int(answered), 28.0, 34.0, FontWeight::SEMIBOLD, p.ink))
-                            .child(ui::text(format!("/ {}", ui::fmt_int(total)), 16.0, 34.0, FontWeight::NORMAL, p.ink3)),
+                            .child(ui::text(
+                                ui::fmt_int(answered),
+                                28.0,
+                                34.0,
+                                FontWeight::SEMIBOLD,
+                                p.ink,
+                            ))
+                            .child(ui::text(
+                                format!("/ {}", ui::fmt_int(total)),
+                                16.0,
+                                34.0,
+                                FontWeight::NORMAL,
+                                p.ink3,
+                            )),
                     )
                     .child(
                         div()
                             .flex()
                             .gap(px(6.0))
-                            .child(lg(st.counts.new, p.easy_ink, kind == QueueEntryKind::New))
-                            .child(lg(
-                                st.counts.learning,
-                                p.again_ink,
-                                matches!(kind, QueueEntryKind::Learning | QueueEntryKind::InterdayLearning),
-                            ))
-                            .child(lg(st.counts.review, p.good_ink, kind == QueueEntryKind::Review)),
+                            .child(count(c.new, p.easy_ink, kind == QueueEntryKind::New))
+                            .child(count(c.learning, p.again_ink, learning))
+                            .child(count(c.review, p.good_ink, kind == QueueEntryKind::Review)),
                     ),
             )
             .child(ui::meter(
-                if total > 0 { answered as f32 / total as f32 } else { 0.0 },
+                if total > 0 {
+                    answered as f32 / total as f32
+                } else {
+                    0.0
+                },
                 6.0,
                 true,
                 p.ink2,
                 p,
-            ));
-
-        // The card: the back (front area kept on top) or the front.
-        let this = cx.entity().downgrade();
-        let toggle: card::Toggle = Rc::new(move |_, cx| {
-            let _ = this.update(cx, |app, cx| {
-                if let Some(st) = &mut app.study {
-                    st.hint_open = !st.hint_open;
-                }
-                cx.notify();
-            });
-        });
-        let this = cx.entity().downgrade();
-        let play: card::Play = Rc::new(move |src, _, cx| {
-            let _ = this.update(cx, |app, _| app.play_src(src));
-        });
-        let (shown, ctx) = match (&st.back, st.revealed) {
-            (Some(back), true) => (
-                back,
-                Ctx {
-                    comparisons: st.comparisons.clone(),
-                    images: st.back_images.clone(),
-                    on_play: Some(play),
-                    ..Ctx::plain(*p, FACE_WIDTH)
-                },
-            ),
-            _ => (
-                &cur.front,
-                Ctx {
-                    hint_open: st.hint_open,
-                    on_toggle_hint: Some(toggle),
-                    input: Some(st.typed.clone()),
-                    images: st.front_images.clone(),
-                    on_play: Some(play),
-                    ..Ctx::plain(*p, FACE_WIDTH)
-                },
-            ),
-        };
-        let (badge_kind, badge_text) = match kind {
-            QueueEntryKind::New => (Badge::New, "new"),
-            QueueEntryKind::Learning | QueueEntryKind::InterdayLearning => (Badge::Learn, "learning"),
-            QueueEntryKind::Review => (Badge::Review, "review"),
-        };
-        let card_el = card::chrome_with(
-            shown.deck_title.clone(),
-            ui::badge(badge_text, badge_kind, p).into_any_element(),
-            div().flex().justify_center().child(div().w(px(FACE_WIDTH)).max_w_full().child(card::face(&shown.card, &ctx))).into_any_element(),
-            true,
-            p,
-        );
-
-        // Dock: the answer bar or the grade bar, then the tools.
-        let bar: AnyElement = if st.revealed {
-            self.grade_bar(p, cx).into_any_element()
-        } else {
-            ui::button("reveal", "", Btn::Solid, Size::Xl, p)
-                .w_full()
-                .child(ui::text("Show answer", 17.0, 20.0, FontWeight::SEMIBOLD, p.bg))
-                .child(ui::kbd("Space", p, true))
-                .on_click(cx.listener(|this, _, window, cx| this.reveal(window, cx)))
-                .into_any_element()
-        };
-        let has_audio = !shown.card.autoplay.is_empty();
-        let mut tools_left = div().flex().gap(px(8.0)).child(ui::hint_side(
-            ui::button("edit", "Edit note", Btn::Ghost, Size::Sm, p).on_click(cx.listener(|this, _, window, cx| {
-                let key = this.study.as_ref().and_then(|s| s.current.as_ref()).map(|c| c.front.note_key.clone());
-                if let Some(k) = key {
-                    this.open_edit(k, Screen::Study, window, cx);
-                }
-            })),
-            "E",
-            p,
-        ));
-        if has_audio {
-            tools_left = tools_left.child(ui::hint_side(
-                ui::button("replay", "Replay", Btn::Ghost, Size::Sm, p)
-                    .on_click(cx.listener(|this, _, _, _| this.replay())),
-                "R",
-                p,
-            ));
-        }
-        let undo = if st.history.is_empty() {
-            ui::button_disabled("undo", "Undo", Size::Sm, p)
-        } else {
-            ui::button("undo", "Undo", Btn::Ghost, Size::Sm, p)
-                .on_click(cx.listener(|this, _, window, cx| this.undo(window, cx)))
-        };
-        let tools = div()
-            .flex()
-            .justify_between()
-            .items_center()
-            .child(tools_left)
-            .child(ui::hint_side(undo, "Z", p));
-        let dock = div().w_full().flex().justify_center().border_t_1().border_color(p.line).bg(p.bg).child(
-            div()
-                .w_full()
-                .max_w(px(760.0))
-                .px(px(24.0))
-                .pt(px(12.0))
-                .pb(px(16.0))
-                .flex()
-                .flex_col()
-                .gap(px(12.0))
-                .child(bar)
-                .child(tools),
-        );
-        div()
-            .flex()
-            .flex_col()
-            .flex_1()
-            .min_h(px(0.0))
-            .child(page("study", false, div().child(head).child(card_el)).pb(px(0.0)))
-            .child(dock)
-            .into_any_element()
+            ))
     }
 
-    fn grade_bar(&self, p: &Palette, cx: &mut Context<Self>) -> impl IntoElement {
-        let st = self.study.as_ref();
-        let answers = st.and_then(|s| s.answers.as_ref());
-        let pressed = st.and_then(|s| s.pressed);
-        let buttons = GRADES.iter().map(|(label, grade)| {
-            let grade = *grade;
-            let good = grade == 3;
+    fn grade_bar(&self, answers: &AllAnswers, p: &Palette, cx: &mut Context<Self>) -> Div {
+        let buttons = Grade::ALL.into_iter().map(|grade| {
+            let n = grade.as_number();
+            let (label, outcome) = match grade {
+                Grade::Again => ("Again", &answers.again),
+                Grade::Hard => ("Hard", &answers.hard),
+                Grade::Good => ("Good", &answers.good),
+                Grade::Easy => ("Easy", &answers.easy),
+            };
+            let good = grade == Grade::Good;
+            // `.grade--*`: the label tone, and the fill while pressed.
             let (tone, fill, fill_edge, on) = match grade {
-                1 => (p.again_ink, p.again, p.again_press, gpui_kit::white()),
-                2 => (p.hard_ink, p.hard, p.hard_press, p.on_hard),
-                3 => (p.on_good, p.good_press, p.good_press, p.on_good),
-                _ => (p.easy_ink, p.easy, p.easy_press, gpui_kit::white()),
+                Grade::Again => (p.again_ink, p.again, p.again_press, p.on_again),
+                Grade::Hard => (p.hard_ink, p.hard, p.hard_press, p.on_hard),
+                Grade::Good => (p.on_good, p.good_press, p.good_press, p.on_good),
+                Grade::Easy => (p.easy_ink, p.easy, p.easy_press, p.on_easy),
             };
-            let (mut face, mut edge, mut tone, mut sub) = if good {
-                (p.good, p.good, tone, p.on_good)
+            let (face, edge, sub, hover) = if good {
+                (p.good, p.good, p.on_good, p.good_press)
             } else {
-                (p.surface, p.line_strong, tone, p.ink2)
+                (p.surface, p.line_strong, p.ink2, p.hover)
             };
-            if pressed == Some(grade) {
-                (face, edge, tone, sub) = (fill, fill_edge, on, on);
-            }
-            let ivl = answers
-                .map(|a| {
-                    let o = match grade {
-                        1 => &a.again,
-                        2 => &a.hard,
-                        3 => &a.good,
-                        _ => &a.easy,
-                    };
-                    ui::fmt_next(&o.schedule)
-                })
-                .unwrap_or_default();
-            let hover = if good { p.good_press } else { p.hover };
             div()
-                .id(("grade", grade as usize))
+                .id(("grade", n as usize))
                 .relative()
                 .h(px(56.0))
                 .flex_basis(px(0.0))
@@ -636,8 +613,10 @@ impl InzaApp {
                 .border_color(edge)
                 .rounded(px(10.0))
                 .shadow(card::shadow(p))
+                .text_color(tone)
                 .cursor_pointer()
                 .hover(move |s| s.bg(hover))
+                .active(move |s| s.bg(fill).border_color(fill_edge).text_color(on))
                 .child(
                     div()
                         .absolute()
@@ -646,16 +625,22 @@ impl InzaApp {
                         .font_family(FONT_MONO)
                         .text_size(px(11.0))
                         .text_color(sub.opacity(0.6))
-                        .child(grade.to_string()),
+                        .child(n.to_string()),
                 )
-                .child(ui::text(*label, 16.0, 20.0, FontWeight::SEMIBOLD, tone))
+                .child(
+                    div()
+                        .text_size(px(16.0))
+                        .line_height(px(20.0))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .child(label),
+                )
                 .child(
                     div()
                         .font_family(FONT_MONO)
                         .text_size(px(12.0))
                         .line_height(px(16.0))
                         .text_color(sub)
-                        .child(ivl),
+                        .child(ui::fmt_next(&outcome.schedule)),
                 )
                 .on_click(cx.listener(move |this, _, window, cx| this.answer(grade, window, cx)))
         });
@@ -663,25 +648,187 @@ impl InzaApp {
     }
 }
 
-/// Blobs a side names that are not on this device yet.
-fn missing_media(shown: &ShownCard) -> Vec<String> {
-    shown
-        .media
-        .values()
-        .filter(|m| !m.available)
-        .map(|m| m.sha256.clone())
-        .collect()
+fn plural(n: u32, word: &str) -> String {
+    format!("{} {word}{}", ui::fmt_int(n), if n == 1 { "" } else { "s" })
 }
 
-/// The bytes of a side's autoplay list that are on this device.
-fn media_bytes(s: &inza_core::Store, shown: &ShownCard) -> Vec<Vec<u8>> {
-    shown
-        .card
-        .autoplay
-        .iter()
-        .filter_map(|item| {
-            let info = shown.media.get(&item.src)?;
-            s.get_media(&info.sha256).ok().flatten()
-        })
-        .collect()
+impl Render for StudyView {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let p = AppTheme::palette(cx);
+        let root = div()
+            .key_context("Study")
+            .track_focus(&self.focus)
+            .on_action(cx.listener(Self::space))
+            .on_action(
+                cx.listener(|this, _: &Again, window, cx| this.answer(Grade::Again, window, cx)),
+            )
+            .on_action(
+                cx.listener(|this, _: &Hard, window, cx| this.answer(Grade::Hard, window, cx)),
+            )
+            .on_action(
+                cx.listener(|this, _: &Good, window, cx| this.answer(Grade::Good, window, cx)),
+            )
+            .on_action(
+                cx.listener(|this, _: &Easy, window, cx| this.answer(Grade::Easy, window, cx)),
+            )
+            .on_action(cx.listener(|this, _: &Undo, window, cx| this.undo(window, cx)))
+            .on_action(cx.listener(Self::edit_note))
+            .on_action(cx.listener(Self::replay))
+            .on_action(
+                cx.listener(|this, _: &BuryCard, window, cx| this.set_aside(false, window, cx)),
+            )
+            .on_action(
+                cx.listener(|this, _: &SuspendCard, window, cx| this.set_aside(true, window, cx)),
+            )
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_h(px(0.0));
+        if let Some(e) = &self.error {
+            return root.child(ui::page(
+                "study",
+                false,
+                div()
+                    .child(ui::notice(Some(p.again), &p).child(ui::error_text(e.clone(), &p)))
+                    .child(div().child(
+                        ui::button("back", "Back to decks", Btn::Default, Size::Md, &p).on_click(
+                            |_, window, cx| {
+                                window.dispatch_action(Box::new(Navigate(Route::Decks)), cx)
+                            },
+                        ),
+                    )),
+            ));
+        }
+        let Some(card) = &self.card else {
+            return root.child(self.done_view(&p, cx));
+        };
+
+        // The card: the back keeps the front's content on top.
+        let this = cx.entity().downgrade();
+        let play: card::Play = Rc::new(move |src, _, cx| {
+            let _ = this.update(cx, |view, cx| view.play_src(src, cx));
+        });
+        let (shown, ctx) = match &card.back {
+            Some(back) => (
+                &back.card,
+                Ctx {
+                    comparisons: back.comparisons.clone(),
+                    images: back.images.clone(),
+                    on_play: Some(play),
+                    ..Ctx::plain(p, FACE_WIDTH)
+                },
+            ),
+            None => {
+                let this = cx.entity().downgrade();
+                let toggle: card::Toggle = Rc::new(move |_, cx| {
+                    let _ = this.update(cx, |view, cx| {
+                        view.hint_open = !view.hint_open;
+                        cx.notify();
+                    });
+                });
+                (
+                    &card.front,
+                    Ctx {
+                        hint_open: self.hint_open,
+                        on_toggle_hint: Some(toggle),
+                        input: Some(self.typed.clone()),
+                        images: card.front_images.clone(),
+                        on_play: Some(play),
+                        ..Ctx::plain(p, FACE_WIDTH)
+                    },
+                )
+            }
+        };
+        let (badge_kind, badge_text) = match card.entry.kind {
+            QueueEntryKind::New => (Badge::New, "new"),
+            QueueEntryKind::Learning | QueueEntryKind::InterdayLearning => {
+                (Badge::Learn, "learning")
+            }
+            QueueEntryKind::Review => (Badge::Review, "review"),
+        };
+        let face = div().flex().justify_center().child(
+            div()
+                .w(px(FACE_WIDTH))
+                .max_w_full()
+                .child(card::face(&shown.card, &ctx)),
+        );
+        let card_el = card::chrome_with(
+            shown.deck_title.clone(),
+            ui::badge(badge_text, badge_kind, &p).into_any_element(),
+            face.into_any_element(),
+            true,
+            &p,
+        );
+
+        // The dock: the answer bar or the grade bar, then the tools.
+        let bar: AnyElement = match &card.back {
+            Some(back) => self.grade_bar(&back.answers, &p, cx).into_any_element(),
+            None => ui::button("reveal", "", Btn::Solid, Size::Xl, &p)
+                .w_full()
+                .child(ui::text(
+                    "Show answer",
+                    17.0,
+                    20.0,
+                    FontWeight::SEMIBOLD,
+                    p.bg,
+                ))
+                .child(ui::kbd("Space", &p, true))
+                .on_click(cx.listener(|this, _, window, cx| this.reveal(window, cx)))
+                .into_any_element(),
+        };
+        let mut tools_left = div().flex().gap(px(8.0)).child(ui::hint_side(
+            ui::button("edit", "Edit note", Btn::Ghost, Size::Sm, &p)
+                .on_click(|_, window, cx| window.dispatch_action(Box::new(EditNote), cx)),
+            "E",
+            &p,
+        ));
+        if !shown.card.autoplay.is_empty() {
+            tools_left = tools_left.child(ui::hint_side(
+                ui::button("replay", "Replay", Btn::Ghost, Size::Sm, &p)
+                    .on_click(|_, window, cx| window.dispatch_action(Box::new(Replay), cx)),
+                "R",
+                &p,
+            ));
+        }
+        let undo = match &self.undo_label {
+            Some(_) => ui::button("undo", "Undo", Btn::Ghost, Size::Sm, &p)
+                .on_click(cx.listener(|this, _, window, cx| this.undo(window, cx))),
+            None => ui::button_disabled("undo", "Undo", Size::Sm, &p),
+        };
+        let tools = div()
+            .flex()
+            .justify_between()
+            .items_center()
+            .child(tools_left)
+            .child(ui::hint_side(undo, "Z", &p));
+        let dock = div()
+            .w_full()
+            .flex()
+            .justify_center()
+            .border_t_1()
+            .border_color(p.line)
+            .bg(p.bg)
+            .child(
+                div()
+                    .w_full()
+                    .max_w(px(760.0))
+                    .px(px(24.0))
+                    .pt(px(12.0))
+                    .pb(px(16.0))
+                    .flex()
+                    .flex_col()
+                    .gap(px(12.0))
+                    .child(bar)
+                    .child(tools),
+            );
+        root.child(
+            ui::page(
+                "study",
+                false,
+                div().child(self.head(card.entry.kind, &p)).child(card_el),
+            )
+            .pb(px(0.0)),
+        )
+        .child(dock)
+    }
 }

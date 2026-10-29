@@ -15,6 +15,7 @@
 use std::io::{Read, Write};
 use std::net::TcpListener;
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use base64::Engine as _;
@@ -24,6 +25,7 @@ use inza_core::{MediaDownload, MediaSyncOptions, Store};
 use serde_json::{Value, json};
 
 use crate::account::{Account, now_s};
+use crate::state::{SyncError, SyncErrorKind, lock};
 
 pub type Res<T> = Result<T, String>;
 
@@ -65,15 +67,41 @@ fn random_b64(n: usize) -> Res<String> {
 
 // ---- sign-in ----
 
+const CANCELLED: &str = "Sign-in cancelled.";
+
+/// Sleeps up to `d`, waking early when `cancel` is set. False: cancelled.
+fn wait(d: Duration, cancel: &AtomicBool) -> bool {
+    let end = Instant::now() + d;
+    while Instant::now() < end {
+        if cancel.load(Ordering::SeqCst) {
+            return false;
+        }
+        std::thread::sleep(
+            end.saturating_duration_since(Instant::now())
+                .min(Duration::from_millis(100)),
+        );
+    }
+    !cancel.load(Ordering::SeqCst)
+}
+
 /// Signs in and stores the token in the account. `user` is the name for the
-/// dev issuer.
-pub fn login(acct: &Mutex<Account>, user: &str, prompt: &dyn Fn(Prompt)) -> Res<Value> {
+/// dev issuer. Setting `cancel` stops a sign-in that waits for the browser
+/// or a device code.
+pub fn login(
+    acct: &Mutex<Account>,
+    user: &str,
+    prompt: &dyn Fn(Prompt),
+    cancel: &AtomicBool,
+) -> Res<()> {
     let (server, client_id) = {
-        let a = acct.lock().unwrap();
+        let a = lock(acct);
         (a.server(), a.cfg.client_id.clone())
     };
     let c = http();
-    let prm = get_json(&c, &format!("{server}/.well-known/oauth-protected-resource"))?;
+    let prm = get_json(
+        &c,
+        &format!("{server}/.well-known/oauth-protected-resource"),
+    )?;
     let issuer = prm["authorization_servers"][0]
         .as_str()
         .ok_or("the server's resource metadata names no authorization server")?
@@ -87,29 +115,52 @@ pub fn login(acct: &Mutex<Account>, user: &str, prompt: &dyn Fn(Prompt)) -> Res<
             .and_then(|r| r.error_for_status())
             .and_then(|r| r.json())
             .map_err(|e| format!("dev issuer: {e}"))?;
-        acct.lock().unwrap().set_token(&t, None)?;
+        lock(acct).set_token(&t, None)?;
     } else {
-        let meta = get_json(&c, &format!("{issuer}/.well-known/oauth-authorization-server"))
-            .or_else(|_| get_json(&c, &format!("{issuer}/.well-known/openid-configuration")))?;
-        let token_endpoint = meta["token_endpoint"].as_str().unwrap_or_default().to_string();
+        let meta = get_json(
+            &c,
+            &format!("{issuer}/.well-known/oauth-authorization-server"),
+        )
+        .or_else(|_| get_json(&c, &format!("{issuer}/.well-known/openid-configuration")))?;
+        let token_endpoint = meta["token_endpoint"]
+            .as_str()
+            .unwrap_or_default()
+            .to_string();
         let client_id = client_id.ok_or(
             "this issuer needs an OAuth client ID: set INZA_CLIENT_ID and start Inza again",
         )?;
         let t = if let Some(auth_ep) = meta["authorization_endpoint"].as_str() {
-            pkce(&c, auth_ep, &token_endpoint, &client_id, &server, prompt)?
+            pkce(
+                &c,
+                auth_ep,
+                &token_endpoint,
+                &client_id,
+                &server,
+                prompt,
+                cancel,
+            )?
         } else if let Some(device_ep) = meta["device_authorization_endpoint"].as_str() {
-            device(&c, device_ep, &token_endpoint, &client_id, &server, prompt)?
+            device(
+                &c,
+                device_ep,
+                &token_endpoint,
+                &client_id,
+                &server,
+                prompt,
+                cancel,
+            )?
         } else {
-            return Err(format!("the issuer {issuer} offers no browser or device sign-in"));
+            return Err(format!(
+                "the issuer {issuer} offers no browser or device sign-in"
+            ));
         };
-        acct.lock().unwrap().set_token(&t, Some(token_endpoint))?;
+        lock(acct).set_token(&t, Some(token_endpoint))?;
     }
     let me = account_info(acct)?;
-    let mut a = acct.lock().unwrap();
+    let mut a = lock(acct);
     a.cfg.account = me["account"].as_str().map(str::to_string);
     a.cfg.user = Some(user.to_string());
-    a.save()?;
-    Ok(me)
+    a.save()
 }
 
 /// OAuth authorization code with PKCE and a loopback redirect (RFC 8252).
@@ -120,6 +171,7 @@ fn pkce(
     client_id: &str,
     server: &str,
     prompt: &dyn Fn(Prompt),
+    cancel: &AtomicBool,
 ) -> Res<Value> {
     let listener = TcpListener::bind("127.0.0.1:0").map_err(|e| format!("loopback: {e}"))?;
     let port = listener.local_addr().map_err(|e| e.to_string())?.port();
@@ -178,7 +230,9 @@ fn pkce(
                 }
             }
             Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
-                std::thread::sleep(Duration::from_millis(200))
+                if !wait(Duration::from_millis(200), cancel) {
+                    return Err(CANCELLED.into());
+                }
             }
             Err(e) => return Err(format!("loopback: {e}")),
         }
@@ -209,6 +263,7 @@ fn device(
     client_id: &str,
     server: &str,
     prompt: &dyn Fn(Prompt),
+    cancel: &AtomicBool,
 ) -> Res<Value> {
     let r: Value = c
         .post(device_ep)
@@ -239,7 +294,9 @@ fn device(
         if Instant::now() > deadline {
             return Err("the sign-in code expired; try again".into());
         }
-        std::thread::sleep(Duration::from_secs(interval));
+        if !wait(Duration::from_secs(interval), cancel) {
+            return Err(CANCELLED.into());
+        }
         let t: Value = c
             .post(token_ep)
             .form(&[
@@ -266,36 +323,49 @@ fn device(
 
 /// `GET /v1/api/me` with the account's token.
 pub fn account_info(acct: &Mutex<Account>) -> Res<Value> {
-    let token = access_token(acct)?;
-    let server = acct.lock().unwrap().server();
+    let token = access_token(acct).map_err(|e| e.message)?;
+    let server = lock(acct).server();
     let r = http()
         .get(format!("{server}/v1/api/me"))
         .bearer_auth(token)
         .send()
         .map_err(|e| e.to_string())?;
     if !r.status().is_success() {
-        return Err(format!("the server refused the sign-in (HTTP {})", r.status()));
+        return Err(format!(
+            "the server refused the sign-in (HTTP {})",
+            r.status()
+        ));
     }
     r.json().map_err(|e| e.to_string())
 }
 
 /// The access token, refreshed when it expired and a refresh token exists.
-pub fn access_token(acct: &Mutex<Account>) -> Res<String> {
-    let (tok, expired, rt, ep, cid) = {
-        let a = acct.lock().unwrap();
+pub fn access_token(acct: &Mutex<Account>) -> Result<String, SyncError> {
+    let expired = || {
+        SyncError::new(
+            SyncErrorKind::NeedsAction,
+            "The sign-in expired. Sign in again.",
+        )
+    };
+    let failed = |m: String| SyncError::new(SyncErrorKind::Failed, m);
+    let (tok, stale, rt, ep, cid) = {
+        let a = lock(acct);
         (
-            a.cfg.access_token.clone().ok_or("not signed in")?,
+            a.cfg
+                .access_token
+                .clone()
+                .ok_or_else(|| SyncError::new(SyncErrorKind::NeedsAction, "Not signed in."))?,
             a.cfg.expires_at.is_some_and(|e| e < now_s() + 60),
             a.cfg.refresh_token.clone(),
             a.cfg.token_endpoint.clone(),
             a.cfg.client_id.clone(),
         )
     };
-    if !expired {
+    if !stale {
         return Ok(tok);
     }
     let (Some(rt), Some(ep), Some(cid)) = (rt, ep, cid) else {
-        return Err("the sign-in expired: sign in again in Settings".into());
+        return Err(expired());
     };
     let t: Value = http()
         .post(ep.clone())
@@ -306,14 +376,21 @@ pub fn access_token(acct: &Mutex<Account>) -> Res<String> {
         ])
         .send()
         .and_then(|r| r.json())
-        .map_err(|e| format!("token refresh: {e}"))?;
+        .map_err(|e| {
+            let kind = if e.is_connect() || e.is_timeout() {
+                SyncErrorKind::Offline
+            } else {
+                SyncErrorKind::Failed
+            };
+            SyncError::new(kind, format!("Token refresh: {e}"))
+        })?;
     if t.get("access_token").is_none() {
-        return Err("the sign-in expired: sign in again in Settings".into());
+        return Err(expired());
     }
-    let mut a = acct.lock().unwrap();
-    a.set_token(&t, Some(ep))?;
-    a.save()?;
-    a.cfg.access_token.clone().ok_or_else(|| "no token".into())
+    let mut a = lock(acct);
+    a.set_token(&t, Some(ep)).map_err(failed)?;
+    a.save().map_err(failed)?;
+    Ok(a.cfg.access_token.clone().unwrap_or(tok))
 }
 
 // ---- sync ----
@@ -388,20 +465,14 @@ impl HttpClient for Client {
     }
 }
 
-fn transport(acct: &Mutex<Account>) -> Res<HttpTransport<Client>> {
+fn transport(acct: &Mutex<Account>) -> Result<HttpTransport<Client>, SyncError> {
     let token = access_token(acct)?;
-    let base = acct.lock().unwrap().server();
+    let base = lock(acct).server();
     Ok(HttpTransport::new(Client {
         base,
         token,
         http: http(),
     }))
-}
-
-/// What one sync did.
-#[derive(Clone, Debug, Default)]
-pub struct SyncSummary {
-    pub open_conflicts: usize,
 }
 
 /// Syncs the local store with the server: events, then media (uploads,
@@ -412,48 +483,67 @@ pub struct SyncSummary {
 /// UI's connection stays free while this waits on the network (the core
 /// commits each step in its own short transaction; WAL lets the UI read
 /// meanwhile).
-pub fn sync(acct: &Mutex<Account>, s: &mut Store) -> Res<SyncSummary> {
+pub fn sync(acct: &Mutex<Account>, s: &mut Store) -> Result<(), SyncError> {
     let mut t = transport(acct)?;
-    let mut rep = s.sync(&mut t).map_err(|e| sync_error("sync", e))?;
-    let mut tries = 0;
-    while rep.backoff && tries < 3 {
-        std::thread::sleep(Duration::from_secs(1 << tries));
-        tries += 1;
-        rep = s.sync(&mut t).map_err(|e| sync_error("sync", e))?;
+    let rep = s.sync(&mut t).map_err(sync_error)?;
+    if rep.blocked {
+        return Err(SyncError::new(
+            SyncErrorKind::NeedsAction,
+            "Another device uses a newer version of Inza. Update Inza to sync again.",
+        ));
     }
-    t.sync_media(
-        s,
-        &MediaSyncOptions {
-            download: MediaDownload::DueSoon,
-        },
-    )
-    .map_err(|e| sync_error("media sync", e))?;
-    let open_conflicts = s.conflicts(true).map(|c| c.len()).unwrap_or(0);
-    Ok(SyncSummary { open_conflicts })
+    if rep.backoff {
+        return Err(SyncError::new(
+            SyncErrorKind::Failed,
+            "The server is busy; Inza tries again soon.",
+        ));
+    }
+    let media = MediaSyncOptions {
+        download: MediaDownload::DueSoon,
+    };
+    t.sync_media(s, &media).map_err(sync_error)?;
+    Ok(())
 }
 
-/// A sync error for the learner. HTTP 401: the server no longer accepts the
-/// token (it expired without a refresh token, or a dev issuer restarted
-/// with a new key).
-fn sync_error(what: &str, e: inza_core::Error) -> String {
+/// A sync error for the learner.
+fn sync_error(e: inza_core::Error) -> SyncError {
+    use inza_core::sync::Error as E;
     match e {
-        inza_core::Error::Sync(inza_core::sync::Error::Http { status: 401, .. }) => {
-            "The server no longer accepts this sign-in: sign out and sign in again in Settings.".into()
-        }
-        e => format!("{what}: {e}"),
+        inza_core::Error::Sync(E::Network(m)) => SyncError::new(
+            SyncErrorKind::Offline,
+            format!("Cannot reach the server: {m}"),
+        ),
+        // The token expired without a refresh token, or a dev issuer
+        // restarted with a new key.
+        inza_core::Error::Sync(E::Http { status: 401, .. }) => SyncError::new(
+            SyncErrorKind::NeedsAction,
+            "The server no longer accepts this sign-in. Sign out and sign in again.",
+        ),
+        inza_core::Error::Sync(E::Http { status: 426, .. }) => SyncError::new(
+            SyncErrorKind::NeedsAction,
+            "The server needs a newer version of Inza. Update Inza to sync again.",
+        ),
+        inza_core::Error::Sync(E::Http { status, .. }) => SyncError::new(
+            SyncErrorKind::Failed,
+            format!("The server answered with HTTP {status}."),
+        ),
+        e => SyncError::new(SyncErrorKind::Failed, e.to_string()),
     }
 }
 
 /// Downloads blobs that a shown card needs and this device lacks. Returns
 /// how many arrived.
 pub fn fetch_media(acct: &Mutex<Account>, s: &mut Store, hashes: &[String]) -> Res<usize> {
-    let mut t = transport(acct)?;
+    let mut t = transport(acct).map_err(|e| e.message)?;
     let mut n = 0;
     for h in hashes {
         if s.has_media(h).unwrap_or(false) {
             continue;
         }
-        if t.fetch_media(s, h).map_err(|e| format!("media: {e}"))?.is_some() {
+        if t.fetch_media(s, h)
+            .map_err(|e| format!("media: {e}"))?
+            .is_some()
+        {
             n += 1;
         }
     }

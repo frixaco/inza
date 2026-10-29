@@ -11,12 +11,21 @@ use gpui_kit::*;
 use inza_core::import::{DeckTarget, MissingChoice, Pick, TargetMode};
 use inza_core::{ImportChoices, ImportPreview, PreparedImport};
 
-use crate::app::{InzaApp, Screen, page, page_head};
-use crate::theme::Palette;
+use crate::app::{Navigate, Route, mod_key};
+use crate::state::{AppState, lock};
+use crate::theme::{AppTheme, Palette};
 use crate::ui::{self, Badge, Btn, OnClick, Size};
 
+actions!(
+    import,
+    [
+        /// Write the previewed import.
+        Apply
+    ]
+);
+
 #[derive(Default)]
-pub enum ImportStage {
+enum Stage {
     #[default]
     Pick,
     Reading(String),
@@ -30,20 +39,42 @@ pub enum ImportStage {
     },
 }
 
-#[derive(Default)]
-pub struct ImportState {
-    pub stage: ImportStage,
-    pub prepared: Option<Arc<PreparedImport>>,
-    pub preview: Option<ImportPreview>,
-    pub choices: ImportChoices,
-    pub error: Option<String>,
+pub struct ImportView {
+    state: Entity<AppState>,
+    focus: FocusHandle,
+    stage: Stage,
+    prepared: Option<Arc<PreparedImport>>,
+    preview: Option<ImportPreview>,
+    choices: ImportChoices,
+    error: Option<String>,
     /// "Show all" pressed for the added list.
-    pub show_all_added: bool,
+    show_all_added: bool,
+    /// The read or the write in progress; dropping it drops its result.
+    task: Option<Task<()>>,
 }
 
-impl InzaApp {
+impl ImportView {
+    pub fn new(state: Entity<AppState>, cx: &mut Context<Self>) -> Self {
+        ImportView {
+            state,
+            focus: cx.focus_handle(),
+            stage: Stage::Pick,
+            prepared: None,
+            preview: None,
+            choices: ImportChoices::default(),
+            error: None,
+            show_all_added: false,
+            task: None,
+        }
+    }
+
+    fn reset(&mut self, cx: &mut Context<Self>) {
+        *self = ImportView::new(self.state.clone(), cx);
+        cx.notify();
+    }
+
     /// Opens the native dialog for a ZIP file or a package folder.
-    pub fn pick_package(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub fn pick(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let rx = cx.prompt_for_paths(PathPromptOptions {
             files: true,
             directories: true,
@@ -51,186 +82,136 @@ impl InzaApp {
             prompt: Some("Import".into()),
         });
         cx.spawn_in(window, async move |this, cx| {
-            let Ok(Ok(Some(paths))) = rx.await else { return };
-            let Some(path) = paths.into_iter().next() else { return };
-            let _ = this.update_in(cx, |this, window, cx| this.prepare_package(path, window, cx));
+            let Ok(Ok(Some(paths))) = rx.await else {
+                return;
+            };
+            let Some(path) = paths.into_iter().next() else {
+                return;
+            };
+            this.update_in(cx, |this, window, cx| this.prepare(path, window, cx))
+                .ok();
         })
         .detach();
     }
 
     /// Reads and validates a package off the main thread, then previews it
-    /// with the default choices.
-    pub fn prepare_package(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
-        let name = path
-            .file_name()
-            .map(|n| n.to_string_lossy().to_string())
-            .unwrap_or_else(|| path.display().to_string());
-        self.import = ImportState {
-            stage: ImportStage::Reading(name),
-            ..ImportState::default()
-        };
-        cx.notify();
-        let task = cx
-            .background_executor()
-            .spawn(async move { inza_core::import::prepare_path(&path).map_err(|e| e.to_string()) });
-        cx.spawn_in(window, async move |this, cx| {
-            let r = task.await;
-            let _ = this.update_in(cx, |this, _, cx| {
+    /// with the default choices. A package already in preview is dropped.
+    pub fn prepare(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
+        let name = path.file_name().map_or_else(
+            || path.display().to_string(),
+            |n| n.to_string_lossy().to_string(),
+        );
+        self.reset(cx);
+        self.stage = Stage::Reading(name);
+        let read = cx.background_executor().spawn(async move {
+            inza_core::import::prepare_path(&path).map_err(|e| e.to_string())
+        });
+        self.task = Some(cx.spawn_in(window, async move |this, cx| {
+            let r = read.await;
+            this.update(cx, |this, cx| {
                 match r {
                     Ok(prepared) => {
-                        this.import.prepared = Some(Arc::new(prepared));
-                        this.import.stage = ImportStage::Preview;
+                        this.prepared = Some(Arc::new(prepared));
+                        this.stage = Stage::Preview;
                         this.update_preview(cx);
                     }
                     Err(e) => {
-                        this.import.stage = ImportStage::Pick;
-                        this.import.error = Some(e);
+                        this.stage = Stage::Pick;
+                        this.error = Some(e);
                     }
                 }
+                this.task = None;
                 cx.notify();
-            });
-        })
-        .detach();
+            })
+            .ok();
+        }));
     }
 
     /// Recomputes the preview for the current choices.
-    pub fn update_preview(&mut self, cx: &mut Context<Self>) {
-        let Some(prepared) = self.import.prepared.clone() else { return };
-        let r = self.store().preview_import(&prepared, &self.import.choices);
+    fn update_preview(&mut self, cx: &mut Context<Self>) {
+        let Some(prepared) = &self.prepared else {
+            return;
+        };
+        let r = self
+            .state
+            .read(cx)
+            .store()
+            .preview_import(prepared, &self.choices);
         match r {
             Ok(p) => {
-                self.import.preview = Some(p);
-                self.import.error = None;
+                self.preview = Some(p);
+                self.error = None;
             }
-            Err(e) => self.import.error = Some(e.to_string()),
+            Err(e) => self.error = Some(e.to_string()),
         }
         cx.notify();
     }
 
     fn set_choices(&mut self, f: impl FnOnce(&mut ImportChoices), cx: &mut Context<Self>) {
-        f(&mut self.import.choices);
+        f(&mut self.choices);
         self.update_preview(cx);
     }
 
-    pub fn apply_import(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(prepared) = self.import.prepared.clone() else { return };
-        let choices = self.import.choices.clone();
-        let store = self.store.clone();
-        self.import.stage = ImportStage::Applying;
+    fn apply(&mut self, _: &Apply, window: &mut Window, cx: &mut Context<Self>) {
+        if !matches!(self.stage, Stage::Preview) {
+            return;
+        }
+        let Some(prepared) = self.prepared.clone() else {
+            return;
+        };
+        let choices = self.choices.clone();
+        let store = self.state.read(cx).store_handle();
+        self.stage = Stage::Applying;
         cx.notify();
-        let task = cx.background_executor().spawn(async move {
-            store
-                .lock()
-                .unwrap()
+        let write = cx.background_executor().spawn(async move {
+            lock(&store)
                 .apply_import(&prepared, &choices)
                 .map_err(|e| e.to_string())
         });
-        cx.spawn_in(window, async move |this, cx| {
-            let r = task.await;
-            let _ = this.update_in(cx, |this, _, cx| {
+        self.task = Some(cx.spawn_in(window, async move |this, cx| {
+            let r = write.await;
+            this.update(cx, |this, cx| {
                 match r {
                     Ok(rep) => {
-                        this.import.stage = ImportStage::Done {
+                        this.stage = Stage::Done {
                             deck_id: rep.deck_id,
                             title: rep.preview.title.clone(),
                             added: rep.preview.added.len(),
                             updated: rep.preview.updated.len(),
                         };
-                        this.import.prepared = None;
-                        this.changed(cx);
+                        this.prepared = None;
+                        this.preview = None;
+                        this.state.update(cx, |s, cx| s.changed(cx));
                     }
                     Err(e) => {
-                        this.import.stage = ImportStage::Preview;
-                        this.import.error = Some(e);
+                        this.stage = Stage::Preview;
+                        this.error = Some(e);
                     }
                 }
+                this.task = None;
                 cx.notify();
-            });
-        })
-        .detach();
+            })
+            .ok();
+        }));
     }
 
-    pub fn render_import(&self, p: &Palette, cx: &mut Context<Self>) -> Stateful<Div> {
-        let mut col = div().child(page_head("Import", p));
-        if let Some(e) = &self.import.error {
-            col = col.child(error_box(e, p));
-        }
-        col = match &self.import.stage {
-            ImportStage::Pick => col.child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .items_center()
-                    .gap(px(16.0))
-                    .px(px(24.0))
-                    .py(px(48.0))
-                    .border_1()
-                    .border_dashed()
-                    .border_color(p.line_strong)
-                    .rounded(px(14.0))
-                    .bg(p.surface)
-                    .child(ui::heading("Choose a deck package", p))
-                    .child(ui::small(
-                        "A ZIP file or a folder with deck.yaml, or drop it here. Nothing is written until you confirm.",
-                        p,
-                    ))
-                    .child(
-                        ui::button("choose", "Choose ZIP or folder…", Btn::Solid, Size::Md, p)
-                            .on_click(cx.listener(|this, _, window, cx| this.pick_package(window, cx))),
-                    ),
-            ),
-            ImportStage::Reading(name) => col.child(ui::body(format!("Reading and checking {name}…"), p)),
-            ImportStage::Preview | ImportStage::Applying => match &self.import.preview {
-                Some(pv) => self.preview_view(col, pv, p, cx),
-                None => col,
-            },
-            ImportStage::Done {
-                deck_id,
-                title,
-                added,
-                updated,
-            } => {
-                let id = deck_id.clone();
-                col.child(
-                    div()
-                        .flex()
-                        .flex_col()
-                        .items_start()
-                        .gap(px(16.0))
-                        .py(px(32.0))
-                        .child(ui::heading(format!("Imported {title}"), p))
-                        .child(ui::body(format!("{added} notes added, {updated} updated."), p))
-                        .child(
-                            div()
-                                .flex()
-                                .gap(px(8.0))
-                                .child(
-                                    ui::button("study", "Study", Btn::Solid, Size::Md, p).on_click(cx.listener(
-                                        move |this, _, window, cx| this.start_study(Some(id.clone()), window, cx),
-                                    )),
-                                )
-                                .child(
-                                    ui::button("decks", "Decks", Btn::Default, Size::Md, p).on_click(cx.listener(
-                                        |this, _, window, cx| this.go(Screen::Decks, window, cx),
-                                    )),
-                                )
-                                .child(
-                                    ui::button("another", "Import another", Btn::Ghost, Size::Md, p).on_click(
-                                        cx.listener(|this, _, window, cx| {
-                                            this.import = ImportState::default();
-                                            this.pick_package(window, cx);
-                                        }),
-                                    ),
-                                ),
-                        ),
-                )
-            }
-        };
-        page("import", false, col)
+    /// A click handler that runs `f` on this view.
+    fn on(
+        &self,
+        cx: &mut Context<Self>,
+        f: impl Fn(&mut ImportView, &mut Context<ImportView>) + 'static,
+    ) -> OnClick {
+        Box::new(cx.listener(move |this, _: &ClickEvent, _, cx| f(this, cx)))
     }
 
-    fn preview_view(&self, mut col: Div, pv: &ImportPreview, p: &Palette, cx: &mut Context<Self>) -> Div {
-        let busy = matches!(self.import.stage, ImportStage::Applying);
+    fn preview_view(
+        &self,
+        mut col: Div,
+        pv: &ImportPreview,
+        p: &Palette,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let busy = matches!(self.stage, Stage::Applying);
         let conflicts: Vec<_> = pv
             .updated
             .iter()
@@ -318,10 +299,30 @@ impl InzaApp {
             div()
                 .flex()
                 .gap(px(16.0))
-                .child(ui::stat("Added", pv.added.len() as u32, p.easy_ink, p))
-                .child(ui::stat("Updated", changed.len() as u32, p.good_ink, p))
-                .child(ui::stat("Conflicts", n_conflicts as u32, p.hard_ink, p))
-                .child(ui::stat("Missing", pv.missing.len() as u32, p.again_ink, p)),
+                .child(ui::stat_count(
+                    "Added",
+                    pv.added.len() as u32,
+                    p.easy_ink,
+                    p,
+                ))
+                .child(ui::stat_count(
+                    "Updated",
+                    changed.len() as u32,
+                    p.good_ink,
+                    p,
+                ))
+                .child(ui::stat_count(
+                    "Conflicts",
+                    n_conflicts as u32,
+                    p.hard_ink,
+                    p,
+                ))
+                .child(ui::stat_count(
+                    "Missing",
+                    pv.missing.len() as u32,
+                    p.again_ink,
+                    p,
+                )),
         );
         let assets_n = pv.assets.added.len() + pv.assets.replaced.len() + pv.assets.removed.len();
         let mut summary = format!(
@@ -347,27 +348,39 @@ impl InzaApp {
                 .flex()
                 .items_center()
                 .gap(px(8.0))
-                .child(ui::legend("Your edit and the package changed the same field", p))
-                .child(ui::button("all-mine", "All mine", Btn::Ghost, Size::Sm, p).on_click(self.on(cx, |this, cx| {
-                    this.set_choices(
-                        |c| {
-                            c.conflicts.clear();
-                            c.note_conflicts.clear();
-                            c.all_conflicts = Some(Pick::Learner);
-                        },
+                .child(ui::legend(
+                    "Your edit and the package changed the same field",
+                    p,
+                ))
+                .child(
+                    ui::button("all-mine", "All mine", Btn::Ghost, Size::Sm, p).on_click(self.on(
                         cx,
-                    )
-                })))
-                .child(ui::button("all-pkg", "All package", Btn::Ghost, Size::Sm, p).on_click(self.on(cx, |this, cx| {
-                    this.set_choices(
-                        |c| {
-                            c.conflicts.clear();
-                            c.note_conflicts.clear();
-                            c.all_conflicts = Some(Pick::Package);
+                        |this, cx| {
+                            this.set_choices(
+                                |c| {
+                                    c.conflicts.clear();
+                                    c.note_conflicts.clear();
+                                    c.all_conflicts = Some(Pick::Learner);
+                                },
+                                cx,
+                            )
                         },
-                        cx,
-                    )
-                })));
+                    )),
+                )
+                .child(
+                    ui::button("all-pkg", "All package", Btn::Ghost, Size::Sm, p).on_click(
+                        self.on(cx, |this, cx| {
+                            this.set_choices(
+                                |c| {
+                                    c.conflicts.clear();
+                                    c.note_conflicts.clear();
+                                    c.all_conflicts = Some(Pick::Package);
+                                },
+                                cx,
+                            )
+                        }),
+                    ),
+                );
             let mut list = ui::list(p);
             let mut i = 0usize;
             for u in &conflicts {
@@ -377,9 +390,12 @@ impl InzaApp {
                         let field = c.field.clone();
                         self.on(cx, move |this, cx| {
                             let (note, field) = (note.clone(), field.clone());
-                            this.set_choices(|ch| {
-                                ch.conflicts.entry(note).or_default().insert(field, which);
-                            }, cx)
+                            this.set_choices(
+                                |ch| {
+                                    ch.conflicts.entry(note).or_default().insert(field, which);
+                                },
+                                cx,
+                            )
                         })
                     };
                     list = list.child(
@@ -393,7 +409,11 @@ impl InzaApp {
                                     .gap(px(8.0))
                                     .child(ui::mono(u.note_id.clone(), p.ink))
                                     .child(ui::badge(
-                                        if c.field == "*" { "whole note".to_string() } else { c.field.clone() },
+                                        if c.field == "*" {
+                                            "whole note".to_string()
+                                        } else {
+                                            c.field.clone()
+                                        },
                                         Badge::Neutral,
                                         p,
                                     )),
@@ -432,24 +452,32 @@ impl InzaApp {
                 div()
                     .flex()
                     .gap(px(8.0))
-                    .child(ui::button("keep-all", "Keep all", Btn::Ghost, Size::Sm, p).on_click(self.on(cx, |this, cx| {
-                        this.set_choices(
-                            |c| {
-                                c.missing.clear();
-                                c.all_missing = Some(MissingChoice::Keep);
-                            },
-                            cx,
-                        )
-                    })))
-                    .child(ui::button("remove-all", "Remove all", Btn::Ghost, Size::Sm, p).on_click(self.on(cx, |this, cx| {
-                        this.set_choices(
-                            |c| {
-                                c.missing.clear();
-                                c.all_missing = Some(MissingChoice::Remove);
-                            },
-                            cx,
-                        )
-                    })))
+                    .child(
+                        ui::button("keep-all", "Keep all", Btn::Ghost, Size::Sm, p).on_click(
+                            self.on(cx, |this, cx| {
+                                this.set_choices(
+                                    |c| {
+                                        c.missing.clear();
+                                        c.all_missing = Some(MissingChoice::Keep);
+                                    },
+                                    cx,
+                                )
+                            }),
+                        ),
+                    )
+                    .child(
+                        ui::button("remove-all", "Remove all", Btn::Ghost, Size::Sm, p).on_click(
+                            self.on(cx, |this, cx| {
+                                this.set_choices(
+                                    |c| {
+                                        c.missing.clear();
+                                        c.all_missing = Some(MissingChoice::Remove);
+                                    },
+                                    cx,
+                                )
+                            }),
+                        ),
+                    )
                     .into_any_element()
             } else {
                 ui::legend("Removed notes go to the archive", p).into_any_element()
@@ -460,20 +488,32 @@ impl InzaApp {
                     let note = m.note_id.clone();
                     self.on(cx, move |this, cx| {
                         let note = note.clone();
-                        this.set_choices(|c| {
-                            c.missing.insert(note, choice);
-                        }, cx)
+                        this.set_choices(
+                            |c| {
+                                c.missing.insert(note, choice);
+                            },
+                            cx,
+                        )
                     })
                 };
-                let mut item = ui::list_item(i == 0, p).child(ui::mono(m.note_id.clone(), p.ink).flex_1());
+                let mut item =
+                    ui::list_item(i == 0, p).child(ui::mono(m.note_id.clone(), p.ink).flex_1());
                 if m.remembered {
                     item = item.child(ui::meta("Kept earlier", p));
                 }
                 list = list.child(item.child(ui::seg(
                     format!("missing-{i}"),
                     vec![
-                        ("Keep".into(), m.choice == MissingChoice::Keep, set(MissingChoice::Keep)),
-                        ("Remove".into(), m.choice == MissingChoice::Remove, set(MissingChoice::Remove)),
+                        (
+                            "Keep".into(),
+                            m.choice == MissingChoice::Keep,
+                            set(MissingChoice::Keep),
+                        ),
+                        (
+                            "Remove".into(),
+                            m.choice == MissingChoice::Remove,
+                            set(MissingChoice::Remove),
+                        ),
                     ],
                     p,
                 )));
@@ -484,30 +524,42 @@ impl InzaApp {
         if !pv.deleted.is_empty() {
             let mut list = ui::list(p);
             for (i, id) in pv.deleted.iter().enumerate() {
-                let on = self.import.choices.restore_deleted.contains(id);
+                let on = self.choices.restore_deleted.contains(id);
                 let mut set = |restore: bool| {
                     let id = id.clone();
                     self.on(cx, move |this, cx| {
                         let id = id.clone();
-                        this.set_choices(|c| {
-                            if restore {
-                                c.restore_deleted.insert(id);
-                            } else {
-                                c.restore_deleted.remove(&id);
-                            }
-                        }, cx)
+                        this.set_choices(
+                            |c| {
+                                if restore {
+                                    c.restore_deleted.insert(id);
+                                } else {
+                                    c.restore_deleted.remove(&id);
+                                }
+                            },
+                            cx,
+                        )
                     })
                 };
-                list = list.child(ui::list_item(i == 0, p).child(ui::mono(id.clone(), p.ink).flex_1()).child(ui::seg(
-                    format!("deleted-{i}"),
-                    vec![("Skip".into(), !on, set(false)), ("Restore".into(), on, set(true))],
-                    p,
-                )));
+                list = list.child(
+                    ui::list_item(i == 0, p)
+                        .child(ui::mono(id.clone(), p.ink).flex_1())
+                        .child(ui::seg(
+                            format!("deleted-{i}"),
+                            vec![
+                                ("Skip".into(), !on, set(false)),
+                                ("Restore".into(), on, set(true)),
+                            ],
+                            p,
+                        )),
+                );
             }
             col = col.child(
                 ui::section(
                     "Notes you deleted",
-                    Some(ui::legend("Not added back unless you restore them", p).into_any_element()),
+                    Some(
+                        ui::legend("Not added back unless you restore them", p).into_any_element(),
+                    ),
                     p,
                 )
                 .child(list),
@@ -521,13 +573,16 @@ impl InzaApp {
                     let id = r.new_note.clone();
                     self.on(cx, move |this, cx| {
                         let id = id.clone();
-                        this.set_choices(|c| {
-                            if accept {
-                                c.rejected_renames.remove(&id);
-                            } else {
-                                c.rejected_renames.insert(id);
-                            }
-                        }, cx)
+                        this.set_choices(
+                            |c| {
+                                if accept {
+                                    c.rejected_renames.remove(&id);
+                                } else {
+                                    c.rejected_renames.insert(id);
+                                }
+                            },
+                            cx,
+                        )
                     })
                 };
                 list = list.child(
@@ -546,7 +601,10 @@ impl InzaApp {
             col = col.child(
                 ui::section(
                     "Possible renames",
-                    Some(ui::legend("Same content, new ID: scheduling moves to the new note", p).into_any_element()),
+                    Some(
+                        ui::legend("Same content, new ID: scheduling moves to the new note", p)
+                            .into_any_element(),
+                    ),
                     p,
                 )
                 .child(list),
@@ -555,19 +613,34 @@ impl InzaApp {
 
         if !pv.added.is_empty() {
             let mut list = ui::list(p);
-            let n = if self.import.show_all_added { pv.added.len() } else { 8 };
+            let n = if self.show_all_added {
+                pv.added.len()
+            } else {
+                8
+            };
             for (i, id) in pv.added.iter().take(n).enumerate() {
                 list = list.child(ui::list_item(i == 0, p).child(ui::mono(id.clone(), p.ink)));
             }
             if pv.added.len() > n {
                 list = list.child(
-                    div().px(px(16.0)).py(px(10.0)).border_t_1().border_color(p.line).child(
-                        ui::button("show-all", format!("Show all {}", pv.added.len()), Btn::Ghost, Size::Sm, p)
+                    div()
+                        .px(px(16.0))
+                        .py(px(10.0))
+                        .border_t_1()
+                        .border_color(p.line)
+                        .child(
+                            ui::button(
+                                "show-all",
+                                format!("Show all {}", pv.added.len()),
+                                Btn::Ghost,
+                                Size::Sm,
+                                p,
+                            )
                             .on_click(cx.listener(|this, _, _, cx| {
-                                this.import.show_all_added = true;
+                                this.show_all_added = true;
                                 cx.notify();
                             })),
-                    ),
+                        ),
                 );
             }
             col = col.child(
@@ -606,8 +679,12 @@ impl InzaApp {
                 );
             }
             col = col.child(
-                ui::section("Updated", Some(ui::legend(plural(changed.len(), "note"), p).into_any_element()), p)
-                    .child(list),
+                ui::section(
+                    "Updated",
+                    Some(ui::legend(plural(changed.len(), "note"), p).into_any_element()),
+                    p,
+                )
+                .child(list),
             );
         }
 
@@ -642,8 +719,8 @@ impl InzaApp {
         } else {
             ui::hint_side(
                 ui::button("apply", apply_label, Btn::Solid, Size::Lg, p)
-                    .on_click(cx.listener(|this, _, window, cx| this.apply_import(window, cx))),
-                crate::app::mod_key("↵"),
+                    .on_click(|_, window, cx| window.dispatch_action(Box::new(Apply), cx)),
+                mod_key("↵"),
                 p,
             )
             .into_any_element()
@@ -657,26 +734,111 @@ impl InzaApp {
                 .border_color(p.line)
                 .child(apply)
                 .child(
-                    ui::button("cancel", "Cancel", Btn::Ghost, Size::Lg, p).on_click(cx.listener(|this, _, _, cx| {
-                        this.import = ImportState::default();
-                        cx.notify();
-                    })),
+                    ui::button("cancel", "Cancel", Btn::Ghost, Size::Lg, p)
+                        .on_click(cx.listener(|this, _, _, cx| this.reset(cx))),
                 ),
         )
     }
+}
 
-    /// A click handler that runs `f` on the app.
-    pub fn on(
-        &self,
-        cx: &mut Context<Self>,
-        f: impl Fn(&mut InzaApp, &mut Context<InzaApp>) + 'static,
-    ) -> OnClick {
-        Box::new(cx.listener(move |this, _: &ClickEvent, _, cx| f(this, cx)))
+impl Focusable for ImportView {
+    fn focus_handle(&self, _: &App) -> FocusHandle {
+        self.focus.clone()
+    }
+}
+
+impl Render for ImportView {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let p = AppTheme::palette(cx);
+        let p = &p;
+        let mut col = div().child(ui::page_head("Import", p));
+        if let Some(e) = &self.error {
+            col = col.child(error_box(e, p));
+        }
+        col = match &self.stage {
+            Stage::Pick => col.child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .items_center()
+                    .gap(px(16.0))
+                    .px(px(24.0))
+                    .py(px(48.0))
+                    .border_1()
+                    .border_dashed()
+                    .border_color(p.line_strong)
+                    .rounded(px(14.0))
+                    .bg(p.surface)
+                    .child(ui::heading("Choose a deck package", p))
+                    .child(ui::small(
+                        "A ZIP file or a folder with deck.yaml, or drop it here. Nothing is written until you confirm.",
+                        p,
+                    ))
+                    .child(
+                        ui::button("choose", "Choose ZIP or folder…", Btn::Solid, Size::Md, p)
+                            .on_click(cx.listener(|this, _, window, cx| this.pick(window, cx))),
+                    ),
+            ),
+            Stage::Reading(name) => col.child(ui::body(format!("Reading and checking {name}…"), p)),
+            Stage::Preview | Stage::Applying => match &self.preview {
+                Some(pv) => self.preview_view(col, pv, p, cx),
+                None => col,
+            },
+            Stage::Done {
+                deck_id,
+                title,
+                added,
+                updated,
+            } => {
+                let study = Navigate(Route::Study(Some(deck_id.clone())));
+                col.child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .items_start()
+                        .gap(px(16.0))
+                        .py(px(32.0))
+                        .child(ui::heading(format!("Imported {title}"), p))
+                        .child(ui::body(format!("{} added, {} updated.", plural(*added, "note"), ui::fmt_int(*updated as u32)), p))
+                        .child(
+                            div()
+                                .flex()
+                                .gap(px(8.0))
+                                .child(
+                                    ui::button("study", "Study", Btn::Solid, Size::Md, p)
+                                        .on_click(move |_, window, cx| window.dispatch_action(study.boxed_clone(), cx)),
+                                )
+                                .child(ui::button("decks", "Decks", Btn::Default, Size::Md, p).on_click(|_, window, cx| {
+                                    window.dispatch_action(Box::new(Navigate(Route::Decks)), cx)
+                                }))
+                                .child(ui::button("another", "Import another", Btn::Ghost, Size::Md, p).on_click(
+                                    cx.listener(|this, _, window, cx| {
+                                        this.reset(cx);
+                                        this.pick(window, cx);
+                                    }),
+                                )),
+                        ),
+                )
+            }
+        };
+        div()
+            .key_context("Import")
+            .track_focus(&self.focus)
+            .on_action(cx.listener(Self::apply))
+            .flex_1()
+            .min_h(px(0.0))
+            .flex()
+            .flex_col()
+            .child(ui::page("import", false, col))
     }
 }
 
 fn plural(n: usize, word: &str) -> String {
-    format!("{} {word}{}", ui::fmt_int(n as u32), if n == 1 { "" } else { "s" })
+    format!(
+        "{} {word}{}",
+        ui::fmt_int(n as u32),
+        if n == 1 { "" } else { "s" }
+    )
 }
 
 /// A package error: every problem with its place, as the validator lists
@@ -684,7 +846,11 @@ fn plural(n: usize, word: &str) -> String {
 fn error_box(e: &str, p: &Palette) -> Div {
     let mut lines = e.lines();
     let first = lines.next().unwrap_or_default().to_string();
-    let mut col = div().flex().flex_col().gap(px(6.0)).child(ui::error_text(first, p));
+    let mut col = div()
+        .flex()
+        .flex_col()
+        .gap(px(6.0))
+        .child(ui::error_text(first, p));
     for l in lines.take(50) {
         col = col.child(ui::mono(l.to_string(), p.ink2));
     }
