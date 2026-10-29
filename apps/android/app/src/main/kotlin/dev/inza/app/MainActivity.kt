@@ -22,30 +22,39 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.lifecycleScope
 import dev.inza.app.core.userMessage
 import dev.inza.app.ui.Host
+import dev.inza.app.ui.ImportSource
 import dev.inza.app.ui.InzaApp
 import dev.inza.app.ui.Notice
+import dev.inza.app.ui.Route
 import dev.inza.app.ui.components.T
 import dev.inza.app.ui.components.Type
 import dev.inza.cardview.theme.InzaTheme
 import dev.inza.cardview.theme.LocalInzaColors
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 class MainActivity : ComponentActivity(), Host {
-    private var onPicked: ((Uri) -> Unit)? = null
-    private var onCreated: ((Uri) -> Unit)? = null
+    /**
+     * The deck to export once the learner chose where. Saved: the answer of
+     * the system's file dialog can come to a new activity, even in a new
+     * process (Android killed the app while the dialog was open).
+     */
+    private var pendingExport: Array<String>? = null
 
     /** Messages from outside the composition (the sign-in redirect) for the notice bar. */
     private val notices = MutableStateFlow<Notice?>(null)
 
+    // The answers go to the graph's screens, not to a callback of the activity that asked.
     private val openDocument = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
-        uri?.let { onPicked?.invoke(it) }
-        onPicked = null
+        if (uri != null) graph.getOrNull()?.nav?.push(Route.Import(ImportSource.Document(uri)))
     }
 
     private val createDocument = registerForActivityResult(ActivityResultContracts.CreateDocument("application/zip")) { uri ->
-        uri?.let { onCreated?.invoke(it) }
-        onCreated = null
+        val export = pendingExport
+        pendingExport = null
+        if (uri != null && export != null) export(export[0], export[1], export[2].toBoolean(), uri)
     }
 
     private val graph: Result<AppGraph> get() = (application as InzaApplication).graph
@@ -57,6 +66,7 @@ class MainActivity : ComponentActivity(), Host {
             setContent { Unavailable(e.userMessage()) }
             return
         }
+        pendingExport = savedInstanceState?.getStringArray(EXPORT)
         val nav = graph.nav
         when {
             // A new start: the deck list.
@@ -80,6 +90,7 @@ class MainActivity : ComponentActivity(), Host {
     override fun onSaveInstanceState(outState: Bundle) {
         super.onSaveInstanceState(outState)
         graph.getOrNull()?.let { outState.putStringArrayList(ROUTES, it.nav.save()) }
+        pendingExport?.let { outState.putStringArray(EXPORT, it) }
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -114,14 +125,28 @@ class MainActivity : ComponentActivity(), Host {
         }
     }
 
-    override fun pickPackage(onPicked: (Uri) -> Unit) {
-        this.onPicked = onPicked
+    override fun pickPackage() {
         openDocument.launch(arrayOf("application/zip", "application/x-zip-compressed", "application/octet-stream"))
     }
 
-    override fun createDocument(name: String, mime: String, onChosen: (Uri) -> Unit) {
-        onCreated = onChosen
-        createDocument.launch(name)
+    override fun exportPackage(deckId: String, title: String, personal: Boolean) {
+        pendingExport = arrayOf(deckId, title, personal.toString())
+        createDocument.launch("$title.zip")
+    }
+
+    /** Writes the deck's package to [uri]; it finishes when the activity goes away. */
+    private fun export(deckId: String, title: String, personal: Boolean, uri: Uri) {
+        val graph = graph.getOrNull() ?: return
+        val resolver = applicationContext.contentResolver
+        graph.scope.launch {
+            notices.value = try {
+                val bytes = graph.core.exportZip(deckId, personal)
+                withContext(Dispatchers.IO) { resolver.openOutputStream(uri)!!.use { it.write(bytes) } }
+                Notice("Exported $title.")
+            } catch (e: Exception) {
+                Notice("Export failed: ${e.userMessage()}")
+            }
+        }
     }
 
     override fun openBrowser(url: Uri) {
@@ -139,6 +164,7 @@ class MainActivity : ComponentActivity(), Host {
 }
 
 private const val ROUTES = "routes"
+private const val EXPORT = "export"
 
 /** Shown when the account cannot be opened: the native core did not load, or the database is broken. */
 @androidx.compose.runtime.Composable

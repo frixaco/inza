@@ -29,7 +29,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.shadow
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.CustomAccessibilityAction
 import androidx.compose.ui.semantics.customActions
@@ -64,9 +63,7 @@ import dev.inza.app.ui.components.TwoPane
 import dev.inza.app.ui.components.Type
 import dev.inza.cardview.theme.InzaTokens
 import dev.inza.cardview.theme.LocalInzaColors
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
 
 /** What the deck list shows. */
 data class HomeState(
@@ -127,7 +124,7 @@ fun HomeScreen(ctx: ScreenContext) {
     val actions = HomeActions(
         openDeck = { deck -> if (ctx.wide) selected = deck else ctx.nav.push(Route.Study(deck.id, deck.title)) },
         deckMenu = { menu = it },
-        import = { ctx.host.pickPackage { ctx.nav.push(Route.Import(ImportSource.Document(it))) } },
+        import = { ctx.host.pickPackage() },
         sample = { ctx.nav.push(Route.Import(ImportSource.Sample)) },
         browse = { ctx.nav.push(Route.Browse(null)) },
         stats = { ctx.nav.push(Route.Stats(null)) },
@@ -262,9 +259,8 @@ fun HomeContent(state: HomeState, actions: HomeActions, selected: String?) {
 @Composable
 private fun DeckMenu(ctx: ScreenContext, deck: DeckView, onDismiss: () -> Unit) {
     val c = LocalInzaColors.current
-    // Not the dialog's own scope: the dialog closes before the save dialog answers.
+    // Not the dialog's own scope: the dialog closes before an Undo.
     val scope = ctx.graph.scope
-    val context = LocalContext.current.applicationContext
     var personal by remember { mutableStateOf(false) }
     val go = { route: Route ->
         onDismiss()
@@ -294,19 +290,7 @@ private fun DeckMenu(ctx: ScreenContext, deck: DeckView, onDismiss: () -> Unit) 
             SettingRow("Export package", "A .zip with every ID kept.") {
                 Btn("Export", {
                     onDismiss()
-                    ctx.host.createDocument("${deck.title}.zip", "application/zip") { uri ->
-                        scope.launch {
-                            try {
-                                val bytes = ctx.graph.core.exportZip(deck.id, personal)
-                                withContext(Dispatchers.IO) {
-                                    context.contentResolver.openOutputStream(uri)!!.use { it.write(bytes) }
-                                }
-                                ctx.notify("Exported ${deck.title}.")
-                            } catch (e: Exception) {
-                                ctx.notify("Export failed: ${e.userMessage()}")
-                            }
-                        }
-                    }
+                    ctx.host.exportPackage(deck.id, deck.title, personal)
                 }, size = BtnSize.Sm)
             }
             SettingRow("Include personal notes", "Your own field on each note.") {

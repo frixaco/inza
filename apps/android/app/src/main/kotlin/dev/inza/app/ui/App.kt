@@ -51,11 +51,11 @@ import kotlinx.coroutines.flow.StateFlow
 
 /** What the screens ask of the activity: the system's file pickers and the browser. */
 interface Host {
-    /** Lets the learner pick a deck package; [onPicked] gets its URI. */
-    fun pickPackage(onPicked: (Uri) -> Unit)
+    /** Lets the learner pick a deck package, then opens its import. */
+    fun pickPackage()
 
-    /** Lets the learner choose where to save a file named [name]; [onChosen] gets its URI. */
-    fun createDocument(name: String, mime: String, onChosen: (Uri) -> Unit)
+    /** Lets the learner choose where to save deck [deckId] as a package, then writes it there. */
+    fun exportPackage(deckId: String, title: String, personal: Boolean)
 
     fun openBrowser(url: Uri)
 
