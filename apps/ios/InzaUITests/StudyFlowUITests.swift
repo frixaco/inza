@@ -106,6 +106,65 @@ final class StudyFlowUITests: XCTestCase {
         }
     }
 
+    /// Two installs of one account through a dev server
+    /// (`TEST_RUNNER_INZA_SYNC_SERVER`): A imports the sample deck and
+    /// uploads its media; B (a fresh database) syncs and shows the card with
+    /// the sentence audio and the image.
+    @MainActor
+    func testMediaReachesSecondDevice() throws {
+        guard let server = ProcessInfo.processInfo.environment["INZA_SYNC_SERVER"], !server.isEmpty else {
+            throw XCTSkip("set INZA_SYNC_SERVER to run against a server")
+        }
+        let account = ["-devSignIn", "ios-ui-\(UUID().uuidString)", "-server", server]
+
+        // Device A.
+        let a = XCUIApplication()
+        a.launchArguments = ["-resetAccount", "YES"] + account
+        a.launch()
+        XCTAssertTrue(a.buttons["Try a sample deck"].firstMatch.waitForExistence(timeout: 15))
+        a.buttons["Try a sample deck"].firstMatch.tap()
+        XCTAssertTrue(a.buttons["Import deck"].waitForExistence(timeout: 30))
+        a.buttons["Import deck"].tap()
+        XCTAssertTrue(a.buttons["Show answer"].waitForExistence(timeout: 30))
+        // The import syncs; settings show the upload.
+        if a.navigationBars.buttons["Decks"].exists { a.navigationBars.buttons["Decks"].tap() }
+        a.navigationBars["Decks"].buttons["Settings"].tap()
+        let uploaded = a.staticTexts.matching(NSPredicate(format: "label CONTAINS '2 uploaded'")).firstMatch
+        XCTAssertTrue(uploaded.waitForExistence(timeout: 30))
+        shot(a, "media-a-settings", "light")
+        a.terminate()
+
+        // Device B: a new database, same account.
+        let b = XCUIApplication()
+        b.launchArguments = ["-resetAccount", "YES"] + account
+        b.launch()
+        let deck = b.staticTexts["Kaishi 1.5k"]
+        XCTAssertTrue(deck.waitForExistence(timeout: 30))
+        b.navigationBars["Decks"].buttons["Settings"].tap()
+        let downloaded = b.staticTexts.matching(NSPredicate(format: "label CONTAINS 'downloaded' OR label CONTAINS 'Media up to date'")).firstMatch
+        XCTAssertTrue(downloaded.waitForExistence(timeout: 30))
+        shot(b, "media-b-settings", "light")
+        b.navigationBars.buttons.element(boundBy: 0).tap()
+        deck.tap()
+        let reveal = b.buttons["Show answer"]
+        XCTAssertTrue(reveal.waitForExistence(timeout: 15))
+        reveal.tap()
+        XCTAssertTrue(b.buttons["Good"].waitForExistence(timeout: 10))
+        b.buttons["Good"].tap()
+        XCTAssertTrue(reveal.waitForExistence(timeout: 10))
+        reveal.tap()
+        XCTAssertTrue(b.buttons["Play Sentence audio"].waitForExistence(timeout: 10))
+        let image = b.images["A man introducing himself to three people"]
+        XCTAssertTrue(image.waitForExistence(timeout: 10))
+        // Let the image decode, then scroll it into view.
+        RunLoop.current.run(until: Date().addingTimeInterval(1.5))
+        shot(b, "media-b-card-top", "light")
+        b.swipeUp()
+        RunLoop.current.run(until: Date().addingTimeInterval(1))
+        shot(b, "media-b-card", "light")
+        b.terminate()
+    }
+
     @MainActor
     func testMathFixtureRenders() throws {
         for appearance in screenshotDir == nil ? ["light"] : ["light", "dark"] {

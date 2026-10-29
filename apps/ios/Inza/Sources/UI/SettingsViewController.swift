@@ -9,6 +9,7 @@ final class SettingsViewController: ScrollingFormViewController, UITextFieldDele
     private let subjectField = UITextField()
     private let status = label(nil, .small)
     private var settings: UserSettings?
+    private var mediaStatus: MediaStatus?
 
     override init(nibName: String? = nil, bundle: Bundle? = nil) {
         super.init(nibName: nil, bundle: nil)
@@ -21,10 +22,23 @@ final class SettingsViewController: ScrollingFormViewController, UITextFieldDele
     override func viewDidLoad() {
         super.viewDidLoad()
         NotificationCenter.default.addObserver(forName: SyncController.didFinish, object: nil, queue: .main) { [weak self] _ in
-            MainActor.assumeIsolated { self?.render() }
+            MainActor.assumeIsolated { self?.reloadMedia() }
         }
         Task {
             settings = try? await AppCore.shared.userSettings()
+            mediaStatus = await Self.loadMediaStatus()
+            render()
+        }
+    }
+
+    private static func loadMediaStatus() async -> MediaStatus? {
+        guard let json = try? await AppCore.shared.run({ try $0.mediaStatus() }) else { return nil }
+        return try? AppCore.decode(MediaStatus.self, json)
+    }
+
+    private func reloadMedia() {
+        Task {
+            mediaStatus = await Self.loadMediaStatus()
             render()
         }
     }
@@ -80,6 +94,24 @@ final class SettingsViewController: ScrollingFormViewController, UITextFieldDele
         addSection("Sync", account)
         status.text = nil
         column.addArrangedSubview(status)
+
+        // Media (SYNC §10).
+        if let m = mediaStatus {
+            func count(_ n: Int) -> UILabel {
+                let l = label(n.formatted(), .num)
+                l.textColor = n == 0 ? Palette.ink3 : Palette.ink
+                return l
+            }
+            var rows = [
+                settingRow("On this device", hint: "Images, audio and video", control: count(m.local)),
+                settingRow("Waiting to upload", control: count(m.pendingUpload)),
+                settingRow("Not downloaded", hint: m.missing == 0 ? nil
+                    : "\(m.missingDueSoon) for cards due in the next 7 days. They download on Wi-Fi, or when a card shows them.",
+                    control: count(m.missing)),
+            ]
+            if let last = SyncSettings.lastMedia { rows.append(settingRow("Last media sync", hint: last)) }
+            addSection("Media", rows)
+        }
 
         // Study.
         if let settings {

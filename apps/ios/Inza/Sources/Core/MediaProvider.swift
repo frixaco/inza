@@ -1,6 +1,9 @@
 // Card media from the account store: images load from their blobs, audio
-// plays with AVAudioPlayer, video in the system player. Blobs that are not
-// on this device yet stay placeholders (SYNC §10).
+// plays with AVAudioPlayer, video in the system player. A blob that is not
+// on this device yet shows a placeholder while the core fetches it from the
+// server (`fetchMedia`, off the main thread); when the server has no copy
+// yet, the placeholder stays and the fetch runs again after the next sync
+// (SYNC §10).
 
 import AVFoundation
 import AVKit
@@ -15,11 +18,41 @@ final class CoreMediaProvider: CardMediaProvider {
     private var player: AVAudioPlayer?
     private var queue: [String] = []
 
+    /// Images waiting for a blob the server did not have, by src.
+    private var waiting: [String: [@MainActor (UIImage?) -> Void]] = [:]
+    private var observer: NSObjectProtocol?
+
+    init() {
+        observer = NotificationCenter.default.addObserver(forName: SyncController.didFinish, object: nil, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated { self?.retryWaiting() }
+        }
+    }
+
     func loadImage(src: String, completion: @escaping @MainActor (UIImage?) -> Void) {
-        guard let info = media[src], info.available else { return completion(nil) }
         Task {
-            let data = await AppCore.shared.media(sha256: info.sha256)
-            completion(data.flatMap(UIImage.init(data:)))
+            if let data = await bytes(for: src), let image = UIImage(data: data) {
+                completion(image)
+            } else if media[src] != nil {
+                waiting[src, default: []].append(completion)
+            }
+        }
+    }
+
+    /// The bytes of `src`: local, else fetched from the server. nil while
+    /// no device has uploaded the blob, or when signed out or offline.
+    func bytes(for src: String) async -> Data? {
+        guard let info = media[src] else { return nil }
+        if let local = await AppCore.shared.media(sha256: info.sha256) { return local }
+        guard let transport = await SyncController.shared.transport() else { return nil }
+        let sha = info.sha256
+        return (try? await AppCore.shared.run { try $0.fetchMedia(http: transport, sha256: sha) }) ?? nil
+    }
+
+    private func retryWaiting() {
+        let pending = waiting
+        waiting = [:]
+        for (src, completions) in pending {
+            for completion in completions { loadImage(src: src, completion: completion) }
         }
     }
 
@@ -52,10 +85,9 @@ final class CoreMediaProvider: CardMediaProvider {
     private func playNext() {
         guard !queue.isEmpty else { return }
         let src = queue.removeFirst()
-        guard let info = media[src], info.available else { return playNext() }
         Task { [weak self] in
-            guard let data = await AppCore.shared.media(sha256: info.sha256) else { self?.playNext(); return }
             guard let self else { return }
+            guard let data = await self.bytes(for: src) else { self.playNext(); return }
             try? AVAudioSession.sharedInstance().setCategory(.playback, mode: .default)
             let player = try? AVAudioPlayer(data: data)
             self.player = player
@@ -69,9 +101,9 @@ final class CoreMediaProvider: CardMediaProvider {
     private var finish: Finish?
 
     private func playVideo(_ src: String) {
-        guard let info = media[src], info.available, let presenter else { return }
+        guard let info = media[src], let presenter else { return }
         Task {
-            guard let data = await AppCore.shared.media(sha256: info.sha256) else { return }
+            guard let data = await bytes(for: src) else { return }
             let ext = (src as NSString).pathExtension
             let url = FileManager.default.temporaryDirectory.appendingPathComponent("\(info.sha256).\(ext.isEmpty ? "mp4" : ext)")
             if !FileManager.default.fileExists(atPath: url.path) { try? data.write(to: url) }

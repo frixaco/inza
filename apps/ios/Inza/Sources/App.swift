@@ -10,6 +10,15 @@ final class AppDelegate: UIResponder, UIApplicationDelegate {
             try? FileManager.default.removeItem(at: dir)
             SyncSettings.signOut()
         }
+        // Debug and UI tests: `-devSignIn <sub> -server <url>` signs in with
+        // the dev issuer and syncs at launch.
+        if let subject = UserDefaults.standard.string(forKey: "devSignIn"),
+           let server = UserDefaults.standard.string(forKey: "server") {
+            Task { @MainActor in
+                try? await SyncController.shared.signIn(subject: subject, server: server)
+                _ = try? await SyncController.shared.sync()
+            }
+        }
         CardFonts.register()
         let title = CardFonts.ui(17, weight: 600)
         let large = CardFonts.ui(34, weight: 600)

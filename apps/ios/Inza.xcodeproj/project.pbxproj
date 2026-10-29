@@ -10,6 +10,7 @@
 		0F3A40CE90250AD986AD8D6D /* App.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1A360431ACE6205EBF7A252C /* App.swift */; };
 		11D14D86A24FB9D90D669FE6 /* CoreModels.swift in Sources */ = {isa = PBXBuildFile; fileRef = 99F44FF6BA224042B0309D16 /* CoreModels.swift */; };
 		129919FEB37042D921CA2412 /* FixtureSnapshotTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = CC271FEBCDA2441385AA7DF4 /* FixtureSnapshotTests.swift */; };
+		22254C887E3ADE5CE4D886C7 /* Keychain.swift in Sources */ = {isa = PBXBuildFile; fileRef = B145EC29456AE9EFFE343DC3 /* Keychain.swift */; };
 		44EB330C590579EB390C81C1 /* inza_ffi.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5519A94358A6336D7B5F9F1D /* inza_ffi.swift */; };
 		54538BB296F35E8AA3A2980F /* InzaFFI.xcframework in Frameworks */ = {isa = PBXBuildFile; fileRef = D1E1D86E5B39F21CD4E27026 /* InzaFFI.xcframework */; };
 		5C0D1CB5454082336625FA19 /* DeckListViewController.swift in Sources */ = {isa = PBXBuildFile; fileRef = CB7D8FF45D8DAA108F0BDD16 /* DeckListViewController.swift */; };
@@ -66,6 +67,7 @@
 		906B791EAB0E4B2B45BC0634 /* Inza.app */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = wrapper.application; path = Inza.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		99F44FF6BA224042B0309D16 /* CoreModels.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CoreModels.swift; sourceTree = "<group>"; };
 		A07C58472F641E6090925325 /* GalleryViewController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GalleryViewController.swift; sourceTree = "<group>"; };
+		B145EC29456AE9EFFE343DC3 /* Keychain.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Keychain.swift; sourceTree = "<group>"; };
 		C0A327D330EE84F9EDC56F9E /* ConflictsViewController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ConflictsViewController.swift; sourceTree = "<group>"; };
 		C0F3F70C94DDF3C9CB19AAA4 /* InzaCardView */ = {isa = PBXFileReference; lastKnownFileType = folder; name = InzaCardView; path = Packages/InzaCardView; sourceTree = SOURCE_ROOT; };
 		C7D2DE684C6B7678F6F284EC /* ImportPreviewViewController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ImportPreviewViewController.swift; sourceTree = "<group>"; };
@@ -177,6 +179,7 @@
 			children = (
 				2EF1CCFE353CCB21146A9CE0 /* AppCore.swift */,
 				99F44FF6BA224042B0309D16 /* CoreModels.swift */,
+				B145EC29456AE9EFFE343DC3 /* Keychain.swift */,
 				F080987C26DAE3DA5B91B6B5 /* MathRenderer.swift */,
 				4A37BC91CD10773FE6B1414C /* MediaProvider.swift */,
 				383C07D6D660C939E8B6A136 /* Sync.swift */,
@@ -411,6 +414,7 @@
 				C515B21E644A19F0F2D579BD /* FixtureViewController.swift in Sources */,
 				F0A37AD9F4FE15B03B85218A /* GalleryViewController.swift in Sources */,
 				CBE21519AA4F70200095D227 /* ImportPreviewViewController.swift in Sources */,
+				22254C887E3ADE5CE4D886C7 /* Keychain.swift in Sources */,
 				5D417F1117E40A9DDF554753 /* MathRenderer.swift in Sources */,
 				BB6AAAE67F38C14E182A9AB8 /* MediaProvider.swift in Sources */,
 				A4927CCF98BAE6E2A9EA3554 /* SettingsViewController.swift in Sources */,
@@ -425,7 +429,7 @@
 /* Begin PBXTargetDependency section */
 		75C60E6C2A18BDB6B60C84BA /* PBXTargetDependency */ = {
 			isa = PBXTargetDependency;
-			productRef = "TEMP_6F193B5A-7C53-4DCC-A13A-9EDD9EE62543" /* InzaCardView */;
+			productRef = "TEMP_A30D187D-0298-48B5-A0CE-743E9F648B92" /* InzaCardView */;
 		};
 		96A46E9B55A9B880CD508EE5 /* PBXTargetDependency */ = {
 			isa = PBXTargetDependency;
@@ -738,7 +742,7 @@
 			isa = XCSwiftPackageProductDependency;
 			productName = InzaCardView;
 		};
-		"TEMP_6F193B5A-7C53-4DCC-A13A-9EDD9EE62543" /* InzaCardView */ = {
+		"TEMP_A30D187D-0298-48B5-A0CE-743E9F648B92" /* InzaCardView */ = {
 			isa = XCSwiftPackageProductDependency;
 			productName = InzaCardView;
 		};

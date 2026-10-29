@@ -124,6 +124,80 @@ final class CoreFlowTests: XCTestCase {
         XCTAssertEqual(counts.learning, 1)
     }
 
+    /// Media through the server and its object store (SYNC §10): device A
+    /// uploads the sample deck's blobs over presigned PUTs; device B
+    /// prefetches them (`due_soon`) and device C fetches one on demand.
+    /// Needs `TEST_RUNNER_INZA_SYNC_SERVER`; skipped otherwise.
+    func testMediaTwoDevicesThroughServer() async throws {
+        guard let server = ProcessInfo.processInfo.environment["INZA_SYNC_SERVER"].flatMap(URL.init(string:)) else {
+            throw XCTSkip("set INZA_SYNC_SERVER to run against a server")
+        }
+        let (token, _) = try await DevIssuerAuth(subject: "ios-media-\(UUID().uuidString)").token(server: server)
+        let transport = URLSessionTransport(base: server, token: token)
+        func status(_ store: AppCore) async throws -> MediaStatus {
+            try AppCore.decode(MediaStatus.self, try await store.run { try $0.mediaStatus() })
+        }
+
+        // Device A: import, sync events, upload media.
+        let deck = try await importSample()
+        // Three assets, two blobs: both sample audio files have the same bytes.
+        let pending = try await status(core).pendingUpload
+        XCTAssertEqual(pending, 2)
+        _ = try await core.run { try $0.sync(http: transport) }
+        let upload = try AppCore.decode(MediaSyncReport.self, try await core.run {
+            try $0.syncMedia(http: transport, optionsJson: #"{"download":"none"}"#)
+        })
+        XCTAssertEqual(upload.uploaded + upload.alreadyOnServer, 2, "\(upload)")
+        XCTAssertEqual(upload.uploaded, 2, "\(upload)")
+        XCTAssertTrue(upload.uploadFailed.isEmpty, "\(upload)")
+        let pendingAfter = try await status(core).pendingUpload
+        XCTAssertEqual(pendingAfter, 0)
+
+        // Device B: sync events (media missing), then prefetch due soon.
+        let b = AppCore(url: dir.appendingPathComponent("b.sqlite"))
+        _ = try await b.run { try $0.sync(http: transport) }
+        let before = try await status(b)
+        XCTAssertEqual(before.missing, 2)
+        XCTAssertEqual(before.missingDueSoon, 2)
+        let download = try AppCore.decode(MediaSyncReport.self, try await b.run {
+            try $0.syncMedia(http: transport, optionsJson: #"{"download":"due_soon"}"#)
+        })
+        XCTAssertEqual(download.downloaded, 2, "\(download)")
+        let missingAfter = try await status(b).missing
+        XCTAssertEqual(missingAfter, 0)
+
+        // The sentence audio and the image show as available on B.
+        let rows = try await b.call("search", ["query": ["deck": deck]], as: [CardRow].self)
+        var shown: [String: MediaInfo] = [:]
+        for row in rows {
+            for (src, info) in try await b.show(card: row.cardId, back: true).media { shown[src] = info }
+        }
+        for src in ["assets/audio/watashi-sentence.mp3", "assets/images/jikosyoukai_man.webp"] {
+            XCTAssertEqual(shown[src]?.available, true, src)
+        }
+
+        // Device C: nothing prefetched; one blob on demand, checked.
+        let c = AppCore(url: dir.appendingPathComponent("c.sqlite"))
+        _ = try await c.run { try $0.sync(http: transport) }
+        let sha = try XCTUnwrap(shown["assets/images/jikosyoukai_man.webp"]?.sha256)
+        let bytes = try await c.run { try $0.fetchMedia(http: transport, sha256: sha) }
+        XCTAssertNotNil(bytes.flatMap(UIImage.init(data:)))
+        let missingOnC = try await status(c).missing
+        XCTAssertEqual(missingOnC, 1)
+    }
+
+    func testTokenIsInTheKeychain() {
+        let saved = SyncSettings.token
+        defer { SyncSettings.token = saved }
+        let expires = Date(timeIntervalSince1970: 2_000_000_000)
+        SyncSettings.token = ("test-token", expires)
+        XCTAssertEqual(SyncSettings.token?.token, "test-token")
+        XCTAssertEqual(SyncSettings.token?.expires, expires)
+        XCTAssertNil(UserDefaults.standard.object(forKey: "sync.token"))
+        SyncSettings.token = nil
+        XCTAssertNil(SyncSettings.token)
+    }
+
     func testSampleMediaIsStored() async throws {
         let deck = try await importSample()
         let rows = try await core.call("search", ["query": ["deck": deck]], as: [CardRow].self)
