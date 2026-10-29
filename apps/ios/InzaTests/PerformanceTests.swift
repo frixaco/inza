@@ -46,7 +46,8 @@ final class PerformanceTests: XCTestCase {
         }
         let deck = try await importDeck(at: package, into: core)
         let query: [String: any Sendable] = ["deck": deck, "limit": 1]
-        let row = try XCTUnwrap(try await core.call("search", ["query": query], as: [CardRow].self).first)
+        let rows = try await core.call("search", ["query": query], as: [CardRow].self)
+        let row = try XCTUnwrap(rows.first)
         return try await core.show(card: row.cardId, back: false).card
     }
 
@@ -55,7 +56,7 @@ final class PerformanceTests: XCTestCase {
     }
 
     /// Builds `cards`, lays them out at 358 pt in the window, and draws the
-    /// top 2400 pt of each, as a study screen would.
+    /// top 2400 pt of each.
     private func paint(_ cards: [Card], in window: UIWindow) {
         for card in cards {
             let stage = UIView(frame: CGRect(x: 0, y: 0, width: 390, height: 2432))
@@ -68,13 +69,26 @@ final class PerformanceTests: XCTestCase {
             let height = ceil(view.sizeThatFits(CGSize(width: 358, height: 0)).height)
             view.frame = CGRect(x: 16, y: 16, width: 358, height: height)
             stage.layoutIfNeeded()
+            // The layers draw on the CPU, as for the screen; a snapshot with
+            // `drawHierarchy(afterScreenUpdates:)` would add a screen commit.
             let format = UIGraphicsImageRendererFormat()
             format.scale = 2
-            _ = UIGraphicsImageRenderer(bounds: stage.bounds, format: format).image { _ in
-                stage.drawHierarchy(in: stage.bounds, afterScreenUpdates: true)
+            _ = UIGraphicsImageRenderer(bounds: stage.bounds, format: format).image { context in
+                stage.layer.render(in: context.cgContext)
             }
             stage.removeFromSuperview()
         }
+    }
+
+    /// Runs `body` off the main actor and waits for it. (Main-actor work
+    /// does not run while a measure block waits on the main thread.)
+    private func block(_ body: @escaping @Sendable () async throws -> Void) {
+        let done = DispatchSemaphore(value: 0)
+        Task.detached {
+            do { try await body() } catch { XCTFail("\(error)") }
+            done.signal()
+        }
+        XCTAssertEqual(done.wait(timeout: .now() + 60), .success, "timed out")
     }
 
     private var options: XCTMeasureOptions {
@@ -105,27 +119,26 @@ final class PerformanceTests: XCTestCase {
         measure(metrics: [XCTClockMetric()], options: options) { paint(cards, in: window) }
     }
 
-    /// One study step on the 20 000-note deck through `StudySession`:
-    /// reveal (the back and the grade intervals), then Good (the answer
-    /// and the next front).
+    /// The core calls of one study step on the 20 000-note deck, as
+    /// `StudySession` makes them: reveal (the back and the grade
+    /// intervals), then Good (the answer, which returns the next card and
+    /// the counts, the undo label, and the next front).
     func testStudyStep() async throws {
         let (core, deck) = try await account()
-        let session = StudySession(core: core, decks: [deck])
-        try await session.start()
+        final class Current: @unchecked Sendable { var card = "" }
+        let current = Current()
+        current.card = try await core.queue(decks: [deck]).main[0].cardId
+        _ = try await core.show(card: current.card, back: false)
         measure(metrics: [XCTClockMetric()], options: options) {
-            let done = expectation(description: "step")
-            Task {
-                do {
-                    try await session.reveal(typed: [:])
-                    try await session.answer(3)
-                } catch {
-                    XCTFail("\(error)")
-                }
-                done.fulfill()
+            block {
+                _ = try await core.show(card: current.card, back: true)
+                _ = try await core.previewAnswers(card: current.card)
+                let result = try await core.answer(card: current.card, grade: 3, durationMs: 1000, decks: [deck])
+                _ = await core.undoLabel()
+                current.card = try XCTUnwrap(result.next).cardId
+                _ = try await core.show(card: current.card, back: false)
             }
-            wait(for: [done], timeout: 60)
         }
-        XCTAssertNotNil(session.current, "the deck ran out of cards")
     }
 
     /// The deck list's first numbers (decks and their counts) for the
@@ -133,13 +146,10 @@ final class PerformanceTests: XCTestCase {
     func testDeckListRows() async throws {
         let (core, _) = try await account()
         measure(metrics: [XCTClockMetric()], options: options) {
-            let done = expectation(description: "rows")
-            Task.detached {
+            block {
                 let rows = try await DeckListViewController.rows(core)
                 XCTAssertEqual(rows.count, 10)
-                done.fulfill()
             }
-            wait(for: [done], timeout: 60)
         }
     }
 }
