@@ -270,16 +270,22 @@ struct MediaStatus: Decodable {
     var missingDueSoon: Int
 }
 
-/// The two steps of one sync, on the core (fakes in tests).
+/// The steps of a sync, on the core (fakes in tests).
 struct SyncEngine: Sendable {
     var events: @Sendable (URLSessionTransport) async throws -> SyncSummary
     /// `MediaSyncOptions` JSON in, `MediaSyncReport` JSON out.
     var media: @Sendable (URLSessionTransport, String) async throws -> String
+    /// The next sync request as one live message.
+    var liveRequest: @Sendable () async throws -> Data = { throw SyncError.offline }
+    /// Applies one live message: `done`, or what makes a POST necessary.
+    var liveMessage: @Sendable (Data) async throws -> String = { _ in "again" }
 
     static func core(_ core: AppCore) -> SyncEngine {
         SyncEngine(
             events: { t in try await core.run { try $0.sync(http: t) } },
-            media: { t, options in try await core.run { try $0.syncMedia(http: t, optionsJson: options) } })
+            media: { t, options in try await core.run { try $0.syncMedia(http: t, optionsJson: options) } },
+            liveRequest: { try await core.run { try $0.liveRequest() } },
+            liveMessage: { bytes in try await core.run { try $0.liveMessage(bytes: bytes) } })
     }
 }
 
@@ -295,13 +301,28 @@ struct SignIn: Sendable {
 
 /// When and how often the app syncs (SYNC §8.7, §8.8, §9.7): at start and
 /// on return to the foreground, 2 seconds after a local change, when the
-/// network comes back, and every 5 minutes while the app is open. A failed
-/// sync retries with exponential backoff and full jitter (1 s base, 5 minute
-/// cap), never sooner than the server's `Retry-After`. One sync runs at a
-/// time; a request during a sync runs one more after it.
+/// network comes back, and every 5 minutes while the app is open and has
+/// no live socket. A failed sync retries with exponential backoff and full
+/// jitter (1 s base, 5 minute cap), never sooner than the server's
+/// `Retry-After`. One sync runs at a time; a request during a sync runs one
+/// more after it.
+///
+/// The live channel (§8.7): after a sync that reaches the head, the app
+/// opens a WebSocket. While it is open, each sync is one socket message,
+/// and the server's pushes apply at once. Anything the socket cannot
+/// finish (no reply in 15 s, a snapshot, a new device ID, a repair, a
+/// backoff, more rounds than 3) falls back to `POST /v1/sync`. A socket
+/// that closes opens again after a backoff and a POST; on 4001 or an
+/// expired token, at once with a new token. A ping every 25 s that gets no
+/// pong in 10 s closes a half-open socket. In the background the socket
+/// closes.
 @MainActor
 final class SyncController {
-    static let shared = SyncController(core: .shared, settings: .standard, configuration: launchConfiguration)
+    static let shared: SyncController = {
+        let c = SyncController(core: .shared, settings: .standard, configuration: launchConfiguration)
+        c.openSocket = { url, token in URLSessionLiveSocket(url: url, token: token, configuration: launchConfiguration) }
+        return c
+    }()
 
     /// Debug and UI tests: `-simulateOffline YES` fails every request as
     /// if there were no network.
@@ -315,6 +336,12 @@ final class SyncController {
     nonisolated static let period: TimeInterval = 300
     nonisolated static let backoffBase: TimeInterval = 1
     nonisolated static let backoffCap: TimeInterval = 300
+    /// A live request without a reply in this time falls back to POST.
+    nonisolated static let liveReplyTimeout: TimeInterval = 15
+    /// Socket rounds in a row that do not finish before a POST takes over.
+    nonisolated static let maxLiveRounds = 3
+    nonisolated static let pingInterval: TimeInterval = 25
+    nonisolated static let pongTimeout: TimeInterval = 10
 
     let core: AppCore
     let settings: SyncSettings
@@ -341,6 +368,25 @@ final class SyncController {
     private var periodic: Task<Void, Never>?
     private var observer: NSObjectProtocol?
 
+    /// Opens live sockets; nil: no live channel (tests that do not test it).
+    var openSocket: LiveSocketFactory?
+    /// False in the background: no socket.
+    var liveAllowed = true
+    /// The socket, from the time it is made until it closes.
+    private var socket: LiveSocket?
+    /// True after the socket opened.
+    private(set) var isLive = false
+    private var socketFailures = 0
+    private var reopen: Task<Void, Never>?
+    private var heartbeat: Task<Void, Never>?
+    /// Resolves the live request in flight with the core's answer, or
+    /// `timeout` / `closed`.
+    private var reply: ((String) -> Void)?
+    private var liveRounds = 0
+    /// The core asked for a POST (a snapshot, a repair, a new device ID).
+    private var needsPost = false
+    private var mediaRunning = false
+
     init(core: AppCore, settings: SyncSettings, configuration: URLSessionConfiguration = .ephemeral, engine: SyncEngine? = nil) {
         self.core = core
         self.settings = settings
@@ -355,7 +401,7 @@ final class SyncController {
 
     isolated deinit {
         observer.map(NotificationCenter.default.removeObserver)
-        for task in [soon, retry, periodic] { task?.cancel() }
+        for task in [soon, retry, periodic, reopen, heartbeat] { task?.cancel() }
     }
 
     // MARK: Triggers
@@ -367,7 +413,7 @@ final class SyncController {
         periodic = Task { [weak self] in
             while let sleep = self?.sleep {
                 do { try await sleep(Self.period) } catch { return }
-                self?.syncSoon(after: 0)
+                if self?.isLive == false { self?.syncSoon(after: 0) }
             }
         }
     }
@@ -522,6 +568,8 @@ final class SyncController {
                 launch()
             }
         }
+        if let socket, isLive, !needsPost, let text = await overSocket(socket) { return text }
+        needsPost = false
         var transport: URLSessionTransport?
         do {
             let server = try Auth.serverURL(settings.serverURL)
@@ -557,13 +605,8 @@ final class SyncController {
             NotificationCenter.default.post(name: AppCore.didChange, object: nil)
 
             // Media after events, so the server counts the references.
-            let options = NetworkStatus.shared.isUnmetered ? #"{"download":"due_soon"}"# : #"{"download":"none"}"#
-            do {
-                let json = try await engine.media(transport, options)
-                settings.lastMedia = try AppCore.decode(MediaSyncReport.self, json).summary
-            } catch {
-                settings.lastMedia = "Media failed: \(describe(error))"
-            }
+            await syncMedia(transport)
+            if summary.done, !summary.blocked { openLive(server: server) }
             return text
         } catch {
             let failure = Self.failure(error, reply: transport?.lastReply)
@@ -574,6 +617,180 @@ final class SyncController {
                 scheduleRetry(retryAfter: failure.retryAfter)
             }
             throw failure.error ?? error
+        }
+    }
+
+    /// Media after events (uploads, and the prefetch of cards due soon on
+    /// an unmetered network); the result goes to `lastMedia`.
+    private func syncMedia(_ transport: URLSessionTransport) async {
+        let options = NetworkStatus.shared.isUnmetered ? #"{"download":"due_soon"}"# : #"{"download":"none"}"#
+        do {
+            let json = try await engine.media(transport, options)
+            settings.lastMedia = try AppCore.decode(MediaSyncReport.self, json).summary
+        } catch {
+            settings.lastMedia = "Media failed: \(describe(error))"
+        }
+    }
+
+    // MARK: Live channel
+
+    /// The app goes to the background: close the socket.
+    func enterBackground() {
+        liveAllowed = false
+        closeLive()
+    }
+
+    /// The app is open again: the next sync that reaches the head opens
+    /// the socket.
+    func enterForeground() {
+        liveAllowed = true
+    }
+
+    /// Closes the socket and stops the reopen timer (background, sign-out).
+    func closeLive() {
+        reopen?.cancel()
+        reopen = nil
+        socket?.close()
+    }
+
+    private func openLive(server: URL) {
+        guard let openSocket, liveAllowed, socket == nil, reopen == nil, settings.isSignedIn,
+              let token = settings.credential?.accessToken, let url = liveURL(server) else { return }
+        let s = openSocket(url, token)
+        socket = s
+        s.onOpen = { [weak self, weak s] in
+            guard let self, let s, self.socket === s else { return }
+            self.isLive = true
+            self.startHeartbeat(s)
+            // The first request registers the socket; then the server pushes.
+            self.syncSoon(after: 0)
+        }
+        s.onMessage = { [weak self, weak s] data in
+            guard let self, let s, self.socket === s else { return }
+            self.received(data)
+        }
+        s.onClose = { [weak self, weak s] code in
+            guard let self, let s else { return }
+            self.closed(s, code: code)
+        }
+    }
+
+    /// One sync round over the socket. Nil when the round needs a POST:
+    /// the socket closed or did not answer, the answer needs more than the
+    /// socket can do, or several rounds did not finish.
+    private func overSocket(_ socket: LiveSocket) async -> String? {
+        guard let bytes = try? await engine.liveRequest(), self.socket === socket, isLive else { return nil }
+        let waiting = Pending<String>()
+        pending = waiting
+        let next = await waiting.wait(timeout: Self.liveReplyTimeout, sleep: sleep, timedOut: "timeout") {
+            socket.send(bytes)
+        }
+        if pending === waiting { pending = nil }
+        switch next {
+        case "done":
+            failures = 0
+            liveRounds = 0
+            settings.lastSync = Date()
+            settings.lastResult = "Up to date"
+            NotificationCenter.default.post(name: AppCore.didChange, object: nil)
+            if let t = await transport() { await syncMedia(t) }
+            return "Up to date"
+        case "again" where liveRounds + 1 < Self.maxLiveRounds:
+            // More to send or to pull: another round on the socket.
+            liveRounds += 1
+            NotificationCenter.default.post(name: AppCore.didChange, object: nil)
+            again = true
+            return "Partly synced"
+        case "timeout":
+            socket.close()
+        default:
+            break
+        }
+        liveRounds = 0
+        return nil
+    }
+
+    /// The reply in flight, if any.
+    private var pending: Pending<String>?
+    /// Live messages apply in the order they came.
+    private var inbox: Task<Void, Never>?
+
+    private func received(_ data: Data) {
+        socketFailures = 0
+        let waiting = pending
+        let isReply = waiting != nil && isLiveReply(data) != false
+        let previous = inbox
+        inbox = Task { [engine] in
+            await previous?.value
+            let next = (try? await engine.liveMessage(data)) ?? "error"
+            if isReply, let waiting, pending === waiting { return waiting.resolve(next) }
+            // A push (or a reply nobody waits for any more). `again`: one
+            // more round, on the socket; anything else needs a POST.
+            if next == "done" { return pushApplied() }
+            if next != "again" { needsPost = true }
+            syncSoon(after: 0)
+        }
+    }
+
+    /// The server pushed events and the core applied them.
+    private func pushApplied() {
+        settings.lastSync = Date()
+        settings.lastResult = "Up to date"
+        NotificationCenter.default.post(name: AppCore.didChange, object: nil)
+        NotificationCenter.default.post(name: Self.didFinish, object: nil)
+        guard !mediaRunning, !isSyncing else { return }
+        mediaRunning = true
+        Task {
+            if let t = await transport() { await syncMedia(t) }
+            mediaRunning = false
+        }
+    }
+
+    private func closed(_ s: LiveSocket, code: Int) {
+        guard socket === s else { return }
+        socket = nil
+        isLive = false
+        heartbeat?.cancel()
+        heartbeat = nil
+        pending?.resolve("closed")
+        guard liveAllowed, settings.isSignedIn else { return }
+        let expired = code == 4001 || (settings.credential?.expires ?? .distantPast) < Date().addingTimeInterval(60)
+        if expired {
+            // §8.1: open again at once with a new token.
+            reopen = Task { [weak self] in
+                guard let self, let server = try? Auth.serverURL(settings.serverURL),
+                      (try? await validToken(server: server, renew: true)) != nil, !Task.isCancelled else { return }
+                reopen = nil
+                openLive(server: server)
+            }
+        } else {
+            // A POST after the backoff; when it reaches the head, the
+            // socket opens again.
+            socketFailures += 1
+            let wait = Self.backoff(failures: socketFailures, retryAfter: nil, random: random)
+            let sleep = self.sleep
+            reopen = Task { [weak self] in
+                do { try await sleep(wait) } catch { return }
+                self?.reopen = nil
+                self?.syncSoon(after: 0)
+            }
+        }
+    }
+
+    /// Pings the socket; a missing pong closes it (half-open connection).
+    private func startHeartbeat(_ s: LiveSocket) {
+        heartbeat?.cancel()
+        let sleep = self.sleep
+        heartbeat = Task { [weak self, weak s] in
+            while true {
+                do { try await sleep(Self.pingInterval) } catch { return }
+                guard let s, self?.socket === s else { return }
+                let pong = await Pending<Bool>().wait(timeout: Self.pongTimeout, sleep: sleep, timedOut: false) { done in
+                    s.ping { done($0) }
+                }
+                guard !Task.isCancelled else { return }
+                if !pong { return s.close() }
+            }
         }
     }
 
@@ -594,6 +811,42 @@ final class SyncController {
         case 429: return (nil, true, reply?.retryAfter)
         default: return (nil, true, nil)
         }
+    }
+}
+
+/// A value that comes from a callback, or `timedOut` after a wait.
+@MainActor
+final class Pending<T: Sendable> {
+    private var continuation: CheckedContinuation<T, Never>?
+    private var value: T?
+    private var timer: Task<Void, Never>?
+
+    /// Runs `start`, then waits for `resolve` (or the callback that
+    /// `start` gets) at most `timeout` seconds.
+    func wait(timeout: TimeInterval, sleep: @escaping @Sendable (TimeInterval) async throws -> Void, timedOut: T,
+              _ start: (@escaping @MainActor (T) -> Void) -> Void) async -> T {
+        timer = Task { [weak self] in
+            do { try await sleep(timeout) } catch { return }
+            self?.resolve(timedOut)
+        }
+        start { [weak self] in self?.resolve($0) }
+        if let value { return value }
+        return await withCheckedContinuation { continuation = $0 }
+    }
+
+    func wait(timeout: TimeInterval, sleep: @escaping @Sendable (TimeInterval) async throws -> Void, timedOut: T,
+              _ start: () -> Void) async -> T {
+        await wait(timeout: timeout, sleep: sleep, timedOut: timedOut) { (_: @escaping @MainActor (T) -> Void) in start() }
+    }
+
+    /// The first value wins.
+    func resolve(_ v: T) {
+        guard value == nil else { return }
+        value = v
+        timer?.cancel()
+        timer = nil
+        continuation?.resume(returning: v)
+        continuation = nil
     }
 }
 

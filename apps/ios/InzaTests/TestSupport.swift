@@ -248,3 +248,79 @@ func doneSummary(unacked: UInt32 = 0) -> SyncSummary {
 }
 
 let emptyMediaReport = #"{"uploaded":0,"already_on_server":0,"too_large":[],"upload_failed":[],"downloaded":0,"unavailable":[],"download_failed":[]}"#
+
+/// A thread-safe counter.
+final class Counter: @unchecked Sendable {
+    private let lock = NSLock()
+    private var n = 0
+    var value: Int { lock.withLock { n } }
+    func increment() { lock.withLock { n += 1 } }
+}
+
+/// One device of an account on the test server: its own database,
+/// settings and controller, signed in. `posts` counts `POST /v1/sync`
+/// syncs; with `live`, the controller opens real live sockets.
+@MainActor
+final class TestDevice {
+    let core: AppCore
+    let sync: SyncController
+    var settings: SyncSettings { sync.settings }
+    let posts = Counter()
+
+    init(dir: URL, name: String, account: String, server: URL,
+         configuration: URLSessionConfiguration = .ephemeral, live: Bool = false) async throws {
+        core = makeCore(in: dir, name: "\(name).sqlite")
+        var engine = SyncEngine.core(core)
+        let events = engine.events
+        let posts = posts
+        engine.events = { t in
+            posts.increment()
+            return try await events(t)
+        }
+        sync = SyncController(core: core, settings: isolatedSettings(), configuration: configuration, engine: engine)
+        if live {
+            sync.openSocket = { url, token in URLSessionLiveSocket(url: url, token: token, configuration: configuration) }
+        }
+        try await sync.signIn(subject: account, server: server.absoluteString)
+    }
+
+    /// Ends the socket and removes the settings.
+    func destroy() {
+        sync.closeLive()
+        sync.stopPeriodic()
+        sync.settings.destroy()
+    }
+}
+
+/// Polls an async `condition` until it holds, for up to `timeout`
+/// seconds; returns the time it took, or nil after a failure.
+@MainActor
+@discardableResult
+func eventuallyAsync(_ what: String, timeout: TimeInterval = 5, _ condition: () async throws -> Bool) async rethrows -> TimeInterval? {
+    let start = Date()
+    while try await !condition() {
+        if Date().timeIntervalSince(start) > timeout {
+            XCTFail("timed out: \(what)")
+            return nil
+        }
+        try? await Task.sleep(for: .milliseconds(20))
+    }
+    return Date().timeIntervalSince(start)
+}
+
+/// A dev-issuer token for `subject` that expires in `ttl` seconds.
+func devToken(_ server: URL, _ subject: String, ttl: Int) async throws -> String {
+    var request = URLRequest(url: server.appendingPathComponent("dev-issuer/token"))
+    request.httpMethod = "POST"
+    request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+    request.httpBody = try JSONSerialization.data(withJSONObject: ["sub": subject, "ttl_s": ttl])
+    let (data, _) = try await URLSession.shared.data(for: request)
+    let object = try JSONSerialization.jsonObject(with: data) as? [String: Any]
+    return try XCTUnwrap(object?["access_token"] as? String)
+}
+
+/// Prints a measured number in the test log (`INZA-NUMBER name: value`),
+/// for the stress and fault reports.
+func recordNumber(_ name: String, _ value: Double, _ unit: String) {
+    print("INZA-NUMBER \(name): \(String(format: "%.3f", value)) \(unit)")
+}

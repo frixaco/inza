@@ -64,14 +64,17 @@ final class SceneDelegate: UIResponder, UIWindowSceneDelegate {
 
     func sceneDidBecomeActive(_ scene: UIScene) {
         // SYNC §8.8: sync at start and on return to the foreground, then
-        // every 5 minutes while open.
+        // every 5 minutes while open and no live socket is open.
+        SyncController.shared.enterForeground()
         SyncController.shared.syncSoon(after: 0)
         SyncController.shared.startPeriodic()
     }
 
     func sceneDidEnterBackground(_ scene: UIScene) {
-        // SYNC §8.7: send pending changes at once when the app leaves.
+        // SYNC §8.7: send pending changes at once when the app leaves;
+        // the live socket closes.
         SyncController.shared.stopPeriodic()
+        SyncController.shared.enterBackground()
         guard SyncSettings.standard.isSignedIn else { return }
         let task = UIApplication.shared.beginBackgroundTask(withName: "sync")
         Task {
