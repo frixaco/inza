@@ -68,8 +68,24 @@ impl ImportView {
         }
     }
 
+    /// The stage, for tests.
+    #[cfg(test)]
+    pub fn stage_name(&self) -> &'static str {
+        match self.stage {
+            Stage::Pick => "pick",
+            Stage::Reading(_) => "reading",
+            Stage::Preview => "preview",
+            Stage::Applying => "applying",
+            Stage::Done { .. } => "done",
+        }
+    }
+
+    /// Back to the start. The focus handle stays, so the screen keeps the
+    /// focus and its keys (⌘↵).
     fn reset(&mut self, cx: &mut Context<Self>) {
+        let focus = self.focus.clone();
         *self = ImportView::new(self.state.clone(), cx);
+        self.focus = focus;
         cx.notify();
     }
 

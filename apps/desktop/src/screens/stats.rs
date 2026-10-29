@@ -40,6 +40,11 @@ impl StatsView {
         view
     }
 
+    #[cfg(test)]
+    pub fn reviews_today(&self) -> Option<u32> {
+        self.stats.as_ref().ok().map(|s| s.reviews_today)
+    }
+
     fn reload(&mut self, cx: &mut Context<Self>) {
         let filter = StudyFilter {
             decks: self.deck.iter().cloned().collect(),

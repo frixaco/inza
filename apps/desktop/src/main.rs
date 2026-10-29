@@ -187,6 +187,12 @@ fn bind_keys(cx: &mut App) {
             Some("Browse && !Input"),
         ),
         (
+            "left",
+            Box::new(browse::PreviousTab),
+            Some("Browse && !Input"),
+        ),
+        ("right", Box::new(browse::NextTab), Some("Browse && !Input")),
+        (
             "enter",
             Box::new(browse::OpenNote),
             Some("Browse && !Input"),

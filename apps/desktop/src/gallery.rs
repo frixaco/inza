@@ -429,7 +429,8 @@ impl Render for Gallery {
             let ctx_front = Ctx {
                 hint_open: self.hint_open,
                 on_toggle_hint: Some(toggle),
-                input: Some(self.input.clone()),
+                inputs: vec![(0, self.input.clone())],
+                typed: typed.clone(),
                 ..Ctx::plain(p, CARD_WIDTH - 50.0)
             };
             let ctx_back = Ctx {

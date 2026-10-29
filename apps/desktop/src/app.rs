@@ -211,6 +211,12 @@ impl InzaApp {
         }
     }
 
+    /// The screen on show as `V`, for tests.
+    #[cfg(test)]
+    pub fn page<V: 'static>(&self) -> Option<Entity<V>> {
+        self.page.view().downcast::<V>().ok()
+    }
+
     /// The study screen, if a session was started (tests and screenshots).
     #[cfg(any(test, feature = "screenshot"))]
     pub fn study(&self) -> Option<&Entity<StudyView>> {
@@ -304,9 +310,18 @@ impl InzaApp {
             _ => {}
         }
         if !matches!(self.page, Page::Browse(_)) {
-            self.page.focus_handle(cx).focus(window, cx);
+            self.focus_page(window, cx);
         }
         cx.notify();
+    }
+
+    /// Gives the focus to the screen; a study card with a typed answer
+    /// takes it in its field.
+    fn focus_page(&self, window: &mut Window, cx: &mut Context<Self>) {
+        match &self.page {
+            Page::Study(s) => s.update(cx, |s, cx| s.focus_card(window, cx)),
+            page => page.focus_handle(cx).focus(window, cx),
+        }
     }
 
     /// Esc: a focused field lets go of the focus; else the screen closes.
@@ -333,12 +348,14 @@ impl InzaApp {
         let Some((page, _)) = self.edit_return.take() else {
             return self.navigate(Route::Decks, window, cx);
         };
+        self.show(page.clone(), window, cx);
+        // After `show`, so the card can put the focus in its typed field.
         match &page {
             Page::Study(s) => s.update(cx, |s, cx| s.refresh_card(window, cx)),
-            Page::Browse(b) => b.update(cx, |b, cx| b.reload(cx)),
+            // The list had the focus when the editor opened.
+            Page::Browse(b) => b.update(cx, |b, cx| b.focus_list(window, cx)),
             _ => {}
         }
-        self.show(page, window, cx);
     }
 
     // ---- palette ----
@@ -369,7 +386,7 @@ impl InzaApp {
 
     fn close_palette(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.palette = None;
-        self.page.focus_handle(cx).focus(window, cx);
+        self.focus_page(window, cx);
         cx.notify();
     }
 

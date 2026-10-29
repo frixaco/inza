@@ -164,6 +164,27 @@ impl EditView {
         false
     }
 
+    /// The text field of the `i`th content part, for tests.
+    #[cfg(test)]
+    pub fn part_input(&self, i: usize) -> Entity<TextareaState> {
+        self.form.as_ref().expect("a note").parts[i].input.clone()
+    }
+
+    #[cfg(test)]
+    pub fn tags_input(&self) -> Entity<InputState> {
+        self.form.as_ref().expect("a note").tags.clone()
+    }
+
+    #[cfg(test)]
+    pub fn warned(&self) -> bool {
+        self.warned
+    }
+
+    #[cfg(test)]
+    pub fn error(&self) -> Option<&str> {
+        self.error.as_deref()
+    }
+
     /// The note as the fields describe it now.
     fn read_note(form: &Form, cx: &App) -> Result<inza_core::deck::Note, String> {
         let mut json = serde_json::to_value(&form.view.note).map_err(|e| e.to_string())?;

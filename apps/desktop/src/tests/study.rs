@@ -1,0 +1,204 @@
+//! Study: reveal, grade, undo, bury, suspend, typed answers, and editing
+//! the card on screen.
+
+use gpui_kit::TestAppContext;
+use inza_core::StateFilter;
+use inza_core::sched::Phase;
+
+use super::{Pkg, keys_deck, open, open_with, plain_deck};
+use crate::app::Route;
+
+#[gpui_kit::test]
+fn study_keys_reveal_grade_and_undo(cx: &mut TestAppContext) {
+    let mut h = open(cx);
+    h.go(Route::Study(None));
+    let (first, revealed, _) = h.card();
+    assert!(first.is_some() && !revealed);
+
+    h.keys("space");
+    assert_eq!(h.card(), (first.clone(), true, [0; 4]));
+
+    // Good moves to the next card.
+    h.keys("3");
+    let (second, revealed, tally) = h.card();
+    assert_ne!(second, first);
+    assert!(!revealed);
+    assert_eq!(tally, [0, 0, 1, 0]);
+
+    // The next card asks for a typed answer, so Z is text until Esc
+    // leaves the field. Undo brings the answered card back, unanswered.
+    h.keys("escape z");
+    assert_eq!(h.card(), (first.clone(), false, [0; 4]));
+    let reps = h.store(|s| s.search(&Default::default()).unwrap());
+    assert!(reps.iter().all(|r| r.reps == 0), "the review was undone");
+}
+
+#[gpui_kit::test]
+fn keys_typed_in_the_answer_field_stay_there(cx: &mut TestAppContext) {
+    let mut h = open(cx);
+    h.go(Route::Study(None));
+    h.keys("space 3");
+    // The typed-answer card has the focus in its field: digits and Space
+    // are text, not grades.
+    h.keys("d e r space 3");
+    let (_, revealed, tally) = h.card();
+    assert!(!revealed);
+    assert_eq!(tally, [0, 0, 1, 0]);
+    let study = h.study();
+    assert_eq!(study.read_with(h.cx, |s, cx| s.typed_text(cx)), "der 3");
+    // ↵ in the field shows the answer.
+    h.keys("enter");
+    assert!(h.card().1);
+}
+
+/// Keys 1–4 record Again, Hard, Good, Easy: the core schedules each card
+/// by the grade the key stands for.
+#[gpui_kit::test]
+fn each_grade_key_answers_with_its_grade(cx: &mut TestAppContext) {
+    let mut h = open_with(cx, &[plain_deck("test/grades", "Grades", "g", 4)]);
+    h.go(Route::Study(None));
+    let mut graded = Vec::new();
+    for key in ["1", "4", "2", "3"] {
+        let (card, _, _) = h.card();
+        h.keys(&format!("space {key}"));
+        graded.push((key, card.unwrap()));
+    }
+    assert_eq!(h.card().2, [1, 1, 1, 1]);
+    let rows = h.store(|s| s.search(&Default::default()).unwrap());
+    let row = |key: &str| {
+        let id = &graded.iter().find(|(k, _)| *k == key).unwrap().1;
+        rows.iter().find(|r| &r.card_id == id).unwrap()
+    };
+    // Again and Hard keep a new card in its learning steps; Easy graduates
+    // it at once, with an interval of days.
+    assert_eq!(row("1").phase, Phase::Learning);
+    assert_eq!(row("2").phase, Phase::Learning);
+    assert_eq!(row("4").phase, Phase::Review);
+    assert!(row("4").interval_days >= 1);
+    assert!(rows.iter().all(|r| r.reps == 1));
+}
+
+/// Bury and Suspend are palette commands. Each takes the card away; undo
+/// brings the same card back to the screen and to the queue.
+#[gpui_kit::test]
+fn bury_and_suspend_from_the_palette_come_back_with_undo(cx: &mut TestAppContext) {
+    let mut h = open_with(cx, &[plain_deck("test/aside", "Aside", "a", 3)]);
+    h.go(Route::Study(None));
+    let (first, _, _) = h.card();
+
+    h.keys("secondary-k");
+    h.type_text("bury");
+    h.keys("enter");
+    assert_eq!(h.count(StateFilter::Buried), 1);
+    let (shown, _, _) = h.card();
+    assert_ne!(shown, first);
+    assert_eq!(study_counts(&mut h), 2);
+
+    h.keys("z");
+    assert_eq!(h.count(StateFilter::Buried), 0);
+    assert_eq!(h.card(), (first.clone(), false, [0; 4]));
+    assert_eq!(study_counts(&mut h), 3);
+
+    h.keys("secondary-k");
+    h.type_text("suspend");
+    h.keys("enter");
+    assert_eq!(h.suspended(), 1);
+    assert_ne!(h.card().0, first);
+
+    h.keys("secondary-z");
+    assert_eq!(h.suspended(), 0);
+    assert_eq!(h.card().0, first);
+}
+
+fn study_counts(h: &mut super::Harness) -> u32 {
+    let study = h.study();
+    study.read_with(h.cx, |s, _| {
+        let c = s.counts();
+        c.new + c.learning + c.review
+    })
+}
+
+/// The reveal compares what was typed with the expected answer.
+#[gpui_kit::test]
+fn a_typed_answer_is_compared_on_the_reveal(cx: &mut TestAppContext) {
+    let mut h = open(cx);
+    h.go(Route::Study(None));
+    h.keys("space 3");
+    h.type_text("der Tsch");
+    h.keys("enter");
+    let study = h.study();
+    let results = study.read_with(h.cx, |s, _| s.typed_results());
+    assert_eq!(results, vec![("der Tsch".to_string(), false)]);
+
+    // Answer it, undo, and type it right this time.
+    h.keys("1");
+    h.click("button undo");
+    assert_eq!(h.card().2, [0, 0, 1, 0]);
+    assert!(!h.card().1);
+    h.type_text("  der Tisch ");
+    h.keys("enter");
+    // Leading and trailing spaces do not count (DECK §8).
+    let results = study.read_with(h.cx, |s, _| s.typed_results());
+    assert_eq!(results.len(), 1);
+    assert!(results[0].1, "{results:?}");
+}
+
+/// A typed cloze asks for the hidden text in a field (DECK §8): the field
+/// has the focus, so typing fills it, and the reveal compares it.
+#[gpui_kit::test]
+fn a_typed_cloze_takes_the_answer_in_its_field(cx: &mut TestAppContext) {
+    let deck = Pkg {
+        id: "test/cloze",
+        title: "Cloze",
+        notes: "notes:\n  - id: rust-move\n    type: cloze\n    typed: true\n    \
+                text: Assigning a value <span data-cloze=\"c1\" title=\"verb\">moves</span> it.\n"
+            .into(),
+    };
+    let mut h = open_with(cx, &[deck]);
+    h.go(Route::Study(None));
+    // Digits and Space are text in the field, not grades.
+    h.type_text("moves");
+    h.keys("space 3 enter");
+    let study = h.study();
+    assert!(h.card().1, "↵ in the field shows the answer");
+    let results = study.read_with(h.cx, |s, _| s.typed_results());
+    assert_eq!(results, vec![("moves 3".to_string(), false)]);
+
+    h.keys("1");
+    h.click("button undo");
+    assert_eq!(h.card().2, [0; 4]);
+    h.type_text("moves");
+    h.keys("enter");
+    let results = study.read_with(h.cx, |s, _| s.typed_results());
+    assert_eq!(results, vec![("moves".to_string(), true)]);
+}
+
+/// E opens the editor of the card on screen. After a save and Esc, the
+/// same session shows the card with the new text; undo takes the edit
+/// back.
+#[gpui_kit::test]
+fn an_edit_from_study_shows_on_the_card_and_undo_reverts_it(cx: &mut TestAppContext) {
+    let mut h = open_with(cx, &[keys_deck()]);
+    h.go(Route::Study(None));
+    h.keys("space 3");
+    let (card, _, _) = h.card();
+    // The typed field has the focus: E is text there.
+    h.keys("escape e");
+    assert_eq!(h.showing(), "edit");
+    let edit = h.page::<crate::screens::edit::EditView>();
+    let prompt = edit.read_with(h.cx, |e, _| e.part_input(0));
+    h.focus(&prompt);
+    h.keys("secondary-a");
+    h.type_text("a table");
+    h.keys("secondary-enter escape escape");
+    assert_eq!(h.showing(), "study");
+    assert_eq!(h.card(), (card.clone(), false, [0, 0, 1, 0]));
+    assert_eq!(h.prompt("test/keys:tisch"), "a table");
+    let study = h.study();
+    assert!(study.read_with(h.cx, |s, _| s.front_json().contains("a table")));
+
+    h.keys("escape z");
+    assert_eq!(h.prompt("test/keys:tisch"), "table");
+    assert_eq!(h.card(), (card, false, [0, 0, 1, 0]), "the answer stays");
+    assert!(!study.read_with(h.cx, |s, _| s.front_json().contains("a table")));
+}

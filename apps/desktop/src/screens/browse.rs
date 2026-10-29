@@ -1,6 +1,7 @@
 //! Browse: search note text, filter by state (tabs with counts) and deck.
-//! The selected card shows on the right; ↑ ↓ move, ↵ or a double click
-//! opens the note editor, S suspends or unsuspends.
+//! The selected card shows on the right; ↑ ↓ move, ← → change the tab
+//! (design system B.4), ↵ or a double click opens the note editor, S
+//! suspends or unsuspends.
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -20,7 +21,14 @@ use crate::ui::{self, Badge, Btn, Size};
 
 actions!(
     browse,
-    [SelectPrevious, SelectNext, OpenNote, ToggleSuspend]
+    [
+        SelectPrevious,
+        SelectNext,
+        PreviousTab,
+        NextTab,
+        OpenNote,
+        ToggleSuspend
+    ]
 );
 
 const ROW_HEIGHT: f32 = 44.0;
@@ -116,10 +124,42 @@ impl BrowseView {
         }
     }
 
+    #[cfg(test)]
+    pub fn selected_index(&self) -> Option<usize> {
+        self.selected
+    }
+
+    #[cfg(test)]
+    pub fn selected_card(&self) -> Option<&str> {
+        self.selected_row().map(|r| r.card_id.as_str())
+    }
+
+    /// Cards in the list (the search, deck, and tab).
+    #[cfg(test)]
+    pub fn shown_count(&self) -> usize {
+        self.shown.len()
+    }
+
+    #[cfg(test)]
+    pub fn tab_name(&self) -> &'static str {
+        TABS.iter()
+            .find(|(t, _)| *t == self.tab)
+            .map_or("", |(_, n)| n)
+    }
+
+    #[cfg(test)]
+    pub fn search_input(&self) -> Entity<InputState> {
+        self.input.clone()
+    }
+
     /// Opened: the search has the focus, the list is fresh.
     pub fn activate(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.reload(cx);
         self.input.update(cx, |i, cx| i.focus(window, cx));
+    }
+
+    pub fn focus_list(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.focus.focus(window, cx);
     }
 
     pub fn set_deck(&mut self, deck: Option<String>, cx: &mut Context<Self>) {
@@ -170,6 +210,15 @@ impl BrowseView {
         self.preview = None;
         self.filter();
         cx.notify();
+    }
+
+    /// ← and →: the tab before or after, stopping at the ends.
+    fn step_tab(&mut self, by: isize, cx: &mut Context<Self>) {
+        let at = TABS.iter().position(|(t, _)| *t == self.tab).unwrap_or(0);
+        let next = (at as isize + by).clamp(0, TABS.len() as isize - 1) as usize;
+        if next != at {
+            self.set_tab(TABS[next].0, cx);
+        }
     }
 
     fn selected_row(&self) -> Option<&CardRow> {
@@ -275,6 +324,7 @@ impl BrowseView {
         }
         let hover = p.hover;
         div()
+            .debug_selector(|| format!("row {index}"))
             .id(("row", index))
             .w_full()
             .flex()
@@ -421,6 +471,7 @@ impl Render for BrowseView {
                 }),
             )
             .track_scroll(&self.scroll)
+            .debug_selector(|| "cards".into())
             .flex_1()
             .into_any_element()
         };
@@ -519,6 +570,8 @@ impl Render for BrowseView {
             .track_focus(&self.focus)
             .on_action(cx.listener(|this, _: &SelectPrevious, _, cx| this.step(-1, cx)))
             .on_action(cx.listener(|this, _: &SelectNext, _, cx| this.step(1, cx)))
+            .on_action(cx.listener(|this, _: &PreviousTab, _, cx| this.step_tab(-1, cx)))
+            .on_action(cx.listener(|this, _: &NextTab, _, cx| this.step_tab(1, cx)))
             .on_action(cx.listener(Self::open_note))
             .on_action(cx.listener(Self::toggle_suspend))
             .flex_1()
