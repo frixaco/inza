@@ -552,27 +552,31 @@ impl InzaApp {
     }
 
     fn sync_badge(&self, p: &Palette, cx: &mut Context<Self>) -> impl IntoElement {
-        let state = self.state.read(cx);
-        let s = &state.sync_status;
-        let (label, kind) = if !state.signed_in() {
-            ("Local only", Badge::Neutral)
-        } else if s.syncing {
-            ("Syncing…", Badge::Neutral)
-        } else if let Some(e) = &s.error {
-            match e.kind {
-                SyncErrorKind::Offline => ("Offline", Badge::Warn),
-                _ => ("Not synced", Badge::Learn),
-            }
-        } else if state.overview.unacked > 0 {
-            ("Not synced", Badge::Warn)
-        } else {
-            ("Synced", Badge::Neutral)
-        };
+        let (label, kind) = sync_badge(self.state.read(cx));
         div()
             .id("sync-badge")
             .cursor_pointer()
             .child(ui::badge(label, kind, p))
             .on_click(cx.listener(|this, _, window, cx| this.navigate(Route::Settings, window, cx)))
+    }
+}
+
+/// The top bar's sync badge: its text and tone.
+pub fn sync_badge(state: &AppState) -> (&'static str, Badge) {
+    let s = &state.sync_status;
+    if !state.signed_in() {
+        ("Local only", Badge::Neutral)
+    } else if s.syncing {
+        ("Syncing…", Badge::Neutral)
+    } else if let Some(e) = &s.error {
+        match e.kind {
+            SyncErrorKind::Offline => ("Offline", Badge::Warn),
+            _ => ("Not synced", Badge::Learn),
+        }
+    } else if state.overview.unacked > 0 {
+        ("Not synced", Badge::Warn)
+    } else {
+        ("Synced", Badge::Neutral)
     }
 }
 

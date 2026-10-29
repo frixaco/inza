@@ -305,7 +305,7 @@ impl SettingsView {
                 .items_center()
                 .gap(px(8.0))
                 .child(div().w(px(220.0)).child(Input::new(&self.user)));
-            buttons = if st.signing_in {
+            buttons = if st.signing_in.is_some() {
                 buttons
                     .child(ui::button_disabled("sign-in", "Signing in…", Size::Md, p))
                     .child(

@@ -3,6 +3,7 @@
 
 mod screens;
 mod study;
+mod sync;
 
 use std::path::{Path, PathBuf};
 

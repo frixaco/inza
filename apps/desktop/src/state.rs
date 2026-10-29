@@ -8,7 +8,7 @@
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, MutexGuard};
-use std::time::SystemTime;
+use std::time::{Duration, SystemTime};
 
 use futures::StreamExt as _;
 use gpui_kit::*;
@@ -74,7 +74,9 @@ pub struct SyncStatus {
     pub syncing: bool,
     pub last_ok: Option<SystemTime>,
     pub error: Option<SyncError>,
-    pub signing_in: bool,
+    /// The sign-in attempt in progress. Events of earlier attempts, such
+    /// as the end of a cancelled one, are ignored.
+    pub signing_in: Option<u64>,
     pub prompt: Option<Prompt>,
     pub sign_in_error: Option<String>,
 }
@@ -84,6 +86,8 @@ pub struct SyncStatus {
 pub struct SyncError {
     pub kind: SyncErrorKind,
     pub message: String,
+    /// The server's `Retry-After`: the next try waits at least this long.
+    pub retry_after: Option<Duration>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -101,6 +105,7 @@ impl SyncError {
         SyncError {
             kind,
             message: message.into(),
+            retry_after: None,
         }
     }
 
@@ -122,6 +127,8 @@ pub struct AppState {
     store: Arc<Mutex<Store>>,
     acct: Arc<Mutex<Account>>,
     sync: Option<SyncHandle>,
+    /// The number of the last sign-in attempt.
+    sign_ins: u64,
     audio: Option<Audio>,
     pub images: ImageCache,
     pub overview: Overview,
@@ -158,6 +165,7 @@ impl AppState {
             store: Arc::new(Mutex::new(store)),
             acct,
             sync,
+            sign_ins: 0,
             audio: live.then(Audio::start),
             images: ImageCache::default(),
             overview: Overview::default(),
@@ -226,20 +234,21 @@ impl AppState {
     }
 
     pub fn sign_in(&mut self, user: String, cx: &mut Context<Self>) {
-        self.sync_status.signing_in = true;
+        self.sign_ins += 1;
+        self.sync_status.signing_in = Some(self.sign_ins);
         self.sync_status.sign_in_error = None;
         self.sync_status.prompt = None;
         if let Some(s) = &self.sync {
-            s.sign_in(user);
+            s.sign_in(user, self.sign_ins);
         }
         cx.notify();
     }
 
     pub fn cancel_sign_in(&mut self, cx: &mut Context<Self>) {
-        if let Some(s) = &self.sync {
-            s.cancel_sign_in();
+        if let (Some(s), Some(attempt)) = (&self.sync, self.sync_status.signing_in) {
+            s.cancel_sign_in(attempt);
         }
-        self.sync_status.signing_in = false;
+        self.sync_status.signing_in = None;
         self.sync_status.prompt = None;
         cx.notify();
     }
@@ -324,7 +333,7 @@ impl AppState {
         }
     }
 
-    fn on_sync_event(&mut self, ev: Event, cx: &mut Context<Self>) {
+    pub(crate) fn on_sync_event(&mut self, ev: Event, cx: &mut Context<Self>) {
         match ev {
             Event::Started => self.sync_status.syncing = true,
             Event::Finished(r) => {
@@ -339,15 +348,21 @@ impl AppState {
                 self.reload(cx);
                 cx.emit(StateEvent::Synced);
             }
-            Event::Prompt(p) => {
+            Event::Prompt(attempt, p) => {
+                if self.sync_status.signing_in != Some(attempt) {
+                    return;
+                }
                 match &p {
                     Prompt::OpenUrl(url) => cx.open_url(url),
                     Prompt::DeviceCode { uri, .. } => cx.open_url(uri),
                 }
                 self.sync_status.prompt = Some(p);
             }
-            Event::SignedIn(r) => {
-                self.sync_status.signing_in = false;
+            Event::SignedIn(attempt, r) => {
+                if self.sync_status.signing_in != Some(attempt) {
+                    return;
+                }
+                self.sync_status.signing_in = None;
                 self.sync_status.prompt = None;
                 self.sync_status.sign_in_error = r.err();
             }

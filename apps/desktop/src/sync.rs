@@ -10,9 +10,9 @@
 //! - 2 s after the last local change (debounce);
 //! - every 5 minutes;
 //! - after a failure, again with exponential backoff and full jitter
-//!   (1 s base, 5 minute cap).
+//!   (1 s base, 5 minute cap), never before the server's `Retry-After`.
 
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{self, RecvTimeoutError};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -32,7 +32,8 @@ const BACKOFF_CAP: Duration = Duration::from_secs(5 * 60);
 enum Trigger {
     Now,
     Changed,
-    SignIn(String),
+    /// The name, and the attempt number.
+    SignIn(String, u64),
     Fetch(Vec<String>),
 }
 
@@ -41,8 +42,10 @@ enum Trigger {
 pub enum Event {
     Started,
     Finished(Result<(), SyncError>),
-    Prompt(Prompt),
-    SignedIn(Result<(), String>),
+    /// What sign-in attempt `.0` asks the app to show.
+    Prompt(u64, Prompt),
+    /// Sign-in attempt `.0` ended.
+    SignedIn(u64, Result<(), String>),
     /// Blobs a shown card needed arrived.
     MediaFetched,
 }
@@ -50,7 +53,8 @@ pub enum Event {
 #[derive(Clone)]
 pub struct SyncHandle {
     tx: mpsc::Sender<Trigger>,
-    cancel: Arc<AtomicBool>,
+    /// Sign-in attempts up to this number are cancelled.
+    cancelled: Arc<AtomicU64>,
 }
 
 impl SyncHandle {
@@ -64,14 +68,17 @@ impl SyncHandle {
         let _ = self.tx.send(Trigger::Changed);
     }
 
-    pub fn sign_in(&self, user: String) {
-        self.cancel.store(false, Ordering::SeqCst);
-        let _ = self.tx.send(Trigger::SignIn(user));
+    /// Starts sign-in attempt `attempt`. Attempt numbers grow; each one
+    /// is cancelled on its own, so cancelling an attempt and starting the
+    /// next one at once cannot leave the first one waiting.
+    pub fn sign_in(&self, user: String, attempt: u64) {
+        let _ = self.tx.send(Trigger::SignIn(user, attempt));
     }
 
-    /// Stops a sign-in that waits for the browser or a device code.
-    pub fn cancel_sign_in(&self) {
-        self.cancel.store(true, Ordering::SeqCst);
+    /// Stops sign-in attempt `attempt` (and earlier ones) if it waits for
+    /// the browser or a device code, or has not started.
+    pub fn cancel_sign_in(&self, attempt: u64) {
+        self.cancelled.fetch_max(attempt, Ordering::SeqCst);
     }
 
     /// Download these blobs (SHA-256 hex) now: a shown card needs them.
@@ -83,13 +90,13 @@ impl SyncHandle {
 pub fn start(acct: Arc<Mutex<Account>>) -> (SyncHandle, UnboundedReceiver<Event>) {
     let (tx, rx) = mpsc::channel();
     let (etx, erx) = unbounded();
-    let cancel = Arc::new(AtomicBool::new(false));
-    let worker_cancel = cancel.clone();
+    let cancelled = Arc::new(AtomicU64::new(0));
+    let worker_cancelled = cancelled.clone();
     std::thread::Builder::new()
         .name("inza-sync".into())
-        .spawn(move || Worker::new(acct, etx, worker_cancel).run(rx))
+        .spawn(move || Worker::new(acct, etx, worker_cancelled).run(rx))
         .expect("spawn the sync thread");
-    (SyncHandle { tx, cancel }, erx)
+    (SyncHandle { tx, cancelled }, erx)
 }
 
 /// When the next sync is due.
@@ -142,17 +149,21 @@ impl Timer {
         true
     }
 
-    /// After a sync. `retry`: the failure can pass on its own (network,
-    /// server error), so try again with backoff. `jitter` is in [0, 1).
-    fn finished(&mut self, ok: bool, retry: bool, now: Instant, jitter: f64) {
-        if ok {
-            self.failures = 0;
-            return;
-        }
+    /// After a sync: `Ok`, or the error. A failure that can pass on its
+    /// own (network, server error) tries again with backoff, but not
+    /// before the server's `Retry-After`. `jitter` is in [0, 1).
+    fn finished(&mut self, r: Result<(), &SyncError>, now: Instant, jitter: f64) {
+        let e = match r {
+            Ok(()) => {
+                self.failures = 0;
+                return;
+            }
+            Err(e) => e,
+        };
         self.failures = self.failures.saturating_add(1);
-        if retry {
-            let cap = backoff_cap(self.failures);
-            self.due = Some(now + cap.mul_f64(jitter));
+        if e.retry() {
+            let wait = backoff_cap(self.failures).mul_f64(jitter);
+            self.due = Some(now + wait.max(e.retry_after.unwrap_or_default()));
         }
     }
 }
@@ -175,7 +186,7 @@ fn jitter() -> f64 {
 struct Worker {
     acct: Arc<Mutex<Account>>,
     events: UnboundedSender<Event>,
-    cancel: Arc<AtomicBool>,
+    cancelled: Arc<AtomicU64>,
     /// Opened on first use, on this thread.
     store: Option<Store>,
 }
@@ -184,12 +195,12 @@ impl Worker {
     fn new(
         acct: Arc<Mutex<Account>>,
         events: UnboundedSender<Event>,
-        cancel: Arc<AtomicBool>,
+        cancelled: Arc<AtomicU64>,
     ) -> Worker {
         Worker {
             acct,
             events,
-            cancel,
+            cancelled,
             store: None,
         }
     }
@@ -218,9 +229,9 @@ impl Worker {
             match rx.recv_timeout(wait) {
                 Ok(Trigger::Now) => timer.now(Instant::now()),
                 Ok(Trigger::Changed) => timer.changed(Instant::now()),
-                Ok(Trigger::SignIn(user)) => {
-                    let ok = self.sign_in(&user);
-                    if !self.send(Event::SignedIn(ok)) {
+                Ok(Trigger::SignIn(user, attempt)) => {
+                    let ok = self.sign_in(&user, attempt);
+                    if !self.send(Event::SignedIn(attempt, ok)) {
                         return;
                     }
                     timer.now(Instant::now());
@@ -244,20 +255,24 @@ impl Worker {
                 .store()
                 .map_err(|e| SyncError::new(SyncErrorKind::Failed, e))
                 .and_then(|s| net::sync(&acct, s));
-            let retry = r.as_ref().is_err_and(SyncError::retry);
-            timer.finished(r.is_ok(), retry, Instant::now(), jitter());
+            timer.finished(r.as_ref().map(|_| ()), Instant::now(), jitter());
             if !self.send(Event::Finished(r)) {
                 return;
             }
         }
     }
 
-    fn sign_in(&mut self, user: &str) -> Result<(), String> {
+    fn sign_in(&mut self, user: &str, attempt: u64) -> Result<(), String> {
         let tx = self.events.clone();
         let prompt = move |p: Prompt| {
-            let _ = tx.unbounded_send(Event::Prompt(p));
+            let _ = tx.unbounded_send(Event::Prompt(attempt, p));
         };
-        net::login(&self.acct, user, &prompt, &self.cancel)
+        let cancelled = self.cancelled.clone();
+        let cancel = move || cancelled.load(Ordering::SeqCst) >= attempt;
+        if cancel() {
+            return Err(net::CANCELLED.into());
+        }
+        net::login(&self.acct, user, &prompt, &cancel)
     }
 
     /// Downloads blobs a shown card needs. False when the app is gone.
@@ -288,12 +303,16 @@ mod tests {
         Duration::from_secs(n)
     }
 
+    fn failed() -> SyncError {
+        SyncError::new(SyncErrorKind::Failed, "HTTP 500")
+    }
+
     #[test]
     fn syncs_at_start_then_every_five_minutes() {
         let t0 = Instant::now();
         let mut t = Timer::new(t0);
         assert!(t.take(t0));
-        t.finished(true, false, t0, 0.0);
+        t.finished(Ok(()), t0, 0.0);
         assert!(!t.take(t0 + secs(299)));
         assert_eq!(t.wake(), t0 + PERIOD);
         assert!(t.take(t0 + secs(300)));
@@ -304,7 +323,7 @@ mod tests {
         let t0 = Instant::now();
         let mut t = Timer::new(t0);
         assert!(t.take(t0));
-        t.finished(true, false, t0, 0.0);
+        t.finished(Ok(()), t0, 0.0);
         t.changed(t0 + secs(10));
         t.changed(t0 + secs(11));
         assert!(!t.take(t0 + secs(12)));
@@ -324,14 +343,14 @@ mod tests {
         let mut t = Timer::new(t0);
         assert!(t.take(t0));
         for n in 1..=4 {
-            t.finished(false, true, t0, 0.999);
+            t.finished(Err(&failed()), t0, 0.999);
             let wait = t.wake() - t0;
             assert!(
                 wait < backoff_cap(n) && wait > backoff_cap(n).mul_f64(0.99),
                 "{n}: {wait:?}"
             );
         }
-        t.finished(true, false, t0, 0.5);
+        t.finished(Ok(()), t0, 0.5);
         assert_eq!(t.failures, 0);
     }
 
@@ -340,7 +359,8 @@ mod tests {
         let t0 = Instant::now();
         let mut t = Timer::new(t0);
         assert!(t.take(t0));
-        t.finished(false, false, t0, 0.0);
+        let e = SyncError::new(SyncErrorKind::NeedsAction, "Sign in again.");
+        t.finished(Err(&e), t0, 0.0);
         assert_eq!(t.wake(), t0 + PERIOD);
     }
 
@@ -349,7 +369,7 @@ mod tests {
         let t0 = Instant::now();
         let mut t = Timer::new(t0);
         assert!(t.take(t0));
-        t.finished(false, true, t0, 0.1); // retry in 0.1 s
+        t.finished(Err(&failed()), t0, 0.1); // retry in 0.1 s
         t.changed(t0);
         assert!(t.wake() < t0 + secs(1));
     }
