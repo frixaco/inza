@@ -269,7 +269,7 @@ impl InzaApp {
                 Page::Import(self.import.clone())
             }
             Route::Browse(deck) => {
-                self.browse.update(cx, |v, cx| v.set_deck(deck, cx));
+                self.browse.update(cx, |v, _| v.set_deck(deck));
                 Page::Browse(self.browse.clone())
             }
             Route::Stats(deck) => Page::Stats(cx.new(|cx| StatsView::new(state, deck, cx))),

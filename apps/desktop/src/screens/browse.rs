@@ -182,9 +182,11 @@ impl BrowseView {
         self.focus.focus(window, cx);
     }
 
-    pub fn set_deck(&mut self, deck: Option<String>, cx: &mut Context<Self>) {
+    /// The deck the list shows; [`activate`](Self::activate) or
+    /// [`reload`](Self::reload) reads it (each search reads every card, so
+    /// opening Browse on a deck searches once, not twice).
+    pub fn set_deck(&mut self, deck: Option<String>) {
         self.deck = deck;
-        self.reload(cx);
     }
 
     /// Searches when the typing pauses ([`SEARCH_AFTER`]).
@@ -475,8 +477,12 @@ impl Render for BrowseView {
         if let Some(d) = &self.deck {
             let title = self.state.read(cx).overview.deck_title(d);
             head = head.child(ui::badge(title, Badge::Neutral, &p)).child(
-                ui::button("all-decks", "All decks", Btn::Ghost, Size::Sm, &p)
-                    .on_click(cx.listener(|this, _, _, cx| this.set_deck(None, cx))),
+                ui::button("all-decks", "All decks", Btn::Ghost, Size::Sm, &p).on_click(
+                    cx.listener(|this, _, _, cx| {
+                        this.set_deck(None);
+                        this.reload(cx);
+                    }),
+                ),
             );
         }
         let th = |s: &'static str, w: Option<f32>| {
