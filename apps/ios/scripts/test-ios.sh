@@ -67,9 +67,11 @@ compose() {
 }
 
 proxy_pid=""
-disk=""
+disk_dev=""
 stop() {
-  if [ -n "$disk" ]; then hdiutil detach -quiet "$disk" 2>/dev/null || true; fi
+  # The device, not the mount point: detaching the mount point unmounts
+  # the volume but can leave the image attached.
+  if [ -n "$disk_dev" ]; then hdiutil detach -force -quiet "$disk_dev" 2>/dev/null || true; fi
   if [ -n "$proxy_pid" ] && [ "$keep" = 0 ]; then kill "$proxy_pid" 2>/dev/null || true; fi
   if [ "$server" = 1 ] && [ "$keep" = 0 ]; then
     echo "Stopping the server ($project)…"
@@ -116,10 +118,11 @@ fi
 mkdir -p "$derived"
 disk="$derived/full-disk"
 if hdiutil create -quiet -ov -size 12m -fs HFS+ -volname inza-full "$derived/full-disk.dmg" \
-  && hdiutil attach -quiet -nobrowse -mountpoint "$disk" "$derived/full-disk.dmg"; then
+  && disk_dev=$(hdiutil attach -nobrowse -mountpoint "$disk" "$derived/full-disk.dmg" | awk '/^\/dev\/disk[0-9]+[ \t]/ { print $1; exit }') \
+  && [ -n "$disk_dev" ]; then
   export TEST_RUNNER_INZA_FULL_DISK="$disk"
 else
-  disk=""
+  disk_dev=""
 fi
 trap stop EXIT INT TERM
 if [ -n "$shots" ]; then
