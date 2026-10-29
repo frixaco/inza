@@ -282,7 +282,15 @@ impl Worker {
             if self.live.is_some() {
                 wait = wait.min(LIVE_POLL);
             }
-            match rx.recv_timeout(wait) {
+            // Signed out, nothing is due until a trigger (sign-in, Sync
+            // now): wait for it. A timeout here would spin, because the
+            // due sync never runs.
+            let got = if self.live.is_none() && !self.signed_in() {
+                rx.recv().map_err(|_| RecvTimeoutError::Disconnected)
+            } else {
+                rx.recv_timeout(wait)
+            };
+            match got {
                 Ok(Trigger::Now) => timer.now(Instant::now()),
                 Ok(Trigger::Changed) => timer.changed(Instant::now()),
                 Ok(Trigger::SignIn(user, attempt)) => {
