@@ -551,3 +551,21 @@ fn a_matching_deck_id_with_another_title_imports_as_a_separate_deck() {
     ));
     assert!(s.preview_import(&other, &pick).is_err());
 }
+
+/// A note larger than one sync event (512 KiB, SYNC §8.6) is refused at
+/// the preview, which names it; nothing is written.
+#[test]
+fn a_note_over_512_kib_is_refused_at_the_preview() {
+    let (mut s, _clock) = new_store();
+    let big = "word ".repeat(120_000);
+    let notes = format!(
+        "  - {{id: small, type: prompt_response, prompt: Q, answer: A}}\n  - {{id: huge-one, type: prompt_response, prompt: Q, answer: '{big}'}}\n"
+    );
+    let p = prepare(&package("me/big", "Big", &notes));
+    let e = s.preview_import(&p, &Default::default()).unwrap_err();
+    assert!(matches!(e, inza_core::Error::Invalid(_)), "{e:?}");
+    let m = e.to_string();
+    assert!(m.contains("`huge-one`") && !m.contains("`small`"), "{m}");
+    assert!(s.apply_import(&p, &Default::default()).is_err());
+    assert!(s.decks().unwrap().is_empty());
+}
