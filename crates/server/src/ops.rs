@@ -51,6 +51,26 @@ const CACHE_ACCOUNTS: usize = 32;
 /// How long a confirmation token stays valid.
 pub const CONFIRM_TTL_MS: i64 = 10 * 60 * 1000;
 
+/// A claim on an idempotency key older than this belongs to an instance
+/// that died during the write; another call takes it over.
+pub const CLAIM_STALE_MS: i64 = 5 * 60 * 1000;
+
+/// What [`CoreOps::once`] found for a key.
+enum Claim {
+    /// This call holds the key now.
+    Mine,
+    /// Another call is running with it: `(tool)`.
+    Running(String),
+    /// A stored result: `(tool, result)`.
+    Done(String, Value),
+}
+
+fn used_for_other(key: &str, used_for: &str) -> OpError {
+    invalid(format!(
+        "idempotency key `{key}` was already used for `{used_for}`; use a new key"
+    ))
+}
+
 /// Who made a change (recorded in the undo log).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Source {
@@ -411,11 +431,19 @@ impl CoreOps {
 
     /// Undoes the newest change through the API or MCP that is not undone
     /// yet. Returns its label and tool.
+    ///
+    /// The entry is claimed in one statement (`FOR UPDATE SKIP LOCKED`),
+    /// so two server instances never undo the same change; if the undo
+    /// fails, the claim is given back.
     pub async fn undo(&self, account: &AccountId) -> OpResult<Value> {
         let row = query::<Postgres>(
-            "SELECT id, label, ops, tool FROM undo_log WHERE account_id = $1 AND undone_at IS NULL ORDER BY id DESC LIMIT 1",
+            "UPDATE undo_log SET undone_at = $2 WHERE id = (
+               SELECT id FROM undo_log WHERE account_id = $1 AND undone_at IS NULL
+               ORDER BY id DESC LIMIT 1 FOR UPDATE SKIP LOCKED)
+             RETURNING id, label, ops, tool",
         )
         .bind(account.0.clone())
+        .bind(now_ms())
         .fetch_optional(&self.st.store().pool)
         .await
         .map_err(storage)?;
@@ -427,26 +455,36 @@ impl CoreOps {
         let ops: Vec<u8> = row.try_get(2).map_err(storage)?;
         let tool: String = row.try_get(3).map_err(storage)?;
         let l2 = label.clone();
-        let mut ran = self
-            .run(account, move |s| {
-                s.device()
-                    .connection()
-                    .execute(
-                        "INSERT INTO core_undo(label, ops, time) VALUES (?1, ?2, ?3)",
-                        rusqlite::params![l2, ops, now_ms()],
-                    )
-                    .map_err(CoreError::from)?;
-                Ok(s.undo()?)
-            })
-            .await?;
-        ran.undo = None;
-        let info = self.commit(account, Source::Api, "undo", &mut ran).await?;
-        query::<Postgres>("UPDATE undo_log SET undone_at = $2 WHERE id = $1")
-            .bind(id)
-            .bind(now_ms())
-            .execute(&self.st.store().pool)
-            .await
-            .map_err(storage)?;
+        let done = async {
+            let mut ran = self
+                .run(account, move |s| {
+                    s.device()
+                        .connection()
+                        .execute(
+                            "INSERT INTO core_undo(label, ops, time) VALUES (?1, ?2, ?3)",
+                            rusqlite::params![l2, ops, now_ms()],
+                        )
+                        .map_err(CoreError::from)?;
+                    Ok(s.undo()?)
+                })
+                .await?;
+            ran.undo = None;
+            self.commit(account, Source::Api, "undo", &mut ran).await
+        }
+        .await;
+        let info = match done {
+            Ok(i) => i,
+            Err(e) => {
+                let r = query::<Postgres>("UPDATE undo_log SET undone_at = NULL WHERE id = $1")
+                    .bind(id)
+                    .execute(&self.st.store().pool)
+                    .await;
+                if let Err(x) = r {
+                    tracing::warn!("undo: could not give back the claim of {id}: {x}");
+                }
+                return Err(e);
+            }
+        };
         Ok(json!({"undone": label, "tool": tool, "undo_id": id, "changes": info}))
     }
 
@@ -458,6 +496,11 @@ impl CoreOps {
     /// result is stored only when the write changed something (its
     /// `changes` is not null), so a failed or empty call can be retried
     /// with the same key. Without a key, the write just runs.
+    ///
+    /// The write lock orders the writes of one instance. Across instances,
+    /// the key is claimed first: a row with an empty result. A call that
+    /// finds a claim waits for its result; a claim older than
+    /// [`CLAIM_STALE_MS`] (its instance died) is taken over.
     pub async fn once<F>(
         &self,
         account: &AccountId,
@@ -470,59 +513,109 @@ impl CoreOps {
     {
         let _guard = self.lock(account).await;
         let Some(key) = key else { return f.await };
-        if let Some((used_for, mut prev)) = self.idempotent_result(account, key).await? {
-            if used_for != tool {
-                return Err(invalid(format!(
-                    "idempotency key `{key}` was already used for `{used_for}`; use a new key"
-                )));
+        loop {
+            match self.claim(account, key, tool).await? {
+                Claim::Mine => break,
+                Claim::Done(used_for, mut prev) => {
+                    if used_for != tool {
+                        return Err(used_for_other(key, &used_for));
+                    }
+                    prev["replayed"] = Value::Bool(true);
+                    return Ok(prev);
+                }
+                Claim::Running(used_for) => {
+                    if used_for != tool {
+                        return Err(used_for_other(key, &used_for));
+                    }
+                    tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+                }
             }
-            prev["replayed"] = Value::Bool(true);
-            return Ok(prev);
         }
-        let result = f.await?;
-        if result.get("changes").is_some_and(|c| !c.is_null()) {
-            self.store_result(account, key, tool, &result).await?;
+        let result = f.await;
+        let stored = match &result {
+            Ok(r) if r.get("changes").is_some_and(|c| !c.is_null()) => {
+                self.store_result(account, key, r).await
+            }
+            _ => self.release_claim(account, key).await,
+        };
+        if let Err(e) = stored {
+            tracing::warn!("idempotency key {key}: {e:?}");
         }
-        Ok(result)
+        result
     }
 
-    /// The stored result of a key: `(tool, result)`.
-    async fn idempotent_result(
-        &self,
-        account: &AccountId,
-        key: &str,
-    ) -> OpResult<Option<(String, Value)>> {
+    /// Claims a key, or reports the result or claim that holds it.
+    async fn claim(&self, account: &AccountId, key: &str, tool: &str) -> OpResult<Claim> {
+        let pool = &self.st.store().pool;
+        let now = now_ms();
+        let mine = query::<Postgres>(
+            "INSERT INTO idempotency (account_id, key, tool, result, created_at) VALUES ($1, $2, $3, '', $4)
+             ON CONFLICT DO NOTHING",
+        )
+        .bind(account.0.clone())
+        .bind(key.to_string())
+        .bind(tool.to_string())
+        .bind(now)
+        .execute(pool)
+        .await
+        .map_err(storage)?;
+        if mine.rows_affected() == 1 {
+            return Ok(Claim::Mine);
+        }
+        let taken = query::<Postgres>(
+            "UPDATE idempotency SET tool = $3, created_at = $4
+             WHERE account_id = $1 AND key = $2 AND result = '' AND created_at < $5",
+        )
+        .bind(account.0.clone())
+        .bind(key.to_string())
+        .bind(tool.to_string())
+        .bind(now)
+        .bind(now - CLAIM_STALE_MS)
+        .execute(pool)
+        .await
+        .map_err(storage)?;
+        if taken.rows_affected() == 1 {
+            return Ok(Claim::Mine);
+        }
         let row = query::<Postgres>(
             "SELECT tool, result FROM idempotency WHERE account_id = $1 AND key = $2",
         )
         .bind(account.0.clone())
         .bind(key.to_string())
-        .fetch_optional(&self.st.store().pool)
+        .fetch_optional(pool)
         .await
         .map_err(storage)?;
-        let Some(row) = row else { return Ok(None) };
-        let tool: String = row.try_get(0).map_err(storage)?;
+        // Released between the statements: try again.
+        let Some(row) = row else {
+            return Ok(Claim::Running(tool.to_string()));
+        };
+        let used_for: String = row.try_get(0).map_err(storage)?;
         let result: String = row.try_get(1).map_err(storage)?;
+        if result.is_empty() {
+            return Ok(Claim::Running(used_for));
+        }
         let result = serde_json::from_str(&result)
             .map_err(|e| OpError::Core(CoreError::Decode(format!("stored result: {e}"))))?;
-        Ok(Some((tool, result)))
+        Ok(Claim::Done(used_for, result))
     }
 
-    async fn store_result(
-        &self,
-        account: &AccountId,
-        key: &str,
-        tool: &str,
-        result: &Value,
-    ) -> OpResult<()> {
+    async fn store_result(&self, account: &AccountId, key: &str, result: &Value) -> OpResult<()> {
+        query::<Postgres>("UPDATE idempotency SET result = $3 WHERE account_id = $1 AND key = $2")
+            .bind(account.0.clone())
+            .bind(key.to_string())
+            .bind(result.to_string())
+            .execute(&self.st.store().pool)
+            .await
+            .map_err(storage)?;
+        Ok(())
+    }
+
+    async fn release_claim(&self, account: &AccountId, key: &str) -> OpResult<()> {
         query::<Postgres>(
-            "INSERT INTO idempotency (account_id, key, tool, result, created_at) VALUES ($1, $2, $3, $4, $5) ON CONFLICT DO NOTHING",
+            "DELETE FROM idempotency WHERE account_id = $1 AND key = $2 AND result = ''",
         )
         .bind(account.0.clone())
         .bind(key.to_string())
-        .bind(tool.to_string())
-        .bind(result.to_string())
-        .bind(now_ms())
         .execute(&self.st.store().pool)
         .await
         .map_err(storage)?;

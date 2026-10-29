@@ -194,10 +194,25 @@ fn store_row(tx: &mut PgTx, info: &SnapshotInfo, refs: &BTreeSet<Hash>, now: i64
     Ok(())
 }
 
-/// Snapshot builds in this process: one at a time per account.
-#[derive(Default)]
+/// Snapshot builds at once per instance. A build holds a connection for
+/// its cross-instance lock and uses one or two more, and much CPU.
+pub const MAX_BUILDS: usize = 4;
+
+/// Snapshot builds: one at a time per account (in this process by a
+/// mutex, across instances by a Postgres advisory lock), and at most
+/// [`MAX_BUILDS`] at once in this process.
 pub struct Builds {
     locks: Mutex<HashMap<AccountId, Arc<tokio::sync::Mutex<()>>>>,
+    permits: tokio::sync::Semaphore,
+}
+
+impl Default for Builds {
+    fn default() -> Self {
+        Builds {
+            locks: Mutex::default(),
+            permits: tokio::sync::Semaphore::new(MAX_BUILDS),
+        }
+    }
 }
 
 impl Builds {
@@ -215,6 +230,26 @@ pub async fn info(
 ) -> std::result::Result<SnapshotInfo, ServerError> {
     let lock = st.snapshot_builds().lock(account);
     let _g = lock.lock().await;
+    let _permit = st
+        .snapshot_builds()
+        .permits
+        .acquire()
+        .await
+        .map_err(|_| ServerError::Internal(Error::Storage("snapshot builds closed".into())))?;
+    // Another instance that builds a snapshot of this account holds the
+    // lock until its row is stored; then the check below reuses it. The
+    // lock ends with this transaction (also when the request is dropped).
+    let mut cross = st
+        .store()
+        .pool
+        .begin()
+        .await
+        .map_err(|e| ServerError::Internal(pg(e)))?;
+    query::<Postgres>("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))")
+        .bind(format!("inza-snapshot:{}", account.0))
+        .execute(&mut *cross)
+        .await
+        .map_err(|e| ServerError::Internal(pg(e)))?;
     let reuse = st.sync_config().snapshot_reuse_events;
     let a = account.clone();
     let hooks = st.hooks().clone();
