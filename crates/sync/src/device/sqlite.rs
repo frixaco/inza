@@ -121,6 +121,46 @@ fn card_event_from(c: CardEventCols) -> Result<CardEvent> {
     })
 }
 
+impl SqliteState<'_> {
+    /// All records of one type, with versions and last events, in three queries.
+    pub fn records(&self, rtype: RecordType) -> Result<std::collections::BTreeMap<RecordId, Record>> {
+        let mut out = std::collections::BTreeMap::new();
+        let mut st = self.conn.prepare_cached(&self.sql("SELECT id, status, ver, ver_ev, last_ev FROM {p}records WHERE rtype=?1"))?;
+        let rows = st.query_map(params![rtype], |r| {
+            Ok((r.get::<_, Vec<u8>>(0)?, r.get::<_, u8>(1)?, r.get(2)?, r.get(3)?, r.get(4)?))
+        })?;
+        for row in rows {
+            let (id, status, ver, ver_ev, last) = row?;
+            let rec = Record {
+                status: Status::from_u8(status).ok_or_else(|| decode_err("status"))?,
+                version: ver_from(ver, ver_ev)?,
+                last_event: ev_from(last)?,
+                ..Record::new()
+            };
+            out.insert(RecordId(id), rec);
+        }
+        let mut st = self.conn.prepare_cached(&self.sql("SELECT id, field, value, ver, ver_ev, last_ev FROM {p}fields WHERE rtype=?1"))?;
+        let rows = st.query_map(params![rtype], |r| {
+            Ok((r.get::<_, Vec<u8>>(0)?, r.get::<_, u32>(1)?, r.get::<_, Vec<u8>>(2)?, r.get(3)?, r.get(4)?, r.get(5)?))
+        })?;
+        for row in rows {
+            let (id, f, value, ver, ver_ev, last) = row?;
+            if let Some(rec) = out.get_mut(&RecordId(id)) {
+                rec.fields.insert(f, Field { value, version: ver_from(ver, ver_ev)?, last_event: ev_from(last)? });
+            }
+        }
+        let mut st = self.conn.prepare_cached(&self.sql("SELECT id, tag FROM {p}tags WHERE rtype=?1"))?;
+        let rows = st.query_map(params![rtype], |r| Ok((r.get::<_, Vec<u8>>(0)?, r.get::<_, String>(1)?)))?;
+        for row in rows {
+            let (id, t) = row?;
+            if let Some(rec) = out.get_mut(&RecordId(id)) {
+                rec.tags.insert(t);
+            }
+        }
+        Ok(out)
+    }
+}
+
 impl StateRead for SqliteState<'_> {
     fn record(&mut self, key: &RecordKey) -> Result<Option<Record>> {
         type RecordCols = (u8, Option<i64>, Option<Vec<u8>>, Option<Vec<u8>>);

@@ -199,3 +199,78 @@ fn two_devices_edit_review_and_converge() {
         b.device().confirmed_digest().unwrap()
     );
 }
+
+/// A re-import that removes an unanswered card deletes it with the card's
+/// real base version, and an undone edit followed by an undone create
+/// deletes cleanly: neither may become a "deleted after an edit" conflict.
+#[test]
+fn removal_and_undo_make_no_false_conflicts() {
+    let clock = Arc::new(AtomicI64::new(T0));
+    let mut server = Server::new(
+        MemServerStore::new(schema::CARD, Epoch([1; 16])),
+        core_hooks(),
+        ServerConfig::default(),
+    );
+    let mut a = Store::open_in_memory(TestEnv::new(clock.clone(), 1)).unwrap();
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../deck/tests/fixtures/kaishi");
+    let files = deck::load_dir(&dir).unwrap();
+
+    // Import and remove a note before the first sync, then once more after it.
+    for synced_first in [false, true] {
+        let mut a2 =
+            Store::open_in_memory(TestEnv::new(clock.clone(), 10 + synced_first as u64)).unwrap();
+        let s = if synced_first { &mut a } else { &mut a2 };
+        s.apply_import(&import::prepare(&files).unwrap(), &ImportChoices::default())
+            .unwrap();
+        if synced_first {
+            sync(s, &mut server, T0);
+        }
+        let mut pkg = deck::read_package(&files).unwrap();
+        for f in &mut pkg.note_files {
+            f.notes.retain(|n| n.id != "rust-borrow-scope");
+        }
+        let smaller = deck::write_package(&pkg, &Default::default());
+        let choices = ImportChoices {
+            missing: [(
+                "rust-borrow-scope".to_string(),
+                import::MissingChoice::Remove,
+            )]
+            .into(),
+            ..Default::default()
+        };
+        s.apply_import(&import::prepare(&smaller).unwrap(), &choices)
+            .unwrap();
+        // Each store is its own account here so the two runs do not interact.
+        let mut own = Server::new(
+            MemServerStore::new(schema::CARD, Epoch([2; 16])),
+            core_hooks(),
+            ServerConfig::default(),
+        );
+        let srv = if synced_first { &mut server } else { &mut own };
+        sync(s, srv, T0 + 1_000);
+        assert!(
+            s.conflicts(true).unwrap().is_empty(),
+            "synced_first={synced_first}: {:?}",
+            s.conflicts(true).unwrap()
+        );
+        assert!(s.device().rejections().unwrap().is_empty());
+    }
+
+    // Create a note, edit it, then undo both: the second undo deletes it.
+    let mut n = a.note("example/kaishi:oxygen").unwrap().note;
+    n.id = String::new();
+    let key = a
+        .create_note("example/kaishi", n, &Default::default())
+        .unwrap();
+    sync(&mut a, &mut server, T0 + 2_000);
+    set_answer(&mut a, &key, "edited");
+    a.undo().unwrap();
+    a.undo().unwrap();
+    sync(&mut a, &mut server, T0 + 3_000);
+    assert!(
+        a.conflicts(true).unwrap().is_empty(),
+        "{:?}",
+        a.conflicts(true).unwrap()
+    );
+    assert!(a.device().rejections().unwrap().is_empty());
+}

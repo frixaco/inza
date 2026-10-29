@@ -5,8 +5,8 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use inza_sync::device::{Device, DeviceConfig, Env, SyncReport, Transport};
 use inza_sync::event::Body;
-use inza_sync::record::{CardEvent, CardEventKind, CardState, Field, Record};
-use inza_sync::types::{EventId, RecordId, RecordKey, RecordType, Status, Version};
+use inza_sync::record::{CardEvent, CardEventKind, CardState, Record};
+use inza_sync::types::{EventId, RecordId, RecordKey, RecordType, Status};
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 
@@ -105,59 +105,9 @@ CREATE TABLE IF NOT EXISTS core_undo(
         Ok(self.device.record(key)?)
     }
 
-    /// All records of one type from the local view, in three queries.
+    /// All records of one type from the local view, with real versions.
     pub(crate) fn records(&self, rtype: RecordType) -> Result<Records> {
-        let c = self.device.connection();
-        let mut out: Records = BTreeMap::new();
-        {
-            let mut st = c.prepare_cached("SELECT id, status FROM l_records WHERE rtype=?1")?;
-            let rows = st.query_map(params![rtype], |r| {
-                Ok((r.get::<_, Vec<u8>>(0)?, r.get::<_, u8>(1)?))
-            })?;
-            for r in rows {
-                let (id, status) = r?;
-                let mut rec = Record::new();
-                rec.status = Status::from_u8(status).unwrap_or(Status::Live);
-                out.insert(RecordId(id), rec);
-            }
-        }
-        {
-            let mut st =
-                c.prepare_cached("SELECT id, field, value FROM l_fields WHERE rtype=?1")?;
-            let rows = st.query_map(params![rtype], |r| {
-                Ok((
-                    r.get::<_, Vec<u8>>(0)?,
-                    r.get::<_, u32>(1)?,
-                    r.get::<_, Vec<u8>>(2)?,
-                ))
-            })?;
-            for r in rows {
-                let (id, f, v) = r?;
-                if let Some(rec) = out.get_mut(&RecordId(id)) {
-                    rec.fields.insert(
-                        f,
-                        Field {
-                            value: v,
-                            version: Version::ZERO,
-                            last_event: None,
-                        },
-                    );
-                }
-            }
-        }
-        {
-            let mut st = c.prepare_cached("SELECT id, tag FROM l_tags WHERE rtype=?1")?;
-            let rows = st.query_map(params![rtype], |r| {
-                Ok((r.get::<_, Vec<u8>>(0)?, r.get::<_, String>(1)?))
-            })?;
-            for r in rows {
-                let (id, t) = r?;
-                if let Some(rec) = out.get_mut(&RecordId(id)) {
-                    rec.tags.insert(t);
-                }
-            }
-        }
-        Ok(out)
+        Ok(self.device.records(rtype)?)
     }
 
     /// Derived card states of the local view, by card ID.
@@ -599,6 +549,15 @@ CREATE TABLE IF NOT EXISTS core_undo(
                             Status::Deleted => inza_sync::builder::delete(&key, &rec),
                         });
                     let live_first = matches!(status.and_then(Status::from_u8), Some(Status::Live));
+                    // A delete takes its base from `rec`. An edit before it in
+                    // the same commit would make that base stale (§6.3), and
+                    // the edit is pointless on a deleted record.
+                    if matches!(status.and_then(Status::from_u8), Some(Status::Deleted))
+                        && let Some(b) = status_body.clone()
+                    {
+                        bodies.push(b);
+                        continue;
+                    }
                     if live_first && let Some(b) = status_body.clone() {
                         bodies.push(b);
                     }

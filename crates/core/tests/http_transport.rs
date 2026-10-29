@@ -11,11 +11,13 @@ use inza_core::deck;
 use inza_core::http::{HttpClient, HttpRequest, HttpResponse, HttpTransport};
 use inza_core::import;
 use inza_core::media::{MediaDownload, MediaSyncOptions, UrlsRequest, UrlsResponse};
-use inza_core::sync::media::{self, CommitRequest, MediaIndex, MemMediaIndex, MemObjectStore, MissingRequest};
-use inza_core::sync::types::sha256;
+use inza_core::sync::media::{
+    self, CommitRequest, MediaIndex, MemMediaIndex, MemObjectStore, MissingRequest,
+};
 use inza_core::sync::protocol::{Message, RepairReport, SyncRequest};
 use inza_core::sync::server::{MemServerStore, Server, ServerConfig};
 use inza_core::sync::sim::TestEnv;
+use inza_core::sync::types::sha256;
 use inza_core::sync::types::{AccountId, Epoch};
 use inza_core::sync::{cbor, wire};
 use inza_core::{ImportChoices, Store, core_hooks, schema};
@@ -68,7 +70,10 @@ impl HttpClient for Fake {
         let mut guard = self.media.borrow_mut();
         let m = &mut *guard;
         // Presigned URLs are absolute and must not get the server's JWT.
-        assert_eq!(req.path.starts_with("mem://"), req.method != "POST" && !req.path.starts_with("/v1/"));
+        assert_eq!(
+            req.path.starts_with("mem://"),
+            req.method != "POST" && !req.path.starts_with("/v1/")
+        );
         Ok(match (req.method, req.path.as_str()) {
             ("POST", "/v1/media/missing") => {
                 let r = MissingRequest::from_cbor(&body()).unwrap();
@@ -89,11 +94,10 @@ impl HttpClient for Fake {
             }
             ("POST", "/v1/media/urls") => {
                 let r = UrlsRequest::from_cbor(&body()).unwrap();
-                let out = r
-                    .0
-                    .iter()
-                    .map(|h| (*h, media::download_url(&mut m.idx, &mut m.obj, h).unwrap()))
-                    .collect();
+                let out =
+                    r.0.iter()
+                        .map(|h| (*h, media::download_url(&mut m.idx, &mut m.obj, h).unwrap()))
+                        .collect();
                 ok(&UrlsResponse(out))
             }
             ("PUT", p) => match m.obj.put_url(p, &req.body) {
@@ -205,7 +209,9 @@ fn media_upload_prefetch_and_on_demand() {
     a.apply_import(&import::prepare(&files).unwrap(), &ImportChoices::default())
         .unwrap();
     // A blob above 16 MiB goes up in parts.
-    let big: Vec<u8> = (0..(16 * 1024 * 1024 + 7)).map(|i| (i % 251) as u8).collect();
+    let big: Vec<u8> = (0..(16 * 1024 * 1024 + 7))
+        .map(|i| (i % 251) as u8)
+        .collect();
     a.put_media(&big).unwrap();
     let blobs = a.media_status().unwrap().local;
     assert!(blobs >= 3, "{blobs}");
@@ -213,7 +219,16 @@ fn media_upload_prefetch_and_on_demand() {
     let r = t.sync_media(&mut a, &MediaSyncOptions::default()).unwrap();
     assert_eq!(r.uploaded, blobs, "{r:?}");
     assert!(r.upload_failed.is_empty(), "{r:?}");
-    assert!(media.borrow_mut().idx.blob(&sha256(&big)).unwrap().unwrap().size.is_some());
+    assert!(
+        media
+            .borrow_mut()
+            .idx
+            .blob(&sha256(&big))
+            .unwrap()
+            .unwrap()
+            .size
+            .is_some()
+    );
     assert_eq!(a.media_status().unwrap().pending_upload, 0);
     // Nothing left to upload the second time.
     let r = t.sync_media(&mut a, &MediaSyncOptions::default()).unwrap();
@@ -232,15 +247,32 @@ fn media_upload_prefetch_and_on_demand() {
     assert_eq!(r.downloaded, 0);
     let one = t.fetch_media(&mut b, &missing[0]).unwrap().unwrap();
     assert_eq!(inza_core::codec::hex(&sha256(&one)), missing[0]);
-    assert_eq!(t.fetch_media(&mut b, &inza_core::codec::hex(&[7; 32])).unwrap(), None);
+    assert_eq!(
+        t.fetch_media(&mut b, &inza_core::codec::hex(&[7; 32]))
+            .unwrap(),
+        None
+    );
     let r = t
-        .sync_media(&mut b, &MediaSyncOptions { download: MediaDownload::DueSoon })
+        .sync_media(
+            &mut b,
+            &MediaSyncOptions {
+                download: MediaDownload::DueSoon,
+            },
+        )
         .unwrap();
     assert_eq!(r.downloaded, st.missing_due_soon - 1, "{r:?}");
     let r = t
-        .sync_media(&mut b, &MediaSyncOptions { download: MediaDownload::All })
+        .sync_media(
+            &mut b,
+            &MediaSyncOptions {
+                download: MediaDownload::All,
+            },
+        )
         .unwrap();
-    assert!(r.unavailable.is_empty() && r.download_failed.is_empty(), "{r:?}");
+    assert!(
+        r.unavailable.is_empty() && r.download_failed.is_empty(),
+        "{r:?}"
+    );
     assert!(b.missing_media().unwrap().is_empty());
     for h in &missing {
         let got = b.get_media(h).unwrap().unwrap();

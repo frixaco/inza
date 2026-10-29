@@ -651,6 +651,12 @@ CREATE TABLE IF NOT EXISTS media_local(
         SqliteState::new(&self.conn, "l_", self.ct()).record(key)
     }
 
+    /// All records of one type in the local view, with real versions, so
+    /// bodies built from them carry correct base versions.
+    pub fn records(&self, rtype: RecordType) -> Result<std::collections::BTreeMap<RecordId, Record>> {
+        SqliteState::new(&self.conn, "l_", self.ct()).records(rtype)
+    }
+
     /// A record of the confirmed state.
     pub fn confirmed_record(&self, key: &RecordKey) -> Result<Option<Record>> {
         SqliteState::new(&self.conn, "c_", self.ct()).record(key)
