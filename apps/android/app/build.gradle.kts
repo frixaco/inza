@@ -200,6 +200,8 @@ android {
         versionName = "0.1.0"
         // The OAuth client of the issuer behind the server (-Pinza.clientId=...); empty for the dev issuer.
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+        // Only the ABIs the core is built for: JNA brings its library for more, which could not load the core.
+        ndk { abiFilters += rustAbis.get() }
         buildConfigField("String", "OAUTH_CLIENT_ID", "\"${providers.gradleProperty("inza.clientId").getOrElse("")}\"")
     }
 
@@ -217,6 +219,7 @@ android {
         // (src/benchmark), for the macrobenchmarks in :benchmark.
         create("benchmark") {
             initWith(getByName("release"))
+            proguardFile("benchmark-rules.pro")
             signingConfig = signingConfigs.getByName("debug")
             matchingFallbacks += "release"
         }

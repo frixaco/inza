@@ -22,7 +22,7 @@ class BaselineProfile {
     val rule = BaselineProfileRule()
 
     @Test
-    fun generate() = rule.collect(HotPaths.PACKAGE, includeInStartupProfile = true) {
+    fun generate() = rule.collect(HotPaths.PACKAGE, maxIterations = 5, stableIterations = 2, includeInStartupProfile = true) {
         HotPaths.seed()
         pressHome()
         startActivityAndWait()

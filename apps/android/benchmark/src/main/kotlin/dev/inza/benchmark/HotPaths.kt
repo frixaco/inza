@@ -55,7 +55,7 @@ class HotPaths {
         )
 
     @Test
-    fun startupCold() = bench(listOf(StartupTimingMetric(), MemoryUsageMetric(MemoryUsageMetric.Mode.Last)), startup = StartupMode.COLD, setup = { pressHome() }) {
+    fun startupCold() = bench(listOf(StartupTimingMetric(), section("core.summaries"), section("core.issues"), MemoryUsageMetric(MemoryUsageMetric.Mode.Last)), startup = StartupMode.COLD, setup = { pressHome() }) {
         startActivityAndWait()
         waitForDecks()
     }
