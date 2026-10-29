@@ -35,8 +35,8 @@ use inza_sync::device::SystemEnv;
 use inza_sync::event::{Body, Event, conflict_id};
 use inza_sync::outcome::OutcomeStatus;
 use inza_sync::protocol::SnapshotInfo;
-use inza_sync::server::{ServerError, ServerTx};
 use inza_sync::server::ServerStore;
+use inza_sync::server::{ServerError, ServerTx};
 use inza_sync::types::{AccountId, Seq, blake3_hash, hex};
 use serde_json::{Value, json};
 use sqlx_core::query::query;
@@ -98,7 +98,9 @@ impl From<inza_sync::Error> for OpError {
 }
 
 fn storage(e: sqlx_core::Error) -> OpError {
-    OpError::Server(ServerError::Internal(inza_sync::Error::Storage(format!("postgres: {e}"))))
+    OpError::Server(ServerError::Internal(inza_sync::Error::Storage(format!(
+        "postgres: {e}"
+    ))))
 }
 
 pub fn invalid(s: impl Into<String>) -> OpError {
@@ -119,7 +121,9 @@ impl OpError {
                 v
             }
             OpError::Invalid(m) => json!({"kind": "invalid", "message": m}),
-            OpError::Rejected(r) => json!({"kind": "rejected", "message": format!("the server rejected the change: {}", r.join("; ")), "reasons": r}),
+            OpError::Rejected(r) => {
+                json!({"kind": "rejected", "message": format!("the server rejected the change: {}", r.join("; ")), "reasons": r})
+            }
             OpError::Server(ServerError::TooManyRequests { retry_after_ms }) => {
                 json!({"kind": "rate_limited", "message": "too many requests", "retry_after_ms": retry_after_ms})
             }
@@ -133,9 +137,10 @@ impl OpError {
     pub fn status(&self) -> StatusCode {
         match self {
             OpError::Core(CoreError::NotFound(_)) => StatusCode::NOT_FOUND,
-            OpError::Core(CoreError::Invalid(_) | CoreError::Deck(_) | CoreError::NothingToUndo) | OpError::Invalid(_) => {
-                StatusCode::UNPROCESSABLE_ENTITY
-            }
+            OpError::Core(
+                CoreError::Invalid(_) | CoreError::Deck(_) | CoreError::NothingToUndo,
+            )
+            | OpError::Invalid(_) => StatusCode::UNPROCESSABLE_ENTITY,
             OpError::Rejected(_) => StatusCode::CONFLICT,
             OpError::Server(ServerError::TooManyRequests { .. }) => StatusCode::TOO_MANY_REQUESTS,
             _ => StatusCode::INTERNAL_SERVER_ERROR,
@@ -194,15 +199,22 @@ pub struct CoreOps {
 }
 
 /// Runs blocking work (SQLite, FSRS) off the async threads.
-async fn blocking<T: Send + 'static>(f: impl FnOnce() -> OpResult<T> + Send + 'static) -> OpResult<T> {
-    tokio::task::spawn_blocking(f)
-        .await
-        .unwrap_or_else(|e| Err(OpError::Server(ServerError::Internal(inza_sync::Error::Storage(format!("task failed: {e}"))))))
+async fn blocking<T: Send + 'static>(
+    f: impl FnOnce() -> OpResult<T> + Send + 'static,
+) -> OpResult<T> {
+    tokio::task::spawn_blocking(f).await.unwrap_or_else(|e| {
+        Err(OpError::Server(ServerError::Internal(
+            inza_sync::Error::Storage(format!("task failed: {e}")),
+        )))
+    })
 }
 
 impl CoreOps {
     pub fn new(st: AppState) -> CoreOps {
-        CoreOps { st, shared: Arc::new(Shared::default()) }
+        CoreOps {
+            st,
+            shared: Arc::new(Shared::default()),
+        }
     }
 
     pub fn state(&self) -> &AppState {
@@ -265,11 +277,22 @@ impl CoreOps {
         let mut c = self.shared.cache.lock().unwrap();
         if c.len() >= CACHE_ACCOUNTS && !c.contains_key(account) {
             // Drop the least recently built image.
-            if let Some(oldest) = c.iter().min_by_key(|(_, e)| e.built).map(|(k, _)| k.clone()) {
+            if let Some(oldest) = c
+                .iter()
+                .min_by_key(|(_, e)| e.built)
+                .map(|(k, _)| k.clone())
+            {
                 c.remove(&oldest);
             }
         }
-        c.insert(account.clone(), CachedDb { head, built: Instant::now(), db: bytes.clone() });
+        c.insert(
+            account.clone(),
+            CachedDb {
+                head,
+                built: Instant::now(),
+                db: bytes.clone(),
+            },
+        );
         Ok(bytes)
     }
 
@@ -292,7 +315,11 @@ impl CoreOps {
                 .map(|r| Event::decode(&r.bytes).map(|e| e.body))
                 .collect::<inza_sync::Result<Vec<_>>>()?;
             let undo = undo_record(&s)?;
-            Ok(Ran { value, bodies, undo })
+            Ok(Ran {
+                value,
+                bodies,
+                undo,
+            })
         })
         .await
     }
@@ -313,18 +340,29 @@ impl CoreOps {
 
     /// Writes the bodies of a run as the server device and records the
     /// undo entry. Returns `None` when the run wrote nothing.
-    pub async fn commit<T>(&self, account: &AccountId, source: Source, tool: &str, ran: &mut Ran<T>) -> OpResult<Option<WriteInfo>> {
+    pub async fn commit<T>(
+        &self,
+        account: &AccountId,
+        source: Source,
+        tool: &str,
+        ran: &mut Ran<T>,
+    ) -> OpResult<Option<WriteInfo>> {
         let bodies = std::mem::take(&mut ran.bodies);
         if bodies.is_empty() {
             return Ok(None);
         }
         let n = bodies.len();
         let out = self.st.write(account.clone(), bodies, n > 1).await?;
-        let mut info = WriteInfo { events: n, ..WriteInfo::default() };
+        let mut info = WriteInfo {
+            events: n,
+            ..WriteInfo::default()
+        };
         let mut applied = 0;
         for (id, o) in &out {
             let members = std::iter::once((*id, o)).chain(
-                o.group.iter().map(|(dseq, m)| (inza_sync::types::EventId::new(id.device, *dseq), m)),
+                o.group
+                    .iter()
+                    .map(|(dseq, m)| (inza_sync::types::EventId::new(id.device, *dseq), m)),
             );
             for (eid, m) in members {
                 match &m.status {
@@ -394,11 +432,13 @@ impl CoreOps {
         let l2 = label.clone();
         let mut ran = self
             .run(account, move |s| {
-                s.device().connection().execute(
-                    "INSERT INTO core_undo(label, ops, time) VALUES (?1, ?2, ?3)",
-                    rusqlite::params![l2, ops, now_ms()],
-                )
-                .map_err(CoreError::from)?;
+                s.device()
+                    .connection()
+                    .execute(
+                        "INSERT INTO core_undo(label, ops, time) VALUES (?1, ?2, ?3)",
+                        rusqlite::params![l2, ops, now_ms()],
+                    )
+                    .map_err(CoreError::from)?;
                 Ok(s.undo()?)
             })
             .await?;
@@ -421,7 +461,13 @@ impl CoreOps {
     /// result is stored only when the write changed something (its
     /// `changes` is not null), so a failed or empty call can be retried
     /// with the same key. Without a key, the write just runs.
-    pub async fn once<F>(&self, account: &AccountId, key: Option<&str>, tool: &str, f: F) -> OpResult<Value>
+    pub async fn once<F>(
+        &self,
+        account: &AccountId,
+        key: Option<&str>,
+        tool: &str,
+        f: F,
+    ) -> OpResult<Value>
     where
         F: Future<Output = OpResult<Value>>,
     {
@@ -429,7 +475,9 @@ impl CoreOps {
         let Some(key) = key else { return f.await };
         if let Some((used_for, mut prev)) = self.idempotent_result(account, key).await? {
             if used_for != tool {
-                return Err(invalid(format!("idempotency key `{key}` was already used for `{used_for}`; use a new key")));
+                return Err(invalid(format!(
+                    "idempotency key `{key}` was already used for `{used_for}`; use a new key"
+                )));
             }
             prev["replayed"] = Value::Bool(true);
             return Ok(prev);
@@ -442,21 +490,34 @@ impl CoreOps {
     }
 
     /// The stored result of a key: `(tool, result)`.
-    async fn idempotent_result(&self, account: &AccountId, key: &str) -> OpResult<Option<(String, Value)>> {
-        let row = query::<Postgres>("SELECT tool, result FROM idempotency WHERE account_id = $1 AND key = $2")
-            .bind(account.0.clone())
-            .bind(key.to_string())
-            .fetch_optional(&self.st.store().pool)
-            .await
-            .map_err(storage)?;
+    async fn idempotent_result(
+        &self,
+        account: &AccountId,
+        key: &str,
+    ) -> OpResult<Option<(String, Value)>> {
+        let row = query::<Postgres>(
+            "SELECT tool, result FROM idempotency WHERE account_id = $1 AND key = $2",
+        )
+        .bind(account.0.clone())
+        .bind(key.to_string())
+        .fetch_optional(&self.st.store().pool)
+        .await
+        .map_err(storage)?;
         let Some(row) = row else { return Ok(None) };
         let tool: String = row.try_get(0).map_err(storage)?;
         let result: String = row.try_get(1).map_err(storage)?;
-        let result = serde_json::from_str(&result).map_err(|e| OpError::Core(CoreError::Decode(format!("stored result: {e}"))))?;
+        let result = serde_json::from_str(&result)
+            .map_err(|e| OpError::Core(CoreError::Decode(format!("stored result: {e}"))))?;
         Ok(Some((tool, result)))
     }
 
-    async fn store_result(&self, account: &AccountId, key: &str, tool: &str, result: &Value) -> OpResult<()> {
+    async fn store_result(
+        &self,
+        account: &AccountId,
+        key: &str,
+        tool: &str,
+        result: &Value,
+    ) -> OpResult<()> {
         query::<Postgres>(
             "INSERT INTO idempotency (account_id, key, tool, result, created_at) VALUES ($1, $2, $3, $4, $5) ON CONFLICT DO NOTHING",
         )
@@ -474,11 +535,20 @@ impl CoreOps {
     // ---- confirmation tokens ----
 
     /// A new token for `action` with arguments `args_hash`.
-    pub async fn new_confirm_token(&self, account: &AccountId, action: &str, args_hash: &str) -> OpResult<String> {
+    pub async fn new_confirm_token(
+        &self,
+        account: &AccountId,
+        action: &str,
+        args_hash: &str,
+    ) -> OpResult<String> {
         let token = format!("confirm-{}", uuid::Uuid::new_v4().simple());
         let now = now_ms();
         let pool = &self.st.store().pool;
-        query::<Postgres>("DELETE FROM confirm_tokens WHERE expires_at < $1").bind(now).execute(pool).await.map_err(storage)?;
+        query::<Postgres>("DELETE FROM confirm_tokens WHERE expires_at < $1")
+            .bind(now)
+            .execute(pool)
+            .await
+            .map_err(storage)?;
         query::<Postgres>(
             "INSERT INTO confirm_tokens (account_id, token, action, args_hash, expires_at) VALUES ($1, $2, $3, $4, $5)",
         )
@@ -495,7 +565,13 @@ impl CoreOps {
 
     /// Uses up a token. Fails unless it was made by a dry run of the same
     /// action with the same arguments, less than [`CONFIRM_TTL_MS`] ago.
-    pub async fn use_confirm_token(&self, account: &AccountId, token: &str, action: &str, args_hash: &str) -> OpResult<()> {
+    pub async fn use_confirm_token(
+        &self,
+        account: &AccountId,
+        token: &str,
+        action: &str,
+        args_hash: &str,
+    ) -> OpResult<()> {
         let r = query::<Postgres>(
             "DELETE FROM confirm_tokens WHERE account_id = $1 AND token = $2 AND action = $3 AND args_hash = $4 AND expires_at >= $5",
         )
@@ -531,12 +607,20 @@ impl CoreOps {
             .await?;
             if !present {
                 let size = bytes.len() as u64;
-                self.st.objects().put_async(&inza_sync::media::blob_key(&sha), bytes).await?;
+                self.st
+                    .objects()
+                    .put_async(&inza_sync::media::blob_key(&sha), bytes)
+                    .await?;
                 let mut idx = self.st.store().media();
                 blocking(move || {
                     use inza_sync::media::{BlobRow, MediaIndex};
                     let now = now_ms();
-                    let mut row = idx.blob(&sha)?.unwrap_or(BlobRow { sha256: sha, size: None, ref_count: 0, zero_since: Some(now) });
+                    let mut row = idx.blob(&sha)?.unwrap_or(BlobRow {
+                        sha256: sha,
+                        size: None,
+                        ref_count: 0,
+                        zero_since: Some(now),
+                    });
                     row.size = Some(size);
                     if row.ref_count == 0 && row.zero_since.is_none() {
                         row.zero_since = Some(now);
@@ -555,7 +639,11 @@ impl CoreOps {
 
     /// The bytes of stored blobs that the account may read (others are
     /// left out, like missing blobs).
-    pub async fn get_blobs(&self, account: &AccountId, shas: Vec<String>) -> OpResult<Vec<Vec<u8>>> {
+    pub async fn get_blobs(
+        &self,
+        account: &AccountId,
+        shas: Vec<String>,
+    ) -> OpResult<Vec<Vec<u8>>> {
         let hashes: Vec<[u8; 32]> = shas.iter().filter_map(|s| parse_hash(s)).collect();
         let idx = self.st.store().media();
         let a = account.clone();
@@ -563,7 +651,12 @@ impl CoreOps {
         let ok = blocking(move || Ok(idx.readable_by(&a, &h2)?)).await?;
         let mut out = Vec::new();
         for h in hashes.into_iter().filter(|h| ok.contains(h)) {
-            if let Some(b) = self.st.objects().get_async(&inza_sync::media::blob_key(&h)).await? {
+            if let Some(b) = self
+                .st
+                .objects()
+                .get_async(&inza_sync::media::blob_key(&h))
+                .await?
+            {
                 out.push(b);
             }
         }
@@ -575,7 +668,9 @@ impl CoreOps {
 /// table, merged into one (newest first, so later parts undo first).
 fn undo_record(s: &Store) -> OpResult<Option<(String, Vec<u8>)>> {
     let c = s.device().connection();
-    let mut st = c.prepare("SELECT label, ops FROM core_undo ORDER BY id DESC").map_err(CoreError::from)?;
+    let mut st = c
+        .prepare("SELECT label, ops FROM core_undo ORDER BY id DESC")
+        .map_err(CoreError::from)?;
     let rows: Vec<(String, Vec<u8>)> = st
         .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
         .map_err(CoreError::from)?
@@ -594,7 +689,10 @@ fn undo_record(s: &Store) -> OpResult<Option<(String, Vec<u8>)>> {
                     _ => return Err(OpError::Core(CoreError::Decode("undo record".into()))),
                 }
             }
-            Ok(Some((label, inza_sync::cbor::to_bytes(&ciborium::value::Value::Array(all)))))
+            Ok(Some((
+                label,
+                inza_sync::cbor::to_bytes(&ciborium::value::Value::Array(all)),
+            )))
         }
     }
 }

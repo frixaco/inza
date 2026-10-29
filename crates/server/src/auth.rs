@@ -7,12 +7,12 @@
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use axum::Json;
 use axum::extract::{FromRef, FromRequestParts, State};
 use axum::http::header::{AUTHORIZATION, WWW_AUTHENTICATE};
 use axum::http::request::Parts;
 use axum::http::{HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
-use axum::Json;
 use inza_sync::types::AccountId;
 use jsonwebtoken::jwk::JwkSet;
 use jsonwebtoken::{Algorithm, DecodingKey, Validation};
@@ -86,11 +86,17 @@ struct Discovery {
 
 impl Verifier {
     pub fn new(cfg: AuthConfig) -> Verifier {
-        let fixed = cfg.jwks_url.clone().or_else(|| crate::workos::jwks_url(&cfg));
+        let fixed = cfg
+            .jwks_url
+            .clone()
+            .or_else(|| crate::workos::jwks_url(&cfg));
         Verifier {
             inner: Arc::new(VerifierInner {
                 cfg,
-                http: reqwest::Client::builder().timeout(Duration::from_secs(10)).build().expect("http client"),
+                http: reqwest::Client::builder()
+                    .timeout(Duration::from_secs(10))
+                    .build()
+                    .expect("http client"),
                 jwks_url: RwLock::new(fixed),
                 keys: RwLock::new(None),
                 fetch: tokio::sync::Mutex::new(()),
@@ -110,8 +116,18 @@ impl Verifier {
         // metadata (RFC 8414).
         let iss = &self.inner.cfg.issuer;
         let mut last = String::new();
-        for path in ["/.well-known/openid-configuration", "/.well-known/oauth-authorization-server"] {
-            match self.inner.http.get(format!("{iss}{path}")).send().await.and_then(|r| r.error_for_status()) {
+        for path in [
+            "/.well-known/openid-configuration",
+            "/.well-known/oauth-authorization-server",
+        ] {
+            match self
+                .inner
+                .http
+                .get(format!("{iss}{path}"))
+                .send()
+                .await
+                .and_then(|r| r.error_for_status())
+            {
                 Ok(r) => match r.json::<Discovery>().await {
                     Ok(d) => {
                         *self.inner.jwks_url.write().await = Some(d.jwks_uri.clone());
@@ -122,7 +138,9 @@ impl Verifier {
                 Err(e) => last = e.to_string(),
             }
         }
-        Err(AuthError::Unavailable(format!("issuer discovery failed: {last}")))
+        Err(AuthError::Unavailable(format!(
+            "issuer discovery failed: {last}"
+        )))
     }
 
     /// The cached key set; refetched when stale, or when `force` and the
@@ -130,7 +148,11 @@ impl Verifier {
     async fn keys(&self, force: bool) -> Result<Arc<JwkSet>, AuthError> {
         let fresh = |k: &Keys| {
             let age = k.fetched.elapsed();
-            if force { age < JWKS_MIN_REFRESH } else { age < JWKS_TTL }
+            if force {
+                age < JWKS_MIN_REFRESH
+            } else {
+                age < JWKS_TTL
+            }
         };
         if let Some(k) = self.inner.keys.read().await.as_ref()
             && fresh(k)
@@ -145,13 +167,23 @@ impl Verifier {
         }
         let url = self.jwks_url().await?;
         let fetched = async {
-            self.inner.http.get(&url).send().await?.error_for_status()?.json::<JwkSet>().await
+            self.inner
+                .http
+                .get(&url)
+                .send()
+                .await?
+                .error_for_status()?
+                .json::<JwkSet>()
+                .await
         }
         .await;
         match fetched {
             Ok(set) => {
                 let set = Arc::new(set);
-                *self.inner.keys.write().await = Some(Keys { set: set.clone(), fetched: Instant::now() });
+                *self.inner.keys.write().await = Some(Keys {
+                    set: set.clone(),
+                    fetched: Instant::now(),
+                });
                 Ok(set)
             }
             // Keep using stale keys if the issuer is down.
@@ -168,14 +200,24 @@ impl Verifier {
     /// Verifies a bearer token: signature (JWKS), `iss`, `aud`, `exp`,
     /// `nbf`.
     pub async fn verify(&self, token: &str) -> Result<Claims, AuthError> {
-        let header = jsonwebtoken::decode_header(token).map_err(|e| AuthError::Invalid(format!("malformed token: {e}")))?;
+        let header = jsonwebtoken::decode_header(token)
+            .map_err(|e| AuthError::Invalid(format!("malformed token: {e}")))?;
         let alg = header.alg;
         if !matches!(
             alg,
-            Algorithm::RS256 | Algorithm::RS384 | Algorithm::RS512 | Algorithm::PS256 | Algorithm::PS384 | Algorithm::PS512
-                | Algorithm::ES256 | Algorithm::ES384 | Algorithm::EdDSA
+            Algorithm::RS256
+                | Algorithm::RS384
+                | Algorithm::RS512
+                | Algorithm::PS256
+                | Algorithm::PS384
+                | Algorithm::PS512
+                | Algorithm::ES256
+                | Algorithm::ES384
+                | Algorithm::EdDSA
         ) {
-            return Err(AuthError::Invalid(format!("algorithm {alg:?} not accepted")));
+            return Err(AuthError::Invalid(format!(
+                "algorithm {alg:?} not accepted"
+            )));
         }
         let mut set = self.keys(false).await?;
         let find = |set: &JwkSet| match &header.kid {
@@ -191,14 +233,16 @@ impl Verifier {
                 find(&set).ok_or_else(|| AuthError::Invalid("unknown signing key".into()))?
             }
         };
-        let key = DecodingKey::from_jwk(&jwk).map_err(|e| AuthError::Invalid(format!("bad key: {e}")))?;
+        let key =
+            DecodingKey::from_jwk(&jwk).map_err(|e| AuthError::Invalid(format!("bad key: {e}")))?;
         let mut v = Validation::new(alg);
         v.leeway = LEEWAY_S;
         v.validate_nbf = true;
         v.set_issuer(&[&self.inner.cfg.issuer]);
         v.set_audience(&self.inner.cfg.audiences);
         v.set_required_spec_claims(&["exp", "iss", "aud", "sub"]);
-        let data = jsonwebtoken::decode::<RawClaims>(token, &key, &v).map_err(|e| AuthError::Invalid(e.to_string()))?;
+        let data = jsonwebtoken::decode::<RawClaims>(token, &key, &v)
+            .map_err(|e| AuthError::Invalid(e.to_string()))?;
         let c = data.claims;
         if c.sub.is_empty() {
             return Err(AuthError::Invalid("empty sub".into()));
@@ -206,7 +250,15 @@ impl Verifier {
         Ok(Claims {
             account: AccountId(c.sub),
             exp: c.exp,
-            scopes: c.scope.map(|s| s.split(' ').filter(|x| !x.is_empty()).map(str::to_string).collect()).unwrap_or_default(),
+            scopes: c
+                .scope
+                .map(|s| {
+                    s.split(' ')
+                        .filter(|x| !x.is_empty())
+                        .map(str::to_string)
+                        .collect()
+                })
+                .unwrap_or_default(),
         })
     }
 }
@@ -243,11 +295,17 @@ impl AuthContext {
             None => {}
             Some(AuthError::Invalid(reason)) => {
                 let desc = reason.replace(['"', '\\'], "'");
-                v.push_str(&format!(", error=\"invalid_token\", error_description=\"{desc}\""));
+                v.push_str(&format!(
+                    ", error=\"invalid_token\", error_description=\"{desc}\""
+                ));
             }
             Some(AuthError::Unavailable(reason)) => {
                 tracing::error!("auth unavailable: {reason}");
-                return (StatusCode::SERVICE_UNAVAILABLE, "token verification unavailable").into_response();
+                return (
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    "token verification unavailable",
+                )
+                    .into_response();
             }
         }
         let mut r = (StatusCode::UNAUTHORIZED, "invalid or missing access token").into_response();
@@ -261,21 +319,36 @@ impl AuthContext {
     pub fn token(parts: &Parts, from: TokenFrom) -> Option<String> {
         if let Some(h) = parts.headers.get(AUTHORIZATION) {
             let (scheme, t) = h.to_str().ok()?.split_once(' ')?;
-            return (scheme.eq_ignore_ascii_case("bearer") && !t.trim().is_empty()).then(|| t.trim().to_string());
+            return (scheme.eq_ignore_ascii_case("bearer") && !t.trim().is_empty())
+                .then(|| t.trim().to_string());
         }
         if from == TokenFrom::Header {
             return None;
         }
-        parts.uri.query()?.split('&').find_map(|kv| kv.strip_prefix("access_token=")).filter(|t| !t.is_empty()).map(str::to_string)
+        parts
+            .uri
+            .query()?
+            .split('&')
+            .find_map(|kv| kv.strip_prefix("access_token="))
+            .filter(|t| !t.is_empty())
+            .map(str::to_string)
     }
 
     /// Verifies the request's token. The rejection names `metadata_url`.
     #[allow(clippy::result_large_err)]
-    pub async fn authenticate(&self, parts: &Parts, from: TokenFrom, metadata_url: &str) -> Result<Claims, Response> {
+    pub async fn authenticate(
+        &self,
+        parts: &Parts,
+        from: TokenFrom,
+        metadata_url: &str,
+    ) -> Result<Claims, Response> {
         let Some(token) = Self::token(parts, from) else {
             return Err(self.reject(metadata_url, None));
         };
-        self.verifier.verify(&token).await.map_err(|e| self.reject(metadata_url, Some(&e)))
+        self.verifier
+            .verify(&token)
+            .await
+            .map_err(|e| self.reject(metadata_url, Some(&e)))
     }
 }
 
@@ -291,7 +364,9 @@ where
 
     async fn from_request_parts(parts: &mut Parts, state: &S) -> Result<Self, Self::Rejection> {
         let ctx = AuthContext::from_ref(state);
-        ctx.authenticate(parts, TokenFrom::Header, &ctx.metadata_url()).await.map(Authed)
+        ctx.authenticate(parts, TokenFrom::Header, &ctx.metadata_url())
+            .await
+            .map(Authed)
     }
 }
 
@@ -308,7 +383,9 @@ where
 
     async fn from_request_parts(parts: &mut Parts, state: &S) -> Result<Self, Self::Rejection> {
         let ctx = AuthContext::from_ref(state);
-        ctx.authenticate(parts, TokenFrom::HeaderOrQuery, &ctx.metadata_url()).await.map(AuthedSocket)
+        ctx.authenticate(parts, TokenFrom::HeaderOrQuery, &ctx.metadata_url())
+            .await
+            .map(AuthedSocket)
     }
 }
 

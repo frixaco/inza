@@ -11,7 +11,9 @@
 use std::time::Duration;
 
 use aws_sdk_s3::Client;
-use aws_sdk_s3::config::{BehaviorVersion, Credentials, Region, RequestChecksumCalculation, ResponseChecksumValidation};
+use aws_sdk_s3::config::{
+    BehaviorVersion, Credentials, Region, RequestChecksumCalculation, ResponseChecksumValidation,
+};
 use aws_sdk_s3::error::SdkError;
 use aws_sdk_s3::operation::copy_object::CopyObjectError;
 use aws_sdk_s3::presigning::PresigningConfig;
@@ -41,7 +43,13 @@ fn status<E>(e: &SdkError<E, Resp>) -> Option<u16> {
 }
 
 fn client(cfg: &S3Config, endpoint: Option<&str>) -> Client {
-    let creds = Credentials::new(cfg.access_key_id.clone(), cfg.secret_access_key.clone(), None, None, "inza-server-env");
+    let creds = Credentials::new(
+        cfg.access_key_id.clone(),
+        cfg.secret_access_key.clone(),
+        None,
+        None,
+        "inza-server-env",
+    );
     let mut b = aws_sdk_s3::Config::builder()
         .behavior_version(BehaviorVersion::latest())
         .region(Region::new(cfg.region.clone()))
@@ -65,7 +73,12 @@ impl S3Store {
     pub fn new(cfg: &S3Config) -> S3Store {
         let internal = cfg.endpoint.as_deref();
         let public = cfg.public_endpoint.as_deref().or(internal);
-        S3Store { client: client(cfg, internal), presign: client(cfg, public), bucket: cfg.bucket.clone(), rt: Handle::current() }
+        S3Store {
+            client: client(cfg, internal),
+            presign: client(cfg, public),
+            bucket: cfg.bucket.clone(),
+            rt: Handle::current(),
+        }
     }
 
     /// Creates the bucket if it does not exist (local MinIO). Railway
@@ -74,7 +87,12 @@ impl S3Store {
         match self.client.head_bucket().bucket(&self.bucket).send().await {
             Ok(_) => Ok(()),
             Err(e) if status(&e) == Some(404) => {
-                self.client.create_bucket().bucket(&self.bucket).send().await.map_err(err)?;
+                self.client
+                    .create_bucket()
+                    .bucket(&self.bucket)
+                    .send()
+                    .await
+                    .map_err(err)?;
                 tracing::info!(bucket = %self.bucket, "created bucket");
                 Ok(())
             }
@@ -83,39 +101,94 @@ impl S3Store {
     }
 
     pub async fn get_async(&self, key: &str) -> Result<Option<Vec<u8>>> {
-        match self.client.get_object().bucket(&self.bucket).key(key).send().await {
+        match self
+            .client
+            .get_object()
+            .bucket(&self.bucket)
+            .key(key)
+            .send()
+            .await
+        {
             Ok(out) => {
-                let b = out.body.collect().await.map_err(|e| Error::Storage(format!("s3 body: {e}")))?;
+                let b = out
+                    .body
+                    .collect()
+                    .await
+                    .map_err(|e| Error::Storage(format!("s3 body: {e}")))?;
                 Ok(Some(b.into_bytes().to_vec()))
             }
-            Err(e) if e.as_service_error().is_some_and(|s| s.is_no_such_key()) || status(&e) == Some(404) => Ok(None),
+            Err(e)
+                if e.as_service_error().is_some_and(|s| s.is_no_such_key())
+                    || status(&e) == Some(404) =>
+            {
+                Ok(None)
+            }
             Err(e) => Err(err(e)),
         }
     }
 
     /// Bytes `lo..=hi` of an object. `None`: no such object.
     pub async fn get_range_async(&self, key: &str, lo: u64, hi: u64) -> Result<Option<Vec<u8>>> {
-        match self.client.get_object().bucket(&self.bucket).key(key).range(format!("bytes={lo}-{hi}")).send().await {
+        match self
+            .client
+            .get_object()
+            .bucket(&self.bucket)
+            .key(key)
+            .range(format!("bytes={lo}-{hi}"))
+            .send()
+            .await
+        {
             Ok(out) => {
-                let b = out.body.collect().await.map_err(|e| Error::Storage(format!("s3 body: {e}")))?;
+                let b = out
+                    .body
+                    .collect()
+                    .await
+                    .map_err(|e| Error::Storage(format!("s3 body: {e}")))?;
                 Ok(Some(b.into_bytes().to_vec()))
             }
-            Err(e) if e.as_service_error().is_some_and(|s| s.is_no_such_key()) || status(&e) == Some(404) => Ok(None),
+            Err(e)
+                if e.as_service_error().is_some_and(|s| s.is_no_such_key())
+                    || status(&e) == Some(404) =>
+            {
+                Ok(None)
+            }
             Err(e) => Err(err(e)),
         }
     }
 
     pub async fn exists_async(&self, key: &str) -> Result<bool> {
-        match self.client.head_object().bucket(&self.bucket).key(key).send().await {
+        match self
+            .client
+            .head_object()
+            .bucket(&self.bucket)
+            .key(key)
+            .send()
+            .await
+        {
             Ok(_) => Ok(true),
-            Err(e) if e.as_service_error().is_some_and(|s| s.is_not_found()) || status(&e) == Some(404) => Ok(false),
+            Err(e)
+                if e.as_service_error().is_some_and(|s| s.is_not_found())
+                    || status(&e) == Some(404) =>
+            {
+                Ok(false)
+            }
             Err(e) => Err(err(e)),
         }
     }
 
     #[allow(clippy::result_large_err)]
-    async fn copy(&self, from: &str, to: &str, if_none_match: bool) -> std::result::Result<(), SdkError<CopyObjectError, Resp>> {
-        let mut req = self.client.copy_object().bucket(&self.bucket).key(to).copy_source(format!("{}/{}", self.bucket, from));
+    async fn copy(
+        &self,
+        from: &str,
+        to: &str,
+        if_none_match: bool,
+    ) -> std::result::Result<(), SdkError<CopyObjectError, Resp>> {
+        let mut req = self
+            .client
+            .copy_object()
+            .bucket(&self.bucket)
+            .key(to)
+            .copy_source(format!("{}/{}", self.bucket, from));
         if if_none_match {
             req = req.if_none_match("*");
         }
@@ -137,7 +210,10 @@ impl S3Store {
             Ok(()) => Ok(true),
             Err(e) if status(&e) == Some(412) => Ok(false),
             Err(e) if matches!(status(&e), Some(400 | 501)) => {
-                tracing::debug!("conditional copy not supported, plain copy: {}", aws_sdk_s3::error::DisplayErrorContext(&e));
+                tracing::debug!(
+                    "conditional copy not supported, plain copy: {}",
+                    aws_sdk_s3::error::DisplayErrorContext(&e)
+                );
                 self.copy(from, to, false).await.map_err(err)?;
                 Ok(true)
             }
@@ -151,13 +227,23 @@ impl S3Store {
         let mut parts = Vec::new();
         let mut marker: Option<String> = None;
         loop {
-            let mut req = self.client.list_parts().bucket(&self.bucket).key(key).upload_id(upload_id);
+            let mut req = self
+                .client
+                .list_parts()
+                .bucket(&self.bucket)
+                .key(key)
+                .upload_id(upload_id);
             if let Some(m) = &marker {
                 req = req.part_number_marker(m);
             }
             let out = req.send().await.map_err(err)?;
             for p in out.parts() {
-                parts.push(CompletedPart::builder().set_part_number(p.part_number()).set_e_tag(p.e_tag().map(str::to_string)).build());
+                parts.push(
+                    CompletedPart::builder()
+                        .set_part_number(p.part_number())
+                        .set_e_tag(p.e_tag().map(str::to_string))
+                        .build(),
+                );
             }
             if out.is_truncated() == Some(true) {
                 marker = out.next_part_number_marker().map(str::to_string);
@@ -171,7 +257,11 @@ impl S3Store {
             .bucket(&self.bucket)
             .key(key)
             .upload_id(upload_id)
-            .multipart_upload(CompletedMultipartUpload::builder().set_parts(Some(parts)).build())
+            .multipart_upload(
+                CompletedMultipartUpload::builder()
+                    .set_parts(Some(parts))
+                    .build(),
+            )
             .send()
             .await
             .map_err(err)?;
@@ -199,7 +289,15 @@ impl S3Store {
     }
 
     pub async fn abort_multipart(&self, key: &str, upload_id: &str) -> Result<()> {
-        match self.client.abort_multipart_upload().bucket(&self.bucket).key(key).upload_id(upload_id).send().await {
+        match self
+            .client
+            .abort_multipart_upload()
+            .bucket(&self.bucket)
+            .key(key)
+            .upload_id(upload_id)
+            .send()
+            .await
+        {
             Ok(_) => Ok(()),
             Err(e) if status(&e) == Some(404) => Ok(()),
             Err(e) => Err(err(e)),
@@ -207,12 +305,20 @@ impl S3Store {
     }
 
     pub async fn put_async(&self, key: &str, bytes: Vec<u8>) -> Result<()> {
-        self.client.put_object().bucket(&self.bucket).key(key).body(bytes.into()).send().await.map_err(err)?;
+        self.client
+            .put_object()
+            .bucket(&self.bucket)
+            .key(key)
+            .body(bytes.into())
+            .send()
+            .await
+            .map_err(err)?;
         Ok(())
     }
 
     fn ttl(ttl_s: u64) -> Result<PresigningConfig> {
-        PresigningConfig::expires_in(Duration::from_secs(ttl_s)).map_err(|e| Error::Storage(format!("presign: {e}")))
+        PresigningConfig::expires_in(Duration::from_secs(ttl_s))
+            .map_err(|e| Error::Storage(format!("presign: {e}")))
     }
 }
 
@@ -226,7 +332,15 @@ impl ObjectStore for S3Store {
     }
 
     fn delete(&mut self, key: &str) -> Result<()> {
-        self.rt.block_on(self.client.delete_object().bucket(&self.bucket).key(key).send()).map_err(err)?;
+        self.rt
+            .block_on(
+                self.client
+                    .delete_object()
+                    .bucket(&self.bucket)
+                    .key(key)
+                    .send(),
+            )
+            .map_err(err)?;
         Ok(())
     }
 
@@ -237,7 +351,13 @@ impl ObjectStore for S3Store {
     fn presign_put(&mut self, key: &str, ttl_s: u64) -> Result<String> {
         let r = self
             .rt
-            .block_on(self.presign.put_object().bucket(&self.bucket).key(key).presigned(Self::ttl(ttl_s)?))
+            .block_on(
+                self.presign
+                    .put_object()
+                    .bucket(&self.bucket)
+                    .key(key)
+                    .presigned(Self::ttl(ttl_s)?),
+            )
             .map_err(err)?;
         Ok(r.uri().to_string())
     }
@@ -245,17 +365,40 @@ impl ObjectStore for S3Store {
     fn presign_get(&mut self, key: &str, ttl_s: u64) -> Result<String> {
         let r = self
             .rt
-            .block_on(self.presign.get_object().bucket(&self.bucket).key(key).presigned(Self::ttl(ttl_s)?))
+            .block_on(
+                self.presign
+                    .get_object()
+                    .bucket(&self.bucket)
+                    .key(key)
+                    .presigned(Self::ttl(ttl_s)?),
+            )
             .map_err(err)?;
         Ok(r.uri().to_string())
     }
 
     fn create_multipart(&mut self, key: &str) -> Result<String> {
-        let out = self.rt.block_on(self.client.create_multipart_upload().bucket(&self.bucket).key(key).send()).map_err(err)?;
-        out.upload_id().map(str::to_string).ok_or_else(|| Error::Storage("s3: no upload id".into()))
+        let out = self
+            .rt
+            .block_on(
+                self.client
+                    .create_multipart_upload()
+                    .bucket(&self.bucket)
+                    .key(key)
+                    .send(),
+            )
+            .map_err(err)?;
+        out.upload_id()
+            .map(str::to_string)
+            .ok_or_else(|| Error::Storage("s3: no upload id".into()))
     }
 
-    fn presign_part(&mut self, key: &str, upload_id: &str, part: u32, ttl_s: u64) -> Result<String> {
+    fn presign_part(
+        &mut self,
+        key: &str,
+        upload_id: &str,
+        part: u32,
+        ttl_s: u64,
+    ) -> Result<String> {
         let r = self
             .rt
             .block_on(
@@ -276,12 +419,20 @@ impl ObjectStore for S3Store {
             let mut out = Vec::new();
             let mut token: Option<String> = None;
             loop {
-                let mut req = self.client.list_objects_v2().bucket(&self.bucket).prefix(prefix);
+                let mut req = self
+                    .client
+                    .list_objects_v2()
+                    .bucket(&self.bucket)
+                    .prefix(prefix);
                 if let Some(t) = &token {
                     req = req.continuation_token(t);
                 }
                 let r = req.send().await.map_err(err)?;
-                out.extend(r.contents().iter().filter_map(|o| o.key().map(str::to_string)));
+                out.extend(
+                    r.contents()
+                        .iter()
+                        .filter_map(|o| o.key().map(str::to_string)),
+                );
                 match r.next_continuation_token() {
                     Some(t) if r.is_truncated() == Some(true) => token = Some(t.to_string()),
                     _ => return Ok(out),

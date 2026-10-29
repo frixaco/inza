@@ -52,7 +52,11 @@ pub fn object_key(hash: &Hash) -> String {
 /// The confirmed state of an account at its head, as a snapshot builds it,
 /// with the blobs that it references. `epoch`: the database epoch, for an
 /// account that has no row yet.
-pub fn read_state(tx: &mut PgTx, hooks: &Hooks, epoch: Epoch) -> Result<(SnapshotData, BTreeSet<Hash>)> {
+pub fn read_state(
+    tx: &mut PgTx,
+    hooks: &Hooks,
+    epoch: Epoch,
+) -> Result<(SnapshotData, BTreeSet<Hash>)> {
     let row = tx.account()?;
     let seq = row.head_seq;
     // The hash that a device sends as `cursor_hash` at this seq (§8.3): the
@@ -62,7 +66,11 @@ pub fn read_state(tx: &mut PgTx, hooks: &Hooks, epoch: Epoch) -> Result<(Snapsho
     } else if let Some(e) = tx.event_at(seq)? {
         e.body_hash
     } else {
-        let (s, e) = row.jumps.iter().find(|(s, _)| *s == seq).ok_or_else(|| Error::Storage(format!("no event and no jump at head {seq}")))?;
+        let (s, e) = row
+            .jumps
+            .iter()
+            .find(|(s, _)| *s == seq)
+            .ok_or_else(|| Error::Storage(format!("no event and no jump at head {seq}")))?;
         jump_hash(e, *s)
     };
     let ct = hooks.schema.card_type;
@@ -81,17 +89,34 @@ pub fn read_state(tx: &mut PgTx, hooks: &Hooks, epoch: Epoch) -> Result<(Snapsho
         .open_group_members()?
         .into_iter()
         .map(|e| {
-            let bytes = e.bytes.ok_or_else(|| Error::Storage("pending group member without body".into()))?.to_vec();
-            Ok(PendingEvent { seq: e.seq, id: e.id, body_hash: e.body_hash, bytes, outcome: e.outcome })
+            let bytes = e
+                .bytes
+                .ok_or_else(|| Error::Storage("pending group member without body".into()))?
+                .to_vec();
+            Ok(PendingEvent {
+                seq: e.seq,
+                id: e.id,
+                body_hash: e.body_hash,
+                bytes,
+                outcome: e.outcome,
+            })
         })
         .collect::<Result<Vec<_>>>()?;
-    let data = SnapshotData { epoch: row.epoch.unwrap_or(epoch), seq, cursor_hash, digest, buckets, pending };
+    let data = SnapshotData {
+        epoch: row.epoch.unwrap_or(epoch),
+        seq,
+        cursor_hash,
+        digest,
+        buckets,
+        pending,
+    };
     Ok((data, refs))
 }
 
 fn bytes32(r: &PgRow, i: usize) -> Result<[u8; 32]> {
     let b: Vec<u8> = r.try_get(i).map_err(pg)?;
-    b.try_into().map_err(|_| Error::Decode("snapshot column".into()))
+    b.try_into()
+        .map_err(|_| Error::Decode("snapshot column".into()))
 }
 
 fn pg(e: sqlx_core::Error) -> Error {
@@ -102,7 +127,11 @@ fn info_from(r: &PgRow) -> Result<SnapshotInfo> {
     let epoch: Vec<u8> = r.try_get(1).map_err(pg)?;
     Ok(SnapshotInfo {
         hash: bytes32(r, 0)?,
-        epoch: Epoch(epoch.try_into().map_err(|_| Error::Decode("snapshot epoch".into()))?),
+        epoch: Epoch(
+            epoch
+                .try_into()
+                .map_err(|_| Error::Decode("snapshot epoch".into()))?,
+        ),
         seq: r.try_get::<i64, _>(2).map_err(pg)? as u64,
         cursor_hash: bytes32(r, 3)?,
         digest: Digest(bytes32(r, 4)?),
@@ -153,7 +182,10 @@ fn store_row(tx: &mut PgTx, info: &SnapshotInfo, refs: &BTreeSet<Hash>, now: i64
         .bind(media)
         .bind(now),
     )?;
-    let inserted: bool = inserted.ok_or_else(|| Error::Storage("snapshot insert".into()))?.try_get(0).map_err(pg)?;
+    let inserted: bool = inserted
+        .ok_or_else(|| Error::Storage("snapshot insert".into()))?
+        .try_get(0)
+        .map_err(pg)?;
     if inserted {
         for h in refs {
             tx.adjust_media_ref(h, 1, now)?;
@@ -177,7 +209,10 @@ impl Builds {
 }
 
 /// `GET /v1/snapshot`: the current snapshot, or a new one (§11).
-pub async fn info(st: &AppState, account: &AccountId) -> std::result::Result<SnapshotInfo, ServerError> {
+pub async fn info(
+    st: &AppState,
+    account: &AccountId,
+) -> std::result::Result<SnapshotInfo, ServerError> {
     let lock = st.snapshot_builds().lock(account);
     let _g = lock.lock().await;
     let reuse = st.sync_config().snapshot_reuse_events;
@@ -189,7 +224,12 @@ pub async fn info(st: &AppState, account: &AccountId) -> std::result::Result<Sna
     let built = st
         .blocking(move |mut s| {
             let epoch = s.store.current_epoch()?;
-            if s.store.begin(&a, false)?.account()?.epoch.is_some_and(|e| e != epoch) {
+            if s.store
+                .begin(&a, false)?
+                .account()?
+                .epoch
+                .is_some_and(|e| e != epoch)
+            {
                 s.write(&a, Vec::new(), false, now_ms())?;
             }
             let mut tx = s.store.begin(&a, false)?;
@@ -221,7 +261,9 @@ pub async fn info(st: &AppState, account: &AccountId) -> std::result::Result<Sna
         Ok(b) => b,
     };
     // The file first: a row always names a stored file.
-    st.objects().put_async(&object_key(&info.hash), bytes).await?;
+    st.objects()
+        .put_async(&object_key(&info.hash), bytes)
+        .await?;
     let a = account.clone();
     let i2 = info.clone();
     st.blocking(move |mut s| {
@@ -236,19 +278,30 @@ pub async fn info(st: &AppState, account: &AccountId) -> std::result::Result<Sna
 
 /// The size of a snapshot of the account, current or replaced. `None`: no
 /// such snapshot for this account.
-pub async fn size(store: &PgStore, account: &AccountId, hash: &Hash) -> std::result::Result<Option<u64>, ServerError> {
+pub async fn size(
+    store: &PgStore,
+    account: &AccountId,
+    hash: &Hash,
+) -> std::result::Result<Option<u64>, ServerError> {
     let r = query::<Postgres>("SELECT size FROM snapshots WHERE account_id = $1 AND hash = $2")
         .bind(&account.0)
         .bind(hash.to_vec())
         .fetch_optional(&store.pool)
         .await
         .map_err(|e| ServerError::Internal(pg(e)))?;
-    r.map(|r| r.try_get::<i64, _>(0).map(|s| s as u64)).transpose().map_err(|e| ServerError::Internal(pg(e)))
+    r.map(|r| r.try_get::<i64, _>(0).map(|s| s as u64))
+        .transpose()
+        .map_err(|e| ServerError::Internal(pg(e)))
 }
 
 /// Deletes snapshots replaced before `before`: the row and its media
 /// references in one transaction, then the file. Returns how many.
-pub fn prune(store: &mut PgStore, objects: &mut crate::s3::S3Store, before: i64, now: i64) -> Result<usize> {
+pub fn prune(
+    store: &mut PgStore,
+    objects: &mut crate::s3::S3Store,
+    before: i64,
+    now: i64,
+) -> Result<usize> {
     use inza_sync::media::ObjectStore;
     let rows = store.block_on(
         query::<Postgres>("SELECT account_id, hash FROM snapshots WHERE replaced_at < $1")
@@ -274,7 +327,9 @@ pub fn prune(store: &mut PgStore, objects: &mut crate::s3::S3Store, before: i64,
         // The same file can be current for another account only if both
         // states are equal; then it has its own row, so keep the file.
         let shared = store.block_on(
-            query::<Postgres>("SELECT 1 FROM snapshots WHERE hash = $1").bind(hash.to_vec()).fetch_optional(&store.pool),
+            query::<Postgres>("SELECT 1 FROM snapshots WHERE hash = $1")
+                .bind(hash.to_vec())
+                .fetch_optional(&store.pool),
         )?;
         if shared.is_none() {
             objects.delete(&object_key(&hash))?;
@@ -312,7 +367,11 @@ pub fn parse_range(h: &str, size: u64) -> std::result::Result<Option<(u64, u64)>
         (size.saturating_sub(n), last)
     } else {
         let lo: u64 = a.parse().map_err(|_| ())?;
-        let hi = if b.is_empty() { last } else { b.parse::<u64>().map_err(|_| ())?.min(last) };
+        let hi = if b.is_empty() {
+            last
+        } else {
+            b.parse::<u64>().map_err(|_| ())?.min(last)
+        };
         (lo, hi)
     };
     if lo > hi {
@@ -323,29 +382,62 @@ pub fn parse_range(h: &str, size: u64) -> std::result::Result<Option<(u64, u64)>
 
 /// `GET /v1/snapshot/{hash}`, with HTTP `Range` (206), so a download can
 /// continue after a failure.
-pub async fn file_handler(State(st): State<AppState>, Authed(c): Authed, Path(hash): Path<String>, headers: HeaderMap) -> Response {
-    let Some(h) = parse_hash(&hash) else { return StatusCode::NOT_FOUND.into_response() };
+pub async fn file_handler(
+    State(st): State<AppState>,
+    Authed(c): Authed,
+    Path(hash): Path<String>,
+    headers: HeaderMap,
+) -> Response {
+    let Some(h) = parse_hash(&hash) else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
     let Some(size) = srv!(size(st.store(), &c.account, &h).await) else {
-        return (StatusCode::NOT_FOUND, "unknown snapshot; GET /v1/snapshot first").into_response();
+        return (
+            StatusCode::NOT_FOUND,
+            "unknown snapshot; GET /v1/snapshot first",
+        )
+            .into_response();
     };
     let range = match headers.get(RANGE).and_then(|v| v.to_str().ok()) {
         None => None,
         Some(r) => match parse_range(r, size) {
             Ok(r) => r,
-            Err(()) => return (StatusCode::RANGE_NOT_SATISFIABLE, [(CONTENT_RANGE, format!("bytes */{size}"))]).into_response(),
+            Err(()) => {
+                return (
+                    StatusCode::RANGE_NOT_SATISFIABLE,
+                    [(CONTENT_RANGE, format!("bytes */{size}"))],
+                )
+                    .into_response();
+            }
         },
     };
     let bytes = match (range, size) {
         (_, 0) => Some(Vec::new()),
-        (Some((lo, hi)), _) => srv!(st.objects().get_range_async(&object_key(&h), lo, hi).await.map_err(ServerError::Internal)),
-        (None, _) => srv!(st.objects().get_async(&object_key(&h)).await.map_err(ServerError::Internal)),
+        (Some((lo, hi)), _) => srv!(
+            st.objects()
+                .get_range_async(&object_key(&h), lo, hi)
+                .await
+                .map_err(ServerError::Internal)
+        ),
+        (None, _) => srv!(
+            st.objects()
+                .get_async(&object_key(&h))
+                .await
+                .map_err(ServerError::Internal)
+        ),
     };
     let Some(bytes) = bytes else {
-        return error_response(ServerError::Internal(Error::Storage(format!("snapshot file {} is missing", hex(&h)))));
+        return error_response(ServerError::Internal(Error::Storage(format!(
+            "snapshot file {} is missing",
+            hex(&h)
+        ))));
     };
     let mut r = bytes.into_response();
     let hd = r.headers_mut();
-    hd.insert(CONTENT_TYPE, HeaderValue::from_static("application/vnd.sqlite3"));
+    hd.insert(
+        CONTENT_TYPE,
+        HeaderValue::from_static("application/vnd.sqlite3"),
+    );
     hd.insert(ACCEPT_RANGES, HeaderValue::from_static("bytes"));
     if let Ok(v) = HeaderValue::from_str(&format!("\"{}\"", hex(&h))) {
         hd.insert(ETAG, v);

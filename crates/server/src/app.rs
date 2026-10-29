@@ -57,7 +57,9 @@ use crate::s3::S3Store;
 use crate::{api, mcp, media, snapshot};
 
 pub fn now_ms() -> i64 {
-    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as i64)
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_millis() as i64)
 }
 
 /// Parses a lowercase or uppercase hex SHA-256 or BLAKE3 hash.
@@ -158,7 +160,11 @@ impl AppState {
     /// pool handle. Each request uses its own; the account lock in Postgres
     /// orders the requests of one account, on every instance.
     pub fn server(&self) -> Server<PgStore> {
-        Server::new(self.inner.store.clone(), self.inner.hooks.clone(), self.inner.sync_cfg.clone())
+        Server::new(
+            self.inner.store.clone(),
+            self.inner.hooks.clone(),
+            self.inner.sync_cfg.clone(),
+        )
     }
 
     /// Runs synchronous server logic on a blocking thread.
@@ -169,7 +175,11 @@ impl AppState {
         let s = self.server();
         tokio::task::spawn_blocking(move || f(s))
             .await
-            .unwrap_or_else(|e| Err(ServerError::Internal(Error::Storage(format!("task failed: {e}")))))
+            .unwrap_or_else(|e| {
+                Err(ServerError::Internal(Error::Storage(format!(
+                    "task failed: {e}"
+                ))))
+            })
     }
 
     /// A read-only `REPEATABLE READ` transaction on one account's replica.
@@ -187,7 +197,12 @@ impl AppState {
 
     /// Writes events as the server device (MCP, CLI, API; §3) and wakes the
     /// account's devices. `group`: the bodies apply together (§5.3).
-    pub async fn write(&self, account: AccountId, bodies: Vec<EventBody>, group: bool) -> Result<Vec<(EventId, Outcome)>, ServerError> {
+    pub async fn write(
+        &self,
+        account: AccountId,
+        bodies: Vec<EventBody>,
+        group: bool,
+    ) -> Result<Vec<(EventId, Outcome)>, ServerError> {
         if bodies.is_empty() {
             return Ok(Vec::new());
         }
@@ -204,15 +219,24 @@ impl AppState {
     }
 
     /// One sync request (§8.3), for `POST /v1/sync` and the live socket.
-    pub async fn sync(&self, account: &AccountId, req: SyncRequest) -> Result<SyncResponse, ServerError> {
+    pub async fn sync(
+        &self,
+        account: &AccountId,
+        req: SyncRequest,
+    ) -> Result<SyncResponse, ServerError> {
         self.inner.limiter.check(account)?;
         let a = account.clone();
         let device = req.device_id;
         let cursor = req.cursor;
-        let resp = self.blocking(move |mut s| s.handle_sync(&a, &req, now_ms())).await?;
+        let resp = self
+            .blocking(move |mut s| s.handle_sync(&a, &req, now_ms()))
+            .await?;
         if let SyncResponse::Ok(ok) = &resp {
             self.inner.hub.synced(account, device, end_cursor(ok));
-            let stored = ok.results.iter().any(|(_, r)| matches!(r, EventResult::Stored { seq, .. } if *seq > cursor));
+            let stored = ok
+                .results
+                .iter()
+                .any(|(_, r)| matches!(r, EventResult::Stored { seq, .. } if *seq > cursor));
             if stored {
                 self.committed(account, Some(device), ok.head);
             }
@@ -227,7 +251,11 @@ impl AppState {
         let st = self.clone();
         let account = account.clone();
         tokio::spawn(async move {
-            let r = query::<Postgres>("SELECT pg_notify($1, $2)").bind(CHANNEL).bind(&account.0).execute(&st.inner.store.pool).await;
+            let r = query::<Postgres>("SELECT pg_notify($1, $2)")
+                .bind(CHANNEL)
+                .bind(&account.0)
+                .execute(&st.inner.store.pool)
+                .await;
             if let Err(e) = r {
                 // The sockets of this instance still get the change.
                 tracing::warn!("NOTIFY failed: {e}");
@@ -244,15 +272,28 @@ impl AppState {
                 if Some(device) == from {
                     continue;
                 }
-                let msg = PushMessage { account: account.clone(), device, platform, token, head };
+                let msg = PushMessage {
+                    account: account.clone(),
+                    device,
+                    platform,
+                    token,
+                    head,
+                };
                 match st.inner.push.send(&msg).await {
                     Ok(()) => {}
                     Err(PushError::Unregistered) => {
-                        if let Err(e) = st.inner.store.set_push_target(&account, &device, None).await {
+                        if let Err(e) = st
+                            .inner
+                            .store
+                            .set_push_target(&account, &device, None)
+                            .await
+                        {
                             tracing::warn!("clear push token: {e}");
                         }
                     }
-                    Err(PushError::Other(e)) => tracing::warn!(device = %device, "push failed: {e}"),
+                    Err(PushError::Other(e)) => {
+                        tracing::warn!(device = %device, "push failed: {e}")
+                    }
                 }
             }
         });
@@ -275,7 +316,11 @@ impl RateLimiter {
     const MAX_ACCOUNTS: usize = 100_000;
 
     fn new(per_second: f64, burst: f64) -> RateLimiter {
-        RateLimiter { per_second, burst: burst.max(1.0), buckets: Mutex::new(HashMap::new()) }
+        RateLimiter {
+            per_second,
+            burst: burst.max(1.0),
+            buckets: Mutex::new(HashMap::new()),
+        }
     }
 
     fn check(&self, account: &AccountId) -> Result<(), ServerError> {
@@ -283,7 +328,9 @@ impl RateLimiter {
             return Ok(());
         }
         let now = Instant::now();
-        let refill = |tokens: f64, last: Instant| (tokens + now.duration_since(last).as_secs_f64() * self.per_second).min(self.burst);
+        let refill = |tokens: f64, last: Instant| {
+            (tokens + now.duration_since(last).as_secs_f64() * self.per_second).min(self.burst)
+        };
         let mut b = self.buckets.lock().unwrap();
         if b.len() >= Self::MAX_ACCOUNTS {
             b.retain(|_, (t, at)| refill(*t, *at) < self.burst);
@@ -293,7 +340,9 @@ impl RateLimiter {
         *last = now;
         if *tokens < 1.0 {
             let wait = ((1.0 - *tokens) / self.per_second * 1000.0).ceil() as u64;
-            return Err(ServerError::TooManyRequests { retry_after_ms: wait });
+            return Err(ServerError::TooManyRequests {
+                retry_after_ms: wait,
+            });
         }
         *tokens -= 1.0;
         Ok(())
@@ -313,10 +362,19 @@ pub fn error_response(e: ServerError) -> Response {
     match e {
         ServerError::TooManyRequests { retry_after_ms } => {
             let secs = retry_after_ms.div_ceil(1000).max(1);
-            (StatusCode::TOO_MANY_REQUESTS, [(RETRY_AFTER, secs.to_string())], "too many requests").into_response()
+            (
+                StatusCode::TOO_MANY_REQUESTS,
+                [(RETRY_AFTER, secs.to_string())],
+                "too many requests",
+            )
+                .into_response()
         }
-        ServerError::UpgradeRequired => (StatusCode::UPGRADE_REQUIRED, "Update Inza").into_response(),
-        ServerError::PayloadTooLarge => (StatusCode::PAYLOAD_TOO_LARGE, "payload too large").into_response(),
+        ServerError::UpgradeRequired => {
+            (StatusCode::UPGRADE_REQUIRED, "Update Inza").into_response()
+        }
+        ServerError::PayloadTooLarge => {
+            (StatusCode::PAYLOAD_TOO_LARGE, "payload too large").into_response()
+        }
         ServerError::BadRequest(m) => (StatusCode::BAD_REQUEST, m).into_response(),
         ServerError::NotFound => StatusCode::NOT_FOUND.into_response(),
         ServerError::Internal(e) => {
@@ -329,10 +387,22 @@ pub fn error_response(e: ServerError) -> Response {
 /// Decodes a §12 request body.
 #[allow(clippy::result_large_err)]
 pub fn decode_body<M: Message>(headers: &HeaderMap, body: &[u8]) -> Result<M, Response> {
-    let ct = headers.get(CONTENT_TYPE).and_then(|v| v.to_str().ok()).unwrap_or("");
-    let ct = ct.split(';').next().unwrap_or("").trim().to_ascii_lowercase();
+    let ct = headers
+        .get(CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("");
+    let ct = ct
+        .split(';')
+        .next()
+        .unwrap_or("")
+        .trim()
+        .to_ascii_lowercase();
     if ct != CONTENT_TYPE_CBOR && ct != CONTENT_TYPE_CBOR_ZSTD {
-        return Err((StatusCode::UNSUPPORTED_MEDIA_TYPE, format!("expected {CONTENT_TYPE_CBOR}[+zstd]")).into_response());
+        return Err((
+            StatusCode::UNSUPPORTED_MEDIA_TYPE,
+            format!("expected {CONTENT_TYPE_CBOR}[+zstd]"),
+        )
+            .into_response());
     }
     match wire::decode::<M>(&ct, body) {
         Ok(m) => Ok(m),
@@ -366,7 +436,12 @@ pub(crate) use {srv, tri};
 
 // ---- sync ----
 
-async fn sync(State(st): State<AppState>, Authed(c): Authed, headers: HeaderMap, body: Bytes) -> Response {
+async fn sync(
+    State(st): State<AppState>,
+    Authed(c): Authed,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
     let req: SyncRequest = tri!(decode_body(&headers, &body));
     let resp = srv!(st.sync(&c.account, req).await);
     cbor_response(&resp)
@@ -382,7 +457,12 @@ struct BucketList(Vec<u8>);
 
 impl Message for BucketList {
     fn to_value(&self) -> Value {
-        MapW::new().v(0, Value::Array(self.0.iter().map(|b| uint(*b as u64)).collect())).build()
+        MapW::new()
+            .v(
+                0,
+                Value::Array(self.0.iter().map(|b| uint(*b as u64)).collect()),
+            )
+            .build()
     }
 
     fn from_value(v: Value) -> inza_sync::Result<Self> {
@@ -395,12 +475,20 @@ impl Message for BucketList {
     }
 }
 
-async fn bucket_items(State(st): State<AppState>, Authed(c): Authed, headers: HeaderMap, body: Bytes) -> Response {
+async fn bucket_items(
+    State(st): State<AppState>,
+    Authed(c): Authed,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
     let BucketList(buckets) = tri!(decode_body(&headers, &body));
     if buckets.len() > 256 {
         return (StatusCode::BAD_REQUEST, "too many buckets").into_response();
     }
-    let r = srv!(st.blocking(move |mut s| s.bucket_items(&c.account, &buckets)).await);
+    let r = srv!(
+        st.blocking(move |mut s| s.bucket_items(&c.account, &buckets))
+            .await
+    );
     cbor_response(&r)
 }
 
@@ -422,17 +510,35 @@ struct PushRegister {
     token: Option<String>,
 }
 
-async fn push_register(State(st): State<AppState>, Authed(c): Authed, Json(r): Json<PushRegister>) -> Response {
+async fn push_register(
+    State(st): State<AppState>,
+    Authed(c): Authed,
+    Json(r): Json<PushRegister>,
+) -> Response {
     let Ok(u) = uuid::Uuid::parse_str(&r.device_id) else {
         return (StatusCode::BAD_REQUEST, "device_id must be a UUID").into_response();
     };
     let device = DeviceId(*u.as_bytes());
-    let target = match (r.platform.as_deref().map(Platform::parse), r.token.as_deref()) {
+    let target = match (
+        r.platform.as_deref().map(Platform::parse),
+        r.token.as_deref(),
+    ) {
         (Some(Some(p)), Some(t)) if !t.is_empty() && t.len() <= 4096 => Some((p, t)),
         (None, None) => None,
-        _ => return (StatusCode::BAD_REQUEST, "platform must be \"apns\" or \"fcm\" with a token, or both null").into_response(),
+        _ => {
+            return (
+                StatusCode::BAD_REQUEST,
+                "platform must be \"apns\" or \"fcm\" with a token, or both null",
+            )
+                .into_response();
+        }
     };
-    match st.inner.store.set_push_target(&c.account, &device, target).await {
+    match st
+        .inner
+        .store
+        .set_push_target(&c.account, &device, target)
+        .await
+    {
         Ok(()) => StatusCode::NO_CONTENT.into_response(),
         Err(e) => error_response(ServerError::Internal(Error::Storage(e.to_string()))),
     }
@@ -441,7 +547,10 @@ async fn push_register(State(st): State<AppState>, Authed(c): Authed, Json(r): J
 // ---- health ----
 
 async fn healthz(State(st): State<AppState>) -> Response {
-    match query::<Postgres>("SELECT 1").execute(&st.inner.store.pool).await {
+    match query::<Postgres>("SELECT 1")
+        .execute(&st.inner.store.pool)
+        .await
+    {
         Ok(_) => "ok".into_response(),
         Err(e) => {
             tracing::warn!("health check: {e}");
@@ -472,11 +581,17 @@ pub fn router(st: AppState, web_dir: Option<&std::path::Path>) -> Router {
         .with_state(st.clone());
     let metadata = Router::new()
         .route(auth::PRM_PATH, get(auth::resource_metadata))
-        .route(&format!("{}{}", auth::PRM_PATH, auth::MCP_PATH), get(auth::mcp_resource_metadata))
+        .route(
+            &format!("{}{}", auth::PRM_PATH, auth::MCP_PATH),
+            get(auth::mcp_resource_metadata),
+        )
         .with_state(st.inner.auth.clone());
     // The API and MCP share one working store cache and write lock.
     let ops = CoreOps::new(st.clone());
-    let mut app = sync_routes.merge(metadata).merge(api::routes(ops.clone())).merge(mcp::routes(ops));
+    let mut app = sync_routes
+        .merge(metadata)
+        .merge(api::routes(ops.clone()))
+        .merge(mcp::routes(ops));
     if let Some(dir) = web_dir {
         let index = dir.join("index.html");
         app = app.fallback_service(ServeDir::new(dir).fallback(ServeFile::new(index)));
@@ -504,7 +619,10 @@ mod tests {
         let l = RateLimiter::new(1000.0, 2.0);
         let (a, b) = (AccountId("a".into()), AccountId("b".into()));
         assert!(l.check(&a).is_ok() && l.check(&a).is_ok());
-        assert!(matches!(l.check(&a), Err(ServerError::TooManyRequests { .. })));
+        assert!(matches!(
+            l.check(&a),
+            Err(ServerError::TooManyRequests { .. })
+        ));
         assert!(l.check(&b).is_ok());
         std::thread::sleep(std::time::Duration::from_millis(5));
         assert!(l.check(&a).is_ok());

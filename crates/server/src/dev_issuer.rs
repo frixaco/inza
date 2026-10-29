@@ -62,7 +62,9 @@ pub struct TokenRequest {
 }
 
 fn now_s() -> u64 {
-    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs())
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs())
 }
 
 impl DevIssuer {
@@ -70,8 +72,10 @@ impl DevIssuer {
     /// `audience` the default `aud`.
     pub fn new(issuer: String, audience: String) -> DevIssuer {
         let rng = SystemRandom::new();
-        let pkcs8 = EcdsaKeyPair::generate_pkcs8(&ECDSA_P256_SHA256_FIXED_SIGNING, &rng).expect("generate key");
-        let pair = EcdsaKeyPair::from_pkcs8(&ECDSA_P256_SHA256_FIXED_SIGNING, pkcs8.as_ref()).expect("parse key");
+        let pkcs8 = EcdsaKeyPair::generate_pkcs8(&ECDSA_P256_SHA256_FIXED_SIGNING, &rng)
+            .expect("generate key");
+        let pair = EcdsaKeyPair::from_pkcs8(&ECDSA_P256_SHA256_FIXED_SIGNING, pkcs8.as_ref())
+            .expect("parse key");
         // Uncompressed point: 0x04 || x || y.
         let pt = pair.public_key().as_ref();
         let (x, y) = (&pt[1..33], &pt[33..65]);
@@ -81,7 +85,13 @@ impl DevIssuer {
             "x": URL_SAFE_NO_PAD.encode(x), "y": URL_SAFE_NO_PAD.encode(y),
         }]});
         DevIssuer {
-            inner: Arc::new(Inner { issuer, audience, kid, key: EncodingKey::from_ec_der(pkcs8.as_ref()), jwks }),
+            inner: Arc::new(Inner {
+                issuer,
+                audience,
+                kid,
+                key: EncodingKey::from_ec_der(pkcs8.as_ref()),
+                jwks,
+            }),
         }
     }
 

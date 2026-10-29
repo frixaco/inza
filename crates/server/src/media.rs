@@ -43,7 +43,12 @@ fn too_many() -> Response {
     (StatusCode::PAYLOAD_TOO_LARGE, "too many items").into_response()
 }
 
-pub async fn missing(State(st): State<AppState>, Authed(c): Authed, headers: HeaderMap, body: Bytes) -> Response {
+pub async fn missing(
+    State(st): State<AppState>,
+    Authed(c): Authed,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
     let req: MissingRequest = tri!(decode_body(&headers, &body));
     if req.items.len() > MAX_MISSING {
         return too_many();
@@ -53,15 +58,30 @@ pub async fn missing(State(st): State<AppState>, Authed(c): Authed, headers: Hea
         st.blocking(move |_| {
             let mut uuid = || *uuid::Uuid::new_v4().as_bytes();
             // "Present" only for blobs that this account uploaded.
-            let mut view = AccountMediaView { idx: &mut idx, account: c.account.clone() };
-            storage(media::missing(&mut view, &mut obj, &c.account, &req, now_ms(), &mut uuid))
+            let mut view = AccountMediaView {
+                idx: &mut idx,
+                account: c.account.clone(),
+            };
+            storage(media::missing(
+                &mut view,
+                &mut obj,
+                &c.account,
+                &req,
+                now_ms(),
+                &mut uuid,
+            ))
         })
         .await
     );
     cbor_response(&r)
 }
 
-pub async fn commit(State(st): State<AppState>, Authed(c): Authed, headers: HeaderMap, body: Bytes) -> Response {
+pub async fn commit(
+    State(st): State<AppState>,
+    Authed(c): Authed,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
     let req: CommitRequest = tri!(decode_body(&headers, &body));
     if req.staging_keys.len() > MAX_COMMIT {
         return too_many();
@@ -80,7 +100,13 @@ pub async fn commit(State(st): State<AppState>, Authed(c): Authed, headers: Head
                     shas.insert(key.clone(), up.sha256);
                 }
             }
-            let r = storage(media::commit(&mut idx, &mut obj, &c.account, &req, now_ms()))?;
+            let r = storage(media::commit(
+                &mut idx,
+                &mut obj,
+                &c.account,
+                &req,
+                now_ms(),
+            ))?;
             // The account showed that it has these bytes: it may read the blob.
             for (key, res) in &r.results {
                 if *res == CommitResult::Stored
@@ -98,30 +124,62 @@ pub async fn commit(State(st): State<AppState>, Authed(c): Authed, headers: Head
 
 /// Presigned GET URLs for the blobs of `hashes` that the account may read;
 /// `None` for the others.
-fn readable_urls(idx: &mut PgMediaIndex, obj: &mut S3Store, account: &AccountId, hashes: Vec<Hash>) -> Result<Vec<(Hash, Option<String>)>, ServerError> {
+fn readable_urls(
+    idx: &mut PgMediaIndex,
+    obj: &mut S3Store,
+    account: &AccountId,
+    hashes: Vec<Hash>,
+) -> Result<Vec<(Hash, Option<String>)>, ServerError> {
     let ok = storage(idx.readable_by(account, &hashes))?;
     let mut out = Vec::with_capacity(hashes.len());
     for h in hashes {
-        let url = if ok.contains(&h) { storage(media::download_url(idx, obj, &h))? } else { None };
+        let url = if ok.contains(&h) {
+            storage(media::download_url(idx, obj, &h))?
+        } else {
+            None
+        };
         out.push((h, url));
     }
     Ok(out)
 }
 
-pub async fn urls(State(st): State<AppState>, Authed(c): Authed, headers: HeaderMap, body: Bytes) -> Response {
+pub async fn urls(
+    State(st): State<AppState>,
+    Authed(c): Authed,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
     let UrlsRequest(hashes) = tri!(decode_body(&headers, &body));
     if hashes.len() > MAX_URLS {
         return too_many();
     }
     let (mut idx, mut obj) = (st.store().media(), st.objects().clone());
-    let r = srv!(st.blocking(move |_| Ok(UrlsResponse(readable_urls(&mut idx, &mut obj, &c.account, hashes)?))).await);
+    let r = srv!(
+        st.blocking(move |_| Ok(UrlsResponse(readable_urls(
+            &mut idx, &mut obj, &c.account, hashes
+        )?)))
+        .await
+    );
     cbor_response(&r)
 }
 
-pub async fn get(State(st): State<AppState>, Authed(c): Authed, Path(sha): Path<String>) -> Response {
-    let Some(h) = parse_hash(&sha) else { return StatusCode::NOT_FOUND.into_response() };
+pub async fn get(
+    State(st): State<AppState>,
+    Authed(c): Authed,
+    Path(sha): Path<String>,
+) -> Response {
+    let Some(h) = parse_hash(&sha) else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
     let (mut idx, mut obj) = (st.store().media(), st.objects().clone());
-    let url = srv!(st.blocking(move |_| Ok(readable_urls(&mut idx, &mut obj, &c.account, vec![h])?.pop().and_then(|(_, u)| u))).await);
+    let url = srv!(
+        st.blocking(
+            move |_| Ok(readable_urls(&mut idx, &mut obj, &c.account, vec![h])?
+                .pop()
+                .and_then(|(_, u)| u))
+        )
+        .await
+    );
     match url {
         Some(u) => (StatusCode::FOUND, [(LOCATION, u)]).into_response(),
         None => StatusCode::NOT_FOUND.into_response(),

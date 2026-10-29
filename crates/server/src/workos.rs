@@ -22,7 +22,8 @@ const WORKOS_API: &str = "https://api.workos.com";
 /// and a client ID is configured. `None`: use OIDC discovery.
 pub fn jwks_url(cfg: &AuthConfig) -> Option<String> {
     let client_id = cfg.workos_client_id.as_deref()?;
-    (cfg.issuer.trim_end_matches('/') == WORKOS_API).then(|| workos::helpers::jwks_url(WORKOS_API, client_id))
+    (cfg.issuer.trim_end_matches('/') == WORKOS_API)
+        .then(|| workos::helpers::jwks_url(WORKOS_API, client_id))
 }
 
 #[cfg(test)]
@@ -45,7 +46,10 @@ mod tests {
             jwks_url(&cfg("https://api.workos.com/", Some("client_1"))).as_deref(),
             Some("https://api.workos.com/sso/jwks/client_1")
         );
-        assert_eq!(jwks_url(&cfg("https://x.authkit.app", Some("client_1"))), None);
+        assert_eq!(
+            jwks_url(&cfg("https://x.authkit.app", Some("client_1"))),
+            None
+        );
         assert_eq!(jwks_url(&cfg("https://api.workos.com", None)), None);
     }
 }
