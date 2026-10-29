@@ -395,6 +395,54 @@ fn note_type_changes_map_cards() {
     assert_eq!(history(&s, "t/merge:b1:c1"), b1_history);
 }
 
+/// A type change by the learner alone is a learner edit, not a whole-note
+/// conflict: an unchanged package keeps it, the package's field changes
+/// still merge per field, and importing the same package again writes
+/// nothing (the learner's card keeps its position). Found by the
+/// core_import fuzz target.
+#[test]
+fn a_type_change_by_the_learner_is_kept_without_a_conflict() {
+    let (mut s, _clock) = new_store();
+    let v1 = v(r#"
+  - {id: n1, type: prompt_response, prompt: P, answer: A}
+  - {id: n2, type: prompt_response, prompt: Q, answer: B}
+"#);
+    import(&mut s, &v1, &ImportChoices::default());
+    let mut n = s.note("t/merge:n1").unwrap().note;
+    n.body = deck::NoteBody::Cloze(deck::Cloze {
+        text: vec![deck::Part::html(r#"P <span data-cloze="c1">A</span>"#)],
+        extra: None,
+        typed: false,
+    });
+    s.edit_note("t/merge:n1", n, &Default::default(), &Default::default())
+        .unwrap();
+    let pos = row(&mut s, "t/merge:n1:c1").position;
+
+    // n2 changes in the package; n1 does not.
+    let v2 = prepare(&v(r#"
+  - {id: n1, type: prompt_response, prompt: P, answer: A}
+  - {id: n2, type: prompt_response, prompt: Q, answer: B2}
+"#));
+    for round in 0..2 {
+        let pv = s.preview_import(&v2, &ImportChoices::default()).unwrap();
+        assert!(
+            pv.updated.iter().all(|u| u.note_id != "n1"),
+            "round {round}: {:?}",
+            pv.updated
+        );
+        if round == 1 {
+            assert_eq!(pv.events, 0, "{pv:?}");
+        }
+        s.apply_import(&v2, &ImportChoices::default()).unwrap();
+        assert_eq!(
+            s.note("t/merge:n1").unwrap().note.note_type(),
+            NoteType::Cloze
+        );
+        assert_eq!(row(&mut s, "t/merge:n1:c1").position, pos);
+        assert_eq!(answer_of(&s, "t/merge:n2"), "B2");
+    }
+}
+
 #[test]
 fn new_card_order_follows_the_latest_package() {
     let (mut s, _clock) = new_store();

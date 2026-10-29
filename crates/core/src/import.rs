@@ -21,7 +21,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::codec::{self, NULL, dec_opt, enc};
 use crate::error::{Error, Result, invalid, not_found};
-use crate::model::{self, AssetRef, Assets, DeckView};
+use crate::model::{self, AssetRef, Assets, CardRecordView, DeckView};
 use crate::ops::{CardChanges, CardPlan, note_media_srcs};
 use crate::schema::{self, CARD, DECK, NOTE, deck as df, note as nf};
 use crate::store::{MEDIA_PRESENT, Records, Store};
@@ -663,10 +663,20 @@ impl Store {
                 variants
                     .iter()
                     .map(|v| {
+                        // A card that the package does not order (a
+                        // learner's variant) keeps its position.
+                        let stored = || {
+                            let id = RecordId::from(schema::card_id(&deck_id, nid, v));
+                            cards
+                                .get(&id)
+                                .filter(|r| r.status != Status::Deleted)
+                                .map(|r| CardRecordView::from_record(&id, r).position)
+                        };
                         let p = prepared
                             .positions
                             .get(&(nid.to_string(), v.clone()))
                             .copied()
+                            .or_else(stored)
                             .unwrap_or_else(|| {
                                 next += 1;
                                 next
@@ -1058,8 +1068,13 @@ impl Store {
             }
         };
         // Whole-note decisions: a learner-created note with this ID, or a
-        // type change of a note the learner edited.
-        let whole = base.is_none() || (pkg_type != cur.note_type() && learner_edited);
+        // type change by the package of a note the learner edited. A type
+        // change by the learner alone is a learner edit (DECK §11).
+        let pkg_changed_type = match &base_type {
+            Some(b) => b.as_str() != pkg_type.as_str(),
+            None => pkg_type != cur.note_type(),
+        };
+        let whole = base.is_none() || (pkg_changed_type && learner_edited);
         let mut take_package_whole = false;
         if whole {
             let chosen = choices.conflict(nid, "*");
@@ -1075,7 +1090,7 @@ impl Store {
         let mut type_change = None;
         if whole && !take_package_whole {
             merged = stored_fields.clone();
-        } else if take_package_whole || pkg_type != cur.note_type() {
+        } else if take_package_whole || (pkg_changed_type && pkg_type != cur.note_type()) {
             // The package version of every field (a type change of an
             // unedited note, or the learner chose the package).
             merged = pkg_fields.clone();
