@@ -138,7 +138,7 @@ private final class CardRowCell: UITableViewCell {
         var parts: [String] = []
         if let deck { parts.append(deck) }
         if !row.variant.isEmpty { parts.append(row.variant) }
-        if row.phase == .review { parts.append("every \(intervalLabel(TimeInterval(row.intervalDays) * 86_400))") }
+        if row.phase == .review { parts.append("every \(Interval.format(TimeInterval(row.intervalDays) * 86_400))") }
         if !row.tags.isEmpty { parts.append(row.tags.joined(separator: " ")) }
         sub.text = parts.joined(separator: " · ")
         if row.suspended {

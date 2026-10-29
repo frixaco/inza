@@ -48,7 +48,7 @@ final class CoreFlowTests: XCTestCase {
         XCTAssertFalse(back.card.answer.isEmpty)
 
         let answers = try await core.previewAnswers(card: first.cardId)
-        XCTAssertFalse(intervalLabel(answers.good.schedule.wait()).isEmpty)
+        XCTAssertNotEqual(answers.good.schedule.nextLabel(), "—")
 
         let result = try await core.answer(card: first.cardId, grade: 3, durationMs: 1200, decks: [deck])
         XCTAssertEqual(result.cardId, first.cardId)

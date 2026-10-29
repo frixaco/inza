@@ -21,10 +21,6 @@ final class StudyFlowUITests: XCTestCase {
         continueAfterFailure = false
     }
 
-    override func tearDown() {
-        XCUIDevice.shared.appearance = .light
-    }
-
     private func shot(_ app: XCUIApplication, _ name: String, _ appearance: String) {
         guard let dir = screenshotDir else { return }
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
@@ -35,13 +31,12 @@ final class StudyFlowUITests: XCTestCase {
     @MainActor
     func testImportSampleDeckAndStudy() throws {
         for appearance in screenshotDir == nil ? ["light"] : ["light", "dark"] {
-            XCUIDevice.shared.appearance = appearance == "dark" ? .dark : .light
             let app = XCUIApplication()
-            app.launchArguments = ["-resetAccount", "YES"]
+            app.launchArguments = ["-resetAccount", "YES", "-uiStyle", appearance]
             app.launch()
 
             // Empty account: the empty state offers the sample deck.
-            let sample = app.buttons["Try a sample deck"].firstMatch
+            let sample = app.buttons["Add the sample deck"].firstMatch
             XCTAssertTrue(sample.waitForExistence(timeout: 15))
             shot(app, "1-empty", appearance)
             sample.tap()
@@ -121,8 +116,8 @@ final class StudyFlowUITests: XCTestCase {
         let a = XCUIApplication()
         a.launchArguments = ["-resetAccount", "YES"] + account
         a.launch()
-        XCTAssertTrue(a.buttons["Try a sample deck"].firstMatch.waitForExistence(timeout: 15))
-        a.buttons["Try a sample deck"].firstMatch.tap()
+        XCTAssertTrue(a.buttons["Add the sample deck"].firstMatch.waitForExistence(timeout: 15))
+        a.buttons["Add the sample deck"].firstMatch.tap()
         XCTAssertTrue(a.buttons["Import deck"].waitForExistence(timeout: 30))
         a.buttons["Import deck"].tap()
         XCTAssertTrue(a.buttons["Show answer"].waitForExistence(timeout: 30))
@@ -168,9 +163,8 @@ final class StudyFlowUITests: XCTestCase {
     @MainActor
     func testMathFixtureRenders() throws {
         for appearance in screenshotDir == nil ? ["light"] : ["light", "dark"] {
-            XCUIDevice.shared.appearance = appearance == "dark" ? .dark : .light
             let app = XCUIApplication()
-            app.launchArguments = ["-fixture", "15-math"]
+            app.launchArguments = ["-fixture", "15-math", "-uiStyle", appearance]
             app.launch()
             XCTAssertTrue(app.navigationBars["15-math"].waitForExistence(timeout: 15))
             // Math draws through the core's layout, not the placeholder.

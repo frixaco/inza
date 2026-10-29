@@ -5,33 +5,6 @@
 import InzaCardView
 import UIKit
 
-extension Palette {
-    static let hard = UIColor.lightDark(0xf2b630, 0xe9ad27)
-    static let easy = UIColor.lightDark(0x1d5fc4, 0x2563c9)
-    static let againPress = UIColor.lightDark(0xa01f24, 0xa82529)
-    static let hardPress = UIColor.lightDark(0xdba224, 0xcf9719)
-    static let goodPress = UIColor.lightDark(0x21613a, 0x23663a)
-    static let easyPress = UIColor.lightDark(0x174fa6, 0x1d52ab)
-    static let hardInk = UIColor.lightDark(0x7a4f00, 0xf2c14e)
-    static let easyInk = UIColor.lightDark(0x1a55b0, 0x82b8ff)
-    static let onHard = UIColor(hex: 0x1c1b19)
-    // Queues: new = easy ink, learning = again ink, review = good ink.
-    static let queueNew = easyInk
-    static let queueLearn = againInk
-    static let queueReview = goodInk
-}
-
-private extension UIColor {
-    convenience init(hex: UInt32) {
-        self.init(red: CGFloat((hex >> 16) & 0xff) / 255, green: CGFloat((hex >> 8) & 0xff) / 255,
-                  blue: CGFloat(hex & 0xff) / 255, alpha: 1)
-    }
-
-    static func lightDark(_ light: UInt32, _ dark: UInt32) -> UIColor {
-        UIColor { $0.userInterfaceStyle == .dark ? UIColor(hex: dark) : UIColor(hex: light) }
-    }
-}
-
 /// Type styles, scaled with Dynamic Type.
 enum TextStyle {
     case legend, legendInk, meta, title, heading, body, small, num, display
@@ -260,66 +233,75 @@ final class GradeButton: UIButton {
     }
 }
 
-extension Palette {
-    static let onGood = UIColor.white
-}
-
-/// The wait after a grade as a short interval: `10m`, `5d`, `3.2mo`, `1.4y`.
-func intervalLabel(_ seconds: TimeInterval?) -> String {
-    guard let seconds else { return "" }
-    let minutes = seconds / 60
-    if minutes < 1 { return "<1m" }
-    if minutes < 60 { return "\(Int(minutes.rounded()))m" }
-    let hours = minutes / 60
-    if hours < 24 { return "\(Int(hours.rounded()))h" }
-    let days = hours / 24
-    if days < 30 { return "\(Int(days.rounded()))d" }
-    func one(_ v: Double) -> String {
-        let r = (v * 10).rounded() / 10
-        return r == r.rounded() ? String(Int(r)) : String(format: "%.1f", r)
-    }
-    if days < 365 { return "\(one(days / 30.4))mo" }
-    return "\(one(days / 365))y"
-}
-
 // MARK: Counts and badges
 
 /// `.counts__row`: new, learning, due in their queue inks; zero is ink-3.
-final class CountsView: UIStackView {
+/// The current queue gets a 2pt bar under its cell (`.is-current`).
+final class CountsView: UIView {
     private let labels = (0..<3).map { _ in UILabel() }
+    private let bar = UIView()
     private let large: Bool
+    private var current: Int?
 
     init(large: Bool = false) {
         self.large = large
         super.init(frame: .zero)
-        axis = .horizontal
-        spacing = large ? 6 : 2
         for l in labels {
-            l.font = UIFontMetrics(forTextStyle: .body).scaledFont(for: CardFonts.ui(large ? 20 : 15, weight: 600).monospacedDigits)
+            l.font = UIFontMetrics(forTextStyle: .body).scaledFont(
+                for: CardFonts.ui(large ? 20 : 15, weight: 600).monospacedDigits, maximumPointSize: large ? 28 : 22)
             l.adjustsFontForContentSizeCategory = true
             l.textAlignment = .right
-            l.widthAnchor.constraint(greaterThanOrEqualToConstant: large ? 48 : 40).isActive = true
-            addArrangedSubview(l)
+            addSubview(l)
+        }
+        bar.isHidden = true
+        addSubview(bar)
+        isAccessibilityElement = true
+    }
+
+    required init?(coder: NSCoder) { fatalError() }
+
+    /// Cell width and gap from `.counts__row` (52/8) and `.counts--lg` (64/6).
+    private var cell: CGFloat { large ? 64 : 44 }
+    private var gap: CGFloat { large ? 6 : 2 }
+    private var inset: CGFloat { large ? 8 : 0 }
+
+    private var lineHeight: CGFloat {
+        ceil(max(labels[0].font.lineHeight, large ? 36 : 24))
+    }
+
+    override var intrinsicContentSize: CGSize {
+        let widest = labels.map { ceil($0.intrinsicContentSize.width) + inset * 2 }.max() ?? 0
+        let w = max(cell, widest)
+        return CGSize(width: w * 3 + gap * 2, height: lineHeight)
+    }
+
+    override func sizeThatFits(_ size: CGSize) -> CGSize { intrinsicContentSize }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        let w = (bounds.width - gap * 2) / 3
+        for (i, l) in labels.enumerated() {
+            l.frame = CGRect(x: CGFloat(i) * (w + gap) + inset, y: 0, width: w - inset * 2, height: bounds.height)
+        }
+        if let current {
+            bar.frame = CGRect(x: CGFloat(current) * (w + gap), y: bounds.height - 2, width: w, height: 2)
         }
     }
 
-    required init(coder: NSCoder) { fatalError() }
-
-    /// `current`: 0 new, 1 learning, 2 review; framed with an underline.
+    /// `current`: 0 new, 1 learning, 2 review.
     func set(_ counts: DueCounts, current: Int? = nil) {
         let values = [counts.new, counts.learning, counts.review]
         let inks = [Palette.queueNew, Palette.queueLearn, Palette.queueReview]
         for (i, l) in labels.enumerated() {
-            let zero = values[i] == 0
-            let text = values[i].formatted()
-            var attrs: [NSAttributedString.Key: Any] = [.foregroundColor: zero ? Palette.ink3 : inks[i]]
-            if current == i {
-                attrs[.underlineStyle] = NSUnderlineStyle.thick.rawValue
-            }
-            l.attributedText = NSAttributedString(string: text, attributes: attrs)
+            l.text = values[i].formatted()
+            l.textColor = values[i] == 0 ? Palette.ink3 : inks[i]
         }
-        accessibilityLabel = "\(values[0]) new, \(values[1]) learning, \(values[2]) due"
-        isAccessibilityElement = true
+        self.current = current.flatMap { values[$0] == 0 ? nil : $0 }
+        if let c = self.current { bar.backgroundColor = inks[c] }
+        bar.isHidden = self.current == nil
+        accessibilityLabel = "\(values[0]) new, \(values[1]) learning, \(values[2]) to review"
+        invalidateIntrinsicContentSize()
+        setNeedsLayout()
     }
 }
 
@@ -521,4 +503,261 @@ extension UIViewController {
         alert.addAction(UIAlertAction(title: "OK", style: .default))
         present(alert, animated: true)
     }
+}
+
+// MARK: Meter and notice
+
+/// `.meter`: a plain progress bar, 6pt, on the sunk track (`.meter--rule`:
+/// 3pt, square ends, for a deck row).
+final class Meter: UIView {
+    private let fill = UIView()
+    private let rule: Bool
+    var fraction: CGFloat = 0 {
+        didSet { setNeedsLayout() }
+    }
+
+    init(rule: Bool = false) {
+        self.rule = rule
+        super.init(frame: .zero)
+        backgroundColor = Palette.sunk
+        fill.backgroundColor = Palette.ink2
+        addSubview(fill)
+        clipsToBounds = true
+        isAccessibilityElement = false
+    }
+
+    required init?(coder: NSCoder) { fatalError() }
+
+    var height: CGFloat { rule ? 3 : 6 }
+
+    override var intrinsicContentSize: CGSize { CGSize(width: UIView.noIntrinsicMetric, height: height) }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        layer.cornerRadius = rule ? 0 : bounds.height / 2
+        let w = bounds.width * min(1, max(0, fraction))
+        let rtl = effectiveUserInterfaceLayoutDirection == .rightToLeft
+        fill.frame = CGRect(x: rtl ? bounds.width - w : 0, y: 0, width: w, height: bounds.height)
+    }
+}
+
+/// A short message that appears above the bottom of the screen and goes
+/// away by itself (`.notice`: surface, 1pt line border, 10pt corners).
+final class NoticeView: UIView {
+    private let text = label(nil, .small)
+    private var hideWork: DispatchWorkItem?
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        backgroundColor = Palette.surface
+        layer.cornerRadius = Metrics.radiusControl
+        layer.cornerCurve = .continuous
+        layer.borderWidth = 1
+        layer.shadowOffset = CGSize(width: 0, height: 1)
+        layer.shadowRadius = 2
+        layer.shadowOpacity = 1
+        text.textColor = Palette.ink
+        text.textAlignment = .center
+        addSubview(text)
+        alpha = 0
+        isUserInteractionEnabled = false
+        registerForTraitChanges([UITraitUserInterfaceStyle.self]) { (v: NoticeView, _: UITraitCollection) in v.updateColors() }
+        updateColors()
+    }
+
+    required init?(coder: NSCoder) { fatalError() }
+
+    private func updateColors() {
+        layer.borderColor = Palette.line.resolvedColor(with: traitCollection).cgColor
+        layer.shadowColor = Palette.shadow.resolvedColor(with: traitCollection).cgColor
+    }
+
+    override func sizeThatFits(_ size: CGSize) -> CGSize {
+        let fit = text.sizeThatFits(CGSize(width: size.width - 32, height: .greatestFiniteMagnitude))
+        return CGSize(width: min(size.width, ceil(fit.width) + 32), height: ceil(fit.height) + 20)
+    }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        text.frame = bounds.insetBy(dx: 16, dy: 10)
+    }
+
+    func show(_ message: String) {
+        text.text = message
+        superview?.setNeedsLayout()
+        UIAccessibility.post(notification: .announcement, argument: message)
+        hideWork?.cancel()
+        let reduce = UIAccessibility.isReduceMotionEnabled
+        UIView.animate(withDuration: reduce ? 0 : 0.15) { self.alpha = 1 }
+        let work = DispatchWorkItem { [weak self] in
+            UIView.animate(withDuration: reduce ? 0 : 0.2) { self?.alpha = 0 }
+        }
+        hideWork = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 2.5, execute: work)
+    }
+}
+
+// MARK: Form controls
+
+/// `.numfield`: a number with a unit, right-aligned, in a 44pt field with a
+/// 1pt strong border and the focus outline while editing.
+final class NumberField: UIView, UITextFieldDelegate {
+    private let field = UITextField()
+    private let unit = label(nil, .small)
+    let range: ClosedRange<Double>
+    let decimals: Int
+    var onChange: ((Double) -> Void)?
+
+    init(value: Double, unit text: String? = nil, range: ClosedRange<Double>, decimals: Int = 0) {
+        self.range = range
+        self.decimals = decimals
+        super.init(frame: .zero)
+        backgroundColor = Palette.surface
+        layer.cornerRadius = Metrics.radiusControl
+        layer.cornerCurve = .continuous
+        layer.borderWidth = 1
+        field.font = UIFontMetrics(forTextStyle: .body).scaledFont(for: CardFonts.ui(17, weight: 500).monospacedDigits)
+        field.adjustsFontForContentSizeCategory = true
+        field.textColor = Palette.ink
+        field.tintColor = Palette.focus
+        field.textAlignment = .right
+        field.keyboardType = decimals > 0 ? .decimalPad : .numberPad
+        field.delegate = self
+        field.text = format(value)
+        field.addAction(UIAction { [weak self] _ in self?.changed() }, for: .editingChanged)
+        unit.text = text
+        let stack = UIStackView(arrangedSubviews: [field] + (text == nil ? [] : [unit]))
+        stack.spacing = 6
+        stack.alignment = .center
+        stack.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(stack)
+        NSLayoutConstraint.activate([
+            stack.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 12),
+            stack.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -12),
+            stack.centerYAnchor.constraint(equalTo: centerYAnchor),
+            heightAnchor.constraint(greaterThanOrEqualToConstant: Metrics.heightMedium),
+            field.widthAnchor.constraint(greaterThanOrEqualToConstant: 56),
+        ])
+        isAccessibilityElement = false
+        registerForTraitChanges([UITraitUserInterfaceStyle.self]) { (v: NumberField, _: UITraitCollection) in v.updateBorder() }
+        updateBorder()
+    }
+
+    required init?(coder: NSCoder) { fatalError() }
+
+    override var accessibilityLabel: String? {
+        didSet { field.accessibilityLabel = accessibilityLabel }
+    }
+
+    var value: Double {
+        get { Double(field.text?.replacingOccurrences(of: ",", with: ".") ?? "") ?? range.lowerBound }
+        set { field.text = format(newValue) }
+    }
+
+    private func format(_ v: Double) -> String {
+        decimals == 0 ? String(Int(v.rounded())) : String(format: "%.\(decimals)f", v)
+    }
+
+    private func changed() {
+        guard let v = Double(field.text?.replacingOccurrences(of: ",", with: ".") ?? "") else { return }
+        onChange?(min(range.upperBound, max(range.lowerBound, v)))
+    }
+
+    func textFieldDidBeginEditing(_ textField: UITextField) { updateBorder() }
+
+    /// On leaving the field, clamp the value into its range and show it.
+    func textFieldDidEndEditing(_ textField: UITextField) {
+        let v = min(range.upperBound, max(range.lowerBound, value))
+        value = v
+        onChange?(v)
+        updateBorder()
+    }
+
+    private func updateBorder() {
+        let color = field.isEditing ? Palette.focus : Palette.lineStrong
+        layer.borderColor = color.resolvedColor(with: traitCollection).cgColor
+        layer.borderWidth = field.isEditing ? 2 : 1
+    }
+}
+
+/// A one-line text input in the same frame as `NumberField`.
+final class TextField: UITextField {
+    init(text: String?, placeholder: String? = nil) {
+        super.init(frame: .zero)
+        self.text = text
+        self.placeholder = placeholder
+        font = UIFontMetrics(forTextStyle: .body).scaledFont(for: CardFonts.ui(16))
+        adjustsFontForContentSizeCategory = true
+        textColor = Palette.ink
+        tintColor = Palette.focus
+        backgroundColor = Palette.surface
+        autocapitalizationType = .none
+        autocorrectionType = .no
+        layer.cornerRadius = Metrics.radiusControl
+        layer.cornerCurve = .continuous
+        heightAnchor.constraint(greaterThanOrEqualToConstant: Metrics.heightMedium).isActive = true
+        addAction(UIAction { [weak self] _ in self?.updateBorder() }, for: .editingDidBegin)
+        addAction(UIAction { [weak self] _ in self?.updateBorder() }, for: .editingDidEnd)
+        registerForTraitChanges([UITraitUserInterfaceStyle.self]) { (v: TextField, _: UITraitCollection) in v.updateBorder() }
+        updateBorder()
+    }
+
+    required init?(coder: NSCoder) { fatalError() }
+
+    private func updateBorder() {
+        let color = isEditing ? Palette.focus : Palette.lineStrong
+        layer.borderColor = color.resolvedColor(with: traitCollection).cgColor
+        layer.borderWidth = isEditing ? 2 : 1
+    }
+
+    override func textRect(forBounds bounds: CGRect) -> CGRect { bounds.insetBy(dx: 12, dy: 0) }
+    override func editingRect(forBounds bounds: CGRect) -> CGRect { bounds.insetBy(dx: 12, dy: 0) }
+    override func placeholderRect(forBounds bounds: CGRect) -> CGRect { bounds.insetBy(dx: 12, dy: 0) }
+}
+
+/// A choice from a short list: a `.btn--sm` that opens a menu and shows the
+/// chosen title.
+final class SelectButton: UIButton {
+    private let options: [(value: String, title: String)]
+    var onChange: ((String) -> Void)?
+
+    init(options: [(value: String, title: String)], selected: String?) {
+        self.options = options
+        super.init(frame: .zero)
+        var config = UIButton.Configuration.plain()
+        config.indicator = .popup
+        config.contentInsets = NSDirectionalEdgeInsets(top: 0, leading: 12, bottom: 0, trailing: 12)
+        config.baseForegroundColor = Palette.ink
+        config.background.backgroundColor = Palette.surface
+        config.background.strokeColor = Palette.lineStrong
+        config.background.strokeWidth = 1
+        config.background.cornerRadius = Metrics.radiusControl
+        config.titleTextAttributesTransformer = UIConfigurationTextAttributesTransformer { attrs in
+            var a = attrs
+            a.font = UIFontMetrics(forTextStyle: .body).scaledFont(for: CardFonts.ui(15, weight: 500))
+            return a
+        }
+        configuration = config
+        showsMenuAsPrimaryAction = true
+        changesSelectionAsPrimaryAction = true
+        menu = UIMenu(children: options.map { option in
+            UIAction(title: option.title, state: option.value == selected ? .on : .off) { [weak self] _ in
+                self?.onChange?(option.value)
+            }
+        })
+        heightAnchor.constraint(greaterThanOrEqualToConstant: Metrics.heightMedium).isActive = true
+    }
+
+    required init?(coder: NSCoder) { fatalError() }
+}
+
+/// A switch in ink when on (`.switch[aria-checked=true]`).
+@MainActor
+func inzaSwitch(_ on: Bool, label text: String, onChange: @escaping (Bool) -> Void) -> UISwitch {
+    let s = UISwitch()
+    s.onTintColor = Palette.ink
+    s.isOn = on
+    s.accessibilityLabel = text
+    s.addAction(UIAction { [weak s] _ in if let s { onChange(s.isOn) } }, for: .valueChanged)
+    return s
 }

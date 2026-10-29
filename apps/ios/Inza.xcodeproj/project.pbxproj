@@ -7,12 +7,17 @@
 	objects = {
 
 /* Begin PBXBuildFile section */
+		0266AEA4A9786C9400661D4C /* StudySession.swift in Sources */ = {isa = PBXBuildFile; fileRef = 01F2E3D105FEAB632EE7A65E /* StudySession.swift */; };
 		0F3A40CE90250AD986AD8D6D /* App.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1A360431ACE6205EBF7A252C /* App.swift */; };
 		11D14D86A24FB9D90D669FE6 /* CoreModels.swift in Sources */ = {isa = PBXBuildFile; fileRef = 99F44FF6BA224042B0309D16 /* CoreModels.swift */; };
 		129919FEB37042D921CA2412 /* FixtureSnapshotTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = CC271FEBCDA2441385AA7DF4 /* FixtureSnapshotTests.swift */; };
 		22254C887E3ADE5CE4D886C7 /* Keychain.swift in Sources */ = {isa = PBXBuildFile; fileRef = B145EC29456AE9EFFE343DC3 /* Keychain.swift */; };
+		24A61E24956A16EBA422FD7E /* NoteEditorViewController.swift in Sources */ = {isa = PBXBuildFile; fileRef = C2BBDC59093BB6CD58CC3B89 /* NoteEditorViewController.swift */; };
+		28284C08F59F4A0C49D17E8A /* StatsViewController.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5DAC38903662A7F8497F2AD2 /* StatsViewController.swift */; };
 		44EB330C590579EB390C81C1 /* inza_ffi.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5519A94358A6336D7B5F9F1D /* inza_ffi.swift */; };
 		54538BB296F35E8AA3A2980F /* InzaFFI.xcframework in Frameworks */ = {isa = PBXBuildFile; fileRef = D1E1D86E5B39F21CD4E27026 /* InzaFFI.xcframework */; };
+		548DB669A2C6E5CA5E4DF652 /* StudySessionTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 88021B8B7091CFB952975BB9 /* StudySessionTests.swift */; };
+		5AD01B015A1AAA4205319BDE /* JSONValue.swift in Sources */ = {isa = PBXBuildFile; fileRef = 218468EFE3498C35C9DCBD5E /* JSONValue.swift */; };
 		5C0D1CB5454082336625FA19 /* DeckListViewController.swift in Sources */ = {isa = PBXBuildFile; fileRef = CB7D8FF45D8DAA108F0BDD16 /* DeckListViewController.swift */; };
 		5D417F1117E40A9DDF554753 /* MathRenderer.swift in Sources */ = {isa = PBXBuildFile; fileRef = F080987C26DAE3DA5B91B6B5 /* MathRenderer.swift */; };
 		61EB92B1D81D0AA84B5D3C0E /* Sync.swift in Sources */ = {isa = PBXBuildFile; fileRef = 383C07D6D660C939E8B6A136 /* Sync.swift */; };
@@ -27,6 +32,7 @@
 		CBE21519AA4F70200095D227 /* ImportPreviewViewController.swift in Sources */ = {isa = PBXBuildFile; fileRef = C7D2DE684C6B7678F6F284EC /* ImportPreviewViewController.swift */; };
 		CED2928C5DC9F95CC925B8CE /* ConflictsViewController.swift in Sources */ = {isa = PBXBuildFile; fileRef = C0A327D330EE84F9EDC56F9E /* ConflictsViewController.swift */; };
 		EE2153EBA5F20EE39F2CB5DD /* Components.swift in Sources */ = {isa = PBXBuildFile; fileRef = FC2EFA3B2FF355F053800DC1 /* Components.swift */; };
+		EE22C85AFA1E473F9F4D9FFE /* DeckOptionsViewController.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4F56F87E7CE3042D77170D07 /* DeckOptionsViewController.swift */; };
 		F0A37AD9F4FE15B03B85218A /* GalleryViewController.swift in Sources */ = {isa = PBXBuildFile; fileRef = A07C58472F641E6090925325 /* GalleryViewController.swift */; };
 		FA4965062F193E51DC5AEBAF /* CoreFlowTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 528033974DAE8E39DCB81748 /* CoreFlowTests.swift */; };
 		FCC28AE079F2965A59D7E34E /* StudyFlowUITests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 00A9E66E5F4696C94FAB15E7 /* StudyFlowUITests.swift */; };
@@ -51,18 +57,23 @@
 
 /* Begin PBXFileReference section */
 		00A9E66E5F4696C94FAB15E7 /* StudyFlowUITests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = StudyFlowUITests.swift; sourceTree = "<group>"; };
+		01F2E3D105FEAB632EE7A65E /* StudySession.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = StudySession.swift; sourceTree = "<group>"; };
 		1A360431ACE6205EBF7A252C /* App.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = App.swift; sourceTree = "<group>"; };
+		218468EFE3498C35C9DCBD5E /* JSONValue.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = JSONValue.swift; sourceTree = "<group>"; };
 		228A77C059A6F441C3E66E3E /* SettingsViewController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SettingsViewController.swift; sourceTree = "<group>"; };
 		2318D69E44D7BCF88F174098 /* BrowseViewController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BrowseViewController.swift; sourceTree = "<group>"; };
 		2EF1CCFE353CCB21146A9CE0 /* AppCore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppCore.swift; sourceTree = "<group>"; };
 		383C07D6D660C939E8B6A136 /* Sync.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sync.swift; sourceTree = "<group>"; };
 		3DCD66037DA78B7DAF3696E4 /* Fixture.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Fixture.swift; sourceTree = "<group>"; };
 		4A37BC91CD10773FE6B1414C /* MediaProvider.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MediaProvider.swift; sourceTree = "<group>"; };
+		4F56F87E7CE3042D77170D07 /* DeckOptionsViewController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DeckOptionsViewController.swift; sourceTree = "<group>"; };
 		528033974DAE8E39DCB81748 /* CoreFlowTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CoreFlowTests.swift; sourceTree = "<group>"; };
 		5519A94358A6336D7B5F9F1D /* inza_ffi.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = inza_ffi.swift; sourceTree = "<group>"; };
 		59B8648B76AABBB7579871C9 /* FixtureViewController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FixtureViewController.swift; sourceTree = "<group>"; };
+		5DAC38903662A7F8497F2AD2 /* StatsViewController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = StatsViewController.swift; sourceTree = "<group>"; };
 		602929D41B9364AC1B8FE15C /* InzaTests.xctest */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = wrapper.cfbundle; path = InzaTests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
 		66A6FFDC39E3DCB60C65BBA1 /* InzaUITests.xctest */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = wrapper.cfbundle; path = InzaUITests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
+		88021B8B7091CFB952975BB9 /* StudySessionTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = StudySessionTests.swift; sourceTree = "<group>"; };
 		8ADE44628D3F7F3745CC2FBD /* StudyViewController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = StudyViewController.swift; sourceTree = "<group>"; };
 		906B791EAB0E4B2B45BC0634 /* Inza.app */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = wrapper.application; path = Inza.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		99F44FF6BA224042B0309D16 /* CoreModels.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CoreModels.swift; sourceTree = "<group>"; };
@@ -70,6 +81,7 @@
 		B145EC29456AE9EFFE343DC3 /* Keychain.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Keychain.swift; sourceTree = "<group>"; };
 		C0A327D330EE84F9EDC56F9E /* ConflictsViewController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ConflictsViewController.swift; sourceTree = "<group>"; };
 		C0F3F70C94DDF3C9CB19AAA4 /* InzaCardView */ = {isa = PBXFileReference; lastKnownFileType = folder; name = InzaCardView; path = Packages/InzaCardView; sourceTree = SOURCE_ROOT; };
+		C2BBDC59093BB6CD58CC3B89 /* NoteEditorViewController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NoteEditorViewController.swift; sourceTree = "<group>"; };
 		C7D2DE684C6B7678F6F284EC /* ImportPreviewViewController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ImportPreviewViewController.swift; sourceTree = "<group>"; };
 		CB7D8FF45D8DAA108F0BDD16 /* DeckListViewController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DeckListViewController.swift; sourceTree = "<group>"; };
 		CC271FEBCDA2441385AA7DF4 /* FixtureSnapshotTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FixtureSnapshotTests.swift; sourceTree = "<group>"; };
@@ -98,8 +110,11 @@
 				FC2EFA3B2FF355F053800DC1 /* Components.swift */,
 				C0A327D330EE84F9EDC56F9E /* ConflictsViewController.swift */,
 				CB7D8FF45D8DAA108F0BDD16 /* DeckListViewController.swift */,
+				4F56F87E7CE3042D77170D07 /* DeckOptionsViewController.swift */,
 				C7D2DE684C6B7678F6F284EC /* ImportPreviewViewController.swift */,
+				C2BBDC59093BB6CD58CC3B89 /* NoteEditorViewController.swift */,
 				228A77C059A6F441C3E66E3E /* SettingsViewController.swift */,
+				5DAC38903662A7F8497F2AD2 /* StatsViewController.swift */,
 				8ADE44628D3F7F3745CC2FBD /* StudyViewController.swift */,
 			);
 			path = UI;
@@ -134,6 +149,7 @@
 			children = (
 				528033974DAE8E39DCB81748 /* CoreFlowTests.swift */,
 				CC271FEBCDA2441385AA7DF4 /* FixtureSnapshotTests.swift */,
+				88021B8B7091CFB952975BB9 /* StudySessionTests.swift */,
 			);
 			path = InzaTests;
 			sourceTree = "<group>";
@@ -179,9 +195,11 @@
 			children = (
 				2EF1CCFE353CCB21146A9CE0 /* AppCore.swift */,
 				99F44FF6BA224042B0309D16 /* CoreModels.swift */,
+				218468EFE3498C35C9DCBD5E /* JSONValue.swift */,
 				B145EC29456AE9EFFE343DC3 /* Keychain.swift */,
 				F080987C26DAE3DA5B91B6B5 /* MathRenderer.swift */,
 				4A37BC91CD10773FE6B1414C /* MediaProvider.swift */,
+				01F2E3D105FEAB632EE7A65E /* StudySession.swift */,
 				383C07D6D660C939E8B6A136 /* Sync.swift */,
 			);
 			path = Core;
@@ -396,6 +414,7 @@
 			files = (
 				FA4965062F193E51DC5AEBAF /* CoreFlowTests.swift in Sources */,
 				129919FEB37042D921CA2412 /* FixtureSnapshotTests.swift in Sources */,
+				548DB669A2C6E5CA5E4DF652 /* StudySessionTests.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -410,14 +429,19 @@
 				CED2928C5DC9F95CC925B8CE /* ConflictsViewController.swift in Sources */,
 				11D14D86A24FB9D90D669FE6 /* CoreModels.swift in Sources */,
 				5C0D1CB5454082336625FA19 /* DeckListViewController.swift in Sources */,
+				EE22C85AFA1E473F9F4D9FFE /* DeckOptionsViewController.swift in Sources */,
 				B6CC95DD32EA6C9C8E7FEE30 /* Fixture.swift in Sources */,
 				C515B21E644A19F0F2D579BD /* FixtureViewController.swift in Sources */,
 				F0A37AD9F4FE15B03B85218A /* GalleryViewController.swift in Sources */,
 				CBE21519AA4F70200095D227 /* ImportPreviewViewController.swift in Sources */,
+				5AD01B015A1AAA4205319BDE /* JSONValue.swift in Sources */,
 				22254C887E3ADE5CE4D886C7 /* Keychain.swift in Sources */,
 				5D417F1117E40A9DDF554753 /* MathRenderer.swift in Sources */,
 				BB6AAAE67F38C14E182A9AB8 /* MediaProvider.swift in Sources */,
+				24A61E24956A16EBA422FD7E /* NoteEditorViewController.swift in Sources */,
 				A4927CCF98BAE6E2A9EA3554 /* SettingsViewController.swift in Sources */,
+				28284C08F59F4A0C49D17E8A /* StatsViewController.swift in Sources */,
+				0266AEA4A9786C9400661D4C /* StudySession.swift in Sources */,
 				BF3C147EAE2C3A6117B2771C /* StudyViewController.swift in Sources */,
 				61EB92B1D81D0AA84B5D3C0E /* Sync.swift in Sources */,
 				44EB330C590579EB390C81C1 /* inza_ffi.swift in Sources */,
@@ -429,7 +453,7 @@
 /* Begin PBXTargetDependency section */
 		75C60E6C2A18BDB6B60C84BA /* PBXTargetDependency */ = {
 			isa = PBXTargetDependency;
-			productRef = "TEMP_A30D187D-0298-48B5-A0CE-743E9F648B92" /* InzaCardView */;
+			productRef = "TEMP_F983BF7C-70D1-4C27-AD84-84E56D80D604" /* InzaCardView */;
 		};
 		96A46E9B55A9B880CD508EE5 /* PBXTargetDependency */ = {
 			isa = PBXTargetDependency;
@@ -742,7 +766,7 @@
 			isa = XCSwiftPackageProductDependency;
 			productName = InzaCardView;
 		};
-		"TEMP_A30D187D-0298-48B5-A0CE-743E9F648B92" /* InzaCardView */ = {
+		"TEMP_F983BF7C-70D1-4C27-AD84-84E56D80D604" /* InzaCardView */ = {
 			isa = XCSwiftPackageProductDependency;
 			productName = InzaCardView;
 		};
