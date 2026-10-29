@@ -66,20 +66,27 @@ final class StudySession {
 
     /// Shows the next card the core picks, or the done state.
     func start() async throws {
-        try await load(next: nil)
+        try await load()
     }
 
-    private func load(next: QueueEntry?) async throws {
+    /// Shows the next card. `answered`: the result of an answer, which
+    /// already holds the next card and the counts; the queue (which reads
+    /// every card of the filter) is read again only when it has none.
+    private func load(after answered: AnswerResult? = nil) async throws {
+        canUndo = await core.undoLabel() != nil
+        if let answered, let next = answered.next {
+            counts = answered.counts
+            let front = try await core.show(card: next.cardId, back: false)
+            state = .card(Current(entry: next, front: front, shownAt: Date()))
+            onChange?()
+            return
+        }
         let queue = try await core.queue(decks: decks)
         counts = queue.counts
-        canUndo = await core.undoLabel() != nil
-        var entry = next
-        if entry == nil {
-            let filter = try AppCore.json(["decks": decks])
-            let id = try await core.run { try $0.nextCard(filterJson: filter) }
-            entry = id.flatMap { id in (queue.learning + queue.main).first { $0.cardId == id } }
-                ?? id.map { QueueEntry(cardId: $0, noteId: "", deckId: "", kind: .review, dueMs: nil) }
-        }
+        let filter = try AppCore.json(["decks": decks])
+        let id = try await core.run { try $0.nextCard(filterJson: filter) }
+        let entry = id.flatMap { id in (queue.learning + queue.main).first { $0.cardId == id } }
+            ?? id.map { QueueEntry(cardId: $0, noteId: "", deckId: "", kind: .review, dueMs: nil) }
         guard let entry else {
             let soonest = queue.learning.compactMap(\.dueMs).min()
             state = .done(nextLearningAt: soonest.map {
@@ -126,7 +133,7 @@ final class StudySession {
         grades.append(grade)
         if result.leeched { onNotice?(result.suspended ? .leechSuspended : .leechTagged) }
         AppCore.localChange()
-        try await load(next: result.next)
+        try await load(after: result)
     }
 
     /// Undoes the last change (usually the last answer) and shows the card
@@ -140,7 +147,7 @@ final class StudySession {
         if label == "Answer", !grades.isEmpty { grades.removeLast() }
         onNotice?(.undone(label))
         AppCore.localChange()
-        try await load(next: nil)
+        try await load()
     }
 
     /// Buries the card on screen until tomorrow.
@@ -160,7 +167,7 @@ final class StudySession {
         try await core.perform(op, args)
         onNotice?(notice)
         AppCore.localChange()
-        try await load(next: nil)
+        try await load()
     }
 
     /// After a sync or an edit elsewhere: new counts, the card again with
@@ -170,7 +177,7 @@ final class StudySession {
         guard !busy else { return }
         switch state {
         case .loading: return
-        case .done: try await load(next: nil)
+        case .done: try await load()
         case let .card(c):
             let queue = try await core.queue(decks: decks)
             let stillDue = (queue.learning + queue.main).contains { $0.cardId == c.entry.cardId }
@@ -180,7 +187,7 @@ final class StudySession {
                 onChange?()
             } else {
                 // Another device answered it.
-                try await load(next: nil)
+                try await load()
             }
         }
     }
