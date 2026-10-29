@@ -79,6 +79,8 @@ struct Plan {
     rng: Rng,
     prob: f64,
     crashes: u64,
+    /// Crash once at this point, after skipping this many passes of it.
+    at: Option<(&'static str, u64)>,
 }
 
 /// Crash injection. The default injects nothing.
@@ -96,6 +98,18 @@ impl Faults {
             rng: Rng::new(seed),
             prob,
             crashes: 0,
+            at: None,
+        }))))
+    }
+
+    /// Crashes one time, at the pass number `skip` (0: the first pass) of
+    /// the check point `point`. Tests use it to crash at every point.
+    pub fn at(point: &'static str, skip: u64) -> Faults {
+        Faults(Some(Arc::new(Mutex::new(Plan {
+            rng: Rng::new(0),
+            prob: 0.0,
+            crashes: 0,
+            at: Some((point, skip)),
         }))))
     }
 
@@ -113,6 +127,16 @@ impl Faults {
     pub fn check(&self, point: &'static str) -> Result<()> {
         if let Some(p) = &self.0 {
             let mut p = p.lock().unwrap();
+            if let Some((at, skip)) = p.at
+                && at == point
+            {
+                if skip == 0 {
+                    p.at = None;
+                    p.crashes += 1;
+                    return Err(Error::Crash(point));
+                }
+                p.at = Some((at, skip - 1));
+            }
             let prob = p.prob;
             if prob > 0.0 && p.rng.chance(prob) {
                 p.crashes += 1;
