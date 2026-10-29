@@ -1331,15 +1331,26 @@ fn request_size_limits() {
         status("/v1/media/missing", CONTENT_TYPE_CBOR_ZSTD, bomb),
         413
     );
-    // An uncompressed body beyond the limit.
+    // An uncompressed body beyond the body limit (4 MiB: a valid batch
+    // is at most about 1 MiB compressed).
     assert_eq!(
         status(
             "/v1/sync",
             CONTENT_TYPE_CBOR,
-            vec![0u8; MAX_DECOMPRESSED_BYTES + 128 * 1024]
+            vec![0u8; inza_server::app::MAX_SYNC_BODY_BYTES + 64 * 1024]
         ),
         413
     );
+    // Far beyond it: 413, or the connection closes while the client still
+    // sends (the server does not read 12 MiB it refuses).
+    let r = ts
+        .http
+        .post(format!("{}/v1/sync", ts.url))
+        .bearer_auth(&tok)
+        .header("content-type", CONTENT_TYPE_CBOR)
+        .body(vec![0u8; MAX_DECOMPRESSED_BYTES + 128 * 1024])
+        .send();
+    assert!(r.as_ref().map_or(true, |r| r.status() == 413), "{r:?}");
     // More than 10 000 events, or more than 1 MiB of events, in one batch.
     let many = SyncRequest {
         batch: vec![vec![0xa0]; MAX_BATCH_EVENTS + 1],

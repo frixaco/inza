@@ -244,6 +244,12 @@ pub struct Options {
     pub push: Arc<dyn PushSender>,
     /// A JWKS URL instead of the dev issuer's own.
     pub jwks_url: Option<String>,
+    pub timeouts: inza_server::config::Timeouts,
+    /// An S3 endpoint instead of the test MinIO (a proxy in front of it).
+    pub s3_endpoint: Option<String>,
+    /// Trust the tokens of this test server's dev issuer instead of its
+    /// own (a second instance of the same deployment).
+    pub issuer_of: Option<String>,
 }
 
 impl Default for Options {
@@ -255,6 +261,9 @@ impl Default for Options {
             rate: (0.0, 0.0),
             push: Arc::new(LogSender),
             jwks_url: None,
+            timeouts: Default::default(),
+            s3_endpoint: None,
+            issuer_of: None,
         }
     }
 }
@@ -298,7 +307,7 @@ impl TestServer {
             database_url: db.1.clone(),
             database_max_connections: 10,
             s3: S3Config {
-                endpoint: Some(i.minio_endpoint.clone()),
+                endpoint: Some(o.s3_endpoint.unwrap_or_else(|| i.minio_endpoint.clone())),
                 public_endpoint: None,
                 bucket: bucket.clone(),
                 access_key_id: MINIO_USER.into(),
@@ -308,9 +317,11 @@ impl TestServer {
                 create_bucket: true,
             },
             auth: AuthConfig {
-                issuer: format!("{url}/dev-issuer"),
-                audiences: vec![url.clone()],
-                jwks_url: o.jwks_url,
+                issuer: format!("{}/dev-issuer", o.issuer_of.as_deref().unwrap_or(&url)),
+                audiences: vec![o.issuer_of.clone().unwrap_or_else(|| url.clone())],
+                jwks_url: o
+                    .jwks_url
+                    .or_else(|| o.issuer_of.as_ref().map(|u| format!("{u}/dev-issuer/jwks"))),
                 workos_client_id: None,
                 scopes_supported: vec!["sync".into()],
             },
@@ -318,11 +329,17 @@ impl TestServer {
             dev_issuer: true,
             rate_per_second: o.rate.0,
             rate_burst: o.rate.1,
+            timeouts: o.timeouts,
         };
         let (router, state) = rt
             .block_on(inza_server::build(&cfg, o.push))
             .expect("build server");
-        rt.spawn(async move { axum::serve(listener, router).await.unwrap() });
+        rt.spawn(inza_server::serve(
+            listener,
+            router,
+            o.timeouts.header_read,
+            std::future::pending(),
+        ));
         TestServer {
             rt,
             url,
@@ -424,6 +441,11 @@ fn http_err(r: &reqwest::blocking::Response) -> Error {
 }
 
 impl HttpTransport {
+    /// `GET /v1/snapshot`.
+    pub fn snapshot_info_pub(&mut self) -> SnapshotInfo {
+        self.snapshot_info().expect("snapshot info")
+    }
+
     fn send<R: Message>(&self, rb: reqwest::blocking::RequestBuilder) -> Result<R> {
         let r = rb
             .bearer_auth(&self.token)
@@ -693,4 +715,92 @@ async fn pipe(
             return;
         }
     }
+}
+
+// ---- live sockets ----
+
+pub type WsStream =
+    tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>;
+
+/// A §12 message of a socket, decompressed.
+pub fn decode_ws(b: &[u8]) -> Vec<u8> {
+    let ct = if b.starts_with(&wire::ZSTD_MAGIC) {
+        wire::CONTENT_TYPE_CBOR_ZSTD
+    } else {
+        wire::CONTENT_TYPE_CBOR
+    };
+    wire::decode_bytes(ct, b).unwrap()
+}
+
+/// Opens a live socket; `Err` with the HTTP status if refused.
+pub fn try_open_ws(ts: &TestServer, tok: &str) -> std::result::Result<WsStream, u16> {
+    use tokio_tungstenite::tungstenite::client::IntoClientRequest;
+    let mut req = (ts.url.replace("http://", "ws://") + "/v1/sync/live")
+        .into_client_request()
+        .unwrap();
+    req.headers_mut()
+        .insert("authorization", format!("Bearer {tok}").parse().unwrap());
+    match ts.rt.block_on(tokio_tungstenite::connect_async(req)) {
+        Ok((ws, _)) => Ok(ws),
+        Err(tokio_tungstenite::tungstenite::Error::Http(r)) => Err(r.status().as_u16()),
+        Err(e) => panic!("open socket: {e}"),
+    }
+}
+
+/// The next binary message within `within`; `None` if none came.
+pub fn next_binary_within(ts: &TestServer, ws: &mut WsStream, within: Duration) -> Option<Vec<u8>> {
+    use futures_util::StreamExt;
+    use tokio_tungstenite::tungstenite::Message as Ws;
+    ts.rt.block_on(async {
+        let end = tokio::time::Instant::now() + within;
+        loop {
+            match tokio::time::timeout_at(end, ws.next()).await {
+                Ok(Some(Ok(Ws::Binary(b)))) => return Some(decode_ws(&b)),
+                Ok(Some(Ok(Ws::Ping(_) | Ws::Pong(_) | Ws::Frame(_)))) => continue,
+                Err(_) => return None,
+                Ok(other) => {
+                    eprintln!("socket ended: {other:?}");
+                    return None;
+                }
+            }
+        }
+    })
+}
+
+/// One request of a device over its socket; applies the reply.
+pub fn ws_sync(ts: &TestServer, ws: &mut WsStream, d: &mut Device) {
+    use futures_util::SinkExt;
+    use inza_sync::device::Next;
+    use tokio_tungstenite::tungstenite::Message as Ws;
+    let r = d.build_request().unwrap();
+    ts.rt
+        .block_on(ws.send(Ws::Binary(wire::encode(&r).bytes.into())))
+        .unwrap();
+    let b = next_binary_within(ts, ws, Duration::from_secs(30)).expect("reply");
+    let resp = SyncResponse::from_cbor(&b).unwrap();
+    assert_eq!(d.handle_response(resp).unwrap(), Next::Done);
+}
+
+/// Waits for a live push on the socket and applies it.
+pub fn ws_push(ts: &TestServer, ws: &mut WsStream, d: &mut Device, within: Duration) -> bool {
+    match next_binary_within(ts, ws, within) {
+        Some(b) => {
+            let ok = inza_sync::protocol::SyncOk::from_cbor(&b).unwrap();
+            d.handle_live(ok).unwrap();
+            true
+        }
+        None => false,
+    }
+}
+
+/// Waits until `f` holds, for at most `within`.
+pub fn eventually(within: Duration, mut f: impl FnMut() -> bool) -> bool {
+    let end = Instant::now() + within;
+    while Instant::now() < end {
+        if f() {
+            return true;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    f()
 }

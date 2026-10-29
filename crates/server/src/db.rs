@@ -110,11 +110,30 @@ fn db(e: sqlx_core::Error) -> Error {
     Error::Storage(format!("postgres: {e}"))
 }
 
-fn run<T>(
-    rt: &Handle,
-    f: impl Future<Output = std::result::Result<T, sqlx_core::Error>>,
-) -> Result<T> {
-    rt.block_on(f).map_err(db)
+/// How long one statement may take by default ([`PgStore::with_query_timeout`]).
+pub const DEFAULT_QUERY_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(60);
+
+/// The runtime that drives the async client from blocking code, and how
+/// long one statement may take. A hung database (a frozen host, a network
+/// that drops packets) keeps the connection open and never answers; the
+/// timeout ends the request instead of holding a blocking thread and the
+/// account lock for ever.
+#[derive(Clone)]
+struct Rt {
+    handle: Handle,
+    timeout: std::time::Duration,
+}
+
+fn run<T>(rt: &Rt, f: impl Future<Output = std::result::Result<T, sqlx_core::Error>>) -> Result<T> {
+    rt.handle.block_on(async {
+        match tokio::time::timeout(rt.timeout, f).await {
+            Ok(r) => r.map_err(db),
+            Err(_) => Err(Error::Storage(format!(
+                "postgres: no answer within {:?}",
+                rt.timeout
+            ))),
+        }
+    })
 }
 
 fn now_ms() -> i64 {
@@ -191,7 +210,7 @@ const ACCOUNT_COLS: &str = "epoch, head_seq, log_horizon, event_count, jumps";
 #[derive(Clone)]
 pub struct PgStore {
     pub pool: PgPool,
-    rt: Handle,
+    rt: Rt,
     card_type: RecordType,
     /// Records that the next write transaction reads in one statement
     /// when it starts ([`PgStore::prefetch`]).
@@ -204,10 +223,19 @@ impl PgStore {
     pub fn new(pool: PgPool, card_type: RecordType) -> PgStore {
         PgStore {
             pool,
-            rt: Handle::current(),
+            rt: Rt {
+                handle: Handle::current(),
+                timeout: DEFAULT_QUERY_TIMEOUT,
+            },
             card_type,
             prefetch: Vec::new(),
         }
+    }
+
+    /// How long one statement may take.
+    pub fn with_query_timeout(mut self, d: std::time::Duration) -> PgStore {
+        self.rt.timeout = d;
+        self
     }
 
     /// The records that a batch names (its events' targets and cards):
@@ -323,11 +351,10 @@ impl ServerStore for PgStore {
     fn begin(&mut self, account: &AccountId, write: bool) -> Result<PgTx> {
         let rt = self.rt.clone();
         let account = account.0.clone();
-        let (tx, row) = rt
-            .block_on(async {
-                if write {
-                    let mut tx = self.pool.begin().await?;
-                    query::<Postgres>(
+        let (tx, row) = run(&rt, async {
+            if write {
+                let mut tx = self.pool.begin().await?;
+                query::<Postgres>(
                         "INSERT INTO accounts (account_id, jumps, created_at) VALUES ($1, $2, $3) ON CONFLICT DO NOTHING",
                     )
                     .bind(&account)
@@ -335,19 +362,21 @@ impl ServerStore for PgStore {
                     .bind(now_ms())
                     .execute(&mut *tx)
                     .await?;
-                    let r = query::<Postgres>(AssertSqlSafe(format!(
-                        "SELECT {ACCOUNT_COLS} FROM accounts WHERE account_id = $1 FOR UPDATE"
-                    )))
-                    .bind(&account)
-                    .fetch_one(&mut *tx)
+                let r = query::<Postgres>(AssertSqlSafe(format!(
+                    "SELECT {ACCOUNT_COLS} FROM accounts WHERE account_id = $1 FOR UPDATE"
+                )))
+                .bind(&account)
+                .fetch_one(&mut *tx)
+                .await?;
+                Ok::<_, sqlx_core::Error>((tx, Some(r)))
+            } else {
+                let tx = self
+                    .pool
+                    .begin_with("BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY")
                     .await?;
-                    Ok::<_, sqlx_core::Error>((tx, Some(r)))
-                } else {
-                    let tx = self.pool.begin_with("BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY").await?;
-                    Ok((tx, None))
-                }
-            })
-            .map_err(db)?;
+                Ok((tx, None))
+            }
+        })?;
         let row = row.as_ref().map(account_from).transpose()?;
         let mut tx = PgTx {
             rt,
@@ -429,7 +458,7 @@ impl Cache {
 /// ([`PgTx::flush`]) before any statement that could read them, at a
 /// savepoint, and at commit.
 pub struct PgTx {
-    rt: Handle,
+    rt: Rt,
     /// `None` only after commit.
     tx: Option<Transaction<'static, Postgres>>,
     account: String,
@@ -452,7 +481,7 @@ impl Drop for PgTx {
         // connection, which needs the runtime context; the caller may be a
         // plain thread.
         if let Some(tx) = self.tx.take() {
-            let _g = self.rt.enter();
+            let _g = self.rt.handle.enter();
             drop(tx);
         }
     }
@@ -1772,7 +1801,7 @@ const ADJUST_REF_SQL: &str = "INSERT INTO media_blobs (sha256, size, ref_count, 
 #[derive(Clone)]
 pub struct PgMediaIndex {
     pool: PgPool,
-    rt: Handle,
+    rt: Rt,
 }
 
 fn blob_from(r: &PgRow) -> Result<BlobRow> {

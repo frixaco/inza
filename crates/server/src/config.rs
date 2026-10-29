@@ -1,6 +1,46 @@
 //! Configuration from environment variables. See [`Config::from_env`].
 
 use std::path::PathBuf;
+use std::time::Duration;
+
+/// Limits on slow and silent clients. Fixed in production
+/// ([`Timeouts::default`]); tests shorten them.
+#[derive(Clone, Copy, Debug)]
+pub struct Timeouts {
+    /// A connection that sends nothing, or is idle between requests, for
+    /// this time closes; a client must send a request's headers within it.
+    pub header_read: Duration,
+    /// A request body must send data at least this often...
+    pub body_idle: Duration,
+    /// ...and arrive whole within this time (an API package of 64 MiB on a
+    /// slow link included).
+    pub body_deadline: Duration,
+    /// The server pings each live socket this often. A socket that sends
+    /// nothing, not even a pong, for three intervals is closed (a
+    /// half-open connection: the device went away without a close).
+    pub ws_ping: Duration,
+    /// A live message that the client does not take within this time
+    /// closes the socket (the client stopped reading).
+    pub ws_send: Duration,
+    /// How long one Postgres statement may take.
+    pub db_query: Duration,
+    /// How long one S3 request may take (a commit reads up to 100 MiB).
+    pub s3_request: Duration,
+}
+
+impl Default for Timeouts {
+    fn default() -> Self {
+        Timeouts {
+            header_read: Duration::from_secs(30),
+            body_idle: Duration::from_secs(30),
+            body_deadline: Duration::from_secs(600),
+            ws_ping: Duration::from_secs(30),
+            ws_send: Duration::from_secs(30),
+            db_query: crate::db::DEFAULT_QUERY_TIMEOUT,
+            s3_request: Duration::from_secs(300),
+        }
+    }
+}
 
 /// S3-compatible object storage (Railway Bucket, MinIO, AWS S3, ...).
 #[derive(Clone, Debug)]
@@ -53,6 +93,7 @@ pub struct Config {
     /// Requests per second and burst per account (§9.7).
     pub rate_per_second: f64,
     pub rate_burst: f64,
+    pub timeouts: Timeouts,
 }
 
 fn var(names: &[&str]) -> Option<String> {
@@ -181,6 +222,7 @@ impl Config {
             dev_issuer,
             rate_per_second: num("RATE_PER_SECOND", 20.0),
             rate_burst: num("RATE_BURST", 100.0),
+            timeouts: Timeouts::default(),
         })
     }
 }

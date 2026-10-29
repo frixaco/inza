@@ -52,11 +52,5 @@ async fn main() {
         let _ = ctrl_c.await;
         tracing::info!("shutting down");
     };
-    if let Err(e) = axum::serve(listener, router)
-        .with_graceful_shutdown(shutdown)
-        .await
-    {
-        eprintln!("server: {e}");
-        std::process::exit(1);
-    }
+    inza_server::serve(listener, router, cfg.timeouts.header_read, shutdown).await;
 }
