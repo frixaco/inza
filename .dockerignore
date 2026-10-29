@@ -1,0 +1,14 @@
+# Only the Rust workspace goes into the build context.
+.git
+.amp
+.targets
+target
+**/target
+anki
+apps/ios
+apps/android
+apps/web/node_modules
+design-system
+*.png
+**/.DS_Store
+crates/math/gallery

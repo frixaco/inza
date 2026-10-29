@@ -1,0 +1,62 @@
+# Local development: Postgres 17, MinIO, and the server with the dev issuer.
+#
+#   docker compose up --build
+#   TOKEN=$(curl -s -X POST localhost:8080/dev-issuer/token \
+#             -H 'content-type: application/json' -d '{"sub":"me"}' | jq -r .access_token)
+#   curl -H "authorization: Bearer $TOKEN" localhost:8080/v1/sync/buckets -o /dev/null -w '%{http_code}\n'
+#
+# MinIO console: http://localhost:9001 (inza / inza-secret).
+
+services:
+  postgres:
+    image: postgres:17
+    environment:
+      POSTGRES_USER: inza
+      POSTGRES_PASSWORD: inza
+      POSTGRES_DB: inza
+    ports: ["5433:5432"]
+    volumes: [pgdata:/var/lib/postgresql/data]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U inza"]
+      interval: 2s
+      retries: 30
+
+  minio:
+    # Community build of MinIO (the minio/minio Docker Hub image is no
+    # longer published).
+    image: pgsty/minio:latest
+    command: server /data --console-address :9001
+    environment:
+      MINIO_ROOT_USER: inza
+      MINIO_ROOT_PASSWORD: inza-secret
+    ports: ["9000:9000", "9001:9001"]
+    volumes: [miniodata:/data]
+
+  server:
+    build:
+      context: .
+      args:
+        FEATURES: dev-issuer
+    depends_on:
+      postgres: { condition: service_healthy }
+      minio: { condition: service_started }
+    ports: ["8080:8080"]
+    environment:
+      PORT: "8080"
+      PUBLIC_URL: http://localhost:8080
+      DATABASE_URL: postgres://inza:inza@postgres:5432/inza
+      S3_ENDPOINT: http://minio:9000
+      # Presigned URLs must name a host that devices reach.
+      S3_PUBLIC_ENDPOINT: http://localhost:9000
+      S3_BUCKET: inza-media
+      S3_ACCESS_KEY_ID: inza
+      S3_SECRET_ACCESS_KEY: inza-secret
+      S3_REGION: us-east-1
+      S3_CREATE_BUCKET: "1"
+      DEV_ISSUER: "1"
+      # WEB_DIR: /web   # mount the built web app here to serve it
+      RUST_LOG: info
+
+volumes:
+  pgdata:
+  miniodata:
