@@ -13,7 +13,7 @@
 //! 404, the same answer as a blob that does not exist, so an account cannot
 //! learn whether another account has a blob.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 
 use axum::body::Bytes;
 use axum::extract::{Path, State};
@@ -22,7 +22,7 @@ use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use inza_core::media::{UrlsRequest, UrlsResponse};
 use inza_sync::media::{
-    self, CommitRequest, CommitResponse, CommitResult, MediaIndex, MissingRequest, ObjectStore,
+    self, CommitRequest, CommitResult, MAX_BLOB_BYTES, MediaIndex, MissingRequest, ObjectStore,
 };
 use inza_sync::server::ServerError;
 use inza_sync::types::{AccountId, Hash};
@@ -78,6 +78,82 @@ pub async fn missing(
     cbor_response(&r)
 }
 
+/// The object store as [`media::commit`] uses it (§10 upload step 4). A
+/// staged object stays writable through its presigned PUT URL until the URL
+/// expires, and the URL does not limit the size, so the commit does not
+/// trust the staged object from one step to the next:
+///
+/// - `get` reads at most one byte more than the declared size: a larger
+///   object never fills memory, and it fails the hash check;
+/// - `copy_if_absent` stores the bytes that `get` returned and the commit
+///   checked, not what the staging key holds by then. So a wrong file never
+///   becomes a blob.
+struct CommitStore<'a> {
+    obj: &'a mut S3Store,
+    /// Declared size per staging key.
+    sizes: HashMap<String, u64>,
+    /// The bytes that `get` returned, per staging key.
+    read: HashMap<String, Vec<u8>>,
+}
+
+impl ObjectStore for CommitStore<'_> {
+    fn get(&mut self, key: &str) -> inza_sync::Result<Option<Vec<u8>>> {
+        let max = self
+            .sizes
+            .get(key)
+            .copied()
+            .unwrap_or(MAX_BLOB_BYTES)
+            .min(MAX_BLOB_BYTES)
+            + 1;
+        let bytes = self.obj.get_limited(key, max)?;
+        if let Some(b) = &bytes {
+            self.read.insert(key.to_string(), b.clone());
+        }
+        Ok(bytes)
+    }
+
+    fn exists(&mut self, key: &str) -> inza_sync::Result<bool> {
+        self.obj.exists(key)
+    }
+
+    fn delete(&mut self, key: &str) -> inza_sync::Result<()> {
+        self.obj.delete(key)
+    }
+
+    fn copy_if_absent(&mut self, from: &str, to: &str) -> inza_sync::Result<bool> {
+        let bytes = self.read.remove(from).ok_or_else(|| {
+            inza_sync::Error::Storage(format!("commit: {from} was not read before the copy"))
+        })?;
+        self.obj.put_if_absent(to, bytes)
+    }
+
+    fn presign_put(&mut self, key: &str, ttl_s: u64) -> inza_sync::Result<String> {
+        self.obj.presign_put(key, ttl_s)
+    }
+
+    fn presign_get(&mut self, key: &str, ttl_s: u64) -> inza_sync::Result<String> {
+        self.obj.presign_get(key, ttl_s)
+    }
+
+    fn create_multipart(&mut self, key: &str) -> inza_sync::Result<String> {
+        self.obj.create_multipart(key)
+    }
+
+    fn presign_part(
+        &mut self,
+        key: &str,
+        upload_id: &str,
+        part: u32,
+        ttl_s: u64,
+    ) -> inza_sync::Result<String> {
+        self.obj.presign_part(key, upload_id, part, ttl_s)
+    }
+
+    fn list(&mut self, prefix: &str) -> inza_sync::Result<Vec<String>> {
+        self.obj.list(prefix)
+    }
+}
+
 pub async fn commit(
     State(st): State<AppState>,
     Authed(c): Authed,
@@ -94,50 +170,28 @@ pub async fn commit(
             // A device cannot sign CompleteMultipartUpload; the server
             // completes multipart uploads before the check.
             let mut shas = HashMap::new();
-            // A presigned PUT does not limit the size of the body: a staged
-            // object of another size than the device declared is refused
-            // before the server reads it into memory.
-            let mut wrong_size = HashSet::new();
+            let mut sizes = HashMap::new();
             for key in &req.staging_keys {
                 if let Some(up) = storage(idx.upload(&c.account, key))? {
                     if let Some(id) = &up.multipart_id {
                         obj.finish_multipart(key, id, up.size);
                     }
-                    if storage(obj.size(key))?.is_some_and(|n| n != up.size) {
-                        storage(obj.delete(key))?;
-                        storage(idx.delete_upload(&c.account, key))?;
-                        wrong_size.insert(key.clone());
-                    }
                     shas.insert(key.clone(), up.sha256);
+                    sizes.insert(key.clone(), up.size);
                 }
             }
-            let rest = CommitRequest {
-                staging_keys: req
-                    .staging_keys
-                    .iter()
-                    .filter(|k| !wrong_size.contains(*k))
-                    .cloned()
-                    .collect(),
+            let mut store = CommitStore {
+                obj: &mut obj,
+                sizes,
+                read: HashMap::new(),
             };
-            let mut done = storage(media::commit(
+            let r = storage(media::commit(
                 &mut idx,
-                &mut obj,
+                &mut store,
                 &c.account,
-                &rest,
+                &req,
                 now_ms(),
-            ))?
-            .results
-            .into_iter();
-            let r = CommitResponse {
-                results: req
-                    .staging_keys
-                    .iter()
-                    .map(|k| match wrong_size.contains(k) {
-                        true => (k.clone(), CommitResult::HashMismatch),
-                        false => done.next().unwrap_or((k.clone(), CommitResult::Missing)),
-                    })
-                    .collect(),
-            };
+            ))?;
             // The account showed that it has these bytes: it may read the blob.
             for (key, res) in &r.results {
                 if *res == CommitResult::Stored

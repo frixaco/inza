@@ -157,11 +157,6 @@ impl S3Store {
     }
 
     pub async fn exists_async(&self, key: &str) -> Result<bool> {
-        Ok(self.size_async(key).await?.is_some())
-    }
-
-    /// The size of an object (HEAD). `None`: no such object.
-    pub async fn size_async(&self, key: &str) -> Result<Option<u64>> {
         match self
             .client
             .head_object()
@@ -170,12 +165,76 @@ impl S3Store {
             .send()
             .await
         {
-            Ok(out) => Ok(Some(out.content_length().unwrap_or(0).max(0) as u64)),
+            Ok(_) => Ok(true),
             Err(e)
                 if e.as_service_error().is_some_and(|s| s.is_not_found())
                     || status(&e) == Some(404) =>
             {
-                Ok(None)
+                Ok(false)
+            }
+            Err(e) => Err(err(e)),
+        }
+    }
+
+    /// At most the first `max` bytes of an object: the read stops there, so
+    /// an object larger than expected never fills memory. `None`: no such
+    /// object.
+    pub async fn get_limited_async(&self, key: &str, max: u64) -> Result<Option<Vec<u8>>> {
+        let mut out = match self
+            .client
+            .get_object()
+            .bucket(&self.bucket)
+            .key(key)
+            .send()
+            .await
+        {
+            Ok(out) => out,
+            Err(e)
+                if e.as_service_error().is_some_and(|s| s.is_no_such_key())
+                    || status(&e) == Some(404) =>
+            {
+                return Ok(None);
+            }
+            Err(e) => return Err(err(e)),
+        };
+        let mut bytes = Vec::new();
+        while (bytes.len() as u64) < max {
+            match out.body.try_next().await {
+                Ok(Some(chunk)) => bytes.extend_from_slice(&chunk),
+                Ok(None) => break,
+                Err(e) => return Err(Error::Storage(format!("s3 body: {e}"))),
+            }
+        }
+        bytes.truncate(max as usize);
+        Ok(Some(bytes))
+    }
+
+    /// Stores `bytes` at `key` only if `key` is absent: HEAD first, then a
+    /// conditional PUT (`If-None-Match: *`) where the store supports it,
+    /// else a plain PUT (see [`S3Store::copy_if_absent_async`]).
+    pub async fn put_if_absent_async(&self, key: &str, bytes: Vec<u8>) -> Result<bool> {
+        if self.exists_async(key).await? {
+            return Ok(false);
+        }
+        let bytes = axum::body::Bytes::from(bytes);
+        let put = |conditional: bool, bytes: axum::body::Bytes| {
+            let mut req = self
+                .client
+                .put_object()
+                .bucket(&self.bucket)
+                .key(key)
+                .body(bytes.into());
+            if conditional {
+                req = req.if_none_match("*");
+            }
+            req.send()
+        };
+        match put(true, bytes.clone()).await {
+            Ok(_) => Ok(true),
+            Err(e) if status(&e) == Some(412) => Ok(false),
+            Err(e) if matches!(status(&e), Some(400 | 501)) => {
+                put(false, bytes).await.map_err(err)?;
+                Ok(true)
             }
             Err(e) => Err(err(e)),
         }
@@ -303,9 +362,14 @@ impl S3Store {
         }
     }
 
-    /// The size of an object (blocking). `None`: no such object.
-    pub fn size(&self, key: &str) -> Result<Option<u64>> {
-        self.rt.block_on(self.size_async(key))
+    /// [`S3Store::get_limited_async`], blocking.
+    pub fn get_limited(&self, key: &str, max: u64) -> Result<Option<Vec<u8>>> {
+        self.rt.block_on(self.get_limited_async(key, max))
+    }
+
+    /// [`S3Store::put_if_absent_async`], blocking.
+    pub fn put_if_absent(&self, key: &str, bytes: Vec<u8>) -> Result<bool> {
+        self.rt.block_on(self.put_if_absent_async(key, bytes))
     }
 
     /// Aborts a multipart upload (blocking).

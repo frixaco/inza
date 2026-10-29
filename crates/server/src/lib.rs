@@ -142,7 +142,8 @@ async fn maintenance(st: AppState) {
 
 /// One maintenance pass. Public for tests.
 ///
-/// - Staged uploads older than 7 days: aborted (multipart) and deleted.
+/// - Staged uploads older than 7 days: aborted (multipart) and deleted;
+///   staged objects without an upload row: deleted.
 /// - Blobs with no reference for 30 days: deleted (§10), one at a time
 ///   under a row lock, so a new reference cannot race with the delete.
 /// - Snapshots replaced more than [`snapshot::KEEP_REPLACED_MS`] ago:
@@ -164,6 +165,20 @@ pub fn run_maintenance(
         }
         obj.delete(&u.staging_key)?;
         idx.delete_upload(&u.account, &u.staging_key)?;
+        uploads += 1;
+    }
+    // Staged objects without an upload row: a device PUT again after its
+    // commit (the presigned URL stays valid for an hour). The objects are
+    // listed before the rows are read, and a row exists before its URL, so
+    // a listed object whose row is gone is never one that is still needed.
+    let staged = obj.list("uploads/")?;
+    let rows: std::collections::HashSet<String> = idx
+        .uploads_before(i64::MAX)?
+        .into_iter()
+        .map(|u| u.staging_key)
+        .collect();
+    for key in staged.into_iter().filter(|k| !rows.contains(k)) {
+        obj.delete(&key)?;
         uploads += 1;
     }
     let mut blobs = 0;

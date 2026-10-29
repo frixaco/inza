@@ -1537,6 +1537,103 @@ fn multipart_upload_continues_after_a_failure() {
             .unwrap()
     );
 
+    // A PUT after the commit (the URL stays valid for an hour) leaves a
+    // staged object without an upload row: maintenance deletes it. It keeps
+    // a staged object whose upload is still open.
+    let (done, open) = (b"committed file".to_vec(), b"open upload".to_vec());
+    let r: MissingResponse = ts
+        .call(
+            &tok,
+            "/v1/media/missing",
+            &MissingRequest {
+                items: vec![
+                    (sha256(&done), done.len() as u64),
+                    (sha256(&open), open.len() as u64),
+                ],
+            },
+        )
+        .unwrap();
+    let MissingItem::Upload {
+        staging_key: dkey,
+        plan: UploadPlan::Single { url: durl },
+    } = &r.items[0].1
+    else {
+        panic!("{r:?}")
+    };
+    let MissingItem::Upload {
+        staging_key: okey,
+        plan: UploadPlan::Single { url: ourl },
+    } = &r.items[1].1
+    else {
+        panic!("{r:?}")
+    };
+    assert!(
+        ts.http
+            .put(durl)
+            .body(done.clone())
+            .send()
+            .unwrap()
+            .status()
+            .is_success()
+    );
+    let c: CommitResponse = ts
+        .call(
+            &tok,
+            "/v1/media/commit",
+            &CommitRequest {
+                staging_keys: vec![dkey.clone()],
+            },
+        )
+        .unwrap();
+    assert_eq!(c.results[0].1, CommitResult::Stored);
+    assert!(
+        ts.http
+            .put(durl)
+            .body(b"again".to_vec())
+            .send()
+            .unwrap()
+            .status()
+            .is_success()
+    );
+    assert!(
+        ts.http
+            .put(ourl)
+            .body(open.clone())
+            .send()
+            .unwrap()
+            .status()
+            .is_success()
+    );
+    maintenance_at(&ts, now_ms());
+    assert_eq!(
+        ts.rt.block_on(ts.state.objects().get_async(dkey)).unwrap(),
+        None
+    );
+    assert_eq!(
+        ts.rt.block_on(ts.state.objects().get_async(okey)).unwrap(),
+        Some(open.clone())
+    );
+    let c: CommitResponse = ts
+        .call(
+            &tok,
+            "/v1/media/commit",
+            &CommitRequest {
+                staging_keys: vec![okey.clone()],
+            },
+        )
+        .unwrap();
+    assert_eq!(c.results[0].1, CommitResult::Stored);
+    // The blob holds the checked bytes, not the later PUT.
+    let blob = ts
+        .rt
+        .block_on(
+            ts.state
+                .objects()
+                .get_async(&format!("blobs/{}", hex(&sha256(&done)))),
+        )
+        .unwrap();
+    assert_eq!(blob, Some(done));
+
     // Staged uploads older than 7 days are deleted; a multipart upload is
     // aborted, so its parts are gone too and its URLs stop working.
     let other: Vec<u8> = big.iter().map(|b| b.wrapping_add(1)).collect();
@@ -1682,8 +1779,11 @@ fn live_channel_keeps_accounts_apart_and_follows_the_device_cursor() {
     // A change of alice reaches alice's socket and never bob's.
     create(&mut a1, "secret", "alice only");
     sync_done(&mut a1, &mut ts.transport(&alice));
-    let ok =
-        SyncOk::from_cbor(&ts.rt.block_on(next_binary(&mut wa, Duration::from_secs(10)))).unwrap();
+    let ok = SyncOk::from_cbor(
+        &ts.rt
+            .block_on(next_binary(&mut wa, Duration::from_secs(10))),
+    )
+    .unwrap();
     assert_eq!(a2.handle_live(ok).unwrap(), Next::Done);
     assert!(
         a2.record(&RecordKey::new(NOTE, "secret"))
@@ -1694,8 +1794,11 @@ fn live_channel_keeps_accounts_apart_and_follows_the_device_cursor() {
     // And the other way round.
     create(&mut b1, "bobs", "bob only");
     sync_done(&mut b1, &mut ts.transport(&bob));
-    let ok =
-        SyncOk::from_cbor(&ts.rt.block_on(next_binary(&mut wb, Duration::from_secs(10)))).unwrap();
+    let ok = SyncOk::from_cbor(
+        &ts.rt
+            .block_on(next_binary(&mut wb, Duration::from_secs(10))),
+    )
+    .unwrap();
     assert_eq!(b2.handle_live(ok).unwrap(), Next::Done);
     assert_quiet(&ts, &mut wa, "alice's socket after bob's change");
 
@@ -1708,8 +1811,11 @@ fn live_channel_keeps_accounts_apart_and_follows_the_device_cursor() {
     let cursor = a2.build_request().unwrap().cursor;
     create(&mut a1, "later", "y");
     sync_done(&mut a1, &mut ts.transport(&alice));
-    let ok =
-        SyncOk::from_cbor(&ts.rt.block_on(next_binary(&mut wa, Duration::from_secs(10)))).unwrap();
+    let ok = SyncOk::from_cbor(
+        &ts.rt
+            .block_on(next_binary(&mut wa, Duration::from_secs(10))),
+    )
+    .unwrap();
     assert_eq!(ok.from_cursor, cursor);
     assert_eq!(a2.handle_live(ok).unwrap(), Next::Done);
     assert!(a2.record(&RecordKey::new(NOTE, "later")).unwrap().is_some());
@@ -1963,4 +2069,96 @@ fn digest_repair_over_http_stays_in_the_account() {
         b.confirmed_digest().unwrap(),
         b2.confirmed_digest().unwrap()
     );
+}
+
+#[test]
+fn a_staged_object_changed_during_commit_never_becomes_a_blob() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    // The presigned PUT URL stays valid during the commit. Another writer
+    // alternates the right bytes and junk on it, so the hash check can see
+    // the right bytes and a copy from the staging key the junk. Whatever
+    // the timing, `blobs/{sha}` holds the right bytes or nothing (§10: a
+    // wrong file never becomes available). On the old code, about one
+    // commit in seven stored the junk.
+    let ts = TestServer::start();
+    let tok = ts.token("race");
+    for i in 0..60u32 {
+        let data: Vec<u8> = (0..256 * 1024u32)
+            .map(|j| j.wrapping_mul(31).wrapping_add(i) as u8)
+            .collect();
+        let sha = sha256(&data);
+        let r: MissingResponse = ts
+            .call(
+                &tok,
+                "/v1/media/missing",
+                &MissingRequest {
+                    items: vec![(sha, data.len() as u64)],
+                },
+            )
+            .unwrap();
+        let MissingItem::Upload {
+            staging_key,
+            plan: UploadPlan::Single { url },
+        } = &r.items[0].1
+        else {
+            panic!("{r:?}")
+        };
+        ts.http
+            .put(url)
+            .body(data.clone())
+            .send()
+            .unwrap()
+            .error_for_status()
+            .unwrap();
+        let stop = Arc::new(AtomicBool::new(false));
+        let writer = {
+            let (url, stop, http, data) =
+                (url.clone(), stop.clone(), ts.http.clone(), data.clone());
+            std::thread::spawn(move || {
+                let junk = vec![0x55u8; data.len()];
+                for n in 0.. {
+                    if stop.load(Ordering::SeqCst) {
+                        break;
+                    }
+                    let _ = http
+                        .put(&url)
+                        .body(if n % 2 == 0 {
+                            junk.clone()
+                        } else {
+                            data.clone()
+                        })
+                        .send();
+                }
+            })
+        };
+        std::thread::sleep(Duration::from_millis(5));
+        let c: CommitResponse = ts
+            .call(
+                &tok,
+                "/v1/media/commit",
+                &CommitRequest {
+                    staging_keys: vec![staging_key.clone()],
+                },
+            )
+            .unwrap();
+        stop.store(true, Ordering::SeqCst);
+        writer.join().unwrap();
+        let blob = ts
+            .rt
+            .block_on(
+                ts.state
+                    .objects()
+                    .get_async(&format!("blobs/{}", hex(&sha))),
+            )
+            .unwrap();
+        match (c.results[0].1, blob) {
+            (CommitResult::Stored, Some(b)) => assert!(
+                b == data,
+                "round {i}: a wrong file became blob {}",
+                hex(&sha)
+            ),
+            (CommitResult::HashMismatch, None) => {}
+            (r, b) => panic!("round {i}: {r:?} with blob {:?}", b.map(|b| b.len())),
+        }
+    }
 }
