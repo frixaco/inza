@@ -137,7 +137,7 @@ impl BrowseView {
     }
 
     /// Cards in the list (the search, deck, and tab).
-    #[cfg(test)]
+    #[cfg(any(test, feature = "screenshot"))]
     pub fn shown_count(&self) -> usize {
         self.shown.len()
     }
@@ -149,9 +149,23 @@ impl BrowseView {
             .map_or("", |(_, n)| n)
     }
 
-    #[cfg(test)]
+    #[cfg(any(test, feature = "screenshot"))]
     pub fn search_input(&self) -> Entity<InputState> {
         self.input.clone()
+    }
+
+    /// Scrolls the list to a row (the bench).
+    #[cfg(feature = "screenshot")]
+    pub fn scroll_to(&mut self, row: usize, cx: &mut Context<Self>) {
+        let row = row.min(self.shown.len().saturating_sub(1));
+        self.scroll.scroll_to_item(row, ScrollStrategy::Top);
+        cx.notify();
+    }
+
+    /// ↓ (the bench).
+    #[cfg(feature = "screenshot")]
+    pub fn select_next(&mut self, _: &mut Window, cx: &mut Context<Self>) {
+        self.step(1, cx);
     }
 
     /// Opened: the search has the focus, the list is fresh.

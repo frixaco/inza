@@ -211,8 +211,8 @@ impl InzaApp {
         }
     }
 
-    /// The screen on show as `V`, for tests.
-    #[cfg(test)]
+    /// The screen on show as `V`, for tests and the bench.
+    #[cfg(any(test, feature = "screenshot"))]
     pub fn page<V: 'static>(&self) -> Option<Entity<V>> {
         self.page.view().downcast::<V>().ok()
     }
