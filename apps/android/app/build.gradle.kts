@@ -215,6 +215,8 @@ android {
     testOptions {
         unitTests {
             isIncludeAndroidResources = true
+            // Plain JVM tests of the core facade pass through its trace sections (android.os.Trace).
+            isReturnDefaultValues = true
             all { test ->
                 // Screenshot tests read the fixtures straight from the Rust crate.
                 test.inputs.dir(cardFixtures).withPathSensitivity(PathSensitivity.RELATIVE)
@@ -277,6 +279,7 @@ dependencies {
     implementation(libs.kotlinx.coroutines.android)
     implementation(libs.okhttp)
     implementation(libs.androidsvg)
+    implementation(libs.androidx.tracing)
     // UniFFI's Kotlin bindings call the native library through JNA.
     implementation("${libs.jna.get()}@aar")
     implementation(libs.compose.ui.tooling.preview)

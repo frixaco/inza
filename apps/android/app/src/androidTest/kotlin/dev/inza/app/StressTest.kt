@@ -72,6 +72,8 @@ class StressTest {
         val mi = Debug.MemoryInfo().also(Debug::getMemoryInfo)
         val rt = Runtime.getRuntime()
         log("memory: pss ${mi.totalPss / 1024} MB, java heap ${(rt.totalMemory() - rt.freeMemory()) shr 20} MB, native ${Debug.getNativeHeapAllocatedSize() shr 20} MB")
+        // Where the PSS is: the same summary as `dumpsys meminfo` (KB).
+        log("memory parts (MB): " + mi.memoryStats.entries.joinToString(", ") { (k, v) -> "${k.removePrefix("summary.")} ${v.toInt() / 1024}" })
     }
 
     @Test

@@ -10,6 +10,7 @@ import dev.inza.app.account.SignIn
 import dev.inza.app.core.Core
 import dev.inza.app.core.CoreMathEngine
 import dev.inza.app.core.CoreTypedComparer
+import dev.inza.app.core.NativeMemory
 import dev.inza.app.media.MediaRepository
 import dev.inza.app.media.Playback
 import dev.inza.app.sync.SharedHttp
@@ -47,7 +48,7 @@ class AppGraph(context: Context, val account: Account) {
 
     private fun open() = AccountStore.open(file.absolutePath).also { synchronized(stores) { stores += it } }
 
-    val core = Core(open(), aside = lazy { open() })
+    val core = Core(open(), aside = lazy { open() }, afterSlowCall = NativeMemory::release)
     val signIn = SignIn(account, SharedHttp, BuildConfig.OAUTH_CLIENT_ID)
     val sync = SyncController(
         core = core,
@@ -100,6 +101,11 @@ class InzaApplication : Application() {
     private val account by lazy { Account(this) }
     private val current = MutableStateFlow<Result<AppGraph>?>(null)
     private var foreground = false
+
+    override fun onCreate() {
+        super.onCreate()
+        NativeMemory.enable()
+    }
 
     /** The graph of the open database, or why it could not be opened (the native core failed to load, a broken database). */
     val graph: Result<AppGraph>
