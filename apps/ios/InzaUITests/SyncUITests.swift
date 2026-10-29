@@ -15,8 +15,8 @@ final class SyncUITests: XCTestCase {
 
     /// Signs in, imports the sample deck, and waits until the server has it.
     @MainActor
-    private func signedInWithSample(_ api: ServerAPI) throws -> XCUIApplication {
-        let app = launch(api.signIn, appearance: appearance)
+    private func signedInWithSample(_ api: ServerAPI, through proxy: FaultProxy? = nil) throws -> XCUIApplication {
+        let app = launch(proxy.map { ["-devSignIn", api.account, "-server", $0.server.absoluteString] } ?? api.signIn, appearance: appearance)
         app.importSampleFromEmptyState()
         waitUntil(30, "the import reached the server") { (try? api.note(oxygen)) != nil }
         return app
@@ -41,11 +41,16 @@ final class SyncUITests: XCTestCase {
 
     /// SYNC §6.1, §6.2: the server and the phone change one field
     /// differently; the phone shows both, the learner keeps the phone's,
-    /// and the server gets it.
+    /// and the server gets it. The phone is offline while both change:
+    /// online, the live channel brings the server's change at once.
     @MainActor
     func testConflictShowsBothVersionsAndResolves() throws {
         let api = try ServerAPI.fromEnvironment(account: "ios-ui-conflict-\(UUID().uuidString)")
-        let app = try signedInWithSample(api)
+        let proxy = try FaultProxy.fromEnvironment()
+        try proxy.offline(false)
+        let app = try signedInWithSample(api, through: proxy)
+        try proxy.offline(true)
+        defer { try? proxy.offline(false) }
         try api.setPrompt(oxygen, "Server version")
 
         app.decksMenu("Browse cards")
@@ -58,6 +63,10 @@ final class SyncUITests: XCTestCase {
         app.replaceText(prompt, with: "Phone version")
         app.navigationBars["Edit note"].buttons["Save"].tap()
 
+        try proxy.offline(false)
+        // Sync now, not after the backoff of the offline failures.
+        app.openSettings()
+        app.buttons["Sync now"].tap()
         app.showDecks()
         let issues = app.buttons["1 sync issue to resolve"]
         XCTAssertTrue(issues.waitForExistence(timeout: 30))
