@@ -33,6 +33,10 @@ actions!(
 
 const ROW_HEIGHT: f32 = 44.0;
 
+/// Typing in the search searches when the keys pause this long: each
+/// search reads every card, and one search per key would queue them.
+const SEARCH_AFTER: std::time::Duration = std::time::Duration::from_millis(200);
+
 /// The state tabs. A card is in exactly one of New, Learning, Review
 /// (by phase); Suspended is across them.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -92,7 +96,7 @@ impl BrowseView {
                 &input,
                 window,
                 |this, _, ev: &InputEvent, window, cx| match ev {
-                    InputEvent::Change => this.reload(cx),
+                    InputEvent::Change => this.search_soon(cx),
                     // ↵ in the search goes to the list.
                     InputEvent::PressEnter { .. } => {
                         this.focus.focus(window, cx);
@@ -181,6 +185,15 @@ impl BrowseView {
     pub fn set_deck(&mut self, deck: Option<String>, cx: &mut Context<Self>) {
         self.deck = deck;
         self.reload(cx);
+    }
+
+    /// Searches when the typing pauses ([`SEARCH_AFTER`]).
+    fn search_soon(&mut self, cx: &mut Context<Self>) {
+        let timer = cx.background_executor().timer(SEARCH_AFTER);
+        self.search = cx.spawn(async move |this, cx| {
+            timer.await;
+            this.update(cx, |this, cx| this.reload(cx)).ok();
+        });
     }
 
     /// Reads the cards again off the main thread (each search reads every

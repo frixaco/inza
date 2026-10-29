@@ -142,9 +142,14 @@ impl Harness<'_> {
         self.cx.simulate_keystrokes(keys);
     }
 
-    /// Text typed into the focused field.
+    /// Text typed into the focused field, then a pause (a search waits
+    /// for one).
     pub fn type_text(&mut self, text: &str) {
         self.cx.simulate_input(text);
+        self.cx
+            .executor()
+            .advance_clock(std::time::Duration::from_secs(1));
+        self.cx.run_until_parked();
     }
 
     /// Clicks the middle of the element with this debug selector, such as
