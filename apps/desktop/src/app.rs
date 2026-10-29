@@ -195,8 +195,24 @@ impl InzaApp {
         app
     }
 
+    /// The screen on show, for tests.
+    #[cfg(test)]
+    pub fn showing(&self) -> &'static str {
+        match self.page {
+            Page::Decks(_) => "decks",
+            Page::Study(_) => "study",
+            Page::Import(_) => "import",
+            Page::Browse(_) => "browse",
+            Page::Stats(_) => "stats",
+            Page::Conflicts(_) => "conflicts",
+            Page::Settings(_) => "settings",
+            Page::Edit(_) => "edit",
+            Page::Deck(_) => "deck",
+        }
+    }
+
     /// The study screen, if a session was started (tests and screenshots).
-    #[cfg(feature = "screenshot")]
+    #[cfg(any(test, feature = "screenshot"))]
     pub fn study(&self) -> Option<&Entity<StudyView>> {
         self.study.as_ref()
     }

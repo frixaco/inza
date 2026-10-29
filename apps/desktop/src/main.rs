@@ -22,6 +22,8 @@ mod screenshot;
 mod state;
 mod status;
 mod sync;
+#[cfg(test)]
+mod tests;
 mod text;
 mod theme;
 mod ui;

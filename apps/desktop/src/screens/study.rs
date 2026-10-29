@@ -144,6 +144,17 @@ impl StudyView {
         self.card.as_ref().map(|c| c.entry.card_id.as_str())
     }
 
+    /// The typed-answer field, for tests.
+    #[cfg(test)]
+    pub fn typed_text(&self, cx: &App) -> String {
+        self.typed.read(cx).value().to_string()
+    }
+
+    #[cfg(test)]
+    pub fn tally(&self) -> [u32; 4] {
+        self.tally
+    }
+
     /// Shows the next card of the queue, or the end of the session.
     fn next(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let next = self.state.read(cx).store().next_card(&self.filter);
