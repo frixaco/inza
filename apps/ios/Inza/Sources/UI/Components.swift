@@ -468,7 +468,9 @@ class ScrollingFormViewController: UIViewController {
         wide.priority = .required - 1
         NSLayoutConstraint.activate([
             scroll.topAnchor.constraint(equalTo: view.topAnchor),
-            scroll.bottomAnchor.constraint(equalTo: view.bottomAnchor),
+            // Ends at the keyboard, so the last fields and Save scroll
+            // into view above it.
+            scroll.bottomAnchor.constraint(equalTo: view.keyboardLayoutGuide.topAnchor),
             scroll.leadingAnchor.constraint(equalTo: view.leadingAnchor),
             scroll.trailingAnchor.constraint(equalTo: view.trailingAnchor),
             column.topAnchor.constraint(equalTo: g.topAnchor, constant: 16),

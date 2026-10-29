@@ -86,8 +86,15 @@ final class TimeZonePickerViewController: UITableViewController, UISearchResults
 
     override func tableView(_ tableView: UITableView, didSelectRowAt indexPath: IndexPath) {
         let id = sections[indexPath.section].zones[indexPath.row]
-        navigationItem.searchController?.isActive = false
         onPick(id)
-        navigationController?.popViewController(animated: true)
+        // An active search is a presented controller; UIKit drops a pop
+        // while it animates away, so it goes first, at once.
+        guard let search = navigationItem.searchController, search.isActive else {
+            navigationController?.popViewController(animated: true)
+            return
+        }
+        search.dismiss(animated: false) { [weak self] in
+            self?.navigationController?.popViewController(animated: true)
+        }
     }
 }
