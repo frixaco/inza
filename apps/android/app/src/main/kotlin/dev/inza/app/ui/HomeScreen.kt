@@ -1,6 +1,7 @@
 package dev.inza.app.ui
 
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.ReportDrawnWhen
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -111,6 +112,8 @@ fun HomeScreen(ctx: ScreenContext) {
     var selected by rememberSaveable(stateSaver = OpenDeck) { mutableStateOf<DeckView?>(null) }
     var menu by remember { mutableStateOf<DeckView?>(null) }
     val data = loaded.value
+    // Startup is done when the deck list shows its decks with their counts.
+    ReportDrawnWhen { data != null || loaded.error != null }
     val state = HomeState(
         decks = data?.first,
         total = data?.second ?: DueCounts(),
@@ -195,7 +198,7 @@ fun HomeContent(state: HomeState, actions: HomeActions, selected: String?) {
             )
             return@Column
         }
-        LazyColumn(Modifier.fillMaxSize()) {
+        LazyColumn(Modifier.fillMaxSize().testTag("deck-list")) {
             item {
                 Centered {
                     Spacer(Modifier.height(8.dp))

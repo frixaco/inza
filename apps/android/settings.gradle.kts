@@ -18,3 +18,4 @@ rootProject.name = "inza-android"
 
 include(":cardview")
 include(":app")
+include(":benchmark")

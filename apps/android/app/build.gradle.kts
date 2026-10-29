@@ -207,6 +207,21 @@ android {
         buildConfig = true
     }
 
+    buildTypes {
+        release {
+            isMinifyEnabled = true
+            isShrinkResources = true
+            proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
+        }
+        // The release build, signed with the debug key and with a seed provider
+        // (src/benchmark), for the macrobenchmarks in :benchmark.
+        create("benchmark") {
+            initWith(getByName("release"))
+            signingConfig = signingConfigs.getByName("debug")
+            matchingFallbacks += "release"
+        }
+    }
+
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
@@ -237,10 +252,13 @@ androidComponents {
     val ndkDirectory = sdkComponents.ndkDirectory
     onVariants { variant ->
         val name = variant.name.replaceFirstChar { it.uppercase() }
-        val copy = tasks.register<CopyCardFixtures>("copy${name}CardFixtures") {
-            fixturesDir.set(cardFixtures)
+        // Only the debug gallery shows the fixtures.
+        if (variant.buildType == "debug") {
+            val copy = tasks.register<CopyCardFixtures>("copy${name}CardFixtures") {
+                fixturesDir.set(cardFixtures)
+            }
+            variant.sources.assets?.addGeneratedSourceDirectory(copy, CopyCardFixtures::outputDir)
         }
-        variant.sources.assets?.addGeneratedSourceDirectory(copy, CopyCardFixtures::outputDir)
 
         val sample = tasks.register<ZipSampleDeck>("zip${name}SampleDeck") {
             deckDir.set(sampleDeck)
@@ -280,6 +298,11 @@ dependencies {
     implementation(libs.okhttp)
     implementation(libs.androidsvg)
     implementation(libs.androidx.tracing)
+    // Installs the baseline profile (src/main/baseline-prof.txt) where no store does.
+    implementation(libs.profileinstaller)
+    // Composable functions as trace sections, for the recomposition counts of :benchmark.
+    "benchmarkImplementation"(platform(libs.compose.bom))
+    "benchmarkImplementation"(libs.compose.runtime.tracing)
     // UniFFI's Kotlin bindings call the native library through JNA.
     implementation("${libs.jna.get()}@aar")
     implementation(libs.compose.ui.tooling.preview)
