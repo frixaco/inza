@@ -161,8 +161,6 @@ button { font: inherit; }
 .card__back { width: 100%; max-width: 560px; }
 /* The front stays where it is on the reveal; the answer appears below it. */
 .study .card__face { justify-content: flex-start; padding-top: 56px; }
-.card:not(.is-revealed) .card__back { visibility: hidden; }
-.card__back[aria-hidden="true"] * { visibility: hidden; }
 
 /* Content colors: seven names (DECK §6), readable on both themes */
 .cc-red { color: var(--again-ink); } .cc-green { color: var(--good-ink); } .cc-blue { color: var(--easy-ink); }
@@ -280,6 +278,14 @@ button { font: inherit; }
 .deck-row__stretch { text-decoration: none; outline: none; }
 .deck-row__stretch::after { content: ""; position: absolute; inset: 0; border-radius: inherit; }
 .deck-row__opts { position: relative; z-index: 1; }
+.deck-row__sub > * { white-space: nowrap; }
+/* Phones: title on its own line; Options and the counts below it. */
+@media (max-width: 640px) {
+  .deck-row--link .deck-row__main { flex-wrap: wrap; row-gap: 4px; }
+  .deck-row--link .deck-row__text { flex-basis: 100%; }
+  .deck-row--link .deck-row__opts { margin-right: auto; margin-left: -12px; }
+  .decks__head { display: none; }
+}
 
 /* ── Stats forecast ────────────────────────────────────────── */
 .forecast { display: flex; align-items: flex-end; gap: 3px; height: 120px; }
