@@ -81,17 +81,23 @@ function StatsPage() {
           </section>
           <section className="section">
             <div className="section__head"><span className="legend legend--ink">Forecast</span><span className="legend">{fmtInt(total)} due in 30 days</span></div>
-            <div className="forecast" role="img" aria-label={`Cards due per day for 30 days, ${total} in total`}>
-              {s.forecast.map((f, i) => {
-                const n = f.learning + f.review
-                return (
-                  <div key={f.day} className="forecast__day" title={`${i === 0 ? 'Today' : `In ${i} d`}: ${n}`}>
-                    <i style={{ height: `${(n / max) * 100}%` }} className={i === 0 ? 'is-today-bar' : undefined} />
-                  </div>
-                )
-              })}
-            </div>
-            <div className="heatmap__legend"><span>Today</span><span>30 days</span></div>
+            {total === 0 ? (
+              <p className="t-small">Nothing is due in the next 30 days.</p>
+            ) : (
+              <>
+                <div className="forecast" role="img" aria-label={`Cards due per day for 30 days, ${total} in total, at most ${max} in one day`}>
+                  {s.forecast.map((f, i) => {
+                    const n = f.learning + f.review
+                    return (
+                      <div key={f.day} className="forecast__day" title={`${i === 0 ? 'Today' : i === 1 ? 'Tomorrow' : `In ${i} days`}: ${fmtInt(n)}`}>
+                        <i style={{ height: `${(n / max) * 100}%` }} className={i === 0 ? 'is-today-bar' : undefined} />
+                      </div>
+                    )
+                  })}
+                </div>
+                <div className="heatmap__legend"><span>Today</span><span>Busiest day {fmtInt(max)}</span><span>30 days</span></div>
+              </>
+            )}
           </section>
         </>
       ) : st.loading ? <p className="t-meta">Loading…</p> : null}
