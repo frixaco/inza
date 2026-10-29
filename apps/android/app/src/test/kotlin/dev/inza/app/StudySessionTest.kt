@@ -68,6 +68,24 @@ class StudySessionTest {
         assertEquals("the counts are the queue's", core.queue(deck).counts, session.counts)
     }
 
+    /** The app's own wiring: the deck list's counts see an answer at once (no connection with a stale study index). */
+    @Test
+    fun theDeckListCountsFollowAnAnswer() = runBlocking<Unit> {
+        val context = ApplicationProvider.getApplicationContext<android.content.Context>()
+        val graph = AppGraph(context, dev.inza.app.account.Account(context))
+        try {
+            val core = graph.core
+            val deck = core.applyImport(core.prepareImport(System.getProperty("inza.sampleDeck")!!), ImportChoices()).deckId
+            val before = core.summaries().first.single { it.deck.id == deck }.counts
+            core.answer(core.next(deck).second!!.cardId, Grade.Good, 1_000, deck)
+            val after = core.summaries().first.single { it.deck.id == deck }.counts
+            assertEquals(before.new - 1, after.new)
+            assertEquals(core.queue(deck).counts, after)
+        } finally {
+            graph.close()
+        }
+    }
+
     @Test
     fun theBackIsReadBeforeTheRevealAndAgainAfterAChange() = runBlocking<Unit> {
         val real = AccountStore.open(File(dir, "inza.sqlite").absolutePath)

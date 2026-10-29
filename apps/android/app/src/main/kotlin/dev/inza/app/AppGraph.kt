@@ -48,7 +48,9 @@ class AppGraph(context: Context, val account: Account) {
 
     private fun open() = AccountStore.open(file.absolutePath).also { synchronized(stores) { stores += it } }
 
-    val core = Core(open(), aside = lazy { open() }, afterSlowCall = NativeMemory::release)
+    // One connection for the screens: the core's study index sees only the writes of its own
+    // connection, and deck counts take milliseconds, so the deck list needs no connection of its own.
+    val core = Core(open(), afterSlowCall = NativeMemory::release)
     val signIn = SignIn(account, SharedHttp, BuildConfig.OAUTH_CLIENT_ID)
     val sync = SyncController(
         core = core,
