@@ -35,7 +35,7 @@ export function CardBack(p: CardViewProps) {
   const answer = p.tree.answer ?? []
   return (
     <div className="cf cf-back" lang={p.tree.lang}>
-      {answer.map((s, i) => <SectionView key={i} s={s} {...p} back />)}
+      {answer.map((s, i) => <SectionView key={i} s={s} {...p} back roles={i === 0 ? backRoles(s, p.tree.lang) : undefined} />)}
       {p.tree.personal?.length ? (
         <div className="cf-personal">
           {p.tree.personal.map((part) => <PartView key={part.key} part={part} {...p} />)}
@@ -45,11 +45,27 @@ export function CardBack(p: CardViewProps) {
   )
 }
 
-function SectionView({ s, back, ...p }: { s: Section; back?: boolean } & CardViewProps) {
+/** How each part of the answer looks (design system B.2): the first part
+ *  is the answer; a later short part in the card's language is an example
+ *  sentence, and a part in another language right after one is its gloss. */
+type Role = 'sentence' | 'gloss' | undefined
+
+function backRoles(s: Section, lang?: string): Role[] {
+  if (s.type !== 'content') return []
+  const roles: Role[] = []
+  s.parts.forEach((part, i) => {
+    if (i === 0 || isLong(part) || part.label || !part.blocks?.length) roles.push(undefined)
+    else if (lang && part.lang === lang) roles.push('sentence')
+    else roles.push(roles[i - 1] === 'sentence' && part.lang !== lang ? 'gloss' : undefined)
+  })
+  return roles
+}
+
+function SectionView({ s, back, roles, ...p }: { s: Section; back?: boolean; roles?: Role[] } & CardViewProps) {
   switch (s.type) {
     case 'content': {
-      const parts = s.parts.map((part) => (
-        <PartView key={part.key} part={part} long={back && isLong(part)} {...p} />
+      const parts = s.parts.map((part, i) => (
+        <PartView key={part.key} part={part} long={back && isLong(part)} role={roles?.[i]} {...p} />
       ))
       if (s.collapsed) return <Hint>{parts}</Hint>
       return <>{parts}</>
@@ -105,12 +121,12 @@ function isLong(part: PartNode): boolean {
   return b.length > 1 || b.some((x) => x.type !== 'paragraph')
 }
 
-function PartView({ part, long, ...p }: { part: PartNode; long?: boolean } & CardViewProps) {
+function PartView({ part, long, role, ...p }: { part: PartNode; long?: boolean; role?: Role } & CardViewProps) {
   const beside = part.media?.filter((m) => m.placement === 'beside_text') ?? []
   const below = part.media?.filter((m) => m.placement === 'below_text') ?? []
   const standalone = part.media?.filter((m) => m.placement === 'standalone') ?? []
   return (
-    <div className={`cf-part${long ? ' cf-part--long' : ''}`} lang={part.lang} dir={part.dir}>
+    <div className={`cf-part${long ? ' cf-part--long' : ''}${role ? ` cf-part--${role}` : ''}`} lang={part.lang} dir={part.dir}>
       {part.label ? <span className="legend">{part.label}</span> : null}
       {part.blocks?.length ? (
         <div className="cf-blocks">

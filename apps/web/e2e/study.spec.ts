@@ -163,3 +163,27 @@ test('undo names what it takes back, in study and anywhere with ⌘Z', async ({ 
   await page.goto(`/edit/${encodeURIComponent('e2e/chem:hydrogen')}`)
   await expect(page.getByRole('textbox', { name: 'Answer', exact: true })).toHaveValue('H')
 })
+
+test('the card follows the design system (B.2): deck and note in the bar; answer, example sentence and gloss sizes', async ({ browser }) => {
+  const { page } = await device(browser)
+  await importFolder(page, writeDeck({
+    'deck.yaml': manifest('example/kaishi', 'Kaishi 1.5k'),
+    'notes/a.yaml': `notes:
+  - id: '0312'
+    type: prompt_response
+    language: ja
+    prompt: <ruby>元気<rt>げんき</rt></ruby>
+    answer:
+      - {html: 'healthy, energetic', language: en}
+      - html: 私はアンです。
+      - {html: I am Ann., language: en}
+`,
+  }))
+  await page.goto('/study')
+  await expect(page.locator('.card__bar .legend')).toHaveText('Kaishi 1.5k · 0312')
+  await page.keyboard.press('Space')
+  const size = (text: string) => page.locator('.cf-back .cf-part', { hasText: text }).evaluate((el) => getComputedStyle(el).fontSize)
+  expect(await size('healthy, energetic')).toBe('22px')
+  expect(await size('私はアンです。')).toBe('26px')
+  expect(await size('I am Ann.')).toBe('14px')
+})
