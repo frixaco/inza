@@ -691,6 +691,18 @@ fn entry_points_keep_accounts_apart() {
         "{www}"
     );
 
+    // API errors are JSON, also for a body that is not JSON.
+    let r = ts
+        .http
+        .post(format!("{}/v1/api/tools/list_decks", ts.url))
+        .bearer_auth(&alice)
+        .header("content-type", "application/json")
+        .body("{")
+        .send()
+        .unwrap();
+    assert!(r.status().is_client_error(), "{}", r.status());
+    let v: Value = r.json().expect("a JSON error");
+    assert_eq!(v["kind"], "invalid", "{v}");
     let (st, v) = api(&ts, &alice, "/v1/api/tools/no_such_tool", json!({}));
     assert_eq!((st, &v["kind"]), (422, &json!("invalid")), "{v}");
     let (st, v) = api(&ts, &alice, "/v1/api/ops/missing_media", json!({}));

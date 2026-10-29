@@ -14,6 +14,7 @@
 //! deck format errors carry the validator's problems, as `inza deck check
 //! --json` does.
 
+use axum::body::Bytes;
 use axum::extract::{Path, State};
 use axum::http::HeaderMap;
 use axum::response::{IntoResponse, Response};
@@ -49,6 +50,17 @@ fn err(e: OpError) -> Response {
     (e.status(), Json(e.to_json())).into_response()
 }
 
+/// The JSON arguments of a call; an empty body is `empty`. A body that is
+/// not JSON is an error in the JSON form of every API error.
+#[allow(clippy::result_large_err)]
+fn args(body: &[u8], empty: Value) -> Result<Value, Response> {
+    if body.iter().all(u8::is_ascii_whitespace) {
+        return Ok(empty);
+    }
+    serde_json::from_slice(body)
+        .map_err(|e| err(crate::ops::invalid(format!("the body is not JSON: {e}"))))
+}
+
 async fn me(Authed(c): Authed) -> Json<Value> {
     Json(json!({"account": c.account.0, "scopes": c.scopes, "expires_at": c.exp}))
 }
@@ -65,9 +77,12 @@ async fn call_tool(
     State(ops): State<CoreOps>,
     Authed(c): Authed,
     Path(name): Path<String>,
-    body: Option<Json<Value>>,
+    body: Bytes,
 ) -> Response {
-    let args = body.map(|Json(v)| v).unwrap_or(Value::Null);
+    let args = match args(&body, Value::Null) {
+        Ok(a) => a,
+        Err(r) => return r,
+    };
     match tools::call(&ops, &c.account, Source::Api, &name, args).await {
         Ok(v) => Json(v).into_response(),
         Err(e) => err(e),
@@ -83,12 +98,15 @@ async fn call_op(
     Authed(c): Authed,
     Path(op): Path<String>,
     headers: HeaderMap,
-    body: Option<Json<Value>>,
+    body: Bytes,
 ) -> Response {
     if DEVICE_ONLY.contains(&op.as_str()) {
         return err(crate::ops::invalid(format!("`{op}` runs on devices only")));
     }
-    let args = body.map(|Json(v)| v).unwrap_or_else(|| json!({}));
+    let args = match args(&body, json!({})) {
+        Ok(a) => a,
+        Err(r) => return r,
+    };
     let key = headers
         .get("idempotency-key")
         .and_then(|v| v.to_str().ok())
