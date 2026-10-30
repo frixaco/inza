@@ -590,6 +590,10 @@ struct Saved {
 struct Cache {
     records: HashMap<RecordKey, Option<Record>>,
     dirty_records: HashSet<RecordKey>,
+    /// What Postgres holds for the dirty records that the transaction
+    /// read before it changed them, so the flush writes only the rows
+    /// that differ.
+    stored_records: HashMap<RecordKey, Option<Record>>,
     card_events: HashMap<EventId, Option<CardEvent>>,
     dirty_card_events: HashSet<EventId>,
     remaps: HashMap<RecordId, Option<Remap>>,
@@ -948,6 +952,7 @@ impl PgTx {
         }
         let c = &mut self.c;
         let records = take_dirty(&mut c.dirty_records, &c.records);
+        let stored_records = std::mem::take(&mut c.stored_records);
         let card_events = take_dirty(&mut c.dirty_card_events, &c.card_events);
         let remaps = take_dirty(&mut c.dirty_remaps, &c.remaps);
         let card_states = take_dirty(&mut c.dirty_card_states, &c.card_states);
@@ -961,7 +966,7 @@ impl PgTx {
         let digests = std::mem::take(&mut c.dirty_digests);
         let account = std::mem::take(&mut c.account);
 
-        self.flush_records(records)?;
+        self.flush_records(records, stored_records)?;
         self.flush_card_events(card_events)?;
         self.flush_remaps(remaps)?;
         self.flush_card_states(card_states)?;
@@ -990,52 +995,124 @@ impl PgTx {
         .map(|_| ())
     }
 
-    /// Records: their fields and tags are replaced as a whole.
-    fn flush_records(&mut self, recs: Vec<(RecordKey, Option<Record>)>) -> Result<()> {
+    /// Records: only the rows that differ from what Postgres holds
+    /// ([`Cache::stored_records`]). A record that the transaction did not
+    /// read first has its fields and tags replaced as a whole.
+    fn flush_records(
+        &mut self,
+        recs: Vec<(RecordKey, Option<Record>)>,
+        mut stored: HashMap<RecordKey, Option<Record>>,
+    ) -> Result<()> {
         if recs.is_empty() {
             return Ok(());
         }
-        let acc = self.account.clone();
-        let rtypes: Vec<i32> = recs.iter().map(|(k, _)| k.rtype as i32).collect();
-        let ids: Vec<Vec<u8>> = recs.iter().map(|(k, _)| k.id.0.clone()).collect();
-        for t in ["fields", "tags"] {
-            self.q_exec(
-                query::<Postgres>(AssertSqlSafe(format!(
-                    "DELETE FROM {t} WHERE account_id = $1 AND (rtype, id) IN
-                     (SELECT * FROM UNNEST($2::int4[], $3::bytea[]))"
-                )))
-                .bind(acc.clone())
-                .bind(rtypes.clone())
-                .bind(ids.clone()),
-            )?;
+        // Records deleted, and records whose stored rows are unknown.
+        let (mut gone, mut unknown) = (KeyCols::default(), KeyCols::default());
+        let mut heads = RecordCols::default();
+        // New fields are inserted, changed ones updated: an upsert of every
+        // row costs half as much again as an insert (10 000 new notes:
+        // 190 000 field rows).
+        let mut fields = FieldCols::default();
+        let (mut changed, mut gone_fields) = (FieldCols::default(), FieldCols::default());
+        let (mut tags, mut gone_tags) = (TagCols::default(), TagCols::default());
+        for (k, new) in &recs {
+            let Some(new) = new else {
+                gone.push(k);
+                continue;
+            };
+            let old = match stored.remove(k) {
+                Some(old) => old,
+                None => {
+                    unknown.push(k);
+                    None
+                }
+            };
+            let old = old.as_ref();
+            if old.is_none_or(|o| {
+                (o.status, &o.version, o.last_event) != (new.status, &new.version, new.last_event)
+            }) {
+                heads.push(k, new);
+            }
+            for (fid, f) in &new.fields {
+                match old.and_then(|o| o.fields.get(fid)) {
+                    None => fields.push(k, *fid, f),
+                    Some(x) if x != f => changed.push(k, *fid, f),
+                    Some(_) => {}
+                }
+            }
+            for tag in &new.tags {
+                if !old.is_some_and(|o| o.tags.contains(tag)) {
+                    tags.push(k, tag);
+                }
+            }
+            if let Some(o) = old {
+                for (fid, f) in o
+                    .fields
+                    .iter()
+                    .filter(|(fid, _)| !new.fields.contains_key(fid))
+                {
+                    gone_fields.push(k, *fid, f);
+                }
+                for tag in o.tags.difference(&new.tags) {
+                    gone_tags.push(k, tag);
+                }
+            }
         }
-        let (gone, live): (Vec<_>, Vec<_>) = recs.iter().partition(|(_, r)| r.is_none());
-        if !gone.is_empty() {
+        for keys in [&gone, &unknown] {
+            self.delete_keys("fields", keys)?;
+            self.delete_keys("tags", keys)?;
+        }
+        self.delete_keys("records", &gone)?;
+        if !gone_fields.rtype.is_empty() {
             self.q_exec(
                 query::<Postgres>(
-                    "DELETE FROM records WHERE account_id = $1 AND (rtype, id) IN
-                     (SELECT * FROM UNNEST($2::int4[], $3::bytea[]))",
+                    "DELETE FROM fields WHERE account_id = $1 AND (rtype, id, field) IN
+                     (SELECT * FROM UNNEST($2::int4[], $3::bytea[], $4::int8[]))",
                 )
-                .bind(acc.clone())
-                .bind(gone.iter().map(|(k, _)| k.rtype as i32).collect::<Vec<_>>())
-                .bind(gone.iter().map(|(k, _)| k.id.0.clone()).collect::<Vec<_>>()),
+                .bind(self.account.clone())
+                .bind(gone_fields.rtype)
+                .bind(gone_fields.id)
+                .bind(gone_fields.field),
             )?;
         }
-        if live.is_empty() {
+        if !gone_tags.rtype.is_empty() {
+            self.q_exec(
+                query::<Postgres>(
+                    "DELETE FROM tags WHERE account_id = $1 AND (rtype, id, tag) IN
+                     (SELECT * FROM UNNEST($2::int4[], $3::bytea[], $4::text[]))",
+                )
+                .bind(self.account.clone())
+                .bind(gone_tags.rtype)
+                .bind(gone_tags.id)
+                .bind(gone_tags.tag),
+            )?;
+        }
+        self.upsert_heads(heads)?;
+        self.insert_fields(fields)?;
+        self.update_fields(changed)?;
+        self.insert_tags(tags)
+    }
+
+    /// `DELETE FROM {table}` the rows of the records `keys`.
+    fn delete_keys(&mut self, table: &str, keys: &KeyCols) -> Result<()> {
+        if keys.rtype.is_empty() {
             return Ok(());
         }
-        let mut r = RecordCols::default();
-        let mut f = FieldCols::default();
-        let mut t = TagCols::default();
-        for (k, rec) in &live {
-            let rec = rec.as_ref().expect("live");
-            r.push(k, rec);
-            for (fid, x) in &rec.fields {
-                f.push(k, *fid, x);
-            }
-            for tag in &rec.tags {
-                t.push(k, tag);
-            }
+        self.q_exec(
+            query::<Postgres>(AssertSqlSafe(format!(
+                "DELETE FROM {table} WHERE account_id = $1 AND (rtype, id) IN
+                 (SELECT * FROM UNNEST($2::int4[], $3::bytea[]))"
+            )))
+            .bind(self.account.clone())
+            .bind(keys.rtype.clone())
+            .bind(keys.id.clone()),
+        )
+        .map(|_| ())
+    }
+
+    fn upsert_heads(&mut self, r: RecordCols) -> Result<()> {
+        if r.rtype.is_empty() {
+            return Ok(());
         }
         self.q_exec(
             query::<Postgres>(
@@ -1044,7 +1121,7 @@ impl PgTx {
                  ON CONFLICT (account_id, rtype, id) DO UPDATE SET
                    status = EXCLUDED.status, ver = EXCLUDED.ver, ver_ev = EXCLUDED.ver_ev, last_ev = EXCLUDED.last_ev",
             )
-            .bind(acc.clone())
+            .bind(self.account.clone())
             .bind(r.rtype)
             .bind(r.id)
             .bind(r.bucket)
@@ -1052,9 +1129,8 @@ impl PgTx {
             .bind(r.ver)
             .bind(r.ver_ev)
             .bind(r.last_ev),
-        )?;
-        self.insert_fields(f)?;
-        self.insert_tags(t)
+        )
+        .map(|_| ())
     }
 
     fn insert_fields(&mut self, f: FieldCols) -> Result<()> {
@@ -1064,15 +1140,36 @@ impl PgTx {
         self.q_exec(
             query::<Postgres>(
                 "INSERT INTO fields (account_id, rtype, id, field, bucket, value, ver, ver_ev, last_ev)
-                 SELECT $1, * FROM UNNEST($2::int4[], $3::bytea[], $4::int8[], $5::int2[], $6::bytea[], $7::int8[], $8::bytea[], $9::bytea[])
-                 ON CONFLICT (account_id, rtype, id, field) DO UPDATE SET
-                   value = EXCLUDED.value, ver = EXCLUDED.ver, ver_ev = EXCLUDED.ver_ev, last_ev = EXCLUDED.last_ev",
+                 SELECT $1, * FROM UNNEST($2::int4[], $3::bytea[], $4::int8[], $5::int2[], $6::bytea[], $7::int8[], $8::bytea[], $9::bytea[])",
             )
             .bind(self.account.clone())
             .bind(f.rtype)
             .bind(f.id)
             .bind(f.field)
             .bind(f.bucket)
+            .bind(f.value)
+            .bind(f.ver)
+            .bind(f.ver_ev)
+            .bind(f.last_ev),
+        )
+        .map(|_| ())
+    }
+
+    fn update_fields(&mut self, f: FieldCols) -> Result<()> {
+        if f.rtype.is_empty() {
+            return Ok(());
+        }
+        self.q_exec(
+            query::<Postgres>(
+                "UPDATE fields f SET value = u.value, ver = u.ver, ver_ev = u.ver_ev, last_ev = u.last_ev
+                 FROM UNNEST($2::int4[], $3::bytea[], $4::int8[], $5::bytea[], $6::int8[], $7::bytea[], $8::bytea[])
+                   AS u(rtype, id, field, value, ver, ver_ev, last_ev)
+                 WHERE f.account_id = $1 AND f.rtype = u.rtype AND f.id = u.id AND f.field = u.field",
+            )
+            .bind(self.account.clone())
+            .bind(f.rtype)
+            .bind(f.id)
+            .bind(f.field)
             .bind(f.value)
             .bind(f.ver)
             .bind(f.ver_ev)
@@ -1088,8 +1185,7 @@ impl PgTx {
         self.q_exec(
             query::<Postgres>(
                 "INSERT INTO tags (account_id, rtype, id, tag, bucket)
-                 SELECT $1, * FROM UNNEST($2::int4[], $3::bytea[], $4::text[], $5::int2[])
-                 ON CONFLICT DO NOTHING",
+                 SELECT $1, * FROM UNNEST($2::int4[], $3::bytea[], $4::text[], $5::int2[])",
             )
             .bind(self.account.clone())
             .bind(t.rtype)
@@ -1326,6 +1422,20 @@ fn take_dirty<K: Clone + Eq + std::hash::Hash, V: Clone>(
         .collect()
 }
 
+/// The keys of records, for one `… IN (SELECT * FROM UNNEST(…))`.
+#[derive(Default)]
+struct KeyCols {
+    rtype: Vec<i32>,
+    id: Vec<Vec<u8>>,
+}
+
+impl KeyCols {
+    fn push(&mut self, k: &RecordKey) {
+        self.rtype.push(k.rtype as i32);
+        self.id.push(k.id.0.clone());
+    }
+}
+
 /// Columns of `records` rows, for one `INSERT … UNNEST`.
 #[derive(Default)]
 struct RecordCols {
@@ -1551,8 +1661,13 @@ impl StateRead for PgTx {
 impl StateStore for PgTx {
     fn put_record(&mut self, key: &RecordKey, rec: Option<&Record>) -> Result<()> {
         self.check_write()?;
-        self.c.records.insert(key.clone(), rec.cloned());
-        self.c.dirty_records.insert(key.clone());
+        let c = &mut self.c;
+        if let Some(old) = c.records.insert(key.clone(), rec.cloned())
+            && !c.dirty_records.contains(key)
+        {
+            c.stored_records.insert(key.clone(), old);
+        }
+        c.dirty_records.insert(key.clone());
         Ok(())
     }
 
