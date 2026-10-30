@@ -218,6 +218,46 @@ fn browse_keeps_the_selected_row_in_view(cx: &mut TestAppContext) {
     assert!(h.drawn("row 299"));
 }
 
+/// Browse holds pages of the search, not every card: at the end of a
+/// long list the pages at the top are gone, and they load again when the
+/// list scrolls back.
+#[gpui_kit::test]
+fn browse_loads_pages_as_the_list_scrolls(cx: &mut TestAppContext) {
+    use gpui_kit::{Modifiers, ScrollDelta, ScrollEvent, point, px};
+    let mut h = open_with(cx, &[plain_deck("test/long", "Long", "l", 1500)]);
+    h.go(Route::Browse(None));
+    h.keys("escape");
+    let browse = h.page::<BrowseView>();
+    let loaded = |h: &mut super::Harness| browse.read_with(h.cx, |b, _| b.loaded_rows());
+    assert_eq!(browse.read_with(h.cx, |b, _| b.shown_count()), 1500);
+    assert!(loaded(&mut h) < 1500);
+    let list = h.cx.debug_bounds("cards").expect("the list");
+    let scroll = |h: &mut super::Harness, y: f32| {
+        h.cx.simulate_event(ScrollEvent {
+            position: list.center(),
+            delta: ScrollDelta::Pixels(point(px(0.0), px(y))),
+            ..Default::default()
+        });
+        h.run();
+    };
+    scroll(&mut h, -100_000.0);
+    assert!(h.drawn("row 1499"));
+    assert!(loaded(&mut h) < 1500, "the top pages went");
+    let click = |h: &mut super::Harness, row: &'static str| {
+        let b = h.cx.debug_bounds(row).unwrap();
+        h.cx.simulate_click(b.center(), Modifiers::none());
+        h.run();
+        browse.read_with(h.cx, |b, _| b.selected_card().map(str::to_string))
+    };
+    // The last row in card ID order.
+    assert_eq!(
+        click(&mut h, "row 1499").as_deref(),
+        Some("test/long:l-999:")
+    );
+    scroll(&mut h, 100_000.0);
+    assert_eq!(click(&mut h, "row 0").as_deref(), Some("test/long:l-000:"));
+}
+
 /// Search narrows the list; ← → move between the state tabs (design
 /// system B.4); S suspends and unsuspends the selected card.
 #[gpui_kit::test]

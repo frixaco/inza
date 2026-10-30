@@ -473,6 +473,58 @@ pub fn list_item(first: bool, p: &Palette) -> Div {
     d
 }
 
+/// A failure the learner should see: an error-toned `.notice`.
+pub fn error_notice(message: impl Into<SharedString>, p: &Palette) -> Div {
+    notice(Some(p.again), p).child(error_text(message, p))
+}
+
+/// One `.tab`: its label, a count in its colour, and whether it is on.
+pub struct Tab {
+    pub label: SharedString,
+    pub count: Option<(String, Hsla)>,
+    pub selected: bool,
+    pub on_click: OnClick,
+}
+
+/// `.tabs`: underlined tabs; the selected one is underlined in ink.
+pub fn tabs(id: &'static str, tabs: Vec<Tab>, p: &Palette) -> Div {
+    let mut row = div().flex().flex_none().border_b_1().border_color(p.line);
+    for (i, tab) in tabs.into_iter().enumerate() {
+        let ink = p.ink;
+        let color = if tab.selected { p.ink } else { p.ink3 };
+        let mut t = div()
+            .id((id, i))
+            .h(px(44.0))
+            .px(px(7.0))
+            .mb(px(-1.0))
+            .flex()
+            .flex_none()
+            .items_center()
+            .gap(px(4.0))
+            .border_b_2()
+            .border_color(if tab.selected {
+                p.ink
+            } else {
+                transparent_black()
+            })
+            .cursor_pointer()
+            .font_family(FONT_UI)
+            .text_size(px(15.0))
+            .line_height(px(20.0))
+            .font_weight(FontWeight::MEDIUM)
+            .whitespace_nowrap()
+            .text_color(color)
+            .hover(move |s| s.text_color(ink))
+            .child(tab.label)
+            .on_click(tab.on_click);
+        if let Some((n, tone)) = tab.count {
+            t = t.child(text(n, 13.0, 18.0, FontWeight::MEDIUM, tone));
+        }
+        row = row.child(t);
+    }
+    row
+}
+
 /// `.notice`: `warn` or error tone, or plain.
 pub fn notice(tone: Option<Hsla>, p: &Palette) -> Div {
     div()

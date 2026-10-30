@@ -250,6 +250,16 @@ fn bench(run_dir: &Path, r: &mut Report) -> Result<()> {
         scroll.push(draw(&mut cx, handle)?);
     }
     r.spread("frame: browse scroll", scroll);
+    let b = browse.clone();
+    let (sync, total) = step(&mut cx, handle, &app, move |_, _, cx| {
+        b.update(cx, |b, cx| b.scroll_to(50_000, cx))
+    })?;
+    r.ms("browse: jump to row 50 000 (sync)", sync);
+    r.ms("browse: jump to row 50 000 (total)", total);
+    r.line(
+        "browse: rows in memory",
+        browse.read_with(&cx, |b, _| b.loaded_rows()).to_string(),
+    );
     let mut arrow = Vec::new();
     for _ in 0..30 {
         let b = browse.clone();
