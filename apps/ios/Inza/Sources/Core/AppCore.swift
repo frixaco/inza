@@ -174,6 +174,13 @@ final class AppCore: @unchecked Sendable {
         }, uniquingKeysWith: { a, _ in a })
     }
 
+    /// One page of a search.
+    func search(_ query: SearchQuery) async throws -> SearchPage {
+        let json = String(decoding: try JSONEncoder().encode(["query": query]), as: UTF8.self)
+        let out = try await run { try $0.call(op: "search", argsJson: json) }
+        return try Self.decode(SearchPage.self, out)
+    }
+
     func queue(decks: [String]) async throws -> StudyQueue {
         let filter = try Self.json(["decks": decks, "tags": [String]()])
         let json = try await run { try $0.studyQueue(filterJson: filter) }

@@ -46,8 +46,7 @@ final class PerformanceTests: XCTestCase {
             "  - id: c\n    type: prompt_response\n    prompt: |\n        \(html)\n    answer: A\n"
         }
         let deck = try await importDeck(at: package, into: core)
-        let query: [String: any Sendable] = ["deck": deck, "limit": 1]
-        let rows = try await core.call("search", ["query": query], as: SearchPage.self).rows
+        let rows = try await core.search(SearchQuery(deck: deck, limit: 1)).rows
         let row = try XCTUnwrap(rows.first)
         return try await core.show(card: row.cardId, back: false).card
     }
@@ -149,9 +148,9 @@ final class PerformanceTests: XCTestCase {
         }
     }
 
-    /// Browse with 500 cards of the large account, scrolled from top to
-    /// bottom in steps of 300 pt: each step lays out and commits, as a
-    /// frame of a scroll does.
+    /// Browse on the large account: its first 500 rows (pages already
+    /// loaded), scrolled from top to bottom in steps of 300 pt. Each step
+    /// lays out and commits, as a frame of a scroll does.
     func testScrollBrowse() async throws {
         let (core, _) = try await account()
         let browse = BrowseViewController(deckId: nil)
@@ -162,11 +161,17 @@ final class PerformanceTests: XCTestCase {
         window.rootViewController = nav
         window.isHidden = false
         defer { window.isHidden = true }
-        await eventually("Browse shows its cards", timeout: 30) { !browse.loading && browse.tableView.numberOfRows(inSection: 0) == 500 }
-        let table = browse.tableView!
+        let table = try XCTUnwrap(browse.tableView)
+        await eventually("Browse shows its cards", timeout: 30) { !browse.loading && table.numberOfRows(inSection: 0) > 500 }
+        for row in stride(from: 0, to: 500, by: BrowseViewController.pageSize) {
+            table.scrollToRow(at: IndexPath(row: row, section: 0), at: .top, animated: false)
+            table.layoutIfNeeded()
+            await eventually("the page of row \(row) loads", timeout: 30) { !browse.loading }
+        }
+        let end = table.rectForRow(at: IndexPath(row: 499, section: 0)).maxY
         measure(metrics: [XCTClockMetric()], options: options) {
             var y: CGFloat = -table.adjustedContentInset.top
-            while y < table.contentSize.height - table.bounds.height {
+            while y < end - table.bounds.height {
                 y += 300
                 table.contentOffset.y = y
                 table.layoutIfNeeded()

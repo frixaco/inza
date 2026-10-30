@@ -1,24 +1,44 @@
-// Browse: search every card by text, filtered by state with underline
-// tabs (`.tabs`). A card opens its front and back. Each card can open its
-// note in the editor and be suspended; archived cards (notes removed by a
-// re-import, or answered cards of a deleted note) can be restored.
+// Browse: every card that matches a search, filtered by state with underline
+// tabs (`.tabs`) that show their counts. A card opens its front and back;
+// its menu edits the note, suspends it, sets its due date, or deletes its
+// history, and an archived card can be restored.
+//
+// The list holds pages of the search, not every match: a collection can
+// have hundreds of thousands of cards. The table has a row for every match;
+// a page loads when one of its rows is about to show, and only the pages
+// near the last one loaded stay in memory.
 
 import InzaCardView
 import UIKit
 
-final class BrowseViewController: UITableViewController, UISearchResultsUpdating {
+final class BrowseViewController: UITableViewController, UISearchResultsUpdating, UITableViewDataSourcePrefetching {
+    /// Rows per page of the search.
+    static let pageSize = 200
+    /// Pages kept on each side of the page loaded last.
+    static let pagesAround = 2
+
+    /// The tabs, by the core's state filter (nil: every live card).
+    private static let tabStates: [(title: String, state: String?)] = [
+        ("All", nil), ("New", "new"), ("Learning", "learning"), ("Review", "review"),
+        ("Suspended", "suspended"), ("Archived", "archived"),
+    ]
+
     private let deckId: String?
-    private var rows: [CardRow] = []
+    private let tabs = TabsView(titles: BrowseViewController.tabStates.map(\.title))
+    private var state: String? { Self.tabStates[tabs.selected].state }
+    private var archived: Bool { state == "archived" }
+    private var text = ""
+    private var results = SearchResults()
     private var deckTitles: [String: String] = [:]
-    private let tabs = TabsView(titles: ["All", "New", "Learning", "Review", "Suspended", "Archived"])
-    private let states: [String?] = [nil, "new", "learning", "review", "suspended", "archived"]
-    private var archived: Bool { states[tabs.selected] == "archived" }
-    private var query = ""
+    /// Bumped by every new search, so a page of an older one is dropped.
     private var generation = 0
+    private var pagesLoading: Set<Int> = []
+    private var typing: Task<Void, Never>?
     /// The account store (another one in tests).
     var core: AppCore = .shared
-    /// True while a search runs.
-    private(set) var loading = false
+    private var searching = false
+    /// True while a search or a page of it loads.
+    var loading: Bool { searching || !pagesLoading.isEmpty }
 
     init(deckId: String?) {
         self.deckId = deckId
@@ -35,68 +55,18 @@ final class BrowseViewController: UITableViewController, UISearchResultsUpdating
         tableView.register(CardRowCell.self, forCellReuseIdentifier: CardRowCell.id)
         tableView.separatorColor = Palette.line
         tableView.cellLayoutMarginsFollowReadableWidth = true
-        let search = UISearchController(searchResultsController: nil)
-        search.searchResultsUpdater = self
-        search.obscuresBackgroundDuringPresentation = false
-        search.searchBar.placeholder = "Search cards"
-        navigationItem.searchController = search
+        tableView.prefetchDataSource = self
+        let searchController = UISearchController(searchResultsController: nil)
+        searchController.searchResultsUpdater = self
+        searchController.obscuresBackgroundDuringPresentation = false
+        searchController.searchBar.placeholder = "Search cards"
+        navigationItem.searchController = searchController
         navigationItem.hidesSearchBarWhenScrolling = false
-        tabs.onSelect = { [weak self] _ in self?.reload() }
+        tabs.onSelect = { [weak self] _ in self?.search(fromTop: true) }
         tabs.frame = CGRect(x: 0, y: 0, width: view.bounds.width, height: 44)
         tableView.tableHeaderView = tabs
-        NotificationCenter.default.addObserver(self, selector: #selector(reload), name: AppCore.didChange, object: nil)
-        reload()
-    }
-
-    private var typing: Task<Void, Never>?
-
-    /// Searches 0.25 s after the last key: each search reads every card,
-    /// and the core runs one call at a time, so a search per key made the
-    /// last one wait behind all the others.
-    func updateSearchResults(for searchController: UISearchController) {
-        let text = searchController.searchBar.text ?? ""
-        guard text != query else { return }
-        query = text
-        typing?.cancel()
-        typing = Task { [weak self] in
-            try? await Task.sleep(for: .milliseconds(250))
-            guard !Task.isCancelled else { return }
-            self?.reload()
-        }
-    }
-
-    @objc private func reload() {
-        generation += 1
-        let mine = generation
-        var q: [String: any Sendable] = ["limit": 500]
-        if let deckId { q["deck"] = deckId }
-        if !query.isEmpty { q["text"] = query }
-        if let state = states[tabs.selected] { q["state"] = state }
-        let args: [String: any Sendable] = ["query": q]
-        loading = true
-        Task {
-            do {
-                let rows = try await core.call("search", args, as: SearchPage.self).rows
-                if deckTitles.isEmpty {
-                    deckTitles = Dictionary((try? await core.decks())?.map { ($0.id, $0.title) } ?? [], uniquingKeysWith: { a, _ in a })
-                }
-                guard mine == generation else { return }
-                loading = false
-                self.rows = rows
-                tableView.reloadData()
-                tableView.backgroundView = rows.isEmpty ? emptyLabel() : nil
-            } catch {
-                if mine == generation { loading = false }
-                showError(error, title: "Search failed")
-            }
-        }
-    }
-
-    private func emptyLabel() -> UIView {
-        let text = if !query.isEmpty { "No cards match “\(query)”." } else if archived { "No archived cards." } else { "No cards." }
-        let l = label(text, .body)
-        l.textAlignment = .center
-        return l
+        NotificationCenter.default.addObserver(self, selector: #selector(refresh), name: AppCore.didChange, object: nil)
+        search(fromTop: true)
     }
 
     override func viewDidLayoutSubviews() {
@@ -107,22 +77,127 @@ final class BrowseViewController: UITableViewController, UISearchResultsUpdating
         }
     }
 
-    override func tableView(_ tableView: UITableView, numberOfRowsInSection section: Int) -> Int { rows.count }
+    // MARK: Search
+
+    /// Searches 0.25 s after the last key: the core runs one call at a
+    /// time, so a search per key made the last one wait behind the others.
+    func updateSearchResults(for searchController: UISearchController) {
+        let text = searchController.searchBar.text ?? ""
+        guard text != self.text else { return }
+        self.text = text
+        typing?.cancel()
+        typing = Task { [weak self] in
+            try? await Task.sleep(for: .milliseconds(250))
+            guard !Task.isCancelled else { return }
+            self?.search(fromTop: true)
+        }
+    }
+
+    /// After a change elsewhere: the same search again, at the same place.
+    @objc private func refresh() {
+        search(fromTop: false)
+    }
+
+    /// Runs the search again. `fromTop`: a new search (text or tab), shown
+    /// from its first row; else the pages on screen load again in place.
+    private func search(fromTop: Bool) {
+        generation += 1
+        let mine = generation
+        pagesLoading = []
+        let pages = fromTop ? [0] : Set((tableView.indexPathsForVisibleRows ?? []).map { $0.row / Self.pageSize }).sorted()
+        searching = true
+        Task {
+            do {
+                var fresh = SearchResults()
+                for number in pages.isEmpty ? [0] : pages {
+                    fresh.insert(try await page(number), number: number)
+                }
+                if deckTitles.isEmpty {
+                    deckTitles = Dictionary(try await core.decks().map { ($0.id, $0.title) }, uniquingKeysWith: { a, _ in a })
+                }
+                guard mine == generation else { return }
+                searching = false
+                show(fresh, fromTop: fromTop)
+            } catch {
+                guard mine == generation else { return }
+                searching = false
+                showError(error, title: "Could not search the cards")
+            }
+        }
+    }
+
+    private func page(_ number: Int) async throws -> SearchPage {
+        try await core.search(SearchQuery(deck: deckId, text: text.isEmpty ? nil : text, state: state,
+                                          offset: number * Self.pageSize, limit: Self.pageSize))
+    }
+
+    private func show(_ fresh: SearchResults, fromTop: Bool) {
+        results = fresh
+        tabs.setCounts(Self.tabStates.map { results.counts[$0.state ?? "all"] })
+        tableView.reloadData()
+        if fromTop, results.total > 0 {
+            tableView.scrollToRow(at: IndexPath(row: 0, section: 0), at: .top, animated: false)
+        }
+        tableView.backgroundView = results.total == 0 ? emptyLabel() : nil
+    }
+
+    /// Loads the page that holds `row`, unless it is here or on its way.
+    private func loadPage(of row: Int) {
+        let number = row / Self.pageSize
+        guard results.pages[number] == nil, !pagesLoading.contains(number), row < results.total else { return }
+        pagesLoading.insert(number)
+        let mine = generation
+        Task {
+            let loaded = try? await page(number)
+            guard mine == generation else { return }
+            pagesLoading.remove(number)
+            guard let loaded else { return }
+            let sameTotal = loaded.total == results.total
+            results.insert(loaded, number: number)
+            guard sameTotal else { return show(results, fromTop: false) }
+            let paths = (tableView.indexPathsForVisibleRows ?? []).filter { $0.row / Self.pageSize == number }
+            UIView.performWithoutAnimation { tableView.reloadRows(at: paths, with: .none) }
+        }
+    }
+
+    private func emptyLabel() -> UIView {
+        let text = if !self.text.isEmpty { "No cards match “\(self.text)”." } else if archived { "No archived cards." } else { "No cards." }
+        let l = label(text, .body)
+        l.textAlignment = .center
+        return l
+    }
+
+    // MARK: Table
+
+    override func tableView(_ tableView: UITableView, numberOfRowsInSection section: Int) -> Int { results.total }
 
     override func tableView(_ tableView: UITableView, cellForRowAt indexPath: IndexPath) -> UITableViewCell {
         let cell = tableView.dequeueReusableCell(withIdentifier: CardRowCell.id, for: indexPath) as! CardRowCell
-        let row = rows[indexPath.row]
-        cell.configure(row, deck: deckId == nil ? deckTitles[row.deckId] : nil)
+        if let row = results.row(indexPath.row) {
+            cell.configure(row, deck: deckId == nil ? deckTitles[row.deckId] : nil)
+        } else {
+            cell.configureLoading()
+            loadPage(of: indexPath.row)
+        }
         return cell
+    }
+
+    func tableView(_ tableView: UITableView, prefetchRowsAt indexPaths: [IndexPath]) {
+        for row in Set(indexPaths.map { $0.row / Self.pageSize * Self.pageSize }) { loadPage(of: row) }
+    }
+
+    override func tableView(_ tableView: UITableView, willSelectRowAt indexPath: IndexPath) -> IndexPath? {
+        results.row(indexPath.row) == nil ? nil : indexPath
     }
 
     override func tableView(_ tableView: UITableView, didSelectRowAt indexPath: IndexPath) {
         tableView.deselectRow(at: indexPath, animated: true)
-        navigationController?.pushViewController(CardPreviewViewController(row: rows[indexPath.row], archived: archived), animated: true)
+        guard let row = results.row(indexPath.row) else { return }
+        navigationController?.pushViewController(CardPreviewViewController(row: row, archived: archived), animated: true)
     }
 
     override func tableView(_ tableView: UITableView, trailingSwipeActionsConfigurationForRowAt indexPath: IndexPath) -> UISwipeActionsConfiguration? {
-        let row = rows[indexPath.row]
+        guard let row = results.row(indexPath.row) else { return nil }
         let action = archived
             ? UIContextualAction(style: .normal, title: "Restore") { [weak self] _, _, done in
                 self?.run("Could not restore the note", done) { try await CardActions.restore(row) }
@@ -135,7 +210,7 @@ final class BrowseViewController: UITableViewController, UISearchResultsUpdating
     }
 
     override func tableView(_ tableView: UITableView, contextMenuConfigurationForRowAt indexPath: IndexPath, point: CGPoint) -> UIContextMenuConfiguration? {
-        let row = rows[indexPath.row]
+        guard let row = results.row(indexPath.row) else { return nil }
         let archived = archived
         return UIContextMenuConfiguration(actionProvider: { [weak self] _ in
             UIMenu(children: CardActions.menu(row, archived: archived, from: self))
@@ -155,95 +230,25 @@ final class BrowseViewController: UITableViewController, UISearchResultsUpdating
     }
 }
 
-/// What the browser can do to one card. Each one is a local change that
-/// syncs.
-@MainActor
-enum CardActions {
-    static func setSuspended(_ row: CardRow, _ suspended: Bool) async throws {
-        try await AppCore.shared.perform("suspend", ["cards": [row.cardId], "suspended": suspended])
-        AppCore.localChange()
+/// The pages of one search that are in memory, with its totals.
+private struct SearchResults {
+    var total = 0
+    /// Matches per state filter (`all`, `new`, …).
+    var counts: [String: Int] = [:]
+    private(set) var pages: [Int: [CardRow]] = [:]
+
+    func row(_ index: Int) -> CardRow? {
+        let page = pages[index / BrowseViewController.pageSize]
+        let offset = index % BrowseViewController.pageSize
+        return page.flatMap { offset < $0.count ? $0[offset] : nil }
     }
 
-    static func restore(_ row: CardRow) async throws {
-        try await AppCore.shared.perform("restore_note", ["key": row.noteKey])
-        AppCore.localChange()
-    }
-
-    /// SYNC §5.2 `schedule_set`: `spec` is days from today, such as `0`,
-    /// `1-7` (a random day in the range) or `5!` (also the interval).
-    static func setDue(_ row: CardRow, _ spec: String) async throws {
-        try await AppCore.shared.perform("set_due", ["cards": [row.cardId], "spec": spec])
-        AppCore.localChange()
-    }
-
-    /// SYNC §5.2 `review_history_delete`: permanent, after the learner
-    /// confirmed (ABOUT, DECK §11). The card is new again (SYNC §7).
-    static func deleteHistory(_ row: CardRow) async throws {
-        try await AppCore.shared.perform("delete_review_history", ["cards": [row.cardId], "confirm": true])
-        AppCore.localChange()
-    }
-
-    /// Asks for the due date and sets it; a wrong text shows the core's
-    /// message, which names the forms.
-    private static func askDue(_ row: CardRow, from presenter: UIViewController, act: @escaping (String, @escaping () async throws -> Void) -> Void) {
-        let alert = UIAlertController(title: "Set due date", message: "Days from today: 0 is today, 1-7 is a random day in that range. Add ! to set the interval too, as in 5!.", preferredStyle: .alert)
-        alert.addTextField { field in
-            field.placeholder = "0"
-            field.keyboardType = .numbersAndPunctuation
-            field.accessibilityLabel = "Days from today"
-        }
-        alert.addAction(UIAlertAction(title: "Cancel", style: .cancel))
-        alert.addAction(UIAlertAction(title: "Set", style: .default) { [weak alert] _ in
-            let spec = alert?.textFields?.first?.text ?? ""
-            act("Could not set the due date") { try await setDue(row, spec.isEmpty ? "0" : spec) }
-        })
-        presenter.present(alert, animated: true)
-    }
-
-    private static func confirmDeleteHistory(_ row: CardRow, from presenter: UIViewController, act: @escaping (String, @escaping () async throws -> Void) -> Void) {
-        let alert = UIAlertController(title: "Delete review history?", message: "Every review of this card is deleted on all devices, and the card is new again. This cannot be undone.", preferredStyle: .alert)
-        alert.addAction(UIAlertAction(title: "Cancel", style: .cancel))
-        alert.addAction(UIAlertAction(title: "Delete history", style: .destructive) { _ in
-            act("Could not delete the review history") { try await deleteHistory(row) }
-        })
-        presenter.present(alert, animated: true)
-    }
-
-    /// Edit note, Suspend, Set due date and Delete review history, or
-    /// Restore for an archived card.
-    /// `done` runs after a change succeeds or the editor saves.
-    static func menu(_ row: CardRow, archived: Bool, from presenter: UIViewController?, done: (() -> Void)? = nil) -> [UIMenuElement] {
-        @MainActor func act(_ failure: String, _ body: @escaping () async throws -> Void) {
-            Task {
-                do {
-                    try await body()
-                    done?()
-                } catch {
-                    presenter?.showError(error, title: failure)
-                }
-            }
-        }
-        if archived {
-            return [UIAction(title: "Restore note", image: UIImage(systemName: "arrow.uturn.backward")) { _ in
-                act("Could not restore the note") { try await restore(row) }
-            }]
-        }
-        return [
-            UIAction(title: "Edit note", image: UIImage(systemName: "pencil")) { _ in
-                if let presenter { NoteEditorViewController.present(key: row.noteKey, from: presenter, onSaved: done) }
-            },
-            UIAction(title: row.suspended ? "Unsuspend" : "Suspend", image: UIImage(systemName: row.suspended ? "play" : "pause")) { _ in
-                act("Could not change the card") { try await setSuspended(row, !row.suspended) }
-            },
-            UIAction(title: "Set due date…", image: UIImage(systemName: "calendar")) { _ in
-                if let presenter { askDue(row, from: presenter, act: act) }
-            },
-            UIMenu(options: .displayInline, children: [
-                UIAction(title: "Delete review history…", image: UIImage(systemName: "trash"), attributes: .destructive) { _ in
-                    if let presenter { confirmDeleteHistory(row, from: presenter, act: act) }
-                },
-            ]),
-        ]
+    /// Takes page `number`, and forgets the pages far from it.
+    mutating func insert(_ page: SearchPage, number: Int) {
+        total = page.total
+        counts = page.counts
+        pages[number] = page.rows
+        pages = pages.filter { abs($0.key - number) <= BrowseViewController.pagesAround }
     }
 }
 
@@ -288,6 +293,7 @@ private final class CardRowCell: UITableViewCell {
         if row.phase == .review { parts.append("every \(Interval.format(TimeInterval(row.intervalDays) * 86_400))") }
         if !row.tags.isEmpty { parts.append(row.tags.joined(separator: " ")) }
         sub.text = parts.joined(separator: " · ")
+        badge.isHidden = false
         if row.suspended {
             badge.set("suspended", tone: .suspended)
         } else {
@@ -298,118 +304,11 @@ private final class CardRowCell: UITableViewCell {
             }
         }
     }
-}
 
-/// `.tabs`: underline tabs; the selected one is underlined in ink. They
-/// scroll sideways when they do not fit.
-final class TabsView: UIScrollView {
-    private var buttons: [UIButton] = []
-    private let underline = UIView()
-    private let rule = UIView()
-    private(set) var selected = 0
-    var onSelect: ((Int) -> Void)?
-
-    init(titles: [String]) {
-        super.init(frame: .zero)
-        backgroundColor = Palette.bg
-        showsHorizontalScrollIndicator = false
-        alwaysBounceHorizontal = false
-        rule.backgroundColor = Palette.line
-        addSubview(rule)
-        for (i, title) in titles.enumerated() {
-            let b = UIButton(type: .custom)
-            b.setTitle(title, for: .normal)
-            b.titleLabel?.font = UIFontMetrics(forTextStyle: .body).scaledFont(for: CardFonts.ui(15, weight: 500), maximumPointSize: 20)
-            b.addAction(UIAction { [weak self] _ in self?.select(i) }, for: .primaryActionTriggered)
-            b.accessibilityTraits.insert(.button)
-            buttons.append(b)
-            addSubview(b)
-        }
-        underline.backgroundColor = Palette.ink
-        addSubview(underline)
-        update()
-    }
-
-    required init?(coder: NSCoder) { fatalError() }
-
-    func select(_ index: Int) {
-        guard index != selected else { return }
-        selected = index
-        update()
-        setNeedsLayout()
-        layoutIfNeeded()
-        scrollRectToVisible(buttons[index].frame.insetBy(dx: -24, dy: 0), animated: true)
-        onSelect?(index)
-    }
-
-    private func update() {
-        for (i, b) in buttons.enumerated() {
-            b.setTitleColor(i == selected ? Palette.ink : Palette.ink3, for: .normal)
-            b.accessibilityTraits = i == selected ? [.button, .selected] : .button
-        }
-    }
-
-    override func layoutSubviews() {
-        super.layoutSubviews()
-        let inset = max(16, readableContentGuide.layoutFrame.minX)
-        var x = inset - 7
-        for b in buttons {
-            let w = ceil(b.intrinsicContentSize.width) + 14
-            b.frame = CGRect(x: x, y: 0, width: w, height: bounds.height - 1)
-            x += w
-        }
-        contentSize = CGSize(width: x + inset - 7, height: bounds.height)
-        rule.frame = CGRect(x: 0, y: bounds.height - 1, width: max(bounds.width, contentSize.width), height: 1)
-        let s = buttons[selected].frame
-        underline.frame = CGRect(x: s.minX, y: bounds.height - 2, width: s.width, height: 2)
-    }
-}
-
-/// One card's front and back, read-only.
-final class CardPreviewViewController: ScrollingFormViewController {
-    private let row: CardRow
-    private let media = CoreMediaProvider()
-
-    private let archived: Bool
-
-    init(row: CardRow, archived: Bool) {
-        self.row = row
-        self.archived = archived
-        super.init(nibName: nil, bundle: nil)
-        title = row.variant.isEmpty ? "Card" : "Card \(row.variant)"
-        navigationItem.largeTitleDisplayMode = .never
-        maxWidth = 680
-    }
-
-    required init?(coder: NSCoder) { fatalError() }
-
-    override func viewDidLoad() {
-        super.viewDidLoad()
-        // After a change the list is current again and this card is not.
-        let menu = UIMenu(children: CardActions.menu(row, archived: archived, from: self) { [weak self] in
-            self?.navigationController?.popViewController(animated: true)
-        })
-        navigationItem.rightBarButtonItem = UIBarButtonItem(title: "Card actions", image: UIImage(systemName: "ellipsis"), menu: menu)
-        media.presenter = self
-        Task {
-            do {
-                let front = try await AppCore.shared.show(card: row.cardId, back: false)
-                let back = try await AppCore.shared.show(card: row.cardId, back: true)
-                media.media = back.media
-                for (title, shown) in [("Front", front), ("Back", back)] {
-                    column.addArrangedSubview(sectionHeader(title))
-                    var config = CardConfiguration()
-                    config.math = CoreMathRenderer.shared
-                    config.media = media
-                    let card = CardView(card: shown.card, configuration: config)
-                    column.addArrangedSubview(card)
-                    column.setCustomSpacing(24, after: card)
-                }
-                let info = label("\(row.noteKey) · \(row.reps) reviews · \(row.lapses) lapses", .meta)
-                column.addArrangedSubview(info)
-            } catch {
-                showError(error, title: "Could not show the card")
-            }
-        }
+    /// A row whose page has not loaded yet: the same height, no text.
+    func configureLoading() {
+        title.text = " "
+        sub.text = " "
+        badge.isHidden = true
     }
 }

@@ -313,8 +313,20 @@ struct CardRow: Decodable, Hashable {
     func hash(into h: inout Hasher) { h.combine(cardId) }
 }
 
+/// `inza_core::SearchQuery`: every set criterion must match. `state` is
+/// a state filter (`new`, `learning`, `review`, `suspended`, `archived`, …).
+struct SearchQuery: Encodable, Sendable {
+    var deck: String?
+    var text: String?
+    var state: String?
+    /// Rows to skip, and the most to return (0: no limit).
+    var offset = 0
+    var limit = 0
+}
+
 /// `inza_core::SearchPage`: one page of rows (after `offset`, at most
-/// `limit`), the number of matches, and the matches per state.
+/// `limit`), the number of matches, and the matches per state filter
+/// (`all` for none), so each tab shows its count from one search.
 struct SearchPage: Decodable {
     var total: Int
     var counts: [String: Int]

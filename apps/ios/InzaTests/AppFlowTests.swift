@@ -1,7 +1,9 @@
-// The app's own logic on the real core: deck options, the archive, the
-// import choices it sends, the editor's errors, and the time zone setting.
+// The app's own logic on the real core: Browse paging, deck options, the
+// archive, the import choices it sends, the editor's errors, and the time
+// zone setting.
 
 import InzaCardView
+import UIKit
 import XCTest
 @testable import Inza
 
@@ -33,6 +35,32 @@ final class AppFlowTests: XCTestCase {
         let id = try await importSample(into: core, choices: choices)
         XCTAssertNotEqual(id, "example/kaishi")
         return id
+    }
+
+    // MARK: Browse
+
+    /// Browse has a row for every match and reads them a page at a time:
+    /// a row past the first page shows its own card once its page loads.
+    func testBrowseLoadsPagesAsItScrolls() async throws {
+        let deck = try await importDeck(at: try writeDeck(in: dir, id: "browse/paged", title: "Paged", count: 450), into: core)
+        let browse = BrowseViewController(deckId: deck)
+        browse.core = core
+        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
+        window.windowScene = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first
+        window.rootViewController = UINavigationController(rootViewController: browse)
+        window.isHidden = false
+        defer { window.isHidden = true }
+        let table = try XCTUnwrap(browse.tableView)
+        await eventually("the first page", timeout: 10) { !browse.loading && table.numberOfRows(inSection: 0) == 450 }
+
+        let row = IndexPath(row: 437, section: 0)
+        table.scrollToRow(at: row, at: .middle, animated: false)
+        table.layoutIfNeeded()
+        await eventually("the page of row 437", timeout: 10) { !browse.loading }
+        table.layoutIfNeeded()
+        let expected = try await core.search(SearchQuery(deck: deck, offset: row.row, limit: 1)).rows[0].sortField
+        let texts = try XCTUnwrap(table.cellForRow(at: row)).contentView.labels.compactMap(\.text)
+        XCTAssertTrue(texts.contains(expected), "\(texts) shows \(expected)")
     }
 
     // MARK: Deck options
@@ -261,4 +289,9 @@ final class AppFlowTests: XCTestCase {
         XCTAssertEqual(saved.dayStartHour, 6)
         XCTAssertFalse(saved.typedAnswers)
     }
+}
+
+private extension UIView {
+    /// The labels in this view and its subviews.
+    var labels: [UILabel] { ((self as? UILabel).map { [$0] } ?? []) + subviews.flatMap(\.labels) }
 }

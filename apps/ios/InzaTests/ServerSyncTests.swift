@@ -132,7 +132,7 @@ final class ServerSyncTests: XCTestCase {
 
         let b = try await device("b", account: account)
         _ = try await b.core.run { [transport] in try $0.sync(http: transport) }
-        let rows = try await b.core.call("search", ["query": ["text": "私"]], as: SearchPage.self).rows
+        let rows = try await b.core.search(SearchQuery(text: "私")).rows
         let card = try XCTUnwrap(rows.first { $0.variant.isEmpty })
         let shown = try await b.core.show(card: card.cardId, back: true)
         let src = "assets/images/jikosyoukai_man.webp"

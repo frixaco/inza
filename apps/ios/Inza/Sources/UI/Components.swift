@@ -864,3 +864,88 @@ func inzaSwitch(_ on: Bool, label text: String, onChange: @escaping (Bool) -> Vo
     s.addAction(UIAction { [weak s] _ in if let s { onChange(s.isOn) } }, for: .valueChanged)
     return s
 }
+
+// MARK: Tabs
+
+/// `.tabs`: underline tabs; the selected one is underlined in ink. A tab
+/// can show a count (`.tab small`). They scroll sideways when they do not
+/// fit.
+final class TabsView: UIScrollView {
+    private let titles: [String]
+    private var counts: [Int?]
+    private var buttons: [UIButton] = []
+    private let underline = UIView()
+    private let rule = UIView()
+    private(set) var selected = 0
+    var onSelect: ((Int) -> Void)?
+
+    init(titles: [String]) {
+        self.titles = titles
+        counts = titles.map { _ in nil }
+        super.init(frame: .zero)
+        backgroundColor = Palette.bg
+        showsHorizontalScrollIndicator = false
+        alwaysBounceHorizontal = false
+        rule.backgroundColor = Palette.line
+        addSubview(rule)
+        for i in titles.indices {
+            let b = UIButton(type: .custom)
+            b.addAction(UIAction { [weak self] _ in self?.select(i) }, for: .primaryActionTriggered)
+            buttons.append(b)
+            addSubview(b)
+        }
+        underline.backgroundColor = Palette.ink
+        addSubview(underline)
+        update()
+    }
+
+    required init?(coder: NSCoder) { fatalError() }
+
+    func select(_ index: Int) {
+        guard index != selected else { return }
+        selected = index
+        update()
+        layoutIfNeeded()
+        scrollRectToVisible(buttons[index].frame.insetBy(dx: -24, dy: 0), animated: true)
+        onSelect?(index)
+    }
+
+    /// The count after each title; nil shows none.
+    func setCounts(_ counts: [Int?]) {
+        guard counts != self.counts else { return }
+        self.counts = counts
+        update()
+    }
+
+    private func update() {
+        let font = UIFontMetrics(forTextStyle: .body).scaledFont(for: CardFonts.ui(15, weight: 500), maximumPointSize: 20)
+        let small = UIFontMetrics(forTextStyle: .body).scaledFont(for: CardFonts.ui(13, weight: 500).monospacedDigits, maximumPointSize: 18)
+        for (i, b) in buttons.enumerated() {
+            let color = i == selected ? Palette.ink : Palette.ink3
+            let title = NSMutableAttributedString(string: titles[i], attributes: [.font: font, .foregroundColor: color])
+            if let count = counts[i] {
+                title.append(NSAttributedString(string: " \(count.formatted())", attributes: [.font: small, .foregroundColor: color]))
+            }
+            b.setAttributedTitle(title, for: .normal)
+            b.accessibilityLabel = titles[i]
+            b.accessibilityValue = counts[i].map { "\($0) cards" }
+            b.accessibilityTraits = i == selected ? [.button, .selected] : .button
+        }
+        setNeedsLayout()
+    }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        let inset = max(16, readableContentGuide.layoutFrame.minX)
+        var x = inset - 7
+        for b in buttons {
+            let w = ceil(b.intrinsicContentSize.width) + 14
+            b.frame = CGRect(x: x, y: 0, width: w, height: bounds.height - 1)
+            x += w
+        }
+        contentSize = CGSize(width: x + inset - 7, height: bounds.height)
+        rule.frame = CGRect(x: 0, y: bounds.height - 1, width: max(bounds.width, contentSize.width), height: 1)
+        let s = buttons[selected].frame
+        underline.frame = CGRect(x: s.minX, y: bounds.height - 2, width: s.width, height: 2)
+    }
+}
