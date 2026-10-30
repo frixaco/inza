@@ -85,9 +85,10 @@ fn resolve(
     let c = match matches.as_slice() {
         [c] => *c,
         [] => {
-            return Err(Error::usage(format!(
-                "no conflict {id}: run `inza conflicts list --all`"
-            )));
+            return Err(Error::new(
+                "not_found",
+                format!("not found: conflict {id} (`inza conflicts list --all` lists them)"),
+            ));
         }
         _ => {
             return Err(Error::usage(format!(

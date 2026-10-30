@@ -948,7 +948,7 @@ fn account_commands_without_a_server() {
     e.err(&["--server", "notaurl", "status"], "usage");
     e.err(&["--server", "notaurl", "login"], "usage");
     assert_eq!(e.ok(&["logout"])["signed_out"], true);
-    e.err(&["conflicts", "resolve", "abc"], "usage");
+    e.err(&["conflicts", "resolve", "abc"], "not_found");
     assert_eq!(
         e.ok(&["conflicts"]),
         serde_json::json!({"conflicts": [], "rejected": []})
