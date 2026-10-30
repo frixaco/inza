@@ -1,0 +1,391 @@
+//! `inza login` and `inza logout`, and the access token for sync.
+//!
+//! Sign-in (ABOUT.md, Auth): the server's protected resource metadata
+//! (RFC 9728) names the issuer. With a device authorization endpoint in the
+//! issuer's metadata, the CLI runs the device flow (RFC 8628) and keeps the
+//! refresh token. The server's development issuer (local mode) has none; the
+//! CLI asks it for a token directly. `--token` saves a given JWT.
+
+use std::time::{Duration, Instant};
+
+use serde::{Deserialize, Serialize};
+use serde_json::json;
+
+use crate::Ctx;
+use crate::error::{Error, Result};
+use crate::net::{OAuthError, client, read_json, reason};
+use crate::profile::{Profile, Token, normalize_server};
+use crate::text::now_ms;
+
+/// The path of the server's development issuer (`DEV_ISSUER=1`).
+const DEV_ISSUER_PATH: &str = "/dev-issuer";
+/// Scopes asked for in the device flow; `offline_access` gives a refresh
+/// token.
+const SCOPES: &str = "openid profile offline_access";
+/// A token this close to its expiry is refreshed first.
+const EXPIRY_MARGIN_S: i64 = 60;
+
+pub fn login(
+    cx: &mut Ctx,
+    client_id: Option<String>,
+    account: Option<String>,
+    token: Option<String>,
+) -> Result {
+    let how = match token {
+        Some(t) => Login::Token(t),
+        None => Login::Discover { client_id, account },
+    };
+    let signed = sign_in(cx.profile()?, how)?;
+    cx.out.emit(&signed, |_| {
+        format!(
+            "Signed in to {} as {}. Run `inza sync` to sync this device.",
+            signed.server, signed.account
+        )
+    });
+    Ok(())
+}
+
+pub fn logout(cx: &mut Ctx) -> Result {
+    let p = cx.profile()?;
+    // The account stays: the local store is still its replica, and
+    // `inza login` accepts only this account again.
+    p.cfg.token = None;
+    p.save()?;
+    cx.out.emit(&json!({ "signed_out": true }), |_| {
+        "Signed out. The local store stays; `inza login` signs in to the same account again.".into()
+    });
+    Ok(())
+}
+
+fn now_s() -> i64 {
+    now_ms() / 1000
+}
+
+#[derive(Deserialize)]
+struct ResourceMetadata {
+    #[serde(default)]
+    resource: Option<String>,
+    #[serde(default)]
+    authorization_servers: Vec<String>,
+}
+
+#[derive(Deserialize)]
+struct IssuerMetadata {
+    token_endpoint: String,
+    #[serde(default)]
+    device_authorization_endpoint: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct DeviceAuthorization {
+    device_code: String,
+    user_code: String,
+    verification_uri: String,
+    #[serde(default)]
+    verification_uri_complete: Option<String>,
+    expires_in: u64,
+    #[serde(default)]
+    interval: Option<u64>,
+}
+
+#[derive(Deserialize)]
+struct TokenResponse {
+    access_token: String,
+    #[serde(default)]
+    refresh_token: Option<String>,
+    #[serde(default)]
+    expires_in: Option<i64>,
+}
+
+#[derive(Deserialize)]
+struct Me {
+    account: String,
+}
+
+/// How to sign in.
+enum Login {
+    /// Discover the issuer and sign in there. `client_id` is for the device
+    /// flow; `account` for the development issuer.
+    Discover {
+        client_id: Option<String>,
+        account: Option<String>,
+    },
+    /// Save this access token.
+    Token(String),
+}
+
+#[derive(Serialize)]
+struct SignedIn {
+    server: String,
+    account: String,
+}
+
+/// Signs in and saves the sign-in in the profile.
+fn sign_in(p: &mut Profile, how: Login) -> Result<SignedIn> {
+    // Not while a sync on this profile uses the saved sign-in.
+    let _lock = p.lock_sync()?;
+    p.reload()?;
+    let server = p.require_server()?;
+    // The local store is a replica of one account on one server; sync
+    // never crosses accounts (SYNC_DESIGN §3). The account is known only
+    // after the sign-in; the server is known now.
+    let saved_server = p
+        .cfg
+        .server
+        .as_deref()
+        .map(|s| normalize_server(s).unwrap_or_else(|_| s.to_string()));
+    let other = |account: &str| match (&p.cfg.account, &saved_server) {
+        (Some(old), Some(old_server)) if old != account || *old_server != server => {
+            Err(Error::usage(format!(
+                "this profile holds account {old} on {old_server}; sign in to {account} on {server} with another --profile"
+            )))
+        }
+        _ => Ok(()),
+    };
+    if saved_server.as_deref().is_some_and(|s| s != server) {
+        other("an account")?;
+    }
+    let c = client();
+    let token = match how {
+        Login::Token(t) => Token {
+            access_token: t,
+            refresh_token: None,
+            expires_at: None,
+            token_endpoint: None,
+            client_id: None,
+        },
+        Login::Discover { client_id, account } => {
+            discover_and_sign_in(&c, p, &server, client_id, account)?
+        }
+    };
+    let me: Me = read_json(
+        "checking the sign-in",
+        c.get(format!("{server}/v1/api/me"))
+            .bearer_auth(&token.access_token)
+            .send(),
+    )?;
+    other(&me.account)?;
+    p.save_sign_in(me.account.clone(), token)?;
+    Ok(SignedIn {
+        server,
+        account: me.account,
+    })
+}
+
+fn discover_and_sign_in(
+    c: &reqwest::blocking::Client,
+    p: &Profile,
+    server: &str,
+    client_id: Option<String>,
+    account: Option<String>,
+) -> Result<Token> {
+    let prm: ResourceMetadata = read_json(
+        "reading the server's sign-in metadata",
+        c.get(format!("{server}/.well-known/oauth-protected-resource"))
+            .send(),
+    )?;
+    let issuer = prm
+        .authorization_servers
+        .first()
+        .ok_or_else(|| Error::network("the server names no authorization server"))?
+        .trim_end_matches('/')
+        .to_string();
+    let meta = issuer_metadata(c, &issuer)?;
+    if let Some(device_ep) = &meta.device_authorization_endpoint {
+        if account.is_some() {
+            return Err(Error::usage(
+                "--account works only with a server's development issuer",
+            ));
+        }
+        let client_id = client_id
+            .or_else(|| p.cfg.token.as_ref().and_then(|t| t.client_id.clone()))
+            .ok_or_else(|| {
+                Error::usage(format!(
+                    "the issuer {issuer} needs an OAuth client ID: pass --client-id or set INZA_CLIENT_ID"
+                ))
+            })?;
+        let resource = prm.resource.as_deref().unwrap_or(server);
+        device_flow(c, device_ep, &meta.token_endpoint, &client_id, resource)
+    } else if issuer.ends_with(DEV_ISSUER_PATH) {
+        let sub = account.unwrap_or_else(|| "local".into());
+        eprintln!("Local mode: the server runs its development issuer. Signing in as `{sub}`.");
+        let t: TokenResponse = read_json(
+            "the development issuer",
+            c.post(format!("{issuer}/token"))
+                .json(&json!({"sub": sub, "ttl_s": 30 * 24 * 3600}))
+                .send(),
+        )?;
+        Ok(token_from(t, None, None, None))
+    } else {
+        Err(Error::usage(format!(
+            "the issuer {issuer} offers no device authorization; sign in with a token: inza login --token JWT"
+        )))
+    }
+}
+
+/// OpenID discovery, else the RFC 8414 location (path after the
+/// well-known segment).
+fn issuer_metadata(c: &reqwest::blocking::Client, issuer: &str) -> Result<IssuerMetadata> {
+    let what = "reading the issuer's metadata";
+    let oidc = read_json::<IssuerMetadata>(
+        what,
+        c.get(format!("{issuer}/.well-known/openid-configuration"))
+            .send(),
+    );
+    if oidc.is_ok() {
+        return oidc;
+    }
+    let (origin, path) = match issuer
+        .find("://")
+        .and_then(|i| issuer[i + 3..].find('/').map(|j| i + 3 + j))
+    {
+        Some(k) => issuer.split_at(k),
+        None => (issuer, ""),
+    };
+    read_json(
+        what,
+        c.get(format!(
+            "{origin}/.well-known/oauth-authorization-server{path}"
+        ))
+        .send(),
+    )
+    .or(oidc)
+}
+
+fn device_flow(
+    c: &reqwest::blocking::Client,
+    device_ep: &str,
+    token_ep: &str,
+    client_id: &str,
+    resource: &str,
+) -> Result<Token> {
+    let d: DeviceAuthorization = read_json(
+        "device authorization",
+        c.post(device_ep)
+            .form(&[
+                ("client_id", client_id),
+                ("scope", SCOPES),
+                ("resource", resource),
+            ])
+            .send(),
+    )?;
+    match &d.verification_uri_complete {
+        Some(u) => eprintln!(
+            "To sign in, open {u}\nand check that it shows the code {}.",
+            d.user_code
+        ),
+        None => eprintln!(
+            "To sign in, open {}\nand enter the code {}.",
+            d.verification_uri, d.user_code
+        ),
+    }
+    let expired = || Error::auth("the sign-in code expired: run `inza login` again");
+    let deadline = Instant::now() + Duration::from_secs(d.expires_in);
+    let mut interval = d.interval.unwrap_or(5).max(1);
+    loop {
+        std::thread::sleep(Duration::from_secs(interval));
+        if Instant::now() > deadline {
+            return Err(expired());
+        }
+        let r = c
+            .post(token_ep)
+            .form(&[
+                ("grant_type", "urn:ietf:params:oauth:grant-type:device_code"),
+                ("device_code", d.device_code.as_str()),
+                ("client_id", client_id),
+            ])
+            .send();
+        // A transient failure does not end the sign-in: poll again later
+        // (RFC 8628 §3.5), until the code expires.
+        let (status, body) = match r.and_then(|r| Ok((r.status(), r.bytes()?))) {
+            Ok(x) => x,
+            Err(e) => {
+                eprintln!("sign-in: {}; trying again", reason(&e));
+                interval = (interval * 2).min(60);
+                continue;
+            }
+        };
+        if status.is_server_error() {
+            eprintln!("sign-in: the issuer answered HTTP {status}; trying again");
+            interval = (interval * 2).min(60);
+            continue;
+        }
+        if status.is_success() {
+            let t: TokenResponse = serde_json::from_slice(&body)
+                .map_err(|e| Error::network(format!("sign-in: unexpected answer: {e}")))?;
+            return Ok(token_from(t, None, Some(token_ep), Some(client_id)));
+        }
+        let e: OAuthError = serde_json::from_slice(&body)
+            .map_err(|_| Error::network(format!("sign-in: the issuer answered HTTP {status}")))?;
+        match e.error.as_str() {
+            "authorization_pending" => {}
+            "slow_down" => interval += 5,
+            "access_denied" => return Err(Error::auth("the sign-in was denied")),
+            "expired_token" => return Err(expired()),
+            _ => return Err(Error::auth(format!("sign-in failed: {e}"))),
+        }
+    }
+}
+
+fn token_from(
+    t: TokenResponse,
+    previous_refresh: Option<String>,
+    token_endpoint: Option<&str>,
+    client_id: Option<&str>,
+) -> Token {
+    Token {
+        access_token: t.access_token,
+        refresh_token: t.refresh_token.or(previous_refresh),
+        expires_at: t.expires_in.map(|s| now_s() + s),
+        token_endpoint: token_endpoint.map(str::to_string),
+        client_id: client_id.map(str::to_string),
+    }
+}
+
+/// The access token, refreshed first when it is about to expire.
+pub fn access_token(p: &mut Profile) -> Result<String> {
+    let t = p
+        .cfg
+        .token
+        .as_ref()
+        .ok_or_else(|| Error::auth("not signed in: run `inza login`"))?;
+    if t.expires_at.is_some_and(|e| e < now_s() + EXPIRY_MARGIN_S) {
+        return refresh(p);
+    }
+    Ok(t.access_token.clone())
+}
+
+/// Redeems the refresh token and saves the new sign-in.
+pub fn refresh(p: &mut Profile) -> Result<String> {
+    let expired = || Error::auth("the sign-in expired: run `inza login`");
+    let t = p.cfg.token.clone().ok_or_else(expired)?;
+    let (Some(rt), Some(ep), Some(cid)) = (&t.refresh_token, &t.token_endpoint, &t.client_id)
+    else {
+        return Err(expired());
+    };
+    let r: TokenResponse = read_json(
+        "refreshing the sign-in",
+        client()
+            .post(ep)
+            .form(&[
+                ("grant_type", "refresh_token"),
+                ("refresh_token", rt.as_str()),
+                ("client_id", cid.as_str()),
+            ])
+            .send(),
+    )
+    // A refused refresh token (401, or `invalid_grant`) means a new sign-in;
+    // a network failure stays a network failure.
+    .map_err(|e| {
+        if e.kind == "auth" || e.message.contains("invalid_grant") {
+            expired()
+        } else {
+            e
+        }
+    })?;
+    let new = token_from(r, t.refresh_token.clone(), Some(ep), Some(cid));
+    let access = new.access_token.clone();
+    p.cfg.token = Some(new);
+    p.save()?;
+    Ok(access)
+}

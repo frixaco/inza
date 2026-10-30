@@ -4,13 +4,14 @@ use std::collections::BTreeMap;
 
 use inza_core::{CardChanges, CardRecordView, NoteView, RecordStatus, deck as format};
 use serde::Serialize;
-use serde_json::{Value, json};
+use serde_json::json;
 
 use crate::Ctx;
 use crate::cli::{NoteCmd, TagsCmd};
 use crate::error::{Error, Result};
-use crate::note_input::Source;
-use crate::text::{card_changes, count, table, truncate};
+use crate::note_input::{Source, set_fields};
+use crate::output::Ansi;
+use crate::text::{card_changes, count, status_name, table, truncate};
 
 #[derive(Serialize)]
 struct Changed<'a> {
@@ -128,32 +129,11 @@ pub fn run(cx: &mut Ctx, c: NoteCmd) -> Result {
         } => {
             let s = cx.store()?;
             s.deck(&deck)?;
-            let notes: Vec<NoteView> = s
-                .deck_notes(&deck, archived)?
-                .into_iter()
-                .filter(|n| tag.as_ref().is_none_or(|t| has_tag(&n.note.tags, t)))
-                .collect();
-            cx.out.emit(&notes, |a| {
-                if notes.is_empty() {
-                    return "No notes.".into();
-                }
-                let rows: Vec<Vec<String>> = notes
-                    .iter()
-                    .map(|n| {
-                        let mut what = truncate(&summary(&n.note), 60);
-                        if n.status != RecordStatus::Live {
-                            what = format!("{what} ({})", status_name(n.status));
-                        }
-                        vec![
-                            n.note_id.clone(),
-                            n.note.note_type().as_str().to_string(),
-                            what,
-                            n.note.tags.join(" "),
-                        ]
-                    })
-                    .collect();
-                table(&["NOTE", "TYPE", "CONTENT", "TAGS"], &rows, a)
-            });
+            let mut notes = s.deck_notes(&deck, archived)?;
+            if let Some(t) = &tag {
+                notes.retain(|n| has_tag(&n.note.tags, t));
+            }
+            cx.out.emit(&notes, |a| note_table(&notes, a));
         }
         NoteCmd::Delete { keys } => each_note(cx, &keys, "Deleted", |s, k| s.delete_note(k))?,
         NoteCmd::Archive { keys } => each_note(cx, &keys, "Archived", |s, k| s.archive_note(k))?,
@@ -191,63 +171,31 @@ fn each_note(
     Ok(())
 }
 
-/// Replaces top-level fields (`--set FIELD=VALUE`; an empty value removes
-/// the field). VALUE is JSON when it parses as JSON, except a number, which
-/// is text. The result goes through the deck parser like a note given as
-/// text, so short forms work and problems read the same.
-pub fn set_fields(note: &format::Note, set: &[String]) -> Result<format::Note> {
-    let mut v = serde_json::to_value(note).expect("a note serializes");
-    let obj = v.as_object_mut().expect("a note is an object");
-    for kv in set {
-        let (k, val) = kv
-            .split_once('=')
-            .filter(|(k, _)| !k.trim().is_empty())
-            .ok_or_else(|| Error::usage(format!("--set {kv}: use FIELD=VALUE")))?;
-        if k == "id" || k == "type" {
-            return Err(Error::usage(format!(
-                "--set cannot change `{k}`; give the whole note instead"
-            )));
-        }
-        // No top-level note field is a number, so `answer=42` is text.
-        let val = match serde_json::from_str(val) {
-            Ok(Value::Number(_)) | Err(_) => Value::String(val.to_string()),
-            Ok(v) => v,
-        };
-        if val.is_null() || val == json!("") {
-            obj.remove(k);
-        } else {
-            obj.insert(k.to_string(), val);
-        }
-    }
-    let mut n = Source {
-        text: v.to_string(),
-        name: "--set".into(),
-        dir: ".".into(),
-    }
-    .parse()
-    .map_err(|mut e| {
-        // Positions would point into JSON the user never wrote.
-        for p in &mut e.problems {
-            p.line = None;
-            p.column = None;
-        }
-        e
-    })?;
-    n.id.clone_from(&note.id);
-    Ok(n)
-}
-
 fn has_tag(tags: &[String], t: &str) -> bool {
     tags.iter()
         .any(|x| x == t || x.strip_prefix(t).is_some_and(|rest| rest.starts_with('/')))
 }
 
-pub fn status_name(s: RecordStatus) -> &'static str {
-    match s {
-        RecordStatus::Live => "live",
-        RecordStatus::Archived => "archived",
-        RecordStatus::Deleted => "deleted",
+fn note_table(notes: &[NoteView], a: Ansi) -> String {
+    if notes.is_empty() {
+        return "No notes.".into();
     }
+    let rows: Vec<Vec<String>> = notes
+        .iter()
+        .map(|n| {
+            let mut what = truncate(&summary(&n.note), 60);
+            if n.status != RecordStatus::Live {
+                what = format!("{what} ({})", status_name(n.status));
+            }
+            vec![
+                n.note_id.clone(),
+                n.note.note_type().as_str().to_string(),
+                what,
+                n.note.tags.join(" "),
+            ]
+        })
+        .collect();
+    table(&["NOTE", "TYPE", "CONTENT", "TAGS"], &rows, a)
 }
 
 /// The first text of a note, for lists: its prompt, cloze text, or image.
@@ -375,85 +323,5 @@ mod tests {
             plain("<p>Does <code>&amp;mut</code>\n work?</p>"),
             "Does &mut work?"
         );
-    }
-
-    #[test]
-    fn set_replaces_and_removes_fields() {
-        let note = Source {
-            text: "{id: ox, type: prompt_response, prompt: P, answer: A, hint: H}".into(),
-            name: "test".into(),
-            dir: ".".into(),
-        }
-        .parse()
-        .unwrap();
-        let n = set_fields(
-            &note,
-            &[
-                "answer=O (8)".into(),
-                "hint=".into(),
-                "tags=[\"a\", \"b\"]".into(),
-            ],
-        )
-        .unwrap();
-        let v = serde_json::to_value(&n).unwrap();
-        assert_eq!(v["answer"], json!([{"html": "O (8)"}]));
-        assert!(v.get("hint").is_none());
-        assert_eq!(v["tags"], json!(["a", "b"]));
-        assert_eq!(n.id, "ox");
-        assert!(set_fields(&note, &["id=x".into()]).is_err());
-        // A number is text: no top-level field is a number.
-        let n = set_fields(&note, &["answer=-2".into(), "prompt=42".into()]).unwrap();
-        let v = serde_json::to_value(&n).unwrap();
-        assert_eq!(
-            (&v["answer"][0]["html"], &v["prompt"][0]["html"]),
-            (&json!("-2"), &json!("42"))
-        );
-        assert_eq!(set_fields(&note, &["=x".into()]).unwrap_err().kind, "usage");
-        // The result is validated like any note.
-        let e = set_fields(&note, &["answer=<div class=\"x\">A</div>".into()]).unwrap_err();
-        assert_eq!(e.kind, "deck");
-    }
-}
-
-#[cfg(test)]
-mod props {
-    use super::*;
-    use proptest::prelude::*;
-
-    fn note() -> format::Note {
-        Source {
-            text: "{id: ox, type: prompt_response, prompt: P, answer: A}".into(),
-            name: "test".into(),
-            dir: ".".into(),
-        }
-        .parse()
-        .unwrap()
-    }
-
-    proptest! {
-        /// Any FIELD=VALUE gives a valid note or an error; the note's ID
-        /// and type never change.
-        #[test]
-        fn set_never_changes_the_id_or_type(kvs in proptest::collection::vec(".{0,30}", 1..4)) {
-            let n = note();
-            if let Ok(m) = set_fields(&n, &kvs) {
-                prop_assert_eq!(&m.id, &n.id);
-                prop_assert_eq!(m.note_type(), n.note_type());
-            }
-        }
-
-        /// Plain text, numbers included, is the field's text.
-        #[test]
-        fn set_text_is_the_html(v in "[a-zA-Z0-9 .,!?-]{0,30}[a-zA-Z0-9]") {
-            let m = set_fields(&note(), &[format!("answer={v}")]).unwrap();
-            let j = serde_json::to_value(&m).unwrap();
-            prop_assert_eq!(&j["answer"], &json!([{"html": v}]));
-        }
-
-        #[test]
-        fn set_needs_a_field_name(k in "[ \t]*", v in ".{0,10}") {
-            let e = set_fields(&note(), &[format!("{k}={v}")]).unwrap_err();
-            prop_assert_eq!(e.kind, "usage");
-        }
     }
 }

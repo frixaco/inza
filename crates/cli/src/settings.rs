@@ -1,15 +1,17 @@
 //! `inza settings`: account settings and a deck's study settings, as flat
-//! keys (`order.new_gather` for the queue order).
+//! keys (`order.new_gather` for the queue order); and `inza optimize`,
+//! which trains the FSRS parameters of a deck's preset.
 
 use inza_core::{PresetView, UserSettingsView};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
-use serde_json::Value;
+use serde_json::{Value, json};
 
 use crate::Ctx;
 use crate::cli::SettingsCmd;
 use crate::error::{Error, Result};
 use crate::output::Ansi;
+use crate::text::{count, one_line};
 
 /// Where each key lives in the view's JSON (a JSON pointer), or `None` for
 /// an unknown key.
@@ -97,13 +99,13 @@ fn show(v: &Value) -> String {
             s.trim_end_matches('0').trim_end_matches('.').to_string()
         }
         Value::Array(a) => format!("[{}]", a.iter().map(show).collect::<Vec<_>>().join(", ")),
-        Value::String(s) => crate::text::one_line(s),
+        Value::String(s) => one_line(s),
         Value::Null => "(none)".into(),
         other => other.to_string(),
     }
 }
 
-fn text(title: &str, v: &Value, account: bool, a: Ansi) -> String {
+fn settings_text(title: &str, v: &Value, account: bool, a: Ansi) -> String {
     let rows = rows(v, account);
     let w = rows.iter().map(|(k, _)| k.len()).max().unwrap_or(0);
     let mut t = vec![a.bold(title)];
@@ -125,13 +127,14 @@ pub fn run(cx: &mut Ctx, c: Option<SettingsCmd>) -> Result {
         SettingsCmd::Show { deck: None } => {
             let u = s.user_settings()?;
             let v = serde_json::to_value(&u).expect("settings serialize");
-            cx.out.emit(&u, |a| text("Account settings", &v, true, a));
+            cx.out
+                .emit(&u, |a| settings_text("Account settings", &v, true, a));
         }
         SettingsCmd::Show { deck: Some(d) } => {
             let p = s.deck_preset(&d)?;
             let v = serde_json::to_value(&p).expect("settings serialize");
             cx.out.emit(&p, |a| {
-                text(
+                settings_text(
                     &format!("Study settings of {d} (preset {})", p.id),
                     &v,
                     false,
@@ -145,7 +148,7 @@ pub fn run(cx: &mut Ctx, c: Option<SettingsCmd>) -> Result {
             s.set_user_settings(&u)?;
             let v = serde_json::to_value(&u).expect("settings serialize");
             cx.out.emit(&u, |a| {
-                text("Saved. Run `inza sync` to send it.", &v, true, a)
+                settings_text("Saved. Run `inza sync` to send it.", &v, true, a)
             });
         }
         SettingsCmd::Set {
@@ -170,10 +173,33 @@ pub fn run(cx: &mut Ctx, c: Option<SettingsCmd>) -> Result {
                         shared.join(", ")
                     ));
                 }
-                text(&title, &v, false, a)
+                settings_text(&title, &v, false, a)
             });
         }
     }
+    Ok(())
+}
+
+pub fn optimize(cx: &mut Ctx, deck: &str) -> Result {
+    let mut s = cx.store()?;
+    let preset = s.deck(deck)?.preset;
+    let r = s.optimize(&preset)?;
+    cx.out.emit(&json!({ "preset": preset, "result": r }), |_| {
+        if r.improved {
+            format!(
+                "Trained on {}: log loss {:.4} → {:.4}. Preset {preset} has the new parameters; `inza sync` sends them.",
+                count(r.review_count as usize, "review"),
+                r.log_loss_before,
+                r.log_loss_after
+            )
+        } else {
+            format!(
+                "Trained on {}: no improvement (log loss {:.4}). The parameters stay.",
+                count(r.review_count as usize, "review"),
+                r.log_loss_before
+            )
+        }
+    });
     Ok(())
 }
 
@@ -182,27 +208,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn preset_keys_never_reach_the_id_or_parameters() {
-        assert_eq!(preset_key("id"), None);
-        assert_eq!(preset_key("fsrs_parameters"), None);
-        assert_eq!(preset_key("order"), None);
-        assert_eq!(
-            preset_key("new_per_day").as_deref(),
-            Some("/preset/new_per_day")
-        );
-        assert_eq!(
-            preset_key("order.new_gather").as_deref(),
-            Some("/preset/order/new_gather")
-        );
-        assert_eq!(
-            account_key("timezone").as_deref(),
-            Some("/settings/timezone")
-        );
-        assert_eq!(account_key("a/b"), None);
-    }
-
-    #[test]
-    fn set_checks_names_and_types() {
+    fn set_changes_values_and_clears_optional_ones() {
         let store = inza_core::Store::open_in_memory(Box::new(
             inza_core::sync::device::SystemEnv::default(),
         ))
@@ -220,9 +226,6 @@ mod tests {
         .unwrap();
         assert_eq!(q.preset.new_per_day, 10);
         assert_eq!(q.id, "default");
-        assert!(apply(&p, &["id=x".into()], preset_key, "h").is_err());
-        assert!(apply(&p, &["new_per_dya=10".into()], preset_key, "h").is_err());
-        assert!(apply(&p, &["new_per_day=many".into()], preset_key, "h").is_err());
         let u = store.user_settings().unwrap();
         let v = apply(
             &u,

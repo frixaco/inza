@@ -148,7 +148,7 @@ impl Profile {
     }
 
     /// Saves a sign-in, with the server of this run.
-    pub fn sign_in(&mut self, account: String, token: Token) -> Result {
+    pub fn save_sign_in(&mut self, account: String, token: Token) -> Result {
         if let Some(s) = &self.server_override {
             self.cfg.server = Some(s.clone());
         }
@@ -267,7 +267,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let mut p =
             Profile::open(Some(dir.path().into()), "default", Some("https://x.test/")).unwrap();
-        p.sign_in(
+        p.save_sign_in(
             "alice".into(),
             Token {
                 access_token: "at".into(),

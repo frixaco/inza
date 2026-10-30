@@ -33,12 +33,6 @@ impl Out {
             }
         }
     }
-
-    /// Prints text, also with `--json`: for commands whose text is the
-    /// result (`--json` callers get [`Out::emit`] instead).
-    pub fn text(&self, t: impl Display) {
-        stdout_line(t);
-    }
 }
 
 pub fn print_json<T: Serialize + ?Sized>(value: &T) {

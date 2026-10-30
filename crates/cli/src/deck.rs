@@ -14,8 +14,9 @@ use serde_json::json;
 use crate::Ctx;
 use crate::cli::{DeckCmd, PickArg};
 use crate::error::{Error, Result};
-use crate::output::Ansi;
-use crate::text::{count, table, truncate};
+use crate::output::{Ansi, stdout_line};
+use crate::package::load_package;
+use crate::text::{count, one_line, short_value, table, truncate};
 
 pub fn run(cx: &mut Ctx, c: DeckCmd) -> Result<ExitCode> {
     match c {
@@ -36,31 +37,7 @@ pub fn run(cx: &mut Ctx, c: DeckCmd) -> Result<ExitCode> {
             remove_missing,
             choices,
         } => {
-            let mut ch: ImportChoices = match choices {
-                Some(c) => {
-                    serde_json::from_str(&c).map_err(|e| Error::usage(format!("--choices: {e}")))?
-                }
-                None => ImportChoices::default(),
-            };
-            if let Some(deck_id) = update {
-                ch.target = DeckTarget::Update {
-                    deck_id: Some(deck_id),
-                };
-            }
-            if let Some(id) = separate {
-                ch.target = DeckTarget::Separate {
-                    deck_id: (!id.is_empty()).then_some(id),
-                };
-            }
-            if let Some(p) = conflicts {
-                ch.all_conflicts = Some(match p {
-                    PickArg::Learner => Pick::Learner,
-                    PickArg::Package => Pick::Package,
-                });
-            }
-            if remove_missing {
-                ch.all_missing = Some(MissingChoice::Remove);
-            }
+            let ch = import_choices(choices, update, separate, conflicts, remove_missing)?;
             import(cx, &path, &ch, preview, yes)?;
         }
         DeckCmd::Export {
@@ -85,6 +62,14 @@ pub fn run(cx: &mut Ctx, c: DeckCmd) -> Result<ExitCode> {
             license,
             preset,
         } => {
+            if [&title, &description, &language, &license, &preset]
+                .iter()
+                .all(|v| v.is_none())
+            {
+                return Err(Error::usage(
+                    "nothing to change: give --title, --description, --language, --license, or --preset",
+                ));
+            }
             // An empty value clears an optional field.
             let opt = |v: Option<String>| v.map(|v| (!v.is_empty()).then_some(v));
             let edit = DeckEdit {
@@ -94,16 +79,6 @@ pub fn run(cx: &mut Ctx, c: DeckCmd) -> Result<ExitCode> {
                 license: opt(license),
                 preset,
             };
-            if edit.title.is_none()
-                && edit.description.is_none()
-                && edit.language.is_none()
-                && edit.license.is_none()
-                && edit.preset.is_none()
-            {
-                return Err(Error::usage(
-                    "nothing to change: give --title, --description, --language, --license, or --preset",
-                ));
-            }
             let mut s = cx.store()?;
             s.edit_deck(&deck, &edit)?;
             let d = s.deck(&deck)?;
@@ -184,187 +159,6 @@ fn new(cx: &mut Ctx, dir: &Path, id: Option<String>, title: Option<String>, forc
     Ok(())
 }
 
-/// Loads a package folder or ZIP, reading only regular files: no link
-/// that leads out of the package (DECK_DESIGN §11: an asset outside
-/// `assets/` is invalid), no pipe or device. Else a hostile package could
-/// make an import wait forever on a FIFO or `/dev/zero`, or copy a file
-/// such as `~/.ssh/id_ed25519` into the account, where sync sends it to
-/// the server. Each file is checked on the handle that reads it, so it
-/// cannot be swapped for a link between the check and the read. A folder
-/// has the size limits of a ZIP.
-fn load_package(path: &Path) -> Result<format::Files, format::Report> {
-    let problem = |file: Option<String>, message: String| format::Problem {
-        code: format::ErrorCode::PackageUnreadable,
-        file,
-        note_id: None,
-        note_index: None,
-        field: None,
-        line: None,
-        column: None,
-        message,
-        fix: None,
-    };
-    let unreadable = |p: &Path, e: std::io::Error| format::Report {
-        problems: vec![problem(
-            None,
-            format!("`{}` cannot be read: {e}.", p.display()),
-        )],
-    };
-    let meta = std::fs::metadata(path).map_err(|e| unreadable(path, e))?;
-    if !meta.is_dir() {
-        let bytes =
-            read_regular(path, format::MAX_PACKAGE_BYTES, false).map_err(|e| format::Report {
-                problems: vec![problem(
-                    None,
-                    match e {
-                        Unsafe::NotRegular => format!(
-                            "`{}` is not a deck folder or a ZIP file (a pipe, socket, or device).",
-                            path.display()
-                        ),
-                        Unsafe::TooLarge => format!(
-                            "`{}` is larger than {} MiB.",
-                            path.display(),
-                            format::MAX_PACKAGE_BYTES >> 20
-                        ),
-                        Unsafe::Io(e) => format!("`{}` cannot be read: {e}.", path.display()),
-                    },
-                )],
-            })?;
-        return format::files_from_zip(&bytes);
-    }
-    let root = std::fs::canonicalize(path).map_err(|e| unreadable(path, e))?;
-    let mut files = format::Files::new();
-    let mut problems = Vec::new();
-    let mut total = 0u64;
-    let mut stack = vec![root.clone()];
-    while let Some(dir) = stack.pop() {
-        let entries = std::fs::read_dir(&dir).map_err(|e| unreadable(&dir, e))?;
-        for entry in entries {
-            let entry = entry.map_err(|e| unreadable(&dir, e))?;
-            let p = entry.path();
-            let rel = p.strip_prefix(&root).unwrap_or(&p);
-            let Some(key) = rel
-                .components()
-                .map(|c| c.as_os_str().to_str())
-                .collect::<Option<Vec<_>>>()
-                .map(|parts| parts.join("/"))
-            else {
-                problems.push(problem(
-                    None,
-                    format!(
-                        "`{}` has a file name that is not valid UTF-8.",
-                        rel.display()
-                    ),
-                ));
-                continue;
-            };
-            let ft = entry.file_type().map_err(|e| unreadable(&p, e))?;
-            if ft.is_dir() {
-                stack.push(p);
-                continue;
-            }
-            // A link is read at its target, which must be in the package.
-            let target = if ft.is_symlink() {
-                match std::fs::canonicalize(&p) {
-                    Ok(t) if !t.starts_with(&root) => {
-                        problems.push(problem(
-                            Some(key.clone()),
-                            format!(
-                                "`{key}` is a link to `{}`, outside the package. Copy the file into the package instead.",
-                                t.display()
-                            ),
-                        ));
-                        continue;
-                    }
-                    Ok(t) => t,
-                    Err(e) => {
-                        problems.push(problem(
-                            Some(key.clone()),
-                            format!("`{key}` cannot be read: {e}."),
-                        ));
-                        continue;
-                    }
-                }
-            } else {
-                p.clone()
-            };
-            let limit = format::MAX_FILE_BYTES.min(format::MAX_PACKAGE_BYTES - total);
-            match read_regular(&target, limit, true) {
-                Ok(bytes) => {
-                    total += bytes.len() as u64;
-                    files.insert(key, bytes);
-                }
-                Err(e) => problems.push(problem(
-                    Some(key.clone()),
-                    match e {
-                        Unsafe::NotRegular => format!(
-                            "`{key}` is not a regular file (a folder, pipe, socket, device, or a link that changed)."
-                        ),
-                        Unsafe::TooLarge if limit < format::MAX_FILE_BYTES => format!(
-                            "The package is larger than {} MiB.",
-                            format::MAX_PACKAGE_BYTES >> 20
-                        ),
-                        Unsafe::TooLarge => format!(
-                            "`{key}` is larger than {} MiB.",
-                            format::MAX_FILE_BYTES >> 20
-                        ),
-                        Unsafe::Io(e) => format!("`{key}` cannot be read: {e}."),
-                    },
-                )),
-            }
-        }
-    }
-    if problems.is_empty() {
-        Ok(files)
-    } else {
-        Err(format::Report { problems })
-    }
-}
-
-enum Unsafe {
-    NotRegular,
-    TooLarge,
-    Io(std::io::Error),
-}
-
-/// The bytes of a regular file, at most `limit`. The open never blocks (a
-/// FIFO opens at once and fails the check) and, with `no_follow`, does not
-/// follow a link at the last component.
-fn read_regular(path: &Path, limit: u64, no_follow: bool) -> std::result::Result<Vec<u8>, Unsafe> {
-    use std::io::Read;
-    let mut o = std::fs::OpenOptions::new();
-    o.read(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        let nofollow = if no_follow { libc::O_NOFOLLOW } else { 0 };
-        o.custom_flags(libc::O_NONBLOCK | nofollow);
-    }
-    let f = o.open(path).map_err(|e| {
-        // A link at the last component, with O_NOFOLLOW.
-        #[cfg(unix)]
-        if e.raw_os_error() == Some(libc::ELOOP) {
-            return Unsafe::NotRegular;
-        }
-        Unsafe::Io(e)
-    })?;
-    let meta = f.metadata().map_err(Unsafe::Io)?;
-    if !meta.is_file() {
-        return Err(Unsafe::NotRegular);
-    }
-    if meta.len() > limit {
-        return Err(Unsafe::TooLarge);
-    }
-    let mut bytes = Vec::new();
-    f.take(limit + 1)
-        .read_to_end(&mut bytes)
-        .map_err(Unsafe::Io)?;
-    if bytes.len() as u64 > limit {
-        return Err(Unsafe::TooLarge);
-    }
-    Ok(bytes)
-}
-
 /// Validates a package. Problems are the command's result, not an error:
 /// they print on stdout, and the exit status is 1.
 fn check(cx: &Ctx, path: &Path) -> ExitCode {
@@ -418,6 +212,40 @@ fn check(cx: &Ctx, path: &Path) -> ExitCode {
     }
 }
 
+/// The import choices: --choices, then the flags on top.
+fn import_choices(
+    json: Option<String>,
+    update: Option<String>,
+    separate: Option<String>,
+    conflicts: Option<PickArg>,
+    remove_missing: bool,
+) -> Result<ImportChoices> {
+    let mut ch: ImportChoices = match json {
+        Some(c) => serde_json::from_str(&c).map_err(|e| Error::usage(format!("--choices: {e}")))?,
+        None => ImportChoices::default(),
+    };
+    if let Some(deck_id) = update {
+        ch.target = DeckTarget::Update {
+            deck_id: Some(deck_id),
+        };
+    }
+    if let Some(id) = separate {
+        ch.target = DeckTarget::Separate {
+            deck_id: (!id.is_empty()).then_some(id),
+        };
+    }
+    if let Some(p) = conflicts {
+        ch.all_conflicts = Some(match p {
+            PickArg::Learner => Pick::Learner,
+            PickArg::Package => Pick::Package,
+        });
+    }
+    if remove_missing {
+        ch.all_missing = Some(MissingChoice::Remove);
+    }
+    Ok(ch)
+}
+
 fn import(cx: &mut Ctx, path: &Path, ch: &ImportChoices, preview_only: bool, yes: bool) -> Result {
     let prepared = inza_core::import::prepare(&load_package(path)?)?;
     let mut s = cx.store()?;
@@ -430,34 +258,25 @@ fn import(cx: &mut Ctx, path: &Path, ch: &ImportChoices, preview_only: bool, yes
     // with --yes a preview first would only double the work.
     if preview_only || !yes {
         let preview = s.preview_import(&prepared, ch)?;
-        if preview_only {
+        // Only a person at a terminal is asked; elsewhere nothing changes.
+        if preview_only || cx.out.json || !std::io::stdin().is_terminal() {
+            let hint = if preview_only {
+                ""
+            } else {
+                "\n\nNothing changed: run again with --yes to apply."
+            };
             cx.out.emit(
                 &NotApplied {
                     applied: false,
                     preview: &preview,
                 },
-                |a| preview_text(&preview, a),
+                |a| format!("{}{hint}", preview_text(&preview, a)),
             );
             return Ok(());
         }
-        if cx.out.json || !std::io::stdin().is_terminal() {
-            cx.out.emit(
-                &NotApplied {
-                    applied: false,
-                    preview: &preview,
-                },
-                |a| {
-                    format!(
-                        "{}\n\nNothing changed: run again with --yes to apply.",
-                        preview_text(&preview, a)
-                    )
-                },
-            );
-            return Ok(());
-        }
-        crate::output::stdout_line(preview_text(&preview, cx.out.ansi));
+        stdout_line(preview_text(&preview, cx.out.ansi));
         if !confirm("\nApply this import?")? {
-            crate::output::stdout_line("Nothing changed.");
+            stdout_line("Nothing changed.");
             return Ok(());
         }
     }
@@ -489,7 +308,7 @@ fn import(cx: &mut Ctx, path: &Path, ch: &ImportChoices, preview_only: bool, yes
 }
 
 /// Asks a yes/no question on the terminal; no is the default.
-pub fn confirm(question: &str) -> Result<bool> {
+fn confirm(question: &str) -> Result<bool> {
     print!("{question} [y/N] ");
     std::io::stdout().flush().ok();
     let mut l = String::new();
@@ -501,14 +320,6 @@ pub fn confirm(question: &str) -> Result<bool> {
         l.trim().to_ascii_lowercase().as_str(),
         "y" | "yes"
     ))
-}
-
-fn short_json(v: &serde_json::Value) -> String {
-    let s = match v {
-        serde_json::Value::String(s) => format!("\"{s}\""),
-        other => other.to_string(),
-    };
-    truncate(&s.replace('\n', " "), 40)
 }
 
 fn bytes(n: u64) -> String {
@@ -532,7 +343,7 @@ fn preview_text(p: &ImportPreview, a: Ansi) -> String {
             "{} {} \"{}\" {target}",
             a.bold("Import"),
             p.package_id,
-            crate::text::one_line(&p.title)
+            one_line(&p.title)
         ),
         format!(
             "  Notes: {} added · {} updated · {} unchanged · {} missing from the package · {} you deleted",
@@ -583,8 +394,8 @@ fn preview_text(p: &ImportPreview, a: Ansi) -> String {
                     "  {} {}: yours {} | package {} → keeping {keep}",
                     u.note_id,
                     c.field,
-                    short_json(&c.learner),
-                    short_json(&c.package)
+                    short_value(&c.learner, 40),
+                    short_value(&c.package, 40)
                 )
             })
         })

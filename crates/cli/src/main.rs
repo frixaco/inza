@@ -2,26 +2,31 @@
 //! works on a local store, a full replica of the account (ABOUT.md, Sync
 //! and data); `inza sync` exchanges events with the server.
 
-mod account;
+mod auth;
 mod card;
 mod cli;
+mod conflicts;
 mod deck;
 mod error;
+mod help;
 mod net;
 mod note;
 mod note_input;
 mod output;
+mod package;
 mod paint;
 mod profile;
 mod settings;
+mod stats;
 mod study;
+mod sync;
 mod text;
 
 use std::path::PathBuf;
 use std::process::ExitCode;
 
-use clap::{CommandFactory, Parser};
-use inza_core::{Store, deck as format};
+use clap::Parser;
+use inza_core::Store;
 use serde::Serialize;
 
 use crate::cli::{Cli, Cmd};
@@ -86,106 +91,42 @@ fn run(cli: Cli) -> Result<ExitCode> {
     };
     let cx = &mut cx;
     match cli.command {
+        // `deck check` exits with status 1 when it finds problems.
         Cmd::Deck { command } => return deck::run(cx, command),
         Cmd::Note { command } => note::run(cx, command)?,
         Cmd::Card { command } => card::run(cx, command)?,
         Cmd::Study(args) => study::run(cx, args)?,
         Cmd::Tags { command } => note::tags(cx, command)?,
-        Cmd::Stats { deck, tag, days } => card::stats(cx, deck, tag, days)?,
-        Cmd::Conflicts { command } => account::conflicts(cx, command)?,
+        Cmd::Stats { deck, tag, days } => stats::run(cx, deck, tag, days)?,
+        Cmd::Conflicts { command } => conflicts::run(cx, command)?,
         Cmd::Settings { command } => settings::run(cx, command)?,
-        Cmd::Optimize { deck } => card::optimize(cx, &deck)?,
+        Cmd::Optimize { deck } => settings::optimize(cx, &deck)?,
         Cmd::Undo => undo(cx)?,
-        Cmd::Sync { media } => account::sync(cx, media)?,
+        Cmd::Sync { media } => sync::run(cx, media)?,
         Cmd::Login {
             client_id,
             account,
             token,
-        } => account::login(cx, client_id, account, token)?,
-        Cmd::Logout => account::logout(cx)?,
-        Cmd::Status => account::status(cx)?,
-        Cmd::Help { topic } => help(cx, &topic)?,
+        } => auth::login(cx, client_id, account, token)?,
+        Cmd::Logout => auth::logout(cx)?,
+        Cmd::Status => sync::status(cx)?,
+        Cmd::Help { topic } => help::run(cx, &topic)?,
     }
     Ok(ExitCode::SUCCESS)
 }
 
 fn undo(cx: &mut Ctx) -> Result {
-    let mut s = cx.store()?;
-    let label = s.undo()?;
-    #[derive(Serialize)]
-    struct Undone {
-        undone: String,
-    }
-    cx.out.emit(
-        &Undone {
-            undone: label.clone(),
-        },
-        |_| format!("Undone: {label}."),
-    );
+    let label = cx.store()?.undo()?;
+    cx.out.emit(&serde_json::json!({ "undone": label }), |_| {
+        format!("Undone: {label}.")
+    });
     Ok(())
 }
 
-/// A format topic, the topic list, or a command's help.
-fn help(cx: &mut Ctx, words: &[String]) -> Result {
-    #[derive(Serialize)]
-    struct Topic {
-        name: &'static str,
-        summary: &'static str,
-        #[serde(skip_serializing_if = "Option::is_none")]
-        text: Option<&'static str>,
-    }
-    if words.is_empty() {
-        let topics: Vec<Topic> = format::help_topics()
-            .iter()
-            .map(|t| Topic {
-                name: t.name,
-                summary: t.summary,
-                text: None,
-            })
-            .collect();
-        cx.out.emit(&serde_json::json!({ "topics": topics }), |a| {
-            let width = topics.iter().map(|t| t.name.len()).max().unwrap_or(0);
-            let mut s = String::from("Deck format topics. Run `inza help <topic>`:\n\n");
-            for t in &topics {
-                s.push_str(&format!(
-                    "  {}  {}\n",
-                    a.bold(&format!("{:<width$}", t.name)),
-                    t.summary
-                ));
-            }
-            s.push_str("\nCommands: `inza --help`, or `inza help <command>`.");
-            s
-        });
-        return Ok(());
-    }
-    let joined = words.join(" ");
-    if let Some(t) = format::help_topic(&joined) {
-        cx.out.emit(
-            &Topic {
-                name: t.name,
-                summary: t.summary,
-                text: Some(t.text),
-            },
-            |_| t.text.to_string(),
-        );
-        return Ok(());
-    }
-    let mut cmd = Cli::command();
-    // Building names the subcommands' usage lines `inza deck import ...`.
-    cmd.build();
-    for w in words {
-        cmd = cmd.find_subcommand(w).cloned().ok_or_else(|| {
-            let names: Vec<&str> = format::help_topics().iter().map(|t| t.name).collect();
-            Error::usage(format!(
-                "no help topic or command `{joined}`. Topics: {}",
-                names.join(", ")
-            ))
-        })?;
-    }
-    let text = cmd.render_long_help().to_string();
-    cx.out.emit(
-        &serde_json::json!({ "command": joined, "text": text }),
-        |_| text.clone(),
-    );
-    Ok(())
+/// A uniform random number, for backoff jitter and shuffles: each
+/// `RandomState` has new keys (seeded from the OS), so the hash of nothing
+/// is a new number.
+pub fn random_u64() -> u64 {
+    use std::hash::BuildHasher;
+    std::collections::hash_map::RandomState::new().hash_one(())
 }
