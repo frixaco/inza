@@ -6,6 +6,7 @@ import { useCore } from '../core/hooks'
 import type { DeckView, PresetView } from '../core/types'
 import { fmtInt } from '../lib/format'
 import { ErrorNotice } from '../components/Notice'
+import { Segmented } from '../components/Segmented'
 
 export const Route = createFileRoute('/deck/$id')({ component: DeckOptions })
 
@@ -192,11 +193,7 @@ function DeckOptions() {
           <Row name="Maximum interval" htmlFor="o-max"><Num id="o-max" value={s.maximum_interval_days} min={1} max={36500} onChange={(v) => set({ maximum_interval_days: v })} unit="days" /></Row>
           <Row name="Leech threshold" hint="Lapses; 0 turns leech detection off" htmlFor="o-leech"><Num id="o-leech" value={s.leech_threshold} max={99} onChange={(v) => set({ leech_threshold: v })} unit="lapses" /></Row>
           <Row name="Leech action">
-            <div className="seg" role="group" aria-label="Leech action">
-              {(['tag', 'suspend'] as const).map((a) => (
-                <button key={a} type="button" aria-pressed={s.leech_action === a} onClick={() => set({ leech_action: a })}>{a === 'tag' ? 'Tag only' : 'Suspend'}</button>
-              ))}
-            </div>
+            <Segmented label="Leech action" value={s.leech_action} options={[['tag', 'Tag only'], ['suspend', 'Suspend']]} onChange={(v) => set({ leech_action: v })} />
           </Row>
           <Row name="New card order" htmlFor="o-gather">
             <Select id="o-gather" value={s.order.new_gather} onChange={(v) => set({ order: { ...s.order, new_gather: v } })}

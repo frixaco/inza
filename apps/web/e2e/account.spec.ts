@@ -3,7 +3,7 @@
 // every tab follows a sign-in or sign-out.
 
 import { expect, test } from '@playwright/test'
-import { account, deckCounts, device, expectSynced, importFolder, manifest, signIn, writeDeck } from './helpers'
+import { account, deckCounts, device, expectSynced, importFolder, manifest, signIn, syncBadge, writeDeck } from './helpers'
 
 const deck = (id: string, title: string) =>
   writeDeck({ 'deck.yaml': manifest(id, title), 'notes/a.yaml': `notes:\n  - {id: n, type: prompt_response, prompt: ${title} prompt, answer: A}\n` })
@@ -14,7 +14,7 @@ test('signed-out work syncs to the first account; another account starts empty; 
   const a = await device(browser)
   await importFolder(a.page, deck('e2e/before', 'Before sign-in'))
   await a.page.goto('/')
-  await expect(a.page.locator('.topbar__end .badge')).toHaveText('Not signed in')
+  await expect(syncBadge(a.page)).toHaveText('Not signed in')
 
   await signIn(a.page, first)
   await a.page.goto('/')
@@ -29,7 +29,7 @@ test('signed-out work syncs to the first account; another account starts empty; 
   // Sign out, then in as someone else: an empty database.
   await a.page.goto('/settings')
   await a.page.getByRole('button', { name: 'Sign out' }).click()
-  await expect(a.page.locator('.topbar__end .badge')).toHaveText('Not signed in')
+  await expect(syncBadge(a.page)).toHaveText('Not signed in')
   await signIn(a.page, second)
   await a.page.goto('/')
   await expect(a.page.getByText('No decks yet.')).toBeVisible()
@@ -52,7 +52,7 @@ test('every tab follows a sign-in and a sign-out', async ({ browser }) => {
   const { ctx, page: one } = await device(browser)
   const two = await ctx.newPage()
   await two.goto('/')
-  await expect(two.locator('.topbar__end .badge')).toHaveText('Not signed in')
+  await expect(syncBadge(two)).toHaveText('Not signed in')
   const name = account('tabs')
   await signIn(one, name)
   // The other tab reloads into the account's database and syncs.
@@ -61,5 +61,5 @@ test('every tab follows a sign-in and a sign-out', async ({ browser }) => {
   await expect(two.getByText(name, { exact: true })).toBeVisible()
 
   await one.getByRole('button', { name: 'Sign out' }).click()
-  await expect(two.locator('.topbar__end .badge')).toHaveText('Not signed in')
+  await expect(syncBadge(two)).toHaveText('Not signed in')
 })

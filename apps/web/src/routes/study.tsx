@@ -10,6 +10,7 @@ import { fmtInt, fmtNext, undoText } from '../lib/format'
 import { screenUndo, useUndoLabel } from '../core/hooks'
 import { useMediaUrls, playList } from '../lib/media'
 import { nextOf } from '../lib/queue'
+import { Meter } from '../components/Meter'
 import { DismissibleNotice, ErrorNotice } from '../components/Notice'
 
 export const Route = createFileRoute('/study')({
@@ -264,7 +265,6 @@ function Study() {
 
   const onPlay = (m: MediaSlot) => playList([{ key: m.key, kind: m.kind, src: m.src }], urls)
 
-  const left = counts ? counts.new + counts.learning + counts.review : 0
   const title = deckTitle || (deck ? deck : 'All decks')
 
   if (error) {
@@ -307,27 +307,11 @@ function Study() {
     urls,
     onPlay,
   }
-  const n = 60
-  const on = answered + left ? Math.round((answered / (answered + left)) * n) : 0
 
   return (
     <main className="main">
       <div className="study">
-        <div className="study__bar">
-          <div className="study__head">
-            <span className="session__count">{fmtInt(answered)} <small>/ {fmtInt(answered + left)}</small></span>
-            <div className="counts counts--lg" aria-label="Cards left">
-              <div className="counts__row">
-                <span className={counts?.new ? `c-new${cur.kind === 'new' ? ' is-current' : ''}` : 'c-zero'}>{fmtInt(counts?.new ?? 0)}</span>
-                <span className={counts?.learning ? `c-learn${cur.kind.includes('learning') ? ' is-current' : ''}` : 'c-zero'}>{fmtInt(counts?.learning ?? 0)}</span>
-                <span className={counts?.review ? `c-review${cur.kind === 'review' ? ' is-current' : ''}` : 'c-zero'}>{fmtInt(counts?.review ?? 0)}</span>
-              </div>
-            </div>
-          </div>
-          <div className="meter" role="progressbar" aria-valuemin={0} aria-valuemax={answered + left} aria-valuenow={answered} aria-label="Session">
-            {Array.from({ length: n }, (_, i) => <i key={i} className={i < on ? 'on' : undefined} />)}
-          </div>
-        </div>
+        <SessionBar answered={answered} counts={counts} kind={cur.kind} />
 
         {notice ? <DismissibleNotice onClose={() => setNotice(null)}>{notice}</DismissibleNotice> : null}
 
@@ -354,24 +338,7 @@ function Study() {
             </button>
           </div>
         ) : (
-          <div className="grades" role="group" aria-label="Grade">
-            {GRADES.map(({ g, key, label, cls }) => {
-              const ivl = cur.answers ? fmtNext(cur.answers[key].schedule) : ''
-              return (
-                <button
-                  key={g}
-                  className={`grade ${cls}${pressed === g ? ' is-pressed' : ''}`}
-                  onClick={() => answer(g)}
-                  aria-keyshortcuts={String(g)}
-                  aria-label={`${label}, ${ivl}`}
-                >
-                  <span className="grade__key" aria-hidden="true">{g}</span>
-                  <span className="grade__label">{label}</span>
-                  <span className="grade__ivl">{ivl}</span>
-                </button>
-              )
-            })}
-          </div>
+          <GradeBar answers={cur.answers} pressed={pressed} onGrade={answer} />
         )}
         </div>
 
@@ -393,5 +360,53 @@ function Study() {
         </div>
       </div>
     </main>
+  )
+}
+
+/** Answers so far, the cards left per queue (the current one marked) and
+ *  the session meter (design system B.5, B.6). */
+function SessionBar({ answered, counts, kind }: { answered: number; counts: DueCounts | null; kind: QueueEntryKind }) {
+  const left = counts ? counts.new + counts.learning + counts.review : 0
+  const count = (n: number | undefined, cls: string, current: boolean) => (
+    <span className={n ? `${cls}${current ? ' is-current' : ''}` : 'c-zero'}>{fmtInt(n ?? 0)}</span>
+  )
+  return (
+    <div className="study__bar">
+      <div className="study__head">
+        <span className="session__count">{fmtInt(answered)} <small>/ {fmtInt(answered + left)}</small></span>
+        <div className="counts counts--lg" aria-label="Cards left">
+          <div className="counts__row">
+            {count(counts?.new, 'c-new', kind === 'new')}
+            {count(counts?.learning, 'c-learn', kind.includes('learning'))}
+            {count(counts?.review, 'c-review', kind === 'review')}
+          </div>
+        </div>
+      </div>
+      <Meter done={answered} left={left} cells={60} label="Session" />
+    </div>
+  )
+}
+
+/** The four grade buttons with their next intervals (design system B.3). */
+function GradeBar({ answers, pressed, onGrade }: { answers: AllAnswers | null; pressed: Grade | null; onGrade: (g: Grade) => void }) {
+  return (
+    <div className="grades" role="group" aria-label="Grade">
+      {GRADES.map(({ g, key, label, cls }) => {
+        const ivl = answers ? fmtNext(answers[key].schedule) : ''
+        return (
+          <button
+            key={g}
+            className={`grade ${cls}${pressed === g ? ' is-pressed' : ''}`}
+            onClick={() => onGrade(g)}
+            aria-keyshortcuts={String(g)}
+            aria-label={`${label}, ${ivl}`}
+          >
+            <span className="grade__key" aria-hidden="true">{g}</span>
+            <span className="grade__label">{label}</span>
+            <span className="grade__ivl">{ivl}</span>
+          </button>
+        )
+      })}
+    </div>
   )
 }

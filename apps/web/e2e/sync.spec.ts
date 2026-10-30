@@ -3,7 +3,7 @@
 // going through it (§9.4), and the device that is offline.
 
 import { type Page, expect, test } from '@playwright/test'
-import { account, deckCounts, device, expectSynced, front, go, importFolder, manifest, offlineReady, signIn, writeDeck } from './helpers'
+import { account, deckCounts, device, expectSynced, front, go, importFolder, manifest, notePath, offlineReady, saveField, signIn, syncBadge, writeDeck } from './helpers'
 
 const DECK = writeDeck({
   'deck.yaml': manifest('e2e/sync', 'Synced deck'),
@@ -13,7 +13,7 @@ const DECK = writeDeck({
 `,
 })
 
-const NOTE = `/edit/${encodeURIComponent('e2e/sync:one')}`
+const NOTE = notePath('e2e/sync', 'one')
 
 /** Opens the first note from Browse, in the app. */
 async function openFirstNote(page: Page) {
@@ -24,9 +24,7 @@ async function openFirstNote(page: Page) {
 
 async function setAnswer(page: Page, text: string, open = true) {
   if (open) await page.goto(NOTE)
-  await page.getByLabel('Answer', { exact: true }).fill(text)
-  await page.getByRole('button', { name: 'Save' }).click()
-  await expect(page.getByRole('status')).toHaveText('Saved.')
+  await saveField(page, 'Answer', text)
 }
 
 /** Counts this device's `POST /v1/sync` requests (the worker's XHR) and the
@@ -168,7 +166,7 @@ test('an offline device opens, keeps working and sends its changes when the netw
   await expect(a.page.locator('.card .cf-back')).toHaveText('Written offline')
   await a.page.keyboard.press('4')
   await expect(front(a.page)).toHaveText('Second prompt')
-  await expect(a.page.locator('.topbar__end .badge')).toHaveText('Offline', { timeout: 15_000 })
+  await expect(syncBadge(a.page)).toHaveText('Offline', { timeout: 15_000 })
 
   await a.ctx.setOffline(false)
   await a.page.evaluate(() => window.dispatchEvent(new Event('online')))

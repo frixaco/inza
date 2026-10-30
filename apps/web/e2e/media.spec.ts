@@ -2,8 +2,8 @@
 // them to the object store; another device downloads them and shows the
 // real bytes. Occlusion masks cover the image (DECK_DESIGN §8).
 
-import { type Page, expect, test } from '@playwright/test'
-import { account, device, expectSynced, front, importFolder, manifest, png, signIn, wav, writeDeck } from './helpers'
+import { expect, test } from '@playwright/test'
+import { account, device, expectSynced, front, imageSize, importFolder, manifest, png, signIn, wav, writeDeck } from './helpers'
 
 const DECK = writeDeck({
   'deck.yaml': manifest('e2e/media', 'Media deck'),
@@ -29,12 +29,6 @@ const DECK = writeDeck({
   'assets/audio/word.wav': wav(),
 })
 
-/** The decoded size of the card image, once its bytes are shown. */
-async function imageSize(page: Page, alt: string) {
-  const img = page.getByRole('img', { name: alt })
-  await expect(img).toHaveJSProperty('complete', true)
-  return img.evaluate((el: HTMLImageElement) => [el.naturalWidth, el.naturalHeight, el.src.startsWith('blob:')])
-}
 
 test('media imported on one device shows on another, with the real bytes', async ({ browser }) => {
   const name = account('media')

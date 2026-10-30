@@ -13,16 +13,19 @@ as they are; `src/styles.css` only adds app layout.
 | `src/core/client.ts` | One tab per origin holds the database (Web Lock `inza-db`); other tabs send operations to it over the `inza` BroadcastChannel (SYNC §9.4). |
 | `src/core/sync.ts` | When sync runs (SYNC §8.7, §8.8, §9.7): start, foreground, network back, 2 s after a change, every 5 min without a live socket, backoff with jitter or `Retry-After`. After a sync: media (`none` on cellular or Save-Data), then the WebSocket live channel `/v1/sync/live`. While the socket is open, sync rounds (local changes too) are socket messages; a snapshot, repair, new device ID, backoff or a missing answer falls back to `POST /v1/sync`. |
 | `src/sw.js` | The service worker: precaches the build (fonts on first use), so the app opens and changes screens offline. The build writes it to `dist/client/sw.js`. |
-| `src/core/auth.ts` | Sign-in as the desktop app and the CLI do it: the server's protected resource metadata names the issuer. The server's dev issuer: a token for a typed name. Any other issuer (WorkOS AuthKit or any OIDC provider): authorization code with PKCE, back to `/auth/callback`; refresh tokens renew the session. One OPFS database per account. |
+| `src/core/auth.ts` | Sign-in as the desktop app and the CLI do it: the server's protected resource metadata names the issuer. The server's dev issuer: a token for a typed name. Any other issuer (WorkOS AuthKit or any OIDC provider): authorization code with PKCE, back to `/auth/callback`; refresh tokens renew the session. |
+| `src/core/storage.ts` | One OPFS database per account, persistent storage (SYNC §9.8), and the full-storage check. |
+| `src/core/errors.ts` | `CoreCallError` and the text each failure shows; `src/components/Notice.tsx` shows an error that stops a page or an action, with the core's problems. |
+| `src/core/perf.ts` | Worker call timings for `e2e/perf.spec.ts`, only with localStorage `inza.perf`. |
 | `src/lib/media.ts` | Media for a card: local blob first, else `fetchMedia` (one presigned GET), shown when it arrives. |
 | `src/components/CardView.tsx` | Draws the card tree (`crates/render/src/tree.rs`) as DOM. Math is the tree's sanitized MathML, drawn by the browser. |
-| `src/routes/` | Decks, study, import, browse, note editor, conflicts, settings, deck options and export (`deck.$id.tsx`), stats. `⌘K` palette in `src/components/Palette.tsx`. |
+| `src/routes/` | Decks, study, import, browse (rows load 200 at a time as the list scrolls), note editor, conflicts, settings, deck options and export (`deck.$id.tsx`), stats. `⌘K` palette in `src/components/Palette.tsx`. |
 
 ## Run
 
 ```sh
 bun install
-bun run wasm          # builds crates/wasm/pkg (needs llvm-ar; see crates/wasm/build-pkg.sh)
+bun run wasm          # builds crates/wasm/pkg (needs llvm-ar; see crates/wasm/build-pkg.sh), then wasm-opt -Oz from the binaryen dev dependency
 bun run dev           # http://localhost:3000
 bun run test          # unit tests (bun test)
 bun run typecheck

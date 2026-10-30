@@ -5,7 +5,7 @@
 
 import { type ChildProcess, spawn } from 'node:child_process'
 import { type BrowserContext, type Page, type Route, expect, test } from '@playwright/test'
-import { account, device, expectSynced, front, importFolder, manifest, png, signIn, writeDeck } from './helpers'
+import { account, device, expectSynced, front, imageSize, importFolder, manifest, notePath, offlineReady, png, saveField, signIn, syncBadge, writeDeck } from './helpers'
 
 const DECK = writeDeck({
   'deck.yaml': manifest('e2e/fault', 'Fault deck'),
@@ -15,14 +15,12 @@ const DECK = writeDeck({
 `,
 })
 
-const NOTE = `/edit/${encodeURIComponent('e2e/fault:one')}`
-const badge = (page: Page) => page.locator('.topbar__end .badge')
+const NOTE = notePath('e2e/fault', 'one')
+const badge = syncBadge
 
 async function setAnswer(page: Page, text: string) {
   await page.goto(NOTE)
-  await page.getByLabel('Answer', { exact: true }).fill(text)
-  await page.getByRole('button', { name: 'Save' }).click()
-  await expect(page.getByRole('status')).toHaveText('Saved.')
+  await saveField(page, 'Answer', text)
 }
 
 /** Waits until device `page` shows `text` as the answer of note one. */
@@ -102,7 +100,7 @@ for (const [status, text] of [[429, 'The server is busy'], [503, 'The server fai
       return route.continue()
     })
     await setAnswer(a.page, `After ${status}`)
-    await expect(a.page.locator(`.topbar__end .badge[title^="${text}"]`)).toBeVisible({ timeout: 15_000 })
+    await expect(badge(a.page).and(a.page.locator(`[title^="${text}"]`))).toBeVisible({ timeout: 15_000 })
     await expectSynced(a.page, 30_000)
     if (status === 429) {
       // Retry-After: 2 s between the refused requests and the next.
@@ -121,7 +119,7 @@ test('HTTP 426: the app says to update, stops syncing, and keeps the change unti
     return route.fulfill({ status: 426, body: 'Update Inza' })
   })
   await setAnswer(a.page, 'Kept for later')
-  await expect(a.page.locator('.topbar__end .badge[title^="This version of Inza is too old"]')).toHaveText('Not synced', { timeout: 15_000 })
+  await expect(badge(a.page).and(a.page.locator('[title^="This version of Inza is too old"]'))).toHaveText('Not synced', { timeout: 15_000 })
   // No more tries: focus and network events do not send it again.
   const n = refused
   await a.page.evaluate(() => {
@@ -294,11 +292,6 @@ const MEDIA = writeDeck({
   'assets/red.png': png(40, 30, [220, 30, 30]),
 })
 
-async function imageSize(page: Page, alt: string) {
-  const img = page.getByRole('img', { name: alt })
-  await expect(img).toHaveJSProperty('complete', true, { timeout: 30_000 })
-  return img.evaluate((el: HTMLImageElement) => [el.naturalWidth, el.naturalHeight])
-}
 
 test('uploads cut in transit are sent again; a download that is cut or has wrong bytes is tried again', async ({ browser }) => {
   test.setTimeout(120_000)
@@ -337,13 +330,13 @@ test('uploads cut in transit are sent again; a download that is cut or has wrong
   await b.page.goto('/study')
   await expect(front(b.page)).toContainText('Which colour?')
   // The real image, never the wrong one.
-  expect(await imageSize(b.page, 'A red square')).toEqual([40, 30])
+  expect(await imageSize(b.page, 'A red square', 30_000)).toEqual([40, 30, true])
   expect(gets).toBeGreaterThanOrEqual(3)
 })
 
 test('offline: a change survives closing every tab, and goes out when a tab opens online', async ({ browser }) => {
   const { a, b } = await pair(browser)
-  await expect.poll(() => a.page.evaluate(() => navigator.serviceWorker.controller !== null)).toBe(true)
+  await offlineReady(a.page)
   await a.ctx.setOffline(true)
   await setAnswer(a.page, 'Kept across a closed tab')
   await expect(badge(a.page)).toHaveText(/Offline|Not synced/, { timeout: 15_000 })
