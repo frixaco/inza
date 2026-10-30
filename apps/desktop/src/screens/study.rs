@@ -186,7 +186,8 @@ impl StudyView {
         self.card.as_ref().is_some_and(|c| c.back.is_some())
     }
 
-    /// The card on screen.
+    /// The card on screen, for tests.
+    #[cfg(test)]
     pub fn card_id(&self) -> Option<&str> {
         self.card.as_ref().map(|c| c.entry.card_id.as_str())
     }
