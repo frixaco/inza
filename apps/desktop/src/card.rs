@@ -4,20 +4,23 @@
 //! `.card__face`, `.t-card-*`, `.legend`, `.btn`) and match the iOS and
 //! Android painters, so the shared screenshot set lines up.
 
+use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
 use std::sync::Arc;
 
 use gpui_kit::component::input::{Input, InputState};
 use gpui_kit::*;
+use inza_math::MathLayout;
 use inza_render::{
     Baseline, Block, BlockAttrs, Card, DefinitionKind, DiffKind, Dir, Field, FrontSize, Inline,
     MaskNode, MaskState, MediaKind, MediaPlacement, MediaSlot, NoteType, OcclusionNode, PartNode,
     Section, Shape, Style, TableCell, TypedComparison,
 };
 
-use crate::text::{Align, Item, Para, RichText, Run};
-use crate::theme::{FONT_CARD, FONT_MONO, FONT_UI, Palette};
+use crate::text::{self, Align, Item, Lru, Para, RichText, Run};
+use crate::theme::{FONT_CARD, FONT_MONO, Palette};
+use crate::ui::{self, Badge};
 
 /// A callback that opens or closes the hint.
 pub type Toggle = Rc<dyn Fn(&mut Window, &mut App)>;
@@ -100,21 +103,6 @@ impl Env {
 
 fn family(mono: bool) -> &'static str {
     if mono { FONT_MONO } else { FONT_CARD }
-}
-
-fn ui_text(text: impl Into<SharedString>, size: f32, weight: FontWeight, color: Hsla) -> Div {
-    div()
-        .font_family(FONT_UI)
-        .text_size(px(size))
-        .line_height(px((size * 1.4).round()))
-        .font_weight(weight)
-        .text_color(color)
-        .child(text.into())
-}
-
-/// `.legend`: 500 13/18 Space Grotesk, ink-3.
-pub fn legend(text: impl Into<SharedString>, p: &Palette) -> Div {
-    ui_text(text, 13.0, FontWeight::MEDIUM, p.ink3).line_height(px(18.0))
 }
 
 /// A column whose children are separated by individual gaps.
@@ -293,7 +281,13 @@ fn section_view(section: &Section, answer_area: bool, card: &Card, ctx: &Ctx) ->
                     .border_1()
                     .border_color(p.line_strong)
                     .rounded(px(10.0))
-                    .child(ui_text("Type the answer", 18.0, FontWeight::NORMAL, p.ink3))
+                    .child(ui::text(
+                        "Type the answer",
+                        18.0,
+                        25.0,
+                        FontWeight::NORMAL,
+                        p.ink3,
+                    ))
                     .into_any_element(),
             };
             div()
@@ -342,9 +336,10 @@ fn hint(content: AnyElement, ctx: &Ctx) -> AnyElement {
         .cursor_pointer()
         .hover(|s| s.bg(p.hover))
         .child(chevron(open, p.ink2))
-        .child(ui_text(
+        .child(ui::text(
             if open { "Hide hint" } else { "Show hint" },
             14.0,
+            20.0,
             FontWeight::MEDIUM,
             p.ink2,
         ));
@@ -433,7 +428,7 @@ fn part_view(part: &PartNode, base: &Env, ctx: &Ctx) -> AnyElement {
     };
     let mut items: Vec<(f32, AnyElement)> = Vec::new();
     if let Some(label) = &part.label {
-        let l = legend(label.clone(), &ctx.p);
+        let l = ui::legend(label.clone(), &ctx.p);
         let row = if centered {
             div().flex().justify_center().child(l)
         } else {
@@ -852,15 +847,29 @@ fn run_for(style: &Style, env: &Env, p: &Palette) -> Run {
     }
 }
 
+thread_local! {
+    /// Math laid out in recent frames, by source and size.
+    static MATH: RefCell<Lru<u64, Result<Rc<MathLayout>, String>>> = RefCell::new(Lru::new(512));
+}
+
 fn math_item(mathml: &str, run: &Run, p: &Palette, display: bool) -> Item {
     let source = if display && !mathml.contains("display=") {
         mathml.replacen("<math", "<math display=\"block\"", 1)
     } else {
         mathml.to_string()
     };
-    match inza_math::layout(&source, run.size) {
+    let key = text::key(&(&source, run.size.to_bits()));
+    let layout = MATH.with_borrow_mut(|cache| {
+        cache.get_or_insert_with(key, || {
+            inza_math::layout(&source, run.size)
+                .map(Rc::new)
+                .map_err(|e| e.to_string())
+        })
+    });
+    match layout {
         Ok(layout) => Item::Math {
-            layout: Rc::new(layout),
+            key,
+            layout,
             color: run.color,
             fallback: font(FONT_CARD),
         },
@@ -956,7 +965,7 @@ fn typed_result(
     let mut col = div().flex().flex_col().items_center().gap(px(2.0));
     let Some(c) = comparison else {
         return col
-            .child(legend("Answer", p))
+            .child(ui::legend("Answer", p))
             .child(line(vec![Item::Text(
                 expected.unwrap_or_else(|| "—".into()),
                 base,
@@ -967,7 +976,7 @@ fn typed_result(
         let mut good = base.clone();
         good.color = p.good_ink;
         return col
-            .child(legend("Typed · correct", p))
+            .child(ui::legend("Typed · correct", p))
             .child(line(vec![Item::Text(format!("✓ {}", c.typed), good)]))
             .into_any_element();
     }
@@ -1003,9 +1012,9 @@ fn typed_result(
         typed.push(Item::Text("—".into(), r));
     }
     col = col
-        .child(legend("Typed", p))
+        .child(ui::legend("Typed", p))
         .child(line(typed))
-        .child(div().pt(px(8.0)).child(legend("Answer", p)))
+        .child(div().pt(px(8.0)).child(ui::legend("Answer", p)))
         .child(line(answer));
     col.into_any_element()
 }
@@ -1115,12 +1124,13 @@ fn media(slot: &MediaSlot, ctx: &Ctx) -> AnyElement {
                 .border_1()
                 .border_color(p.line_strong)
                 .rounded_full()
-                .shadow(shadow(p))
+                .shadow(ui::shadow(p))
                 .hover(|s| s.bg(p.hover))
                 .child(play_triangle(10.0, p.ink));
             if let Some(label) = &slot.label {
                 b = b.child(
-                    ui_text(label.clone(), 14.0, FontWeight::MEDIUM, p.ink).whitespace_nowrap(),
+                    ui::text(label.clone(), 14.0, 20.0, FontWeight::MEDIUM, p.ink)
+                        .whitespace_nowrap(),
                 );
             }
             click(b).into_any_element()
@@ -1155,9 +1165,10 @@ fn media(slot: &MediaSlot, ctx: &Ctx) -> AnyElement {
                     .px(px(16.0))
                     .child(picture_icon(p.ink3))
                     .child(
-                        ui_text(
+                        ui::text(
                             slot.alt.clone().unwrap_or_default(),
                             13.0,
+                            18.0,
                             FontWeight::NORMAL,
                             p.ink3,
                         )
@@ -1193,25 +1204,16 @@ fn media(slot: &MediaSlot, ctx: &Ctx) -> AnyElement {
                         .pl(px(3.0))
                         .child(play_triangle(18.0, p.ink)),
                 )
-                .child(ui_text(
+                .child(ui::text(
                     slot.label.clone().unwrap_or_else(|| "Video".into()),
                     13.0,
+                    18.0,
                     FontWeight::NORMAL,
                     p.ink3,
                 ));
             click(b).into_any_element()
         }
     }
-}
-
-pub fn shadow(p: &Palette) -> Vec<BoxShadow> {
-    vec![BoxShadow {
-        color: p.shadow,
-        offset: point(px(0.0), px(1.0)),
-        blur_radius: px(2.0),
-        spread_radius: px(0.0),
-        inset: false,
-    }]
 }
 
 // ── Occlusion ────────────────────────────────────────────────────────────
@@ -1272,7 +1274,13 @@ fn occlusion_view(node: &OcclusionNode, ctx: &Ctx) -> AnyElement {
             .items_center()
             .gap(px(4.0))
             .child(picture_icon(p.ink3))
-            .child(ui_text(node.alt.clone(), 13.0, FontWeight::NORMAL, p.ink3))
+            .child(ui::text(
+                node.alt.clone(),
+                13.0,
+                18.0,
+                FontWeight::NORMAL,
+                p.ink3,
+            ))
             .into_any_element(),
     };
     div()
@@ -1367,15 +1375,13 @@ pub fn chrome(title: impl Into<SharedString>, card: &Card, face: AnyElement, p: 
         NoteType::Cloze => "cloze",
         NoteType::Occlusion => "occlusion",
     };
-    let badge = div()
-        .h(px(24.0))
-        .px(px(9.0))
-        .flex()
-        .items_center()
-        .rounded_full()
-        .bg(p.sunk)
-        .child(ui_text(kind, 13.0, FontWeight::MEDIUM, p.ink2).line_height(px(16.0)));
-    chrome_with(title, badge.into_any_element(), face, false, p)
+    chrome_with(
+        title,
+        ui::badge(kind, Badge::Neutral, p).into_any_element(),
+        face,
+        false,
+        p,
+    )
 }
 
 /// `.card` with any badge. `top` keeps the face at the top (the study
@@ -1408,7 +1414,7 @@ pub fn chrome_with(
         .border_1()
         .border_color(p.line)
         .rounded(px(14.0))
-        .shadow(shadow(p))
+        .shadow(ui::shadow(p))
         .child(
             div()
                 .flex()
@@ -1418,7 +1424,7 @@ pub fn chrome_with(
                 .gap(px(12.0))
                 .px(px(16.0))
                 .py(px(12.0))
-                .child(legend(title, p))
+                .child(ui::legend(title, p))
                 .child(badge),
         )
         .child(body)

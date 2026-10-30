@@ -7,7 +7,8 @@ use inza_core::sched::Phase;
 
 use super::{Pkg, keys_deck, open, open_with, plain_deck};
 use crate::account::Account;
-use crate::app::Route;
+use crate::app::{Route, Screen};
+use crate::state::StateEvent;
 
 #[gpui_kit::test]
 fn study_keys_reveal_grade_and_undo(cx: &mut TestAppContext) {
@@ -127,10 +128,7 @@ fn bury_and_suspend_from_the_palette_come_back_with_undo(cx: &mut TestAppContext
 
 fn study_counts(h: &mut super::Harness) -> u32 {
     let study = h.study();
-    study.read_with(h.cx, |s, _| {
-        let c = s.counts();
-        c.new + c.learning + c.review
-    })
+    study.read_with(h.cx, |s, _| crate::state::due(&s.counts()))
 }
 
 /// The reveal compares what was typed with the expected answer.
@@ -168,6 +166,7 @@ fn a_typed_cloze_takes_the_answer_in_its_field(cx: &mut TestAppContext) {
         notes: "notes:\n  - id: rust-move\n    type: cloze\n    typed: true\n    \
                 text: Assigning a value <span data-cloze=\"c1\" title=\"verb\">moves</span> it.\n"
             .into(),
+        ..Pkg::default()
     };
     let mut h = open_with(cx, &[deck]);
     h.go(Route::Study(None));
@@ -199,6 +198,7 @@ fn tab_moves_between_the_fields_of_a_typed_cloze(cx: &mut TestAppContext) {
         notes: "notes:\n  - id: three\n    type: cloze\n    typed: true\n    \
                 text: <span data-cloze=\"c1\">a1</span>, <span data-cloze=\"c1\">b</span> and <span data-cloze=\"c1\">c3</span>\n"
             .into(),
+        ..Pkg::default()
     };
     let mut h = open_with(cx, &[deck]);
     h.go(Route::Study(None));
@@ -235,14 +235,14 @@ fn an_edit_from_study_shows_on_the_card_and_undo_reverts_it(cx: &mut TestAppCont
     let (card, _, _) = h.card();
     // The typed field has the focus: E is text there.
     h.keys("escape e");
-    assert_eq!(h.showing(), "edit");
+    assert_eq!(h.showing(), Screen::Edit);
     let edit = h.page::<crate::screens::edit::EditView>();
     let prompt = edit.read_with(h.cx, |e, _| e.part_input(0));
     h.focus(&prompt);
     h.keys("secondary-a");
     h.type_text("a table");
     h.keys("secondary-enter escape escape");
-    assert_eq!(h.showing(), "study");
+    assert_eq!(h.showing(), Screen::Study);
     assert_eq!(h.card(), (card.clone(), false, [0, 0, 1, 0]));
     assert_eq!(h.prompt("test/keys:tisch"), "a table");
     let study = h.study();
@@ -326,6 +326,70 @@ fn a_locked_store_or_a_full_disk_keeps_the_card_and_answers_again(cx: &mut TestA
     assert!(!h.drawn("study-notice"));
 }
 
+/// An image decodes off the main thread, then shows on the card on
+/// screen, front and back.
+#[gpui_kit::test]
+fn an_image_shows_once_it_is_decoded(cx: &mut TestAppContext) {
+    let mut png = std::io::Cursor::new(Vec::new());
+    image::RgbaImage::new(40, 30)
+        .write_to(&mut png, image::ImageFormat::Png)
+        .unwrap();
+    let deck = Pkg {
+        id: "test/pic",
+        title: "Pic",
+        notes: "notes:\n  - id: pic\n    type: prompt_response\n    prompt:\n      \
+                - html: What is this?\n        media:\n          - kind: image\n            \
+                src: assets/images/pic.png\n            alt: A picture\n    answer: A picture\n"
+            .into(),
+        assets: vec![("assets/images/pic.png", png.into_inner())],
+    };
+    let mut h = open_with(cx, &[deck]);
+    h.go(Route::Study(None));
+    let study = h.study();
+    h.run();
+    assert_eq!(study.read_with(h.cx, |s, _| s.images_shown()), 1);
+    h.keys("space");
+    assert_eq!(study.read_with(h.cx, |s, _| s.images_shown()), 1);
+}
+
+/// An image this device lacks shows once the sync worker fetches it, on
+/// the side on screen.
+#[gpui_kit::test]
+fn a_fetched_image_shows_on_the_card_on_screen(cx: &mut TestAppContext) {
+    let mut png = std::io::Cursor::new(Vec::new());
+    image::RgbaImage::new(40, 30)
+        .write_to(&mut png, image::ImageFormat::Png)
+        .unwrap();
+    let png = png.into_inner();
+    let deck = Pkg {
+        id: "test/pic",
+        title: "Pic",
+        notes: "notes:\n  - id: pic\n    type: prompt_response\n    prompt: What is this?\n    \
+                answer:\n      - html: A picture\n        media:\n          - kind: image\n            \
+                src: assets/images/pic.png\n            alt: A picture\n"
+            .into(),
+        assets: vec![("assets/images/pic.png", png.clone())],
+    };
+    let mut h = open_with(cx, &[deck]);
+    h.store(|s| {
+        s.device()
+            .connection()
+            .execute("DELETE FROM core_media", [])
+            .unwrap()
+    });
+    h.go(Route::Study(None));
+    let study = h.study();
+    h.keys("space");
+    h.run();
+    assert_eq!(study.read_with(h.cx, |s, _| s.images_shown()), 0);
+
+    h.store(|s| s.put_media(&png).unwrap());
+    h.state
+        .update(h.cx, |_, cx| cx.emit(StateEvent::MediaFetched));
+    h.run();
+    assert_eq!(study.read_with(h.cx, |s, _| s.images_shown()), 1);
+}
+
 /// Sixty nested quotes are valid (the validator allows 64 levels) and used
 /// to overflow the stack while GPUI laid the answer out.
 #[gpui_kit::test]
@@ -345,6 +409,7 @@ fn a_deeply_nested_answer_renders_without_overflowing_the_stack(cx: &mut TestApp
             id: "stress/deep",
             title: "Deep",
             notes,
+            ..Pkg::default()
         }],
     );
     h.go(Route::Study(None));
@@ -385,6 +450,7 @@ fn wide_math_scrolls_inside_the_card(cx: &mut TestAppContext) {
             id: "stress/math",
             title: "Math",
             notes,
+            ..Pkg::default()
         }],
     );
     // The narrowest window, tall enough to show the matrix above the dock.

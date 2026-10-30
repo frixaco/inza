@@ -4,7 +4,7 @@
 use gpui_kit::TestAppContext;
 
 use super::{keys_deck, open, open_with, plain_deck};
-use crate::app::Route;
+use crate::app::{Route, Screen};
 use crate::screens::browse::BrowseView;
 use crate::screens::deck::DeckView;
 use crate::screens::edit::EditView;
@@ -16,27 +16,27 @@ use crate::state::StateEvent;
 fn screen_keys_open_screens_and_escape_returns_to_decks(cx: &mut TestAppContext) {
     let mut h = open(cx);
     for (keys, screen) in [
-        ("secondary-2", "browse"),
-        ("secondary-3", "stats"),
-        ("secondary-4", "conflicts"),
-        ("secondary-,", "settings"),
-        ("i", "import"),
+        ("secondary-2", Screen::Browse),
+        ("secondary-3", Screen::Stats),
+        ("secondary-4", Screen::Conflicts),
+        ("secondary-,", Screen::Settings),
+        ("i", Screen::Import),
     ] {
         h.keys(keys);
         assert_eq!(h.showing(), screen, "{keys}");
         // Browse opens with the focus in its search: the first Esc leaves
         // the field.
-        if screen == "browse" {
+        if screen == Screen::Browse {
             h.keys("escape");
         }
         h.keys("escape");
-        assert_eq!(h.showing(), "decks", "Esc from {screen}");
+        assert_eq!(h.showing(), Screen::Decks, "Esc from {screen:?}");
     }
     // ↵ on Decks studies every deck; Esc on Decks stays.
     h.keys("enter");
-    assert_eq!(h.showing(), "study");
+    assert_eq!(h.showing(), Screen::Study);
     h.keys("secondary-1 escape");
-    assert_eq!(h.showing(), "decks");
+    assert_eq!(h.showing(), Screen::Decks);
 }
 
 /// The editor returns to where it opened: the study session goes on with
@@ -48,16 +48,16 @@ fn the_editor_returns_to_the_screen_it_opened_from(cx: &mut TestAppContext) {
     h.keys("space 3");
     let before = h.card();
     h.keys("e");
-    assert_eq!(h.showing(), "edit");
+    assert_eq!(h.showing(), Screen::Edit);
     h.keys("escape");
-    assert_eq!(h.showing(), "study");
+    assert_eq!(h.showing(), Screen::Study);
     assert_eq!(h.card(), before);
 
     h.go(Route::Browse(None));
     h.keys("escape down down enter");
-    assert_eq!(h.showing(), "edit");
+    assert_eq!(h.showing(), Screen::Edit);
     h.keys("escape");
-    assert_eq!(h.showing(), "browse");
+    assert_eq!(h.showing(), Screen::Browse);
     let browse = h.page::<BrowseView>();
     let selected = browse.read_with(h.cx, |b, _| b.selected_card().map(str::to_string));
     let second = h.store(|s| {
@@ -84,15 +84,15 @@ fn unsaved_edits_need_a_second_escape(cx: &mut TestAppContext) {
     h.type_text("Oxygen?");
     // The first Esc leaves the field, the second warns.
     h.keys("escape escape");
-    assert_eq!(h.showing(), "edit");
+    assert_eq!(h.showing(), Screen::Edit);
     assert!(edit.read_with(h.cx, |e, _| e.warned()));
     // Another edit after the warning asks again.
     h.focus(&prompt);
     h.type_text("!");
     h.keys("escape escape");
-    assert_eq!(h.showing(), "edit");
+    assert_eq!(h.showing(), Screen::Edit);
     h.keys("escape");
-    assert_eq!(h.showing(), "decks");
+    assert_eq!(h.showing(), Screen::Decks);
     assert_eq!(h.prompt("test/keys:oxygen"), "Symbol for oxygen?");
 
     // ⌘↵ in a field saves; then Esc leaves the field and the screen.
@@ -105,7 +105,7 @@ fn unsaved_edits_need_a_second_escape(cx: &mut TestAppContext) {
     let tags = h.store(|s| s.note("test/keys:oxygen").unwrap().note.tags);
     assert_eq!(tags, vec!["chem/elements".to_string()]);
     h.keys("escape escape");
-    assert_eq!(h.showing(), "decks");
+    assert_eq!(h.showing(), Screen::Decks);
 }
 
 /// A save the core refuses (an empty required field) shows the error and
@@ -120,7 +120,7 @@ fn a_refused_save_keeps_the_edit_unsaved(cx: &mut TestAppContext) {
     h.keys("secondary-a backspace secondary-enter");
     assert!(edit.read_with(h.cx, |e, _| e.error().is_some()));
     h.keys("escape escape");
-    assert_eq!(h.showing(), "edit");
+    assert_eq!(h.showing(), Screen::Edit);
     let note = h.store(|s| serde_json::to_value(s.note("test/keys:oxygen").unwrap().note));
     assert_eq!(note.unwrap()["answer"][0]["html"], "O");
 }
@@ -134,7 +134,7 @@ fn import_from_the_dialog_applies_with_cmd_enter(cx: &mut TestAppContext) {
     assert!(h.cx.did_prompt_for_paths());
     h.cx.simulate_path_prompt_response(move |_| Some(vec![path]));
     h.run();
-    assert_eq!(h.showing(), "import");
+    assert_eq!(h.showing(), Screen::Import);
     let import = h.page::<ImportView>();
     assert_eq!(import.read_with(h.cx, |v, _| v.stage_name()), "preview");
     h.keys("secondary-enter");
@@ -216,6 +216,46 @@ fn browse_keeps_the_selected_row_in_view(cx: &mut TestAppContext) {
     }
     assert_eq!(browse.read_with(h.cx, |b, _| b.selected_index()), Some(299));
     assert!(h.drawn("row 299"));
+}
+
+/// Browse holds pages of the search, not every card: at the end of a
+/// long list the pages at the top are gone, and they load again when the
+/// list scrolls back.
+#[gpui_kit::test]
+fn browse_loads_pages_as_the_list_scrolls(cx: &mut TestAppContext) {
+    use gpui_kit::{Modifiers, ScrollDelta, ScrollEvent, point, px};
+    let mut h = open_with(cx, &[plain_deck("test/long", "Long", "l", 1500)]);
+    h.go(Route::Browse(None));
+    h.keys("escape");
+    let browse = h.page::<BrowseView>();
+    let loaded = |h: &mut super::Harness| browse.read_with(h.cx, |b, _| b.loaded_rows());
+    assert_eq!(browse.read_with(h.cx, |b, _| b.shown_count()), 1500);
+    assert!(loaded(&mut h) < 1500);
+    let list = h.cx.debug_bounds("cards").expect("the list");
+    let scroll = |h: &mut super::Harness, y: f32| {
+        h.cx.simulate_event(ScrollEvent {
+            position: list.center(),
+            delta: ScrollDelta::Pixels(point(px(0.0), px(y))),
+            ..Default::default()
+        });
+        h.run();
+    };
+    scroll(&mut h, -100_000.0);
+    assert!(h.drawn("row 1499"));
+    assert!(loaded(&mut h) < 1500, "the top pages went");
+    let click = |h: &mut super::Harness, row: &'static str| {
+        let b = h.cx.debug_bounds(row).unwrap();
+        h.cx.simulate_click(b.center(), Modifiers::none());
+        h.run();
+        browse.read_with(h.cx, |b, _| b.selected_card().map(str::to_string))
+    };
+    // The last row in card ID order.
+    assert_eq!(
+        click(&mut h, "row 1499").as_deref(),
+        Some("test/long:l-999:")
+    );
+    scroll(&mut h, 100_000.0);
+    assert_eq!(click(&mut h, "row 0").as_deref(), Some("test/long:l-000:"));
 }
 
 /// Search narrows the list; ← → move between the state tabs (design
@@ -372,20 +412,20 @@ fn the_palette_runs_the_chosen_command(cx: &mut TestAppContext) {
     h.keys("secondary-k");
     h.type_text("browse keys");
     h.keys("enter");
-    assert_eq!(h.showing(), "browse");
+    assert_eq!(h.showing(), Screen::Browse);
     // Esc closes the palette without running anything.
     h.keys("secondary-k escape");
-    assert_eq!(h.showing(), "browse");
+    assert_eq!(h.showing(), Screen::Browse);
     // ↓ moves to the next match: "Open stats", then "Open browse".
     h.keys("escape secondary-k");
     h.type_text("open");
     h.keys("down down up enter");
-    assert_eq!(h.showing(), "browse");
+    assert_eq!(h.showing(), Screen::Browse);
     // Study commands only show in a session.
     h.keys("escape secondary-k");
     h.type_text("bury");
     h.keys("enter");
-    assert_eq!(h.showing(), "browse");
+    assert_eq!(h.showing(), Screen::Browse);
     assert_eq!(h.count(inza_core::StateFilter::Buried), 0);
 }
 
@@ -393,17 +433,17 @@ fn the_palette_runs_the_chosen_command(cx: &mut TestAppContext) {
 fn escape_leaves_the_field_then_the_screen(cx: &mut TestAppContext) {
     let mut h = open(cx);
     h.go(Route::Browse(None));
-    assert_eq!(h.showing(), "browse");
+    assert_eq!(h.showing(), Screen::Browse);
     // The search field has the focus; S is text there.
     h.keys("s");
     assert_eq!(h.suspended(), 0);
     h.keys("backspace escape");
-    assert_eq!(h.showing(), "browse");
+    assert_eq!(h.showing(), Screen::Browse);
     // In the list, ↓ selects and S suspends.
     h.keys("down s");
     assert_eq!(h.suspended(), 1);
     h.keys("escape");
-    assert_eq!(h.showing(), "decks");
+    assert_eq!(h.showing(), Screen::Decks);
 }
 
 /// The deck list reads the numbers again when the answers pause, not
@@ -416,7 +456,7 @@ fn the_deck_list_counts_answers_when_it_opens(cx: &mut TestAppContext) {
     let done = |h: &mut super::Harness| h.state.read_with(h.cx, |s, _| s.overview.decks[0].done);
     assert_eq!(done(&mut h), 0, "no read per answer");
     h.keys("escape");
-    assert_eq!(h.showing(), "decks");
+    assert_eq!(h.showing(), Screen::Decks);
     assert_eq!(done(&mut h), 1);
 }
 

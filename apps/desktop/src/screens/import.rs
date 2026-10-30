@@ -12,7 +12,9 @@ use inza_core::import::{DeckTarget, MissingChoice, Pick, TargetMode};
 use inza_core::{ImportChoices, ImportPreview, PreparedImport};
 
 use crate::app::{Navigate, Route, mod_key};
-use crate::state::{AppState, lock};
+use crate::format;
+use crate::lock;
+use crate::state::AppState;
 use crate::theme::{AppTheme, Palette};
 use crate::ui::{self, Badge, Btn, OnClick, Size};
 
@@ -343,8 +345,8 @@ impl ImportView {
         let assets_n = pv.assets.added.len() + pv.assets.replaced.len() + pv.assets.removed.len();
         let mut summary = format!(
             "{} new cards · {} kept",
-            ui::fmt_int(pv.cards.new.len() as u32),
-            ui::fmt_int(pv.cards.kept.len() as u32)
+            format::number(pv.cards.new.len() as u32),
+            format::number(pv.cards.kept.len() as u32)
         );
         for (n, w) in [
             (pv.cards.restored.len(), "restored"),
@@ -354,7 +356,7 @@ impl ImportView {
             (assets_n, "media files"),
         ] {
             if n > 0 {
-                summary.push_str(&format!(" · {} {w}", ui::fmt_int(n as u32)));
+                summary.push_str(&format!(" · {} {w}", format::number(n as u32)));
             }
         }
         col = col.child(ui::small(summary, p));
@@ -441,7 +443,7 @@ impl ImportView {
                                     .child(ui::version(
                                         ("mine", i),
                                         "Your version",
-                                        ui::content_text(&c.learner),
+                                        format::content_text(&c.learner),
                                         c.chosen == Pick::Learner,
                                         pick(Pick::Learner),
                                         p,
@@ -449,7 +451,7 @@ impl ImportView {
                                     .child(ui::version(
                                         ("pkg", i),
                                         "Package version",
-                                        ui::content_text(&c.package),
+                                        format::content_text(&c.package),
                                         c.chosen == Pick::Package,
                                         pick(Pick::Package),
                                         p,
@@ -662,7 +664,7 @@ impl ImportView {
             col = col.child(
                 ui::section(
                     "Added",
-                    Some(ui::legend(plural(pv.added.len(), "note"), p).into_any_element()),
+                    Some(ui::legend(format::plural(pv.added.len(), "note"), p).into_any_element()),
                     p,
                 )
                 .child(list),
@@ -697,7 +699,7 @@ impl ImportView {
             col = col.child(
                 ui::section(
                     "Updated",
-                    Some(ui::legend(plural(changed.len(), "note"), p).into_any_element()),
+                    Some(ui::legend(format::plural(changed.len(), "note"), p).into_any_element()),
                     p,
                 )
                 .child(list),
@@ -717,7 +719,7 @@ impl ImportView {
                 list = list.child(
                     ui::list_item(i == 0, p)
                         .child(ui::mono(a.path.clone(), p.ink).flex_1())
-                        .child(ui::meta(format!("{k} · {}", ui::fmt_bytes(a.size)), p)),
+                        .child(ui::meta(format!("{k} · {}", format::bytes(a.size)), p)),
                 );
             }
             col = col.child(ui::section("Media", None, p).child(list));
@@ -815,7 +817,7 @@ impl Render for ImportView {
                         .gap(px(16.0))
                         .py(px(32.0))
                         .child(ui::heading(format!("Imported {title}"), p))
-                        .child(ui::body(format!("{} added, {} updated.", plural(*added, "note"), ui::fmt_int(*updated as u32)), p))
+                        .child(ui::body(format!("{} added, {} updated.", format::plural(*added, "note"), format::number(*updated as u32)), p))
                         .child(
                             div()
                                 .flex()
@@ -837,24 +839,11 @@ impl Render for ImportView {
                 )
             }
         };
-        div()
+        ui::page("import", col)
             .key_context("Import")
             .track_focus(&self.focus)
             .on_action(cx.listener(Self::apply))
-            .flex_1()
-            .min_h(px(0.0))
-            .flex()
-            .flex_col()
-            .child(ui::page("import", false, col))
     }
-}
-
-fn plural(n: usize, word: &str) -> String {
-    format!(
-        "{} {word}{}",
-        ui::fmt_int(n as u32),
-        if n == 1 { "" } else { "s" }
-    )
 }
 
 /// A package error: every problem with its place, as the validator lists

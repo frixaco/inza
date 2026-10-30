@@ -17,7 +17,7 @@ use gpui_kit::{
 use inza_core::{SearchQuery, StateFilter, Store};
 
 use crate::account::Account;
-use crate::app::{InzaApp, Navigate, Route};
+use crate::app::{InzaApp, Navigate, Route, Screen};
 use crate::screens::study::StudyView;
 use crate::state::AppState;
 use crate::theme::AppTheme;
@@ -45,11 +45,14 @@ impl Drop for TempDir {
     }
 }
 
-/// A deck package: its ID, title, and `notes/a.yaml`.
+/// A deck package: its ID, title, `notes/a.yaml`, and files under
+/// `assets/`.
+#[derive(Default)]
 pub struct Pkg {
     pub id: &'static str,
     pub title: &'static str,
     pub notes: String,
+    pub assets: Vec<(&'static str, Vec<u8>)>,
 }
 
 impl Pkg {
@@ -65,6 +68,11 @@ impl Pkg {
         )
         .unwrap();
         std::fs::write(root.join("notes/a.yaml"), &self.notes).unwrap();
+        for (path, bytes) in &self.assets {
+            let path = root.join(path);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, bytes).unwrap();
+        }
         root
     }
 }
@@ -79,6 +87,7 @@ pub fn keys_deck() -> Pkg {
          - {id: oxygen, type: prompt_response, prompt: \"Symbol for oxygen?\", answer: O}\n  \
          - {id: tisch, type: prompt_response, prompt: table, answer: der Tisch, typed: der Tisch}\n"
             .into(),
+        ..Pkg::default()
     }
 }
 
@@ -90,7 +99,12 @@ pub fn plain_deck(id: &'static str, title: &'static str, prefix: &str, n: usize)
             "  - {{id: {prefix}-{i:03}, type: prompt_response, prompt: \"{prefix} {i:03}\", answer: \"answer {i:03}\"}}\n"
         ));
     }
-    Pkg { id, title, notes }
+    Pkg {
+        id,
+        title,
+        notes,
+        ..Pkg::default()
+    }
 }
 
 pub struct Harness<'a> {
@@ -189,7 +203,7 @@ impl Harness<'_> {
         self.state.read_with(self.cx, |s, _| f(&mut s.store()))
     }
 
-    pub fn showing(&mut self) -> &'static str {
+    pub fn showing(&mut self) -> Screen {
         self.app.read_with(self.cx, |a, _| a.showing())
     }
 

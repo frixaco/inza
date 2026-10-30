@@ -1,8 +1,8 @@
-//! Images from the local media store, decoded once per blob.
+//! Decoded images, by blob.
 //!
-//! The painter gets ready `RenderImage`s keyed by asset path, so an image
-//! draws in the same frame as the card (no asynchronous loading, which also
-//! keeps the offscreen screenshots complete).
+//! A blob decodes off the main thread the first time a card shows it
+//! (`AppState::card_images`); until then the painter draws a placeholder
+//! of the image's size, so the card does not move when it arrives.
 //!
 //! Decoded pixels are large (a 4000×3000 photo is 48 MB), so the cache
 //! keeps at most [`BUDGET`] bytes and drops the least recently used images
@@ -10,11 +10,10 @@
 //! images wait in [`ImageCache::evicted`] until the window frees their
 //! textures.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use gpui_kit::RenderImage;
-use inza_core::Store;
 use inza_core::study::MediaInfo;
 use inza_render::{Card, MediaKind, Section};
 
@@ -40,6 +39,8 @@ struct Entry {
 
 pub struct ImageCache {
     by_sha: HashMap<String, Entry>,
+    /// Blobs being decoded.
+    pub decoding: HashSet<String>,
     budget: usize,
     bytes: usize,
     clock: u64,
@@ -57,6 +58,7 @@ impl ImageCache {
     pub fn with_budget(budget: usize) -> Self {
         ImageCache {
             by_sha: HashMap::new(),
+            decoding: HashSet::new(),
             budget,
             bytes: 0,
             clock: 0,
@@ -70,35 +72,36 @@ impl ImageCache {
         self.bytes
     }
 
-    /// The image of a blob, from the store on first use. `None` while the
-    /// blob is not on this device or does not decode.
-    pub fn get(&mut self, store: &Store, sha256: &str) -> Option<Arc<RenderImage>> {
+    /// The image of a blob, if it was decoded: `Some(None)` for a blob
+    /// that does not decode. Counts as a use.
+    pub fn get(&mut self, sha256: &str) -> Option<Option<Arc<RenderImage>>> {
         self.clock += 1;
-        if let Some(hit) = self.by_sha.get_mut(sha256) {
-            hit.used = self.clock;
-            return hit.img.clone();
-        }
-        let bytes = store.get_media(sha256).ok().flatten();
-        let Some(bytes) = bytes else {
-            // Not here yet: ask again next time (a sync may bring it).
-            return None;
-        };
-        let img = decode(&bytes);
+        let hit = self.by_sha.get_mut(sha256)?;
+        hit.used = self.clock;
+        Some(hit.img.clone())
+    }
+
+    /// Keeps a decoded image (`None`: the blob does not decode). The least
+    /// recently used go first; the new one stays even when it alone is
+    /// over the budget.
+    pub fn insert(&mut self, sha256: &str, img: Option<Arc<RenderImage>>) {
+        self.clock += 1;
         let size = img.as_ref().map_or(0, |i| {
             let s = i.size(0);
             s.width.0 as usize * s.height.0 as usize * 4
         });
-        self.bytes += size;
-        self.by_sha.insert(
+        if let Some(old) = self.by_sha.insert(
             sha256.to_string(),
             Entry {
-                img: img.clone(),
+                img,
                 bytes: size,
                 used: self.clock,
             },
-        );
-        // The least recently used go first; the image just decoded stays
-        // even when it alone is over the budget.
+        ) {
+            self.bytes -= old.bytes;
+            self.evicted.extend(old.img);
+        }
+        self.bytes += size;
         while self.bytes > self.budget {
             let Some(old) = self
                 .by_sha
@@ -113,28 +116,22 @@ impl ImageCache {
             self.bytes -= e.bytes;
             self.evicted.extend(e.img);
         }
-        img
     }
+}
 
-    /// Images for every image slot and occlusion image of a card, by asset
-    /// path.
-    pub fn for_card(
-        &mut self,
-        store: &Store,
-        card: &Card,
-        media: &std::collections::BTreeMap<String, MediaInfo>,
-    ) -> HashMap<String, Arc<RenderImage>> {
-        let mut out = HashMap::new();
-        for src in image_srcs(card) {
-            if let Some(info) = media.get(&src)
-                && info.available
-                && let Some(img) = self.get(store, &info.sha256)
-            {
-                out.insert(src, img);
-            }
-        }
-        out
-    }
+/// The blobs of every image slot and occlusion image of a card that are on
+/// this device: (asset path, SHA-256).
+pub fn card_images(
+    card: &Card,
+    media: &std::collections::BTreeMap<String, MediaInfo>,
+) -> Vec<(String, String)> {
+    image_srcs(card)
+        .into_iter()
+        .filter_map(|src| {
+            let info = media.get(&src).filter(|i| i.available)?;
+            Some((src, info.sha256.clone()))
+        })
+        .collect()
 }
 
 fn image_srcs(card: &Card) -> Vec<String> {
@@ -163,51 +160,38 @@ fn image_srcs(card: &Card) -> Vec<String> {
 mod tests {
     use super::*;
 
-    fn png(w: u32, h: u32) -> Vec<u8> {
-        let mut out = std::io::Cursor::new(Vec::new());
-        image::RgbaImage::new(w, h)
-            .write_to(&mut out, image::ImageFormat::Png)
-            .unwrap();
-        out.into_inner()
+    fn image(w: u32, h: u32) -> Arc<RenderImage> {
+        Arc::new(RenderImage::new(vec![image::Frame::new(
+            image::RgbaImage::new(w, h),
+        )]))
     }
 
     /// Three 100×100 images (40 000 bytes each) in a cache for two: the
     /// least recently used one goes, and goes to `evicted`.
     #[test]
     fn the_least_recently_used_image_goes_over_the_budget() {
-        let dir = crate::tests::TempDir::new();
-        let mut store = Store::open_path(dir.0.join("s.sqlite")).unwrap();
-        let shas: Vec<String> = (0..3)
-            .map(|i| store.put_media(&png(100, 100 + i)).unwrap())
-            .collect();
         let size = |i: u32| 100 * (100 + i as usize) * 4;
         let mut c = ImageCache::with_budget(size(0) + size(2) + 100);
-        let a = c.get(&store, &shas[0]).unwrap();
-        c.get(&store, &shas[1]).unwrap();
+        let a = image(100, 100);
+        c.insert("a", Some(a.clone()));
+        c.insert("b", Some(image(100, 101)));
         // A is used again, so B is now the oldest.
-        assert!(c.get(&store, &shas[0]).is_some());
-        c.get(&store, &shas[2]).unwrap();
+        assert!(c.get("a").is_some());
+        c.insert("c", Some(image(100, 102)));
         assert_eq!(c.bytes(), size(0) + size(2));
         assert_eq!(c.evicted.len(), 1);
         assert_eq!(c.evicted[0].size(0).height.0, 101);
-        assert!(
-            Arc::ptr_eq(&c.get(&store, &shas[0]).unwrap(), &a),
-            "A stayed"
-        );
+        assert!(Arc::ptr_eq(&c.get("a").unwrap().unwrap(), &a), "A stayed");
         // B decodes again on its next use.
-        assert!(c.get(&store, &shas[1]).is_some());
-        assert_eq!(c.evicted.len(), 2);
+        assert!(c.get("b").is_none());
     }
 
     /// One image larger than the whole budget still shows.
     #[test]
     fn an_image_over_the_budget_alone_stays() {
-        let dir = crate::tests::TempDir::new();
-        let mut store = Store::open_path(dir.0.join("s.sqlite")).unwrap();
-        let sha = store.put_media(&png(64, 64)).unwrap();
         let mut c = ImageCache::with_budget(1000);
-        assert!(c.get(&store, &sha).is_some());
-        assert!(c.get(&store, &sha).is_some());
+        c.insert("a", Some(image(64, 64)));
+        assert!(c.get("a").unwrap().is_some());
         assert!(c.evicted.is_empty());
     }
 }

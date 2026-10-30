@@ -17,16 +17,10 @@ use inza_core::{DeckView, RecordStatus, ShownCard, Store, StudyFilter};
 
 use crate::account::{Account, ThemeChoice};
 use crate::audio::Audio;
-use crate::media::ImageCache;
+use crate::lock;
+use crate::media::{self, ImageCache};
 use crate::net::Prompt;
-use crate::sync::{Event, SyncHandle};
-
-/// Locks a mutex shared with the sync thread. A panic on that thread does
-/// not take the app down: the account stays valid, and SQLite rolled back
-/// the transaction that was open.
-pub fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
-    m.lock().unwrap_or_else(|e| e.into_inner())
-}
+use crate::sync::{Event, SyncError, SyncHandle};
 
 /// A deck with today's numbers (DeckRow).
 #[derive(Clone)]
@@ -38,9 +32,14 @@ pub struct DeckRow {
     pub cards: u32,
 }
 
+/// The cards left to study in `c`.
+pub fn due(c: &DueCounts) -> u32 {
+    c.new + c.learning + c.review
+}
+
 impl DeckRow {
     pub fn left(&self) -> u32 {
-        self.counts.new + self.counts.learning + self.counts.review
+        due(&self.counts)
     }
 }
 
@@ -60,7 +59,7 @@ pub struct Overview {
 
 impl Overview {
     pub fn due(&self) -> u32 {
-        self.all.new + self.all.learning + self.all.review
+        due(&self.all)
     }
 
     pub fn deck_title(&self, id: &str) -> String {
@@ -83,46 +82,14 @@ pub struct SyncStatus {
     pub sign_in_error: Option<String>,
 }
 
-/// Why a sync failed, for the learner.
-#[derive(Clone, Debug, PartialEq)]
-pub struct SyncError {
-    pub kind: SyncErrorKind,
-    pub message: String,
-    /// The server's `Retry-After`: the next try waits at least this long.
-    pub retry_after: Option<Duration>,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum SyncErrorKind {
-    /// The server could not be reached.
-    Offline,
-    /// The server or the local database failed; it may pass.
-    Failed,
-    /// Only the learner can fix it: sign in again, update Inza.
-    NeedsAction,
-}
-
-impl SyncError {
-    pub fn new(kind: SyncErrorKind, message: impl Into<String>) -> SyncError {
-        SyncError {
-            kind,
-            message: message.into(),
-            retry_after: None,
-        }
-    }
-
-    /// Whether trying again later can succeed without the learner.
-    pub fn retry(&self) -> bool {
-        self.kind != SyncErrorKind::NeedsAction
-    }
-}
-
 /// What screens hear about besides their own writes.
 pub enum StateEvent {
     /// A sync finished: records may have changed.
     Synced,
     /// Media that a shown card needed arrived.
     MediaFetched,
+    /// Images that a shown card needed were decoded.
+    ImagesReady,
 }
 
 pub struct AppState {
@@ -137,6 +104,9 @@ pub struct AppState {
     pub sync_status: SyncStatus,
     /// An error from reading the overview.
     pub error: Option<String>,
+    /// `--dark`: dark for this run, not saved, until the learner picks a
+    /// theme.
+    pub dark_for_run: bool,
     /// The overview being read off the main thread, and whether a change
     /// came in since it started.
     reading: Option<Task<()>>,
@@ -149,11 +119,11 @@ pub struct AppState {
 impl EventEmitter<StateEvent> for AppState {}
 
 impl AppState {
-    /// `live`: start the sync worker, audio, and the menu bar item. Off for
-    /// offscreen screenshots and tests.
-    pub fn new(store: Store, acct: Account, live: bool, cx: &mut Context<Self>) -> Self {
+    /// `services`: start the sync worker, audio, and the menu bar item.
+    /// Off for offscreen screenshots and tests.
+    pub fn new(store: Store, acct: Account, services: bool, cx: &mut Context<Self>) -> Self {
         let acct = Arc::new(Mutex::new(acct));
-        let (sync, events) = if live {
+        let (sync, events) = if services {
             let (handle, mut events) = crate::sync::start(acct.clone());
             let task = cx.spawn(async move |this, cx| {
                 while let Some(ev) = events.next().await {
@@ -174,11 +144,12 @@ impl AppState {
             acct,
             sync,
             sign_ins: 0,
-            audio: live.then(Audio::start),
+            audio: services.then(Audio::start),
             images: ImageCache::default(),
             overview: Overview::default(),
             sync_status: SyncStatus::default(),
             error: None,
+            dark_for_run: false,
             reading: None,
             read_again: false,
             read_soon: None,
@@ -194,7 +165,7 @@ impl AppState {
         lock(&self.store)
     }
 
-    /// The database for work off the main thread (import).
+    /// The database, for work off the main thread.
     pub fn store_handle(&self) -> Arc<Mutex<Store>> {
         self.store.clone()
     }
@@ -238,7 +209,7 @@ impl AppState {
                 self.overview = o;
                 self.error = None;
             }
-            Err(e) => self.error = Some(e.to_string()),
+            Err(e) => self.error = Some(format!("Inza could not read the decks: {e}")),
         }
         if self.sync.is_some() {
             crate::status::set_due(self.overview.due());
@@ -282,19 +253,13 @@ impl AppState {
         }
     }
 
+    /// Syncs at once: the learner asks, or the app goes to the background
+    /// (SYNC §8.7) or comes back to the foreground (§8.8).
     pub fn sync_now(&mut self, cx: &mut Context<Self>) {
         if let Some(s) = &self.sync {
             s.now();
         }
         cx.notify();
-    }
-
-    /// Sync at once: the app goes to the background (SYNC §8.7), or comes
-    /// back to the foreground (§8.8).
-    pub fn sync_on_focus_change(&self) {
-        if let Some(s) = &self.sync {
-            s.now();
-        }
     }
 
     pub fn sign_in(&mut self, user: String, cx: &mut Context<Self>) {
@@ -330,6 +295,7 @@ impl AppState {
 
     /// Saves the theme of this computer; the window follows it.
     pub fn set_theme(&mut self, choice: ThemeChoice, cx: &mut Context<Self>) -> Result<(), String> {
+        self.dark_for_run = false;
         let r = {
             let mut a = self.account();
             a.cfg.theme = choice;
@@ -369,20 +335,56 @@ impl AppState {
         }
     }
 
-    /// Decoded images of a side, by asset path.
+    /// The decoded images of a side, by asset path. An image not decoded
+    /// yet starts to decode off the main thread, and
+    /// [`StateEvent::ImagesReady`] follows; the painter draws a placeholder
+    /// meanwhile.
     pub fn card_images(
         &mut self,
         shown: &ShownCard,
         cx: &mut Context<Self>,
     ) -> HashMap<String, Arc<RenderImage>> {
-        let store = self.store.clone();
-        let store = lock(&store);
-        let images = self.images.for_card(&store, &shown.card, &shown.media);
-        if !self.images.evicted.is_empty() {
-            // The window frees their textures when it draws next.
-            cx.notify();
+        let mut out = HashMap::new();
+        for (src, sha) in media::card_images(&shown.card, &shown.media) {
+            match self.images.get(&sha) {
+                Some(Some(img)) => {
+                    out.insert(src, img);
+                }
+                Some(None) => {}
+                None => self.decode(sha, cx),
+            }
         }
-        images
+        out
+    }
+
+    fn decode(&mut self, sha: String, cx: &mut Context<Self>) {
+        if !self.images.decoding.insert(sha.clone()) {
+            return;
+        }
+        let store = self.store.clone();
+        let read = cx.background_executor().spawn({
+            let sha = sha.clone();
+            async move {
+                let bytes = lock(&store).get_media(&sha).ok().flatten()?;
+                Some(media::decode(&bytes))
+            }
+        });
+        cx.spawn(async move |this, cx| {
+            let decoded = read.await;
+            this.update(cx, |this, cx| {
+                this.images.decoding.remove(&sha);
+                // Not on this device: asked again next time (a sync may
+                // bring it).
+                let Some(img) = decoded else { return };
+                this.images.insert(&sha, img);
+                cx.emit(StateEvent::ImagesReady);
+                // Images the cache dropped: the window frees their
+                // textures when it draws next.
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
     }
 
     /// Plays these assets of a side in order, stopping what plays. Assets

@@ -16,8 +16,10 @@ use inza_core::{ShownCard, StudyFilter};
 
 use crate::app::{Navigate, Route};
 use crate::card::{self, Ctx};
+use crate::format;
+use crate::lock;
 use crate::palette::Command;
-use crate::state::{AppState, StateEvent, lock};
+use crate::state::{AppState, StateEvent};
 use crate::theme::{AppTheme, Palette};
 use crate::ui::{self, Badge, Btn, Size};
 
@@ -144,6 +146,7 @@ impl StudyView {
                 |this, _, ev: &StateEvent, window, cx| match ev {
                     StateEvent::Synced => this.after_sync(window, cx),
                     StateEvent::MediaFetched => this.reload_media(window, cx),
+                    StateEvent::ImagesReady => this.refresh_images(cx),
                 },
             )];
         let mut view = StudyView {
@@ -242,6 +245,15 @@ impl StudyView {
             .collect()
     }
 
+    /// Decoded images of the side on screen, for tests.
+    #[cfg(test)]
+    pub fn images_shown(&self) -> usize {
+        self.card.as_ref().map_or(0, |c| match &c.back {
+            Some(back) => back.images.len(),
+            None => c.front_images.len(),
+        })
+    }
+
     /// The card tree of the front on screen, as JSON.
     #[cfg(test)]
     pub fn front_json(&self) -> String {
@@ -276,10 +288,10 @@ impl StudyView {
         let queue = self.state.read(cx).store().queue(&self.filter);
         match queue {
             Ok(q) => {
-                let entry = inza_core::sched::next_card(&q, ui::now_ms());
+                let entry = inza_core::sched::next_card(&q, format::now_ms());
                 self.show(entry, Some(q.counts), window, cx)
             }
-            Err(e) => self.error = Some(e.to_string()),
+            Err(e) => self.error = Some(format!("Inza could not read the queue: {e}")),
         }
     }
 
@@ -335,7 +347,7 @@ impl StudyView {
         let (counts, front, images) = match shown {
             Ok(x) => x,
             Err(e) => {
-                self.error = Some(e.to_string());
+                self.error = Some(format!("Inza could not show the card: {e}"));
                 return cx.notify();
             }
         };
@@ -717,32 +729,39 @@ impl StudyView {
         self.read_ahead(window, cx);
     }
 
-    /// Media of the card on screen arrived: show it.
+    /// Media of the card on screen arrived: each side reads which of its
+    /// media are still missing, and the new images show.
     fn reload_media(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(id) = self.card_id().map(str::to_string) else {
-            return;
-        };
-        let reloaded = self.state.update(cx, |state, cx| {
-            let front = state.store().show_card(&id, Side::Front).ok()?;
-            let back = state.store().show_card(&id, Side::Back).ok()?;
-            let images = (state.card_images(&front, cx), state.card_images(&back, cx));
-            Some((front.media, back.media, images))
-        });
-        let (Some((front_media, back_media, (front_images, back_images))), Some(card)) =
-            (reloaded, &mut self.card)
-        else {
-            return;
-        };
-        card.front.media = front_media;
-        card.front_images = front_images;
-        match &mut card.back {
-            Some(back) => {
-                back.card.media = back_media;
-                back.images = back_images;
+        let Some(card) = &mut self.card else { return };
+        let id = card.entry.card_id.clone();
+        {
+            let state = self.state.read(cx);
+            let mut store = state.store();
+            if let Ok(front) = store.show_card(&id, Side::Front) {
+                card.front.media = front.media;
             }
-            // The back read ahead names the media as missing.
-            None => self.read_ahead(window, cx),
+            if let Some(back) = &mut card.back
+                && let Ok(b) = store.show_card(&id, Side::Back)
+            {
+                back.card.media = b.media;
+            }
         }
+        if card.back.is_none() {
+            // The back read ahead names the media as missing.
+            self.read_ahead(window, cx);
+        }
+        self.refresh_images(cx);
+    }
+
+    /// Images of the card on screen that were decoded since it showed.
+    fn refresh_images(&mut self, cx: &mut Context<Self>) {
+        let Some(card) = &mut self.card else { return };
+        self.state.update(cx, |state, cx| {
+            card.front_images = state.card_images(&card.front, cx);
+            if let Some(back) = &mut card.back {
+                back.images = state.card_images(&back.card, cx);
+            }
+        });
         cx.notify();
     }
 
@@ -791,13 +810,13 @@ impl StudyView {
         if answered > 0 {
             line.push_str(&format!(
                 "{} answered this session. ",
-                plural(answered, "card")
+                format::plural(answered as usize, "card")
             ));
         }
         line.push_str(&if self.counts.learning > 0 {
             format!(
                 "{} come back soon.",
-                plural(self.counts.learning, "learning card")
+                format::plural(self.counts.learning as usize, "learning card")
             )
         } else {
             "Nothing else is due today.".to_string()
@@ -817,7 +836,6 @@ impl StudyView {
         }
         ui::page(
             "study",
-            false,
             div().child(ui::page_head(self.title.clone(), p)).child(
                 div()
                     .flex()
@@ -837,7 +855,7 @@ impl StudyView {
     fn head(&self, kind: QueueEntryKind, p: &Palette) -> Div {
         let answered: u32 = self.tally.iter().sum();
         let c = self.counts;
-        let total = answered + c.new + c.learning + c.review;
+        let total = answered + crate::state::due(&c);
         let count = |n: u32, color: Hsla, current: bool| {
             ui::count(n, color, 64.0, 20.0, current, p)
                 .px(px(8.0))
@@ -863,14 +881,14 @@ impl StudyView {
                             .items_baseline()
                             .gap(px(6.0))
                             .child(ui::text(
-                                ui::fmt_int(answered),
+                                format::number(answered),
                                 28.0,
                                 34.0,
                                 FontWeight::SEMIBOLD,
                                 p.ink,
                             ))
                             .child(ui::text(
-                                format!("/ {}", ui::fmt_int(total)),
+                                format!("/ {}", format::number(total)),
                                 16.0,
                                 34.0,
                                 FontWeight::NORMAL,
@@ -901,17 +919,13 @@ impl StudyView {
 
     fn grade_bar(&self, answers: &AllAnswers, p: &Palette, cx: &mut Context<Self>) -> Div {
         let next = [&answers.again, &answers.hard, &answers.good, &answers.easy]
-            .map(|o| ui::fmt_next(&o.schedule));
+            .map(|o| format::next_interval(&o.schedule));
         let this = cx.entity().downgrade();
         let on_grade: ui::OnGrade = Rc::new(move |grade, window, cx| {
             let _ = this.update(cx, |v, cx| v.answer(grade, window, cx));
         });
         ui::grade_bar(Some(next), on_grade, p)
     }
-}
-
-fn plural(n: u32, word: &str) -> String {
-    format!("{} {word}{}", ui::fmt_int(n), if n == 1 { "" } else { "s" })
 }
 
 impl Render for StudyView {
@@ -955,9 +969,8 @@ impl Render for StudyView {
         if let Some(e) = &self.error {
             return root.child(ui::page(
                 "study",
-                false,
                 div()
-                    .child(ui::notice(Some(p.again), &p).child(ui::error_text(e.clone(), &p)))
+                    .child(ui::error_notice(e.clone(), &p))
                     .child(div().child(
                         ui::button("back", "Back to decks", Btn::Default, Size::Md, &p).on_click(
                             |_, window, cx| {
@@ -1066,11 +1079,10 @@ impl Render for StudyView {
             .items_center()
             .child(tools_left)
             .child(ui::hint_side(undo, "Z", &p));
-        let notice = self.notice.clone().map(|n| {
-            ui::notice(Some(p.again), &p)
-                .debug_selector(|| "study-notice".into())
-                .child(ui::error_text(n, &p))
-        });
+        let notice = self
+            .notice
+            .clone()
+            .map(|n| ui::error_notice(n, &p).debug_selector(|| "study-notice".into()));
         let dock = div()
             .w_full()
             .flex()
@@ -1095,7 +1107,6 @@ impl Render for StudyView {
         root.child(
             ui::page(
                 "study",
-                false,
                 div().child(self.head(card.entry.kind, &p)).child(card_el),
             )
             .pb(px(0.0)),

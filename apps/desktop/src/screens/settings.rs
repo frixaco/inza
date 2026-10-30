@@ -7,6 +7,7 @@ use gpui_kit::component::input::{Input, InputState};
 use gpui_kit::*;
 
 use crate::account::ThemeChoice;
+use crate::format;
 use crate::net::Prompt;
 use crate::state::{AppState, StateEvent};
 use crate::theme::{AppTheme, Palette};
@@ -82,10 +83,13 @@ impl SettingsView {
         let r = (|| {
             let hour = parse_hour(&day)?;
             let mut s = self.state.read(cx).store();
-            let mut u = s.user_settings().map_err(|e| e.to_string())?;
-            u.settings.day_start_hour = hour;
-            u.settings.timezone = tz;
-            s.set_user_settings(&u).map_err(|e| e.to_string())
+            s.user_settings()
+                .and_then(|mut u| {
+                    u.settings.day_start_hour = hour;
+                    u.settings.timezone = tz;
+                    s.set_user_settings(&u)
+                })
+                .map_err(|e| format!("Inza could not save the study day: {e}"))
         })();
         if r.is_ok() {
             self.state.update(cx, |s, cx| s.changed(cx));
@@ -377,7 +381,7 @@ fn ago(t: Option<SystemTime>) -> String {
     if s < 10.0 {
         "just now".into()
     } else {
-        format!("{} ago", ui::fmt_secs(s))
+        format!("{} ago", format::duration(s))
     }
 }
 
@@ -400,12 +404,6 @@ impl Render for SettingsView {
                 ui::section("Storage", None, &p)
                     .child(ui::small(format!("Database: {}", path.display()), &p)),
             );
-        div()
-            .track_focus(&self.focus)
-            .flex_1()
-            .min_h(px(0.0))
-            .flex()
-            .flex_col()
-            .child(ui::page("settings", false, col))
+        ui::page("settings", col).track_focus(&self.focus)
     }
 }

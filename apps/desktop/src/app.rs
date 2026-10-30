@@ -13,6 +13,7 @@ use std::path::PathBuf;
 use gpui_kit::*;
 
 use crate::account::ThemeChoice;
+use crate::format;
 use crate::palette::{Command, PaletteEvent, PaletteView};
 use crate::screens::browse::BrowseView;
 use crate::screens::conflicts::ConflictsView;
@@ -23,7 +24,8 @@ use crate::screens::import::ImportView;
 use crate::screens::settings::SettingsView;
 use crate::screens::stats::StatsView;
 use crate::screens::study::StudyView;
-use crate::state::{AppState, SyncErrorKind};
+use crate::state::AppState;
+use crate::sync::SyncErrorKind;
 use crate::theme::{AppTheme, FONT_UI, Palette};
 use crate::ui::{self, Badge, Btn, Size};
 
@@ -69,77 +71,73 @@ pub enum Route {
 #[action(namespace = inza, no_json)]
 pub struct Navigate(pub Route);
 
-#[derive(Clone)]
-enum Page {
-    Decks(Entity<DecksView>),
-    Study(Entity<StudyView>),
-    Import(Entity<ImportView>),
-    Browse(Entity<BrowseView>),
-    Stats(Entity<StatsView>),
-    Conflicts(Entity<ConflictsView>),
-    Settings(Entity<SettingsView>),
-    Edit(Entity<EditView>),
-    Deck(Entity<DeckView>),
-}
-
-/// The top bar entries.
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Tab {
+/// The kinds of screen.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Screen {
     Decks,
+    Study,
+    Import,
     Browse,
     Stats,
-    Import,
     Conflicts,
     Settings,
+    Edit,
+    Deck,
 }
 
-const TABS: [(Tab, &str); 6] = [
-    (Tab::Decks, "Decks"),
-    (Tab::Browse, "Browse"),
-    (Tab::Stats, "Stats"),
-    (Tab::Import, "Import"),
-    (Tab::Conflicts, "Conflicts"),
-    (Tab::Settings, "Settings"),
+/// The top bar's entries, in order.
+const TABS: [(Screen, &str); 6] = [
+    (Screen::Decks, "Decks"),
+    (Screen::Browse, "Browse"),
+    (Screen::Stats, "Stats"),
+    (Screen::Import, "Import"),
+    (Screen::Conflicts, "Conflicts"),
+    (Screen::Settings, "Settings"),
 ];
 
+impl Screen {
+    /// The top bar entry a screen belongs to.
+    fn tab(self) -> Screen {
+        match self {
+            Screen::Study | Screen::Deck => Screen::Decks,
+            Screen::Edit => Screen::Browse,
+            s => s,
+        }
+    }
+
+    /// What a top bar entry opens.
+    fn route(self) -> Route {
+        match self {
+            Screen::Browse => Route::Browse(None),
+            Screen::Stats => Route::Stats(None),
+            Screen::Import => Route::Import(None),
+            Screen::Conflicts => Route::Conflicts,
+            Screen::Settings => Route::Settings,
+            _ => Route::Decks,
+        }
+    }
+}
+
+/// The screen on show.
+#[derive(Clone)]
+struct Page {
+    screen: Screen,
+    view: AnyView,
+    focus: FocusHandle,
+}
+
 impl Page {
-    fn view(&self) -> AnyView {
-        match self {
-            Page::Decks(v) => v.clone().into(),
-            Page::Study(v) => v.clone().into(),
-            Page::Import(v) => v.clone().into(),
-            Page::Browse(v) => v.clone().into(),
-            Page::Stats(v) => v.clone().into(),
-            Page::Conflicts(v) => v.clone().into(),
-            Page::Settings(v) => v.clone().into(),
-            Page::Edit(v) => v.clone().into(),
-            Page::Deck(v) => v.clone().into(),
+    fn new<V: Render + Focusable>(screen: Screen, view: Entity<V>, cx: &App) -> Page {
+        Page {
+            screen,
+            focus: view.focus_handle(cx),
+            view: view.into(),
         }
     }
 
-    fn focus_handle(&self, cx: &App) -> FocusHandle {
-        match self {
-            Page::Decks(v) => v.focus_handle(cx),
-            Page::Study(v) => v.focus_handle(cx),
-            Page::Import(v) => v.focus_handle(cx),
-            Page::Browse(v) => v.focus_handle(cx),
-            Page::Stats(v) => v.focus_handle(cx),
-            Page::Conflicts(v) => v.focus_handle(cx),
-            Page::Settings(v) => v.focus_handle(cx),
-            Page::Edit(v) => v.focus_handle(cx),
-            Page::Deck(v) => v.focus_handle(cx),
-        }
-    }
-
-    fn tab(&self) -> Tab {
-        match self {
-            Page::Decks(_) | Page::Study(_) | Page::Deck(_) => Tab::Decks,
-            Page::Browse(_) | Page::Edit(_) => Tab::Browse,
-            Page::Stats(_) => Tab::Stats,
-            Page::Import(_) => Tab::Import,
-            Page::Conflicts(_) => Tab::Conflicts,
-            Page::Settings(_) => Tab::Settings,
-        }
+    /// The view, if it is a `V`.
+    fn get<V: 'static>(&self) -> Option<Entity<V>> {
+        self.view.clone().downcast::<V>().ok()
     }
 }
 
@@ -172,15 +170,14 @@ impl InzaApp {
             cx.observe_window_activation(window, |this, window, cx| {
                 // SYNC §8.7, §8.8: sync on return to the foreground, and
                 // send pending changes when the app goes to the background.
-                let state = this.state.read(cx);
-                if window.is_window_active() || state.overview.unacked > 0 {
-                    state.sync_on_focus_change();
+                if window.is_window_active() || this.state.read(cx).overview.unacked > 0 {
+                    this.state.update(cx, |s, cx| s.sync_now(cx));
                 }
             }),
         ];
         let mut app = InzaApp {
             state,
-            page: Page::Decks(decks),
+            page: Page::new(Screen::Decks, decks, cx),
             study: None,
             browse,
             import,
@@ -191,30 +188,20 @@ impl InzaApp {
             _subs: subs,
         };
         app.apply_theme(window, cx);
-        app.page.focus_handle(cx).focus(window, cx);
+        app.page.focus.focus(window, cx);
         app
     }
 
     /// The screen on show, for tests.
     #[cfg(test)]
-    pub fn showing(&self) -> &'static str {
-        match self.page {
-            Page::Decks(_) => "decks",
-            Page::Study(_) => "study",
-            Page::Import(_) => "import",
-            Page::Browse(_) => "browse",
-            Page::Stats(_) => "stats",
-            Page::Conflicts(_) => "conflicts",
-            Page::Settings(_) => "settings",
-            Page::Edit(_) => "edit",
-            Page::Deck(_) => "deck",
-        }
+    pub fn showing(&self) -> Screen {
+        self.page.screen
     }
 
     /// The screen on show as `V`, for tests and the bench.
     #[cfg(any(test, feature = "screenshot"))]
     pub fn page<V: 'static>(&self) -> Option<Entity<V>> {
-        self.page.view().downcast::<V>().ok()
+        self.page.get()
     }
 
     /// The study screen, if a session was started (tests and screenshots).
@@ -226,15 +213,17 @@ impl InzaApp {
     // ---- theme ----
 
     fn apply_theme(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let choice = self.state.read(cx).account().cfg.theme;
-        let dark = match choice {
-            ThemeChoice::Light => false,
-            ThemeChoice::Dark => true,
-            ThemeChoice::System => matches!(
-                window.appearance(),
-                WindowAppearance::Dark | WindowAppearance::VibrantDark
-            ),
-        };
+        let state = self.state.read(cx);
+        let choice = state.account().cfg.theme;
+        let dark = state.dark_for_run
+            || match choice {
+                ThemeChoice::Light => false,
+                ThemeChoice::Dark => true,
+                ThemeChoice::System => matches!(
+                    window.appearance(),
+                    WindowAppearance::Dark | WindowAppearance::VibrantDark
+                ),
+            };
         if cx.try_global::<AppTheme>().is_none_or(|t| t.dark != dark) {
             AppTheme::set(dark, cx);
         }
@@ -256,25 +245,37 @@ impl InzaApp {
     pub fn navigate(&mut self, route: Route, window: &mut Window, cx: &mut Context<Self>) {
         let state = self.state.clone();
         let page = match route {
-            Route::Decks => Page::Decks(cx.new(|cx| DecksView::new(state, cx))),
+            Route::Decks => Page::new(Screen::Decks, cx.new(|cx| DecksView::new(state, cx)), cx),
             Route::Study(deck) => {
                 let study = cx.new(|cx| StudyView::new(state, deck, window, cx));
                 self.study = Some(study.clone());
-                Page::Study(study)
+                Page::new(Screen::Study, study, cx)
             }
             Route::Import(path) => {
                 if let Some(path) = path {
                     self.import.update(cx, |v, cx| v.prepare(path, window, cx));
                 }
-                Page::Import(self.import.clone())
+                Page::new(Screen::Import, self.import.clone(), cx)
             }
             Route::Browse(deck) => {
                 self.browse.update(cx, |v, _| v.set_deck(deck));
-                Page::Browse(self.browse.clone())
+                Page::new(Screen::Browse, self.browse.clone(), cx)
             }
-            Route::Stats(deck) => Page::Stats(cx.new(|cx| StatsView::new(state, deck, cx))),
-            Route::Conflicts => Page::Conflicts(cx.new(|cx| ConflictsView::new(state, cx))),
-            Route::Settings => Page::Settings(cx.new(|cx| SettingsView::new(state, window, cx))),
+            Route::Stats(deck) => Page::new(
+                Screen::Stats,
+                cx.new(|cx| StatsView::new(state, deck, cx)),
+                cx,
+            ),
+            Route::Conflicts => Page::new(
+                Screen::Conflicts,
+                cx.new(|cx| ConflictsView::new(state, cx)),
+                cx,
+            ),
+            Route::Settings => Page::new(
+                Screen::Settings,
+                cx.new(|cx| SettingsView::new(state, window, cx)),
+                cx,
+            ),
             Route::Edit(key) => {
                 let edit = cx.new(|cx| EditView::new(state, &key, window, cx));
                 let leave = cx.subscribe_in(&edit, window, |this, _, _: &LeaveEdit, window, cx| {
@@ -285,35 +286,36 @@ impl InzaApp {
                     Some((page, _)) => page,
                     None => self.page.clone(),
                 };
-                self.show(Page::Edit(edit), window, cx);
+                self.show(Page::new(Screen::Edit, edit, cx), window, cx);
                 self.edit_return = Some((back, leave));
                 return;
             }
-            Route::Deck(id) => Page::Deck(cx.new(|cx| DeckView::new(state, &id, window, cx))),
+            Route::Deck(id) => Page::new(
+                Screen::Deck,
+                cx.new(|cx| DeckView::new(state, &id, window, cx)),
+                cx,
+            ),
         };
         self.show(page, window, cx);
     }
 
     fn show(&mut self, page: Page, window: &mut Window, cx: &mut Context<Self>) {
-        let leaving_study =
-            matches!(self.page, Page::Study(_)) && !matches!(page, Page::Study(_) | Page::Edit(_));
+        let leaving_study = self.page.screen == Screen::Study
+            && !matches!(page.screen, Screen::Study | Screen::Edit);
         if leaving_study {
             self.state.read(cx).stop_audio();
         }
-        if !matches!(page, Page::Edit(_)) {
+        if page.screen != Screen::Edit {
             self.edit_return = None;
         }
         self.page = page;
-        match &self.page {
-            Page::Browse(b) => b.update(cx, |b, cx| b.activate(window, cx)),
-            Page::Decks(d) => {
+        match self.page.screen {
+            Screen::Browse => self.browse.update(cx, |b, cx| b.activate(window, cx)),
+            Screen::Decks => {
                 self.state.update(cx, |s, cx| s.reload_if_stale(cx));
-                d.update(cx, |_, cx| cx.notify())
+                self.focus_page(window, cx);
             }
-            _ => {}
-        }
-        if !matches!(self.page, Page::Browse(_)) {
-            self.focus_page(window, cx);
+            _ => self.focus_page(window, cx),
         }
         cx.notify();
     }
@@ -321,27 +323,25 @@ impl InzaApp {
     /// Gives the focus to the screen; a study card with a typed answer
     /// takes it in its field.
     fn focus_page(&self, window: &mut Window, cx: &mut Context<Self>) {
-        match &self.page {
-            Page::Study(s) => s.update(cx, |s, cx| s.focus_card(window, cx)),
-            page => page.focus_handle(cx).focus(window, cx),
+        match self.page.get::<StudyView>() {
+            Some(s) => s.update(cx, |s, cx| s.focus_card(window, cx)),
+            None => self.page.focus.focus(window, cx),
         }
     }
 
     /// Esc: a focused field lets go of the focus; else the screen closes.
     fn back(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let page_focus = self.page.focus_handle(cx);
+        let page_focus = self.page.focus.clone();
         if !page_focus.is_focused(window) && page_focus.contains_focused(window, cx) {
             page_focus.focus(window, cx);
             return;
         }
-        match self.page.clone() {
-            Page::Edit(edit) => {
-                if edit.update(cx, |e, cx| e.confirm_leave(cx)) {
-                    self.leave_edit(window, cx);
-                }
+        if let Some(edit) = self.page.get::<EditView>() {
+            if edit.update(cx, |e, cx| e.confirm_leave(cx)) {
+                self.leave_edit(window, cx);
             }
-            Page::Decks(_) => {}
-            _ => self.navigate(Route::Decks, window, cx),
+        } else if self.page.screen != Screen::Decks {
+            self.navigate(Route::Decks, window, cx);
         }
     }
 
@@ -353,10 +353,14 @@ impl InzaApp {
         };
         self.show(page.clone(), window, cx);
         // After `show`, so the card can put the focus in its typed field.
-        match &page {
-            Page::Study(s) => s.update(cx, |s, cx| s.refresh_card(window, cx)),
+        match page.screen {
+            Screen::Study => {
+                if let Some(s) = page.get::<StudyView>() {
+                    s.update(cx, |s, cx| s.refresh_card(window, cx));
+                }
+            }
             // The list had the focus when the editor opened.
-            Page::Browse(b) => b.update(cx, |b, cx| b.focus_list(window, cx)),
+            Screen::Browse => self.browse.update(cx, |b, cx| b.focus_list(window, cx)),
             _ => {}
         }
     }
@@ -396,16 +400,16 @@ impl InzaApp {
     /// Everything the palette offers here: the current screen's actions,
     /// then the decks, then the app.
     fn commands(&self, cx: &App) -> Vec<Command> {
-        let mut out = match &self.page {
-            Page::Study(s) => s.read(cx).commands(),
-            _ => Vec::new(),
-        };
+        let mut out = self
+            .page
+            .get::<StudyView>()
+            .map_or_else(Vec::new, |s| s.read(cx).commands());
         let state = self.state.read(cx);
         for d in &state.overview.decks {
             out.push(Command::new(
                 "Study",
                 d.deck.title.clone(),
-                format!("{} left", ui::fmt_int(d.left())),
+                format!("{} left", format::number(d.left())),
                 Navigate(Route::Study(Some(d.deck.id.clone()))),
             ));
         }
@@ -449,9 +453,9 @@ impl InzaApp {
 
     fn topbar(&self, p: &Palette, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
         // The editor belongs to the screen it opened from.
-        let current = match (&self.page, &self.edit_return) {
-            (Page::Edit(_), Some((from, _))) => from.tab(),
-            (page, _) => page.tab(),
+        let current = match (&self.edit_return, self.page.screen) {
+            (Some((from, _)), Screen::Edit) => from.screen.tab(),
+            (_, screen) => screen.tab(),
         };
         let conflicts = self.state.read(cx).overview.open_conflicts;
         // In a narrow window the tabs scroll sideways under the brand and
@@ -466,17 +470,10 @@ impl InzaApp {
             .gap(px(2.0));
         for (tab, label) in TABS {
             let label: SharedString = match tab {
-                Tab::Conflicts if conflicts > 0 => format!("{label} {conflicts}").into(),
+                Screen::Conflicts if conflicts > 0 => format!("{label} {conflicts}").into(),
                 _ => label.into(),
             };
-            let route = match tab {
-                Tab::Decks => Route::Decks,
-                Tab::Browse => Route::Browse(None),
-                Tab::Stats => Route::Stats(None),
-                Tab::Import => Route::Import(None),
-                Tab::Conflicts => Route::Conflicts,
-                Tab::Settings => Route::Settings,
-            };
+            let route = tab.route();
             let mut b = ui::button(
                 SharedString::from(format!("nav-{label}")),
                 label,
@@ -670,7 +667,7 @@ impl Render for InzaApp {
                         .min_h(px(0.0))
                         .flex()
                         .flex_col()
-                        .child(self.page.view()),
+                        .child(self.page.view.clone()),
                 );
         if let Some((palette, _)) = &self.palette {
             root = root.child(palette.clone());

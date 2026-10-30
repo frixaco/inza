@@ -4,6 +4,7 @@
 use gpui_kit::*;
 
 use crate::app::{ImportDeck, Navigate, Route};
+use crate::format;
 use crate::state::{AppState, DeckRow};
 use crate::theme::{AppTheme, Palette};
 use crate::ui::{self, Btn, Size};
@@ -60,7 +61,7 @@ impl Render for DecksView {
         }
         let mut col = div().child(head);
         if let Some(e) = &state.error {
-            col = col.child(ui::notice(Some(p.again), &p).child(ui::error_text(e.clone(), &p)));
+            col = col.child(ui::error_notice(e.clone(), &p));
         }
         if !o.loaded {
             // The first read of a large store takes a moment; no "No
@@ -98,18 +99,13 @@ impl Render for DecksView {
             }
             col = col.child(list);
         }
-        div()
+        ui::page("decks", col)
             .key_context("Decks")
             .track_focus(&self.focus)
             .on_action(cx.listener(Self::study_all))
             .on_action(|_: &OpenImport, window, cx| {
                 window.dispatch_action(Box::new(Navigate(Route::Import(None))), cx)
             })
-            .flex_1()
-            .min_h(px(0.0))
-            .flex()
-            .flex_col()
-            .child(ui::page("decks", false, col))
     }
 }
 
@@ -161,13 +157,13 @@ fn deck_row(i: usize, r: &DeckRow, p: &Palette) -> impl IntoElement {
                                 .flex()
                                 .gap(px(12.0))
                                 .child(ui::text(
-                                    format!("{} / {}", ui::fmt_int(r.done), ui::fmt_int(all)),
+                                    format!("{} / {}", format::number(r.done), format::number(all)),
                                     13.0,
                                     18.0,
                                     FontWeight::SEMIBOLD,
                                     p.ink2,
                                 ))
-                                .child(ui::meta(format!("{} cards", ui::fmt_int(r.cards)), p)),
+                                .child(ui::meta(format!("{} cards", format::number(r.cards)), p)),
                         ),
                 )
                 .child(ui::counts_row(r.counts, 44.0, p)),

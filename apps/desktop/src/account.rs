@@ -12,6 +12,8 @@ use std::path::PathBuf;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use crate::format::now_ms;
+
 /// The server when none is configured (a local `inza-server`).
 pub const DEFAULT_SERVER: &str = "http://localhost:8080";
 
@@ -56,12 +58,6 @@ pub struct Config {
 pub struct Account {
     pub dir: PathBuf,
     pub cfg: Config,
-}
-
-pub fn now_s() -> i64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |d| d.as_secs() as i64)
 }
 
 impl Account {
@@ -142,6 +138,11 @@ impl Account {
     }
 
     pub fn save(&self) -> Result<(), String> {
+        self.write()
+            .map_err(|e| format!("Inza could not save the settings of this computer: {e}"))
+    }
+
+    fn write(&self) -> Result<(), String> {
         std::fs::create_dir_all(&self.dir).map_err(|e| format!("{}: {e}", self.dir.display()))?;
         let p = self.dir.join("desktop.json");
         let tmp = self.dir.join("desktop.json.tmp");
@@ -168,7 +169,7 @@ impl Account {
         if let Some(rt) = t["refresh_token"].as_str() {
             self.cfg.refresh_token = Some(rt.to_string());
         }
-        self.cfg.expires_at = t["expires_in"].as_i64().map(|s| now_s() + s);
+        self.cfg.expires_at = t["expires_in"].as_i64().map(|s| now_ms() / 1000 + s);
         self.cfg.token_endpoint = token_endpoint;
         Ok(())
     }

@@ -12,7 +12,9 @@ use inza_core::sched::{LeechAction, NewGatherOrder, ReviewMix, ReviewOrder};
 use inza_core::{DeckEdit, DeckView as Deck, ExportOptions, PresetView, RecordStatus};
 
 use crate::app::{Navigate, Route};
-use crate::state::{AppState, StateEvent, lock};
+use crate::format;
+use crate::lock;
+use crate::state::{AppState, StateEvent};
 use crate::theme::{AppTheme, Palette};
 use crate::ui::{self, Btn, OnClick, Size};
 
@@ -178,7 +180,7 @@ impl DeckView {
         let (deck, shared_with, preset) = match r {
             Ok(r) => r,
             Err(e) => {
-                self.error = Some(e.to_string());
+                self.error = Some(format!("Inza could not open the deck: {e}"));
                 return cx.notify();
             }
         };
@@ -245,7 +247,7 @@ impl DeckView {
                 .read(cx)
                 .store()
                 .set_preset(&p)
-                .map_err(|e| e.to_string())
+                .map_err(|e| format!("Inza could not save the options: {e}"))
         });
         match r {
             Ok(()) => {
@@ -278,7 +280,7 @@ impl DeckView {
                         },
                     )
                 })
-                .map_err(|e| e.to_string())
+                .map_err(|e| format!("Inza could not give the deck its own options: {e}"))
         });
         match r {
             Ok(()) => {
@@ -312,13 +314,13 @@ impl DeckView {
                 this.optimize = Some(match r {
                     Ok(r) if r.improved => format!(
                         "New parameters from {} reviews (log loss {:.3} → {:.3}).",
-                        ui::fmt_int(r.review_count),
+                        format::number(r.review_count),
                         r.log_loss_before,
                         r.log_loss_after
                     ),
                     Ok(r) => format!(
                         "Kept the parameters: {} reviews did not improve them.",
-                        ui::fmt_int(r.review_count)
+                        format::number(r.review_count)
                     ),
                     Err(e) => e.to_string(),
                 });
@@ -354,9 +356,11 @@ impl DeckView {
                     .export_zip(&id, &opts)
                     .map_err(|e| e.to_string())?;
                 std::fs::write(&path, zip).map_err(|e| format!("{}: {e}", path.display()))?;
-                Ok(path)
+                Ok::<_, String>(path)
             });
-            let r: Result<PathBuf, String> = write.await;
+            let r = write
+                .await
+                .map_err(|e| format!("Inza could not export the deck: {e}"));
             this.update(cx, |this, cx| {
                 this.export = Some(r.map(|p| format!("Saved to {}.", p.display())));
                 cx.notify();
@@ -739,17 +743,11 @@ impl Render for DeckView {
             }
             None => {
                 if let Some(e) = &self.error {
-                    col = col.child(ui::error_text(e.clone(), p));
+                    col = col.child(ui::error_notice(e.clone(), p));
                 }
             }
         }
-        div()
-            .track_focus(&self.focus)
-            .flex_1()
-            .min_h(px(0.0))
-            .flex()
-            .flex_col()
-            .child(ui::page("deck", false, col))
+        ui::page("deck", col).track_focus(&self.focus)
     }
 }
 

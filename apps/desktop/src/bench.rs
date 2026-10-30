@@ -27,8 +27,9 @@ use crate::account::Account;
 use crate::app::{InzaApp, Route};
 use crate::card::{self, Ctx};
 use crate::screens::browse::BrowseView;
+use crate::screenshot::{copy_dir, headless, window_options};
 use crate::state::AppState;
-use crate::theme::{self, AppTheme};
+use crate::theme::AppTheme;
 
 const DECKS: usize = 5;
 const HEAVY_DECK: &str = "bench/heavy";
@@ -135,16 +136,8 @@ fn step(
 
 fn bench(run_dir: &Path, r: &mut Report) -> Result<()> {
     r.line("rss at start", format!("{:>9.1} MB", rss_mb()));
-    let mut cx = HeadlessAppContext::with_platform(
-        gpui_headless::current_platform(true).text_system(),
-        Arc::new(gpui_kit::assets::Assets),
-        gpui_headless::current_headless_renderer,
-    );
-    cx.update(|cx| {
-        gpui_kit::init(cx);
-        theme::load_fonts(cx);
-        AppTheme::set(false, cx);
-    });
+    let mut cx = headless();
+    cx.update(|cx| AppTheme::set(false, cx));
 
     // ---- launch ----
     let t0 = Instant::now();
@@ -250,6 +243,16 @@ fn bench(run_dir: &Path, r: &mut Report) -> Result<()> {
         scroll.push(draw(&mut cx, handle)?);
     }
     r.spread("frame: browse scroll", scroll);
+    let b = browse.clone();
+    let (sync, total) = step(&mut cx, handle, &app, move |_, _, cx| {
+        b.update(cx, |b, cx| b.scroll_to(50_000, cx))
+    })?;
+    r.ms("browse: jump to row 50 000 (sync)", sync);
+    r.ms("browse: jump to row 50 000 (total)", total);
+    r.line(
+        "browse: rows in memory",
+        browse.read_with(&cx, |b, _| b.loaded_rows()).to_string(),
+    );
     let mut arrow = Vec::new();
     for _ in 0..30 {
         let b = browse.clone();
@@ -288,24 +291,34 @@ fn bench(run_dir: &Path, r: &mut Report) -> Result<()> {
         browse.read_with(&cx, |b, _| b.shown_count()).to_string(),
     );
     r.line("rss after browse", format!("{:>9.1} MB", rss_mb()));
+
+    // ---- stats ----
+    let (sync, total) = step(&mut cx, handle, &app, |a, w, cx| {
+        a.navigate(Route::Stats(None), w, cx)
+    })?;
+    r.ms("stats: open (sync)", sync);
+    r.ms("stats: open (total)", total);
     cx.update_window(handle, |_, window, _| window.remove_window())?;
 
     // ---- heavy cards ----
+    let mut photo = None;
     for id in HEAVY {
         let card_id = format!("{HEAVY_DECK}:{id}:");
-        let (shown, images, show) = cx.update(|cx| {
-            state.update(cx, |s, cx| {
-                let t = Instant::now();
-                let shown = s.store().show_card(&card_id, Side::Back);
-                let show = t.elapsed();
-                shown.map(|shown| {
-                    let images = s.card_images(&shown, cx);
-                    (shown, images, show)
-                })
-            })
-        })?;
+        let t = Instant::now();
+        let shown = state.read_with(&cx, |s, _| s.store().show_card(&card_id, Side::Back))?;
+        let show = t.elapsed();
+        // An image not decoded yet decodes off the main thread.
+        let t = Instant::now();
+        let mut images = cx.update(|cx| state.update(cx, |s, cx| s.card_images(&shown, cx)));
+        let images_sync = t.elapsed();
+        cx.run_until_parked();
+        let images_total = t.elapsed();
+        if images.is_empty() {
+            images = cx.update(|cx| state.update(cx, |s, cx| s.card_images(&shown, cx)));
+        }
+        let decoded = !images.is_empty();
         let shot = HeavyShot {
-            card: shown.card,
+            card: shown.card.clone(),
             images,
         };
         let t = Instant::now();
@@ -320,35 +333,28 @@ fn bench(run_dir: &Path, r: &mut Report) -> Result<()> {
             .map(|_| draw(&mut cx, h))
             .collect::<Result<Vec<_>>>()?;
         r.ms(&format!("heavy {id}: core show_card"), show);
+        if decoded {
+            r.ms(&format!("heavy {id}: images (sync)"), images_sync);
+            r.ms(&format!("heavy {id}: images decoded (total)"), images_total);
+            photo = Some(shown);
+        }
         r.ms(&format!("heavy {id}: open + first frame"), open);
         r.spread(&format!("heavy {id}: redraw"), frames);
         cx.update_window(h, |_, window, _| window.remove_window())?;
     }
 
     // ---- images ----
-    // Not the heavy card's picture, which the cache holds already.
     let bytes = big_png(2400, 1601)?;
     let t = Instant::now();
     let img = crate::media::decode(&bytes).context("decode")?;
     r.ms("image: decode 2400×1601 PNG", t.elapsed());
     drop(img);
-    let sha = state.read_with(&cx, |s, _| s.store().put_media(&bytes))?;
+    let photo = photo.context("the heavy image did not decode")?;
     let t = Instant::now();
     cx.update(|cx| {
-        state.update(cx, |s, _| {
-            let store = s.store_handle();
-            let store = crate::state::lock(&store);
-            s.images.get(&store, &sha);
-        })
-    });
-    r.ms("image: cache miss (read + decode)", t.elapsed());
-    let t = Instant::now();
-    cx.update(|cx| {
-        state.update(cx, |s, _| {
-            let store = s.store_handle();
-            let store = crate::state::lock(&store);
+        state.update(cx, |s, cx| {
             for _ in 0..1000 {
-                s.images.get(&store, &sha);
+                s.card_images(&photo, cx);
             }
         })
     });
@@ -382,32 +388,6 @@ impl Render for HeavyShot {
                 &p,
             ))
     }
-}
-
-fn window_options(width: f32, height: f32) -> WindowOptions {
-    WindowOptions {
-        window_bounds: Some(WindowBounds::Windowed(Bounds {
-            origin: Default::default(),
-            size: size(px(width), px(height)),
-        })),
-        focus: false,
-        show: false,
-        ..Default::default()
-    }
-}
-
-fn copy_dir(from: &Path, to: &Path) -> Result<()> {
-    std::fs::create_dir_all(to)?;
-    for e in std::fs::read_dir(from)? {
-        let e = e?;
-        let target = to.join(e.file_name());
-        if e.file_type()?.is_dir() {
-            copy_dir(&e.path(), &target)?;
-        } else {
-            std::fs::copy(e.path(), target)?;
-        }
-    }
-    Ok(())
 }
 
 // ---- the collection ----

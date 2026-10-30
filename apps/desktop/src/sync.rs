@@ -34,8 +34,8 @@ use inza_core::sync::device::Next;
 
 use crate::account::Account;
 use crate::live::{Closed, Live, is_reply};
+use crate::lock;
 use crate::net::{self, Prompt};
-use crate::state::{SyncError, SyncErrorKind, lock};
 
 const DEBOUNCE: Duration = Duration::from_secs(2);
 const PERIOD: Duration = Duration::from_secs(5 * 60);
@@ -49,6 +49,40 @@ const LIVE_POLL: Duration = Duration::from_millis(250);
 const LIVE_REPLY: Duration = Duration::from_secs(15);
 /// Socket rounds in a row that end with more to do before POST takes over.
 const MAX_LIVE_ROUNDS: u32 = 3;
+
+/// Why a sync failed, for the learner.
+#[derive(Clone, Debug, PartialEq)]
+pub struct SyncError {
+    pub kind: SyncErrorKind,
+    pub message: String,
+    /// The server's `Retry-After`: the next try waits at least this long.
+    pub retry_after: Option<Duration>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SyncErrorKind {
+    /// The server could not be reached.
+    Offline,
+    /// The server or the local database failed; it may pass.
+    Failed,
+    /// Only the learner can fix it: sign in again, update Inza.
+    NeedsAction,
+}
+
+impl SyncError {
+    pub fn new(kind: SyncErrorKind, message: impl Into<String>) -> SyncError {
+        SyncError {
+            kind,
+            message: message.into(),
+            retry_after: None,
+        }
+    }
+
+    /// Whether trying again later can succeed without the learner.
+    pub fn retry(&self) -> bool {
+        self.kind != SyncErrorKind::NeedsAction
+    }
+}
 
 enum Trigger {
     Now,

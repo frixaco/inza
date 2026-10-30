@@ -6,6 +6,7 @@ use std::rc::Rc;
 use gpui_kit::*;
 use inza_core::{Stats, StudyFilter};
 
+use crate::format;
 use crate::state::{AppState, StateEvent};
 use crate::theme::{AppTheme, Palette};
 use crate::ui;
@@ -55,7 +56,7 @@ impl StatsView {
             .read(cx)
             .store()
             .stats(&filter, DAYS)
-            .map_err(|e| e.to_string());
+            .map_err(|e| format!("Inza could not read the stats: {e}"));
         cx.notify();
     }
 
@@ -107,7 +108,7 @@ fn pct(x: Option<f32>) -> String {
 }
 
 /// Study time: minutes under an hour, else hours to one decimal.
-fn duration(ms: u64) -> String {
+fn study_time(ms: u64) -> String {
     let m = (ms as f64 / 60_000.0).round();
     if m < 60.0 {
         format!("{m} min")
@@ -121,7 +122,9 @@ fn sections(s: &Stats, p: &Palette) -> Vec<Div> {
     let answered = r.young_passed + r.young_failed + r.mature_passed + r.mature_failed;
     let mut cards = ui::section(
         "Cards",
-        Some(ui::legend(format!("{} in total", ui::fmt_int(s.total_cards)), p).into_any_element()),
+        Some(
+            ui::legend(format!("{} in total", format::number(s.total_cards)), p).into_any_element(),
+        ),
         p,
     )
     .child(ui::stats([
@@ -134,7 +137,7 @@ fn sections(s: &Stats, p: &Palette) -> Vec<Div> {
         cards = cards.child(ui::small(
             format!(
                 "{} archived cards keep their history and are not studied.",
-                ui::fmt_int(s.archived_cards)
+                format::number(s.archived_cards)
             ),
             p,
         ));
@@ -163,11 +166,11 @@ fn sections(s: &Stats, p: &Palette) -> Vec<Div> {
     }
     vec![
         ui::section("Today", None, p).child(ui::stats([
-            ui::stat("Reviews", ui::fmt_int(s.reviews_today), Some(p.ink), p),
-            ui::stat("Time", duration(s.time_today_ms), Some(p.ink), p),
+            ui::stat("Reviews", format::number(s.reviews_today), Some(p.ink), p),
+            ui::stat("Time", study_time(s.time_today_ms), Some(p.ink), p),
             ui::stat(
                 "Due now",
-                ui::fmt_int(s.due.learning + s.due.review),
+                format::number(s.due.learning + s.due.review),
                 Some(p.ink),
                 p,
             ),
@@ -193,12 +196,12 @@ fn sections(s: &Stats, p: &Palette) -> Vec<Div> {
                 r.mature_retention.map(|_| p.ink),
                 p,
             ),
-            ui::stat("Answered", ui::fmt_int(answered), Some(p.ink), p),
+            ui::stat("Answered", format::number(answered), Some(p.ink), p),
         ])),
         ui::section(
             "Forecast",
             Some(
-                ui::legend(format!("{} due in {DAYS} days", ui::fmt_int(total)), p)
+                ui::legend(format!("{} due in {DAYS} days", format::number(total)), p)
                     .into_any_element(),
             ),
             p,
@@ -226,28 +229,22 @@ impl Render for StatsView {
         let mut col = div().child(ui::page_head("Stats", &p).child(self.deck_select(&p, cx)));
         col = match &self.stats {
             Ok(s) => col.children(sections(s, &p)),
-            Err(e) => col.child(ui::error_text(e.clone(), &p)),
+            Err(e) => col.child(ui::error_notice(e.clone(), &p)),
         };
-        div()
-            .track_focus(&self.focus)
-            .flex_1()
-            .min_h(px(0.0))
-            .flex()
-            .flex_col()
-            .child(ui::page("stats", false, col))
+        ui::page("stats", col).track_focus(&self.focus)
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::duration;
+    use super::study_time;
 
     #[test]
     fn time_reads_in_minutes_then_hours() {
-        assert_eq!(duration(0), "0 min");
-        assert_eq!(duration(89_000), "1 min");
-        assert_eq!(duration(59 * 60_000), "59 min");
-        assert_eq!(duration(60 * 60_000), "1.0 h");
-        assert_eq!(duration(95 * 60_000), "1.6 h");
+        assert_eq!(study_time(0), "0 min");
+        assert_eq!(study_time(89_000), "1 min");
+        assert_eq!(study_time(59 * 60_000), "59 min");
+        assert_eq!(study_time(60 * 60_000), "1.0 h");
+        assert_eq!(study_time(95 * 60_000), "1.6 h");
     }
 }

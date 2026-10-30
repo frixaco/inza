@@ -10,7 +10,7 @@ use gpui_kit::component::input::InputState;
 use gpui_kit::*;
 use inza_render::Side;
 
-use crate::card::{self, Ctx, legend};
+use crate::card::{self, Ctx};
 use crate::fixtures::{self, Fixture};
 use crate::theme::{AppTheme, FONT_UI, Palette};
 use crate::ui;
@@ -216,7 +216,7 @@ impl Gallery {
                             .text_color(p.ink)
                             .child("Inza"),
                     )
-                    .child(legend(
+                    .child(ui::legend(
                         format!("Card fixtures · {}", self.fixtures.len()),
                         p,
                     )),
@@ -236,44 +236,26 @@ impl Gallery {
             )
     }
 
-    fn tabs(&self, fixture: &Fixture, p: &Palette, cx: &mut Context<Self>) -> impl IntoElement {
-        let tabs = fixture.variants.iter().enumerate().map(|(i, v)| {
-            let selected = i == self.variant;
-            let label = if v.is_empty() {
-                "default".to_string()
+    fn tabs(&self, fixture: &Fixture, p: &Palette, cx: &mut Context<Self>) -> Div {
+        let tabs = fixture.variants.iter().enumerate().map(|(i, v)| ui::Tab {
+            label: if v.is_empty() {
+                "default".into()
             } else {
-                v.clone()
-            };
-            div()
-                .id(("variant", i))
-                .h(px(44.0))
-                .px(px(7.0))
-                .flex()
-                .items_center()
-                .border_b_2()
-                .border_color(if selected { p.ink } else { transparent_black() })
-                .cursor_pointer()
-                .font_family(FONT_UI)
-                .text_size(px(15.0))
-                .font_weight(FontWeight::MEDIUM)
-                .text_color(if selected { p.ink } else { p.ink3 })
-                .child(label)
-                .on_click(cx.listener(move |this, _, window, cx| {
-                    let s = this.selected;
-                    this.select(s, i, window, cx)
-                }))
+                v.clone().into()
+            },
+            count: None,
+            selected: i == self.variant,
+            on_click: Box::new(cx.listener(move |this, _, window, cx| {
+                let s = this.selected;
+                this.select(s, i, window, cx)
+            })),
         });
-        div()
-            .flex()
-            .flex_row()
-            .border_b_1()
-            .border_color(p.line)
-            .children(tabs)
+        ui::tabs("variant", tabs.collect(), p)
     }
 }
 
 impl Render for Gallery {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p = AppTheme::palette(cx);
         let fixtures = self.fixtures.clone();
         let mut main = div()
@@ -393,7 +375,7 @@ impl Render for Gallery {
                     .gap(px(10.0))
                     .w(px(CARD_WIDTH))
                     .flex_none()
-                    .child(legend(caption, &p))
+                    .child(ui::legend(caption, &p))
                     .children(card)
             };
             let front_card = front.as_ref().map(|c| {
@@ -415,7 +397,7 @@ impl Render for Gallery {
                         .items_center()
                         .justify_center()
                         .gap(px(8.0))
-                        .child(legend("Press Space to show the answer", &p))
+                        .child(ui::legend("Press Space to show the answer", &p))
                         .into_any_element(),
                 )
             };
@@ -448,7 +430,7 @@ impl Render for Gallery {
                 .w(px(CARD_WIDTH * 2.0 + 24.0))
                 .child(bar);
             if let Some(g) = self.last_grade {
-                footer = footer.child(legend(
+                footer = footer.child(ui::legend(
                     format!(
                         "Last grade: {} · ↑ ↓ fixture · ← → card",
                         GRADES[g as usize - 1]
@@ -456,7 +438,7 @@ impl Render for Gallery {
                     &p,
                 ));
             } else {
-                footer = footer.child(legend(
+                footer = footer.child(ui::legend(
                     "Space shows the answer · 1–4 grade · ↑ ↓ fixture · ← → card",
                     &p,
                 ));
@@ -464,7 +446,6 @@ impl Render for Gallery {
             main = main.child(footer);
         }
 
-        let _ = window;
         div()
             .id("gallery")
             .track_focus(&self.focus)

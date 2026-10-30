@@ -83,12 +83,11 @@ impl Live {
         // Both rustls providers can be compiled in with the rest of the
         // workspace; pick the one reqwest uses. An error means one is set.
         let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
-        let failed = |e: String| Closed::Failed(e);
         let mut req = url(server)
             .into_client_request()
-            .map_err(|e| failed(format!("live socket URL: {e}")))?;
+            .map_err(|e| Closed::Failed(format!("live socket URL: {e}")))?;
         let auth = HeaderValue::from_str(&format!("Bearer {token}"))
-            .map_err(|e| failed(format!("live socket token: {e}")))?;
+            .map_err(|e| Closed::Failed(format!("live socket token: {e}")))?;
         req.headers_mut().insert("authorization", auth);
         let host = req.uri().host().unwrap_or_default().to_string();
         let port = req
@@ -101,7 +100,7 @@ impl Live {
             });
         let addrs = (host.as_str(), port)
             .to_socket_addrs()
-            .map_err(|e| failed(format!("live socket: {e}")))?;
+            .map_err(|e| Closed::Failed(format!("live socket: {e}")))?;
         let mut last = String::from("no address");
         let stream = addrs
             .into_iter()
@@ -112,13 +111,15 @@ impl Live {
                     None
                 }
             })
-            .ok_or_else(|| failed(format!("live socket: {last}")))?;
+            .ok_or_else(|| Closed::Failed(format!("live socket: {last}")))?;
         let _ = stream.set_nodelay(true);
         stream
             .set_read_timeout(Some(IO_TIMEOUT))
             .and_then(|_| stream.set_write_timeout(Some(IO_TIMEOUT)))
-            .map_err(|e| failed(e.to_string()))?;
-        let tcp = stream.try_clone().map_err(|e| failed(e.to_string()))?;
+            .map_err(|e| Closed::Failed(e.to_string()))?;
+        let tcp = stream
+            .try_clone()
+            .map_err(|e| Closed::Failed(e.to_string()))?;
         let config = WebSocketConfig::default()
             .max_message_size(Some(wire::MAX_DECOMPRESSED_BYTES + 64 * 1024));
         let (ws, _) = tungstenite::client_tls_with_config(req, stream, Some(config), None)
@@ -128,11 +129,11 @@ impl Live {
                 {
                     Closed::TokenExpired
                 }
-                e => failed(format!("live socket: {e}")),
+                e => Closed::Failed(format!("live socket: {e}")),
             })?;
         // From now on a read only waits for one poll.
         tcp.set_read_timeout(Some(POLL))
-            .map_err(|e| failed(e.to_string()))?;
+            .map_err(|e| Closed::Failed(e.to_string()))?;
         let now = Instant::now();
         Ok(Live {
             ws,

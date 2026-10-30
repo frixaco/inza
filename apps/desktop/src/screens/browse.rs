@@ -2,8 +2,14 @@
 //! The selected card shows on the right; ↑ ↓ move, ← → change the tab
 //! (design system B.4), ↵ or a double click opens the note editor, S
 //! suspends or unsuspends.
+//!
+//! The list holds pages of the search, not every match: a collection can
+//! have hundreds of thousands of cards. A page loads when the list first
+//! draws one of its rows, and only the pages around the rows on screen
+//! stay in memory. Each search also gives the count of every tab.
 
 use std::collections::HashMap;
+use std::ops::Range;
 use std::sync::Arc;
 
 use gpui_kit::component::input::{Input, InputEvent, InputState};
@@ -11,11 +17,13 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use inza_core::render::Side;
 use inza_core::sched::{Due, Phase};
-use inza_core::{CardRow, SearchQuery, ShownCard};
+use inza_core::{CardRow, SearchCounts, SearchPage, SearchQuery, ShownCard, StateFilter};
 
 use crate::app::{Navigate, Route};
 use crate::card::{self, Ctx};
-use crate::state::{AppState, StateEvent, lock};
+use crate::format;
+use crate::lock;
+use crate::state::{AppState, StateEvent};
 use crate::theme::{AppTheme, FONT_MONO, Palette};
 use crate::ui::{self, Badge, Btn, Size};
 
@@ -33,12 +41,17 @@ actions!(
 
 const ROW_HEIGHT: f32 = 44.0;
 
-/// Typing in the search searches when the keys pause this long: each
-/// search reads every card, and one search per key would queue them.
+/// Rows per page of the search.
+const PAGE_ROWS: u32 = 200;
+
+/// Pages kept on each side of the last page loaded.
+const PAGES_AROUND: u32 = 2;
+
+/// Typing in the search searches when the keys pause this long: one
+/// search per key would queue them.
 const SEARCH_AFTER: std::time::Duration = std::time::Duration::from_millis(200);
 
-/// The state tabs. A card is in exactly one of New, Learning, Review
-/// (by phase); Suspended is across them.
+/// The state tabs: the core's state filters.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Tab {
     All,
@@ -57,16 +70,64 @@ const TABS: [(Tab, &str); 5] = [
 ];
 
 impl Tab {
-    /// The core's `StateFilter` rules, applied to rows already read.
-    fn contains(self, r: &CardRow) -> bool {
+    fn filter(self) -> Option<StateFilter> {
         match self {
-            Tab::All => true,
-            Tab::New => r.phase == Phase::New,
-            Tab::Learning => matches!(r.phase, Phase::Learning | Phase::Relearning),
-            Tab::Review => r.phase == Phase::Review,
-            Tab::Suspended => r.suspended,
+            Tab::All => None,
+            Tab::New => Some(StateFilter::New),
+            Tab::Learning => Some(StateFilter::Learning),
+            Tab::Review => Some(StateFilter::Review),
+            Tab::Suspended => Some(StateFilter::Suspended),
         }
     }
+
+    fn count(self, c: &SearchCounts) -> u32 {
+        match self {
+            Tab::All => c.all,
+            Tab::New => c.new,
+            Tab::Learning => c.learning,
+            Tab::Review => c.review,
+            Tab::Suspended => c.suspended,
+        }
+    }
+}
+
+/// The loaded part of a search.
+#[derive(Default)]
+struct Results {
+    /// Rows in the list.
+    total: usize,
+    counts: SearchCounts,
+    /// Pages by number.
+    pages: HashMap<u32, Vec<CardRow>>,
+}
+
+impl Results {
+    fn row(&self, index: usize) -> Option<&CardRow> {
+        let page = self.pages.get(&page_of(index))?;
+        page.get(index % PAGE_ROWS as usize)
+    }
+
+    /// Takes a page of the search, and drops the pages far from it. The
+    /// first page stays: the list measures its first row on every layout.
+    fn insert(&mut self, number: u32, page: SearchPage) {
+        self.total = page.total as usize;
+        self.counts = page.counts;
+        self.pages.insert(number, page.rows);
+        self.pages
+            .retain(|&n, _| n == 0 || n.abs_diff(number) <= PAGES_AROUND);
+    }
+}
+
+fn page_of(index: usize) -> u32 {
+    (index / PAGE_ROWS as usize) as u32
+}
+
+/// A page read in progress.
+struct Loading {
+    /// True: the page starts a new set of results (a new search, or the
+    /// same one read again after a change).
+    fresh: bool,
+    _task: Task<()>,
 }
 
 pub struct BrowseView {
@@ -75,16 +136,18 @@ pub struct BrowseView {
     input: Entity<InputState>,
     deck: Option<String>,
     tab: Tab,
-    /// Every card that matches the search and deck.
-    rows: Vec<CardRow>,
-    /// Indices into `rows` in the current tab.
-    shown: Vec<usize>,
-    /// An index into `shown`.
-    selected: Option<usize>,
+    /// The search the results are for, without paging.
+    query: Option<SearchQuery>,
+    results: Results,
+    loading: Option<Loading>,
+    /// The rows the list drew last.
+    visible: Range<usize>,
+    /// The selected index, and its row once its page is here.
+    selected: Option<(usize, Option<CardRow>)>,
     preview: Option<(ShownCard, HashMap<String, Arc<RenderImage>>)>,
     scroll: UniformListScrollHandle,
     error: Option<String>,
-    search: Task<()>,
+    search_soon: Task<()>,
     _subs: [Subscription; 2],
 }
 
@@ -107,10 +170,10 @@ impl BrowseView {
                     _ => {}
                 },
             ),
-            cx.subscribe(&state, |this, _, ev: &StateEvent, cx| {
-                if matches!(ev, StateEvent::Synced) {
-                    this.reload(cx);
-                }
+            cx.subscribe(&state, |this, _, ev: &StateEvent, cx| match ev {
+                StateEvent::Synced => this.search(cx),
+                StateEvent::ImagesReady => this.refresh_preview_images(cx),
+                StateEvent::MediaFetched => {}
             }),
         ];
         BrowseView {
@@ -119,20 +182,22 @@ impl BrowseView {
             input,
             deck: None,
             tab: Tab::All,
-            rows: Vec::new(),
-            shown: Vec::new(),
+            query: None,
+            results: Results::default(),
+            loading: None,
+            visible: 0..0,
             selected: None,
             preview: None,
             scroll: UniformListScrollHandle::new(),
             error: None,
-            search: Task::ready(()),
+            search_soon: Task::ready(()),
             _subs: subs,
         }
     }
 
     #[cfg(test)]
     pub fn selected_index(&self) -> Option<usize> {
-        self.selected
+        self.selected.as_ref().map(|(i, _)| *i)
     }
 
     #[cfg(test)]
@@ -140,10 +205,16 @@ impl BrowseView {
         self.selected_row().map(|r| r.card_id.as_str())
     }
 
-    /// Cards in the list (the search, deck, and tab).
+    /// Rows in the list (the search, deck, and tab).
     #[cfg(any(test, feature = "screenshot"))]
     pub fn shown_count(&self) -> usize {
-        self.shown.len()
+        self.results.total
+    }
+
+    /// Rows of the list in memory.
+    #[cfg(any(test, feature = "screenshot"))]
+    pub fn loaded_rows(&self) -> usize {
+        self.results.pages.values().map(Vec::len).sum()
     }
 
     #[cfg(test)]
@@ -161,7 +232,7 @@ impl BrowseView {
     /// Scrolls the list to a row (the bench).
     #[cfg(feature = "screenshot")]
     pub fn scroll_to(&mut self, row: usize, cx: &mut Context<Self>) {
-        let row = row.min(self.shown.len().saturating_sub(1));
+        let row = row.min(self.results.total.saturating_sub(1));
         self.scroll.scroll_to_item(row, ScrollStrategy::Top);
         cx.notify();
     }
@@ -174,7 +245,7 @@ impl BrowseView {
 
     /// Opened: the search has the focus, the list is fresh.
     pub fn activate(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.reload(cx);
+        self.search(cx);
         self.input.update(cx, |i, cx| i.focus(window, cx));
     }
 
@@ -183,8 +254,8 @@ impl BrowseView {
     }
 
     /// The deck the list shows; [`activate`](Self::activate) or
-    /// [`reload`](Self::reload) reads it (each search reads every card, so
-    /// opening Browse on a deck searches once, not twice).
+    /// [`search`](Self::search) reads it, so opening Browse on a deck
+    /// searches once, not twice.
     pub fn set_deck(&mut self, deck: Option<String>) {
         self.deck = deck;
     }
@@ -192,69 +263,125 @@ impl BrowseView {
     /// Searches when the typing pauses ([`SEARCH_AFTER`]).
     fn search_soon(&mut self, cx: &mut Context<Self>) {
         let timer = cx.background_executor().timer(SEARCH_AFTER);
-        self.search = cx.spawn(async move |this, cx| {
+        self.search_soon = cx.spawn(async move |this, cx| {
             timer.await;
-            this.update(cx, |this, cx| this.reload(cx)).ok();
+            this.update(cx, |this, cx| this.search(cx)).ok();
         });
     }
 
-    /// Reads the cards again off the main thread (each search reads every
-    /// card), keeping the selected card if it still shows. A newer search
-    /// replaces one that has not finished.
-    pub fn reload(&mut self, cx: &mut Context<Self>) {
+    fn current_query(&self, cx: &App) -> SearchQuery {
         let text = self.input.read(cx).value().trim().to_string();
-        let q = SearchQuery {
+        SearchQuery {
             deck: self.deck.clone(),
             text: (!text.is_empty()).then_some(text),
+            state: self.tab.filter(),
             ..SearchQuery::default()
-        };
-        let store = self.state.read(cx).store_handle();
-        let search = cx.background_executor().spawn(async move {
-            lock(&store)
-                .search(&q)
-                .map(|page| page.rows)
-                .map_err(|e| e.to_string())
-        });
-        self.search = cx.spawn(async move |this, cx| {
-            let r = search.await;
-            this.update(cx, |this, cx| this.show(r, cx)).ok();
-        });
+        }
     }
 
-    fn show(&mut self, r: Result<Vec<CardRow>, String>, cx: &mut Context<Self>) {
-        let selected = self.selected_row().map(|r| r.card_id.clone());
+    /// Searches again. A new search starts at the top; the same one (after
+    /// a change, or when Browse opens again) stays where the list is and
+    /// keeps the selected card if it is still there.
+    pub fn search(&mut self, cx: &mut Context<Self>) {
+        let query = self.current_query(cx);
+        let page = if self.query.as_ref() == Some(&query) {
+            self.selected
+                .as_ref()
+                .map_or(page_of(self.visible.start), |(i, _)| page_of(*i))
+        } else {
+            self.query = Some(query);
+            self.selected = None;
+            self.preview = None;
+            self.scroll.scroll_to_item(0, ScrollStrategy::Top);
+            0
+        };
+        self.load(page, true, cx);
+    }
+
+    /// Reads a page off the main thread; a fresh one replaces every page
+    /// when it arrives. A newer read replaces one that has not finished.
+    fn load(&mut self, page: u32, fresh: bool, cx: &mut Context<Self>) {
+        let Some(query) = self.query.clone() else {
+            return;
+        };
+        let q = SearchQuery {
+            offset: page * PAGE_ROWS,
+            limit: PAGE_ROWS,
+            ..query
+        };
+        let store = self.state.read(cx).store_handle();
+        let read = cx
+            .background_executor()
+            .spawn(async move { lock(&store).search(&q) });
+        let task = cx.spawn(async move |this, cx| {
+            let r = read.await;
+            this.update(cx, |this, cx| this.loaded(page, r, cx)).ok();
+        });
+        self.loading = Some(Loading { fresh, _task: task });
+    }
+
+    fn loaded(&mut self, number: u32, r: inza_core::Result<SearchPage>, cx: &mut Context<Self>) {
+        let fresh = self.loading.take().is_some_and(|l| l.fresh);
         match r {
-            Ok(rows) => {
-                self.rows = rows;
+            Ok(page) => {
+                if fresh {
+                    self.results = Results::default();
+                }
+                self.results.insert(number, page);
                 self.error = None;
             }
-            Err(e) => self.error = Some(e),
+            Err(e) => self.error = Some(format!("Inza could not search the cards: {e}")),
         }
-        self.filter();
-        let again =
-            selected.and_then(|id| self.shown.iter().position(|&i| self.rows[i].card_id == id));
-        match again {
-            Some(i) => self.select(i, cx),
+        self.reselect(fresh, cx);
+        cx.notify();
+    }
+
+    /// After a page arrived: a selected row whose page it is shows its
+    /// card; after a fresh read the selection follows its card, or goes
+    /// when the card is not in the pages read.
+    fn reselect(&mut self, fresh: bool, cx: &mut Context<Self>) {
+        let Some((index, row)) = &self.selected else {
+            return;
+        };
+        let index = *index;
+        let at = match row.as_ref().map(|r| r.card_id.clone()) {
+            None => Some(index),
+            Some(_) if !fresh => return,
+            Some(id) => match self.results.row(index) {
+                Some(r) if r.card_id == id => Some(index),
+                _ => self.results.pages.iter().find_map(|(n, rows)| {
+                    let k = rows.iter().position(|r| r.card_id == id)?;
+                    Some(*n as usize * PAGE_ROWS as usize + k)
+                }),
+            },
+        };
+        match at {
+            Some(i) => self.show_selected(i, cx),
             None => {
                 self.selected = None;
                 self.preview = None;
             }
         }
-        cx.notify();
     }
 
-    fn filter(&mut self) {
-        let tab = self.tab;
-        self.shown = (0..self.rows.len())
-            .filter(|&i| tab.contains(&self.rows[i]))
-            .collect();
+    /// The list draws these rows: their pages load if they are not here.
+    fn rows_drawn(&mut self, range: Range<usize>, cx: &mut Context<Self>) {
+        self.visible = range.clone();
+        if self.loading.is_some() || range.is_empty() {
+            return;
+        }
+        let missing = [range.start, range.end - 1]
+            .into_iter()
+            .map(page_of)
+            .find(|p| !self.results.pages.contains_key(p));
+        if let Some(page) = missing {
+            self.load(page, false, cx);
+        }
     }
 
     fn set_tab(&mut self, tab: Tab, cx: &mut Context<Self>) {
         self.tab = tab;
-        self.selected = None;
-        self.preview = None;
-        self.filter();
+        self.search(cx);
         cx.notify();
     }
 
@@ -268,34 +395,49 @@ impl BrowseView {
     }
 
     fn selected_row(&self) -> Option<&CardRow> {
-        self.selected
-            .and_then(|i| self.shown.get(i))
-            .map(|&i| &self.rows[i])
+        self.selected.as_ref().and_then(|(_, r)| r.as_ref())
     }
 
+    /// Selects a row and scrolls to it.
     fn select(&mut self, index: usize, cx: &mut Context<Self>) {
-        let Some(&row) = self.shown.get(index) else {
+        if index >= self.results.total {
             return;
-        };
-        let card_id = self.rows[row].card_id.clone();
-        self.selected = Some(index);
+        }
         self.scroll.scroll_to_item(index, ScrollStrategy::Center);
-        self.preview = self.state.update(cx, |state, cx| {
-            let shown = state.store().show_card(&card_id, Side::Back).ok()?;
-            let images = state.card_images(&shown, cx);
-            Some((shown, images))
-        });
+        self.show_selected(index, cx);
+    }
+
+    /// Marks a row selected and shows its card; a row whose page is not
+    /// here yet shows when the page arrives.
+    fn show_selected(&mut self, index: usize, cx: &mut Context<Self>) {
+        let row = self.results.row(index).cloned();
+        if let Some(row) = &row {
+            self.preview = self.state.update(cx, |state, cx| {
+                let shown = state.store().show_card(&row.card_id, Side::Back).ok()?;
+                let images = state.card_images(&shown, cx);
+                Some((shown, images))
+            });
+        }
+        self.selected = Some((index, row));
         cx.notify();
     }
 
+    /// Images of the preview that were decoded since it showed.
+    fn refresh_preview_images(&mut self, cx: &mut Context<Self>) {
+        if let Some((shown, images)) = &mut self.preview {
+            *images = self.state.update(cx, |s, cx| s.card_images(shown, cx));
+            cx.notify();
+        }
+    }
+
     fn step(&mut self, by: isize, cx: &mut Context<Self>) {
-        let n = self.shown.len();
+        let n = self.results.total;
         if n == 0 {
             return;
         }
-        let next = match self.selected {
+        let next = match &self.selected {
             None => 0,
-            Some(i) => (i as isize + by).clamp(0, n as isize - 1) as usize,
+            Some((i, _)) => (*i as isize + by).clamp(0, n as isize - 1) as usize,
         };
         self.select(next, cx);
     }
@@ -313,17 +455,30 @@ impl BrowseView {
         match done {
             Ok(()) => {
                 self.state.update(cx, |s, cx| s.changed(cx));
-                self.reload(cx);
+                self.search(cx);
             }
             Err(e) => {
-                self.error = Some(e.to_string());
+                self.error = Some(format!("Inza could not change the card: {e}"));
                 cx.notify();
             }
         }
     }
 
     fn row(&self, index: usize, p: &Palette, cx: &mut Context<Self>) -> Stateful<Div> {
-        let r = &self.rows[self.shown[index]];
+        let hover = p.hover;
+        let frame = div()
+            .debug_selector(|| format!("row {index}"))
+            .id(("row", index))
+            .w_full()
+            .flex()
+            .items_center()
+            .h(px(ROW_HEIGHT))
+            .border_b_1()
+            .border_color(p.line);
+        // Its page is on the way.
+        let Some(r) = self.results.row(index) else {
+            return frame;
+        };
         let o = &self.state.read(cx).overview;
         let state = if r.suspended {
             ui::badge("suspended", Badge::Suspended, p)
@@ -368,18 +523,10 @@ impl BrowseView {
         if !r.variant.is_empty() {
             name = name.child(ui::meta(format!("· {}", r.variant), p));
         }
-        let hover = p.hover;
-        div()
-            .debug_selector(|| format!("row {index}"))
-            .id(("row", index))
-            .w_full()
-            .flex()
-            .items_center()
-            .h(px(ROW_HEIGHT))
-            .border_b_1()
-            .border_color(p.line)
+        let selected = self.selected.as_ref().is_some_and(|(i, _)| *i == index);
+        frame
             .cursor_pointer()
-            .when(self.selected == Some(index), |d| d.bg(hover))
+            .when(selected, |d| d.bg(hover))
             .hover(move |s| s.bg(hover))
             .child(name)
             .child(cell(150.0).child(ui::text(
@@ -390,9 +537,9 @@ impl BrowseView {
                 p.ink2,
             )))
             .child(cell(120.0).child(state))
-            .child(cell(90.0).child(num(due_text(r.due, ui::now_ms()))))
+            .child(cell(90.0).child(num(due_text(r.due, format::now_ms()))))
             .child(cell(80.0).child(num(if r.interval_days > 0 {
-                ui::fmt_secs(r.interval_days as f64 * 86400.0)
+                format::duration(r.interval_days as f64 * 86400.0)
             } else {
                 "—".into()
             })))
@@ -411,49 +558,80 @@ impl BrowseView {
     }
 
     fn tabs(&self, p: &Palette, cx: &mut Context<Self>) -> Div {
-        let mut tabs = div().flex().flex_none().border_b_1().border_color(p.line);
-        for (i, (tab, label)) in TABS.into_iter().enumerate() {
-            let on = self.tab == tab;
-            let count = self.rows.iter().filter(|r| tab.contains(r)).count();
-            let color = match tab {
-                Tab::All => p.ink2,
-                Tab::New => p.easy_ink,
-                Tab::Learning => p.again_ink,
-                Tab::Review => p.good_ink,
-                Tab::Suspended => p.ink3,
-            };
-            let ink = p.ink;
-            tabs = tabs.child(
-                div()
-                    .id(("tab", i))
-                    .h(px(44.0))
-                    .px(px(7.0))
-                    .mb(px(-1.0))
-                    .flex()
-                    .items_center()
-                    .gap(px(4.0))
-                    .border_b_2()
-                    .border_color(if on { p.ink } else { transparent_black() })
-                    .cursor_pointer()
-                    .child(ui::text(
-                        label,
-                        15.0,
-                        20.0,
-                        FontWeight::MEDIUM,
-                        if on { p.ink } else { p.ink3 },
-                    ))
-                    .child(ui::text(
-                        ui::fmt_int(count as u32),
-                        13.0,
-                        18.0,
-                        FontWeight::MEDIUM,
-                        color,
-                    ))
-                    .hover(move |s| s.text_color(ink))
-                    .on_click(cx.listener(move |this, _, _, cx| this.set_tab(tab, cx))),
-            );
-        }
-        tabs
+        let tabs = TABS
+            .into_iter()
+            .map(|(tab, label)| {
+                let color = match tab {
+                    Tab::All => p.ink2,
+                    Tab::New => p.easy_ink,
+                    Tab::Learning => p.again_ink,
+                    Tab::Review => p.good_ink,
+                    Tab::Suspended => p.ink3,
+                };
+                ui::Tab {
+                    label: label.into(),
+                    count: Some((format::number(tab.count(&self.results.counts)), color)),
+                    selected: self.tab == tab,
+                    on_click: Box::new(
+                        cx.listener(move |this, _: &ClickEvent, _, cx| this.set_tab(tab, cx)),
+                    ),
+                }
+            })
+            .collect();
+        ui::tabs("tab", tabs, p)
+    }
+
+    fn preview_panel(&self, p: &Palette) -> Option<Stateful<Div>> {
+        let (shown, images) = self.preview.as_ref()?;
+        let ctx = Ctx {
+            images: images.clone(),
+            ..Ctx::plain(*p, 300.0)
+        };
+        let note = shown.note_key.clone();
+        let suspended = self.selected_row().is_some_and(|r| r.suspended);
+        let actions = div()
+            .flex()
+            .gap(px(8.0))
+            .child(ui::hint_side(
+                ui::button("edit-note", "Edit note", Btn::Default, Size::Sm, p).on_click(
+                    move |_, window, cx| {
+                        window.dispatch_action(Box::new(Navigate(Route::Edit(note.clone()))), cx)
+                    },
+                ),
+                "↵",
+                p,
+            ))
+            .child(ui::hint_side(
+                ui::button(
+                    "suspend",
+                    if suspended { "Unsuspend" } else { "Suspend" },
+                    Btn::Ghost,
+                    Size::Sm,
+                    p,
+                )
+                .on_click(|_, window, cx| window.dispatch_action(Box::new(ToggleSuspend), cx)),
+                "S",
+                p,
+            ));
+        Some(
+            div()
+                .id("preview")
+                .w(px(360.0))
+                .flex_none()
+                .h_full()
+                .overflow_y_scroll()
+                .flex()
+                .flex_col()
+                .gap(px(12.0))
+                .pb(px(24.0))
+                .child(card::chrome(
+                    shown.deck_title.clone(),
+                    &shown.card,
+                    card::face(&shown.card, &ctx),
+                    p,
+                ))
+                .child(actions),
+        )
     }
 }
 
@@ -462,7 +640,7 @@ fn due_text(due: Due, now_ms: i64) -> String {
     match due {
         Due::New { position } => format!("#{}", position + 1),
         Due::At { ms } if ms <= now_ms => "now".into(),
-        Due::At { ms } => format!("in {}", ui::fmt_secs((ms - now_ms) as f64 / 1000.0)),
+        Due::At { ms } => format!("in {}", format::duration((ms - now_ms) as f64 / 1000.0)),
         Due::Day { day } => format!("day {day}"),
     }
 }
@@ -483,7 +661,7 @@ impl Render for BrowseView {
                 ui::button("all-decks", "All decks", Btn::Ghost, Size::Sm, &p).on_click(
                     cx.listener(|this, _, _, cx| {
                         this.set_deck(None);
-                        this.reload(cx);
+                        this.search(cx);
                     }),
                 ),
             );
@@ -506,16 +684,12 @@ impl Render for BrowseView {
             .child(th("Due", Some(90.0)))
             .child(th("Interval", Some(80.0)))
             .child(th("Reviews", Some(80.0)));
-        let list: AnyElement = if self.shown.is_empty() {
-            div()
-                .pt(px(16.0))
-                .child(ui::body("No cards match.", &p))
-                .into_any_element()
-        } else {
+        let list: AnyElement = if self.results.total > 0 {
             uniform_list(
                 "cards",
-                self.shown.len(),
-                cx.processor(move |this, range: std::ops::Range<usize>, _, cx| {
+                self.results.total,
+                cx.processor(move |this, range: Range<usize>, _, cx| {
+                    this.rows_drawn(range.clone(), cx);
                     let p = AppTheme::palette(cx);
                     range.map(|i| this.row(i, &p, cx)).collect::<Vec<_>>()
                 }),
@@ -524,6 +698,13 @@ impl Render for BrowseView {
             .debug_selector(|| "cards".into())
             .flex_1()
             .into_any_element()
+        } else if self.loading.is_none() && self.query.is_some() {
+            div()
+                .pt(px(16.0))
+                .child(ui::body("No cards match.", &p))
+                .into_any_element()
+        } else {
+            div().into_any_element()
         };
         let table = div()
             .flex()
@@ -533,69 +714,14 @@ impl Render for BrowseView {
             .h_full()
             .child(header)
             .child(list);
-        let mut body = div()
+        let body = div()
             .flex()
             .flex_1()
             .min_h(px(0.0))
             .gap(px(24.0))
-            .child(table);
-        if let Some((shown, images)) = &self.preview {
-            let ctx = Ctx {
-                images: images.clone(),
-                ..Ctx::plain(p, 300.0)
-            };
-            let note = shown.note_key.clone();
-            let suspended = self.selected_row().is_some_and(|r| r.suspended);
-            body = body.child(
-                div()
-                    .id("preview")
-                    .w(px(360.0))
-                    .flex_none()
-                    .h_full()
-                    .overflow_y_scroll()
-                    .flex()
-                    .flex_col()
-                    .gap(px(12.0))
-                    .pb(px(24.0))
-                    .child(card::chrome(
-                        shown.deck_title.clone(),
-                        &shown.card,
-                        card::face(&shown.card, &ctx),
-                        &p,
-                    ))
-                    .child(
-                        div()
-                            .flex()
-                            .gap(px(8.0))
-                            .child(ui::hint_side(
-                                ui::button("edit-note", "Edit note", Btn::Default, Size::Sm, &p)
-                                    .on_click(move |_, window, cx| {
-                                        window.dispatch_action(
-                                            Box::new(Navigate(Route::Edit(note.clone()))),
-                                            cx,
-                                        )
-                                    }),
-                                "↵",
-                                &p,
-                            ))
-                            .child(ui::hint_side(
-                                ui::button(
-                                    "suspend",
-                                    if suspended { "Unsuspend" } else { "Suspend" },
-                                    Btn::Ghost,
-                                    Size::Sm,
-                                    &p,
-                                )
-                                .on_click(|_, window, cx| {
-                                    window.dispatch_action(Box::new(ToggleSuspend), cx)
-                                }),
-                                "S",
-                                &p,
-                            )),
-                    ),
-            );
-        }
-        let mut col = div()
+            .child(table)
+            .children(self.preview_panel(&p));
+        let col = div()
             .w_full()
             .max_w(px(1080.0))
             .h_full()
@@ -611,10 +737,8 @@ impl Render for BrowseView {
                     .flex_none()
                     .child(Input::new(&self.input).h(px(44.0))),
             )
-            .child(self.tabs(&p, cx));
-        if let Some(e) = &self.error {
-            col = col.child(ui::error_text(e.clone(), &p));
-        }
+            .child(self.tabs(&p, cx))
+            .when_some(self.error.clone(), |d, e| d.child(ui::error_notice(e, &p)));
         div()
             .key_context("Browse")
             .track_focus(&self.focus)

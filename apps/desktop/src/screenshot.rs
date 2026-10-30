@@ -81,7 +81,21 @@ impl Render for CardShot {
     }
 }
 
-fn window_options(width: f32, height: f32) -> WindowOptions {
+/// A headless app with GPUI Kit and the app's fonts loaded.
+pub(crate) fn headless() -> HeadlessAppContext {
+    let mut cx = HeadlessAppContext::with_platform(
+        gpui_headless::current_platform(true).text_system(),
+        Arc::new(gpui_kit::assets::Assets),
+        gpui_headless::current_headless_renderer,
+    );
+    cx.update(|cx| {
+        gpui_kit::init(cx);
+        theme::load_fonts(cx);
+    });
+    cx
+}
+
+pub(crate) fn window_options(width: f32, height: f32) -> WindowOptions {
     WindowOptions {
         window_bounds: Some(WindowBounds::Windowed(Bounds {
             origin: Default::default(),
@@ -100,15 +114,7 @@ pub fn run(dir: &Path) -> Result<()> {
         "no fixtures in {}",
         fixtures::fixtures_dir().display()
     );
-    let mut cx = HeadlessAppContext::with_platform(
-        gpui_headless::current_platform(true).text_system(),
-        Arc::new(gpui_kit::assets::Assets),
-        gpui_headless::current_headless_renderer,
-    );
-    cx.update(|cx| {
-        gpui_kit::init(cx);
-        theme::load_fonts(cx);
-    });
+    let mut cx = headless();
     let mut count = 0;
     for dark in [false, true] {
         let scheme = if dark { "dark" } else { "light" };
@@ -227,7 +233,7 @@ pub fn kaishi_dir() -> std::path::PathBuf {
         .join("../../crates/deck/tests/fixtures/kaishi")
 }
 
-fn copy_dir(from: &Path, to: &Path) -> Result<()> {
+pub(crate) fn copy_dir(from: &Path, to: &Path) -> Result<()> {
     std::fs::create_dir_all(to)?;
     for e in std::fs::read_dir(from)? {
         let e = e?;
@@ -290,15 +296,7 @@ pub fn run_app(dir: &Path) -> Result<()> {
     let cut = yaml.find("  # A typed answer").unwrap_or(yaml.len());
     std::fs::write(&notes, &yaml[..cut])?;
 
-    let mut cx = HeadlessAppContext::with_platform(
-        gpui_headless::current_platform(true).text_system(),
-        Arc::new(gpui_kit::assets::Assets),
-        gpui_headless::current_headless_renderer,
-    );
-    cx.update(|cx| {
-        gpui_kit::init(cx);
-        theme::load_fonts(cx);
-    });
+    let mut cx = headless();
     let state = cx.update(|cx| cx.new(|cx| AppState::new(store, acct, false, cx)));
     let out = dir.join("app");
     std::fs::create_dir_all(&out)?;
