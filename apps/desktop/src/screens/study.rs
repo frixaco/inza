@@ -16,8 +16,10 @@ use inza_core::{ShownCard, StudyFilter};
 
 use crate::app::{Navigate, Route};
 use crate::card::{self, Ctx};
+use crate::format;
+use crate::lock;
 use crate::palette::Command;
-use crate::state::{AppState, StateEvent, lock};
+use crate::state::{AppState, StateEvent};
 use crate::theme::{AppTheme, Palette};
 use crate::ui::{self, Badge, Btn, Size};
 
@@ -276,7 +278,7 @@ impl StudyView {
         let queue = self.state.read(cx).store().queue(&self.filter);
         match queue {
             Ok(q) => {
-                let entry = inza_core::sched::next_card(&q, ui::now_ms());
+                let entry = inza_core::sched::next_card(&q, format::now_ms());
                 self.show(entry, Some(q.counts), window, cx)
             }
             Err(e) => self.error = Some(e.to_string()),
@@ -791,13 +793,13 @@ impl StudyView {
         if answered > 0 {
             line.push_str(&format!(
                 "{} answered this session. ",
-                plural(answered, "card")
+                format::plural(answered as usize, "card")
             ));
         }
         line.push_str(&if self.counts.learning > 0 {
             format!(
                 "{} come back soon.",
-                plural(self.counts.learning, "learning card")
+                format::plural(self.counts.learning as usize, "learning card")
             )
         } else {
             "Nothing else is due today.".to_string()
@@ -863,14 +865,14 @@ impl StudyView {
                             .items_baseline()
                             .gap(px(6.0))
                             .child(ui::text(
-                                ui::fmt_int(answered),
+                                format::number(answered),
                                 28.0,
                                 34.0,
                                 FontWeight::SEMIBOLD,
                                 p.ink,
                             ))
                             .child(ui::text(
-                                format!("/ {}", ui::fmt_int(total)),
+                                format!("/ {}", format::number(total)),
                                 16.0,
                                 34.0,
                                 FontWeight::NORMAL,
@@ -901,17 +903,13 @@ impl StudyView {
 
     fn grade_bar(&self, answers: &AllAnswers, p: &Palette, cx: &mut Context<Self>) -> Div {
         let next = [&answers.again, &answers.hard, &answers.good, &answers.easy]
-            .map(|o| ui::fmt_next(&o.schedule));
+            .map(|o| format::next_interval(&o.schedule));
         let this = cx.entity().downgrade();
         let on_grade: ui::OnGrade = Rc::new(move |grade, window, cx| {
             let _ = this.update(cx, |v, cx| v.answer(grade, window, cx));
         });
         ui::grade_bar(Some(next), on_grade, p)
     }
-}
-
-fn plural(n: u32, word: &str) -> String {
-    format!("{} {word}{}", ui::fmt_int(n), if n == 1 { "" } else { "s" })
 }
 
 impl Render for StudyView {

@@ -12,7 +12,9 @@ use inza_core::sched::{LeechAction, NewGatherOrder, ReviewMix, ReviewOrder};
 use inza_core::{DeckEdit, DeckView as Deck, ExportOptions, PresetView, RecordStatus};
 
 use crate::app::{Navigate, Route};
-use crate::state::{AppState, StateEvent, lock};
+use crate::format;
+use crate::lock;
+use crate::state::{AppState, StateEvent};
 use crate::theme::{AppTheme, Palette};
 use crate::ui::{self, Btn, OnClick, Size};
 
@@ -312,13 +314,13 @@ impl DeckView {
                 this.optimize = Some(match r {
                     Ok(r) if r.improved => format!(
                         "New parameters from {} reviews (log loss {:.3} → {:.3}).",
-                        ui::fmt_int(r.review_count),
+                        format::number(r.review_count),
                         r.log_loss_before,
                         r.log_loss_after
                     ),
                     Ok(r) => format!(
                         "Kept the parameters: {} reviews did not improve them.",
-                        ui::fmt_int(r.review_count)
+                        format::number(r.review_count)
                     ),
                     Err(e) => e.to_string(),
                 });

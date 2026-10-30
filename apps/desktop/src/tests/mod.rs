@@ -17,7 +17,7 @@ use gpui_kit::{
 use inza_core::{SearchQuery, StateFilter, Store};
 
 use crate::account::Account;
-use crate::app::{InzaApp, Navigate, Route};
+use crate::app::{InzaApp, Navigate, Route, Screen};
 use crate::screens::study::StudyView;
 use crate::state::AppState;
 use crate::theme::AppTheme;
@@ -189,7 +189,7 @@ impl Harness<'_> {
         self.state.read_with(self.cx, |s, _| f(&mut s.store()))
     }
 
-    pub fn showing(&mut self) -> &'static str {
+    pub fn showing(&mut self) -> Screen {
         self.app.read_with(self.cx, |a, _| a.showing())
     }
 

@@ -337,7 +337,7 @@ fn bench(run_dir: &Path, r: &mut Report) -> Result<()> {
     cx.update(|cx| {
         state.update(cx, |s, _| {
             let store = s.store_handle();
-            let store = crate::state::lock(&store);
+            let store = crate::lock(&store);
             s.images.get(&store, &sha);
         })
     });
@@ -346,7 +346,7 @@ fn bench(run_dir: &Path, r: &mut Report) -> Result<()> {
     cx.update(|cx| {
         state.update(cx, |s, _| {
             let store = s.store_handle();
-            let store = crate::state::lock(&store);
+            let store = crate::lock(&store);
             for _ in 0..1000 {
                 s.images.get(&store, &sha);
             }

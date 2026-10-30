@@ -17,16 +17,10 @@ use inza_core::{DeckView, RecordStatus, ShownCard, Store, StudyFilter};
 
 use crate::account::{Account, ThemeChoice};
 use crate::audio::Audio;
+use crate::lock;
 use crate::media::ImageCache;
 use crate::net::Prompt;
-use crate::sync::{Event, SyncHandle};
-
-/// Locks a mutex shared with the sync thread. A panic on that thread does
-/// not take the app down: the account stays valid, and SQLite rolled back
-/// the transaction that was open.
-pub fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
-    m.lock().unwrap_or_else(|e| e.into_inner())
-}
+use crate::sync::{Event, SyncError, SyncHandle};
 
 /// A deck with today's numbers (DeckRow).
 #[derive(Clone)]
@@ -81,40 +75,6 @@ pub struct SyncStatus {
     pub signing_in: Option<u64>,
     pub prompt: Option<Prompt>,
     pub sign_in_error: Option<String>,
-}
-
-/// Why a sync failed, for the learner.
-#[derive(Clone, Debug, PartialEq)]
-pub struct SyncError {
-    pub kind: SyncErrorKind,
-    pub message: String,
-    /// The server's `Retry-After`: the next try waits at least this long.
-    pub retry_after: Option<Duration>,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum SyncErrorKind {
-    /// The server could not be reached.
-    Offline,
-    /// The server or the local database failed; it may pass.
-    Failed,
-    /// Only the learner can fix it: sign in again, update Inza.
-    NeedsAction,
-}
-
-impl SyncError {
-    pub fn new(kind: SyncErrorKind, message: impl Into<String>) -> SyncError {
-        SyncError {
-            kind,
-            message: message.into(),
-            retry_after: None,
-        }
-    }
-
-    /// Whether trying again later can succeed without the learner.
-    pub fn retry(&self) -> bool {
-        self.kind != SyncErrorKind::NeedsAction
-    }
 }
 
 /// What screens hear about besides their own writes.

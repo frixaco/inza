@@ -14,8 +14,8 @@ use gpui_kit::{AppContext as _, TestAppContext};
 use super::TempDir;
 use crate::account::Account;
 use crate::net::{CANCELLED, Prompt};
-use crate::state::{AppState, SyncError, SyncErrorKind};
-use crate::sync::{self, Event, SyncHandle};
+use crate::state::AppState;
+use crate::sync::{self, Event, SyncError, SyncErrorKind, SyncHandle};
 
 /// A listener on a free port of the range this app's tests use.
 fn listen() -> TcpListener {

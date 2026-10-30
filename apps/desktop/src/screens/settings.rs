@@ -7,6 +7,7 @@ use gpui_kit::component::input::{Input, InputState};
 use gpui_kit::*;
 
 use crate::account::ThemeChoice;
+use crate::format;
 use crate::net::Prompt;
 use crate::state::{AppState, StateEvent};
 use crate::theme::{AppTheme, Palette};
@@ -377,7 +378,7 @@ fn ago(t: Option<SystemTime>) -> String {
     if s < 10.0 {
         "just now".into()
     } else {
-        format!("{} ago", ui::fmt_secs(s))
+        format!("{} ago", format::duration(s))
     }
 }
 

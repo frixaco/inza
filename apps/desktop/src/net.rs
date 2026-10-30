@@ -24,7 +24,8 @@ use inza_core::{MediaDownload, MediaSyncOptions, Store};
 use serde_json::{Value, json};
 
 use crate::account::{Account, now_s};
-use crate::state::{SyncError, SyncErrorKind, lock};
+use crate::lock;
+use crate::sync::{SyncError, SyncErrorKind};
 
 pub type Res<T> = Result<T, String>;
 

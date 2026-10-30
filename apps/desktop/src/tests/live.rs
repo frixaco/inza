@@ -7,8 +7,7 @@ use std::time::{Duration, Instant};
 
 use super::server::{Device, Server, user};
 use super::{Pkg, plain_deck};
-use crate::state::SyncErrorKind;
-use crate::sync::Event;
+use crate::sync::{Event, SyncErrorKind};
 
 /// Imports `pkg` on `dev` (as the app's import does) and syncs at once.
 pub fn import(dev: &Device, pkg: &Pkg) {

@@ -5,7 +5,6 @@
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
-use crate::card::shadow;
 use crate::theme::{FONT_MONO, FONT_UI, Palette};
 
 /// A click handler for a component.
@@ -166,6 +165,17 @@ fn button_frame(
         .child(label.into())
 }
 
+/// `--shadow`: at most a 1 px soft shadow.
+pub fn shadow(p: &Palette) -> Vec<BoxShadow> {
+    vec![BoxShadow {
+        color: p.shadow,
+        offset: point(px(0.0), px(1.0)),
+        blur_radius: px(2.0),
+        spread_radius: px(0.0),
+        inset: false,
+    }]
+}
+
 /// `.btn` with a kind and size.
 pub fn button(
     id: impl Into<ElementId>,
@@ -303,18 +313,6 @@ pub fn badge(s: impl Into<SharedString>, kind: Badge, p: &Palette) -> Div {
     b.child(s.into())
 }
 
-pub fn fmt_int(n: u32) -> String {
-    let s = n.to_string();
-    let mut out = String::new();
-    for (i, c) in s.chars().enumerate() {
-        if i > 0 && (s.len() - i).is_multiple_of(3) {
-            out.push(',');
-        }
-        out.push(c);
-    }
-    out
-}
-
 /// One number of `.counts__row`: its queue color, or `.c-zero`.
 pub fn count(n: u32, color: Hsla, width: f32, size: f32, current: bool, p: &Palette) -> Div {
     let mut d = div()
@@ -330,7 +328,7 @@ pub fn count(n: u32, color: Hsla, width: f32, size: f32, current: bool, p: &Pale
             FontWeight::NORMAL
         })
         .text_color(if n > 0 { color } else { p.ink3 })
-        .child(fmt_int(n));
+        .child(crate::format::number(n));
     if current && n > 0 {
         d = d.child(
             div()
@@ -513,7 +511,7 @@ pub fn stat(
 
 /// A count `.stat`: in `color`, or `.c-zero` at zero.
 pub fn stat_count(label: &'static str, n: u32, color: Hsla, p: &Palette) -> Div {
-    stat(label, fmt_int(n), (n > 0).then_some(color), p)
+    stat(label, crate::format::number(n), (n > 0).then_some(color), p)
 }
 
 /// `.stats`: four stats in a row.
@@ -575,138 +573,6 @@ pub fn version(
             .hover(move |s| s.border_color(edge))
     };
     d
-}
-
-/// A duration as on the grade buttons: 45s, 10m, 3h, 5d, 3.2mo, 1.4y
-/// (apps/web/src/lib/format.ts).
-pub fn fmt_secs(secs: f64) -> String {
-    let s = secs.max(0.0).round();
-    if s < 60.0 {
-        return format!("{s}s");
-    }
-    let m = s / 60.0;
-    if m < 60.0 {
-        return format!("{}m", m.round());
-    }
-    let h = m / 60.0;
-    if h < 24.0 {
-        return format!("{}h", h.round());
-    }
-    let d = h / 24.0;
-    if d < 30.0 {
-        return format!("{}d", d.round());
-    }
-    let trim = |x: f64| {
-        if x < 10.0 {
-            let t = format!("{x:.1}");
-            t.strip_suffix(".0").map(str::to_string).unwrap_or(t)
-        } else {
-            format!("{}", x.round())
-        }
-    };
-    let mo = d / 30.4375;
-    if mo < 12.0 {
-        return format!("{}mo", trim(mo));
-    }
-    format!("{}y", trim(d / 365.25))
-}
-
-pub fn now_ms() -> i64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |d| d.as_millis() as i64)
-}
-
-/// The interval a grade gives, for the button.
-pub fn fmt_next(s: &inza_core::sched::Schedule) -> String {
-    use inza_core::sched::Due;
-    if let Due::At { ms } = s.due {
-        return fmt_secs((ms - now_ms()) as f64 / 1000.0);
-    }
-    if s.interval_days > 0 {
-        return fmt_secs(s.interval_days as f64 * 86400.0);
-    }
-    if s.step_secs > 0 {
-        return fmt_secs(s.step_secs as f64);
-    }
-    "—".into()
-}
-
-pub fn fmt_bytes(n: u64) -> String {
-    if n < 1024 {
-        format!("{n} B")
-    } else if n < 1024 * 1024 {
-        format!("{:.1} KB", n as f64 / 1024.0)
-    } else {
-        format!("{:.1} MB", n as f64 / 1024.0 / 1024.0)
-    }
-}
-
-/// Plain text of an HTML string: tags dropped, the common entities decoded.
-pub fn html_text(html: &str) -> String {
-    let mut out = String::new();
-    let mut in_tag = false;
-    let mut in_rt = false;
-    let mut tag = String::new();
-    for c in html.chars() {
-        match c {
-            '<' => {
-                in_tag = true;
-                tag.clear();
-            }
-            '>' if in_tag => {
-                in_tag = false;
-                let t = tag.trim().to_lowercase();
-                if t == "rt" || t.starts_with("rt ") {
-                    in_rt = true;
-                } else if t == "/rt" {
-                    in_rt = false;
-                } else if t == "br" || t == "br/" || t.starts_with("/p") || t.starts_with("/li") {
-                    out.push('\n');
-                }
-            }
-            _ if in_tag => tag.push(c),
-            _ if in_rt => {}
-            _ => out.push(c),
-        }
-    }
-    out.replace("&lt;", "<")
-        .replace("&gt;", ">")
-        .replace("&quot;", "\"")
-        .replace("&#39;", "'")
-        .replace("&nbsp;", " ")
-        .replace("&amp;", "&")
-}
-
-/// Plain text of a content value from the core (parts, strings, masks), as
-/// in the web app's `contentText`.
-pub fn content_text(v: &serde_json::Value) -> String {
-    use serde_json::Value;
-    match v {
-        Value::Null => String::new(),
-        Value::String(s) => html_text(s),
-        Value::Number(n) => n.to_string(),
-        Value::Bool(b) => b.to_string(),
-        Value::Array(a) => a
-            .iter()
-            .map(content_text)
-            .filter(|s| !s.is_empty())
-            .collect::<Vec<_>>()
-            .join("\n"),
-        Value::Object(o) => {
-            if o.contains_key("html") || o.contains_key("label") {
-                let t = o.get("html").map(content_text).unwrap_or_default();
-                match o.get("label").and_then(Value::as_str) {
-                    Some(l) => format!("{l}: {t}"),
-                    None => t,
-                }
-            } else if let Some(a) = o.get("answer") {
-                content_text(a)
-            } else {
-                v.to_string()
-            }
-        }
-    }
 }
 
 /// `.main`: a scrolling page with the centered column (760 px; wide 1080).

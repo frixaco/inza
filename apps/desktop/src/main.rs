@@ -14,6 +14,7 @@ mod audio;
 mod bench;
 mod card;
 mod fixtures;
+mod format;
 mod gallery;
 mod live;
 mod media;
@@ -33,6 +34,7 @@ mod ui;
 
 use std::path::PathBuf;
 use std::rc::Rc;
+use std::sync::{Mutex, MutexGuard};
 
 use gpui_kit::*;
 
@@ -41,6 +43,13 @@ use crate::app::{InzaApp, Route};
 use crate::gallery::Gallery;
 use crate::state::AppState;
 use crate::theme::AppTheme;
+
+/// Locks a mutex shared with the sync thread. A panic on that thread does
+/// not take the app down: the account stays valid, and SQLite rolled back
+/// the transaction that was open.
+pub fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(|e| e.into_inner())
+}
 
 struct Args {
     dark: bool,

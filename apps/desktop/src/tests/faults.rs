@@ -12,8 +12,7 @@ use super::live::import;
 use super::server::{Device, Mode, Server, user};
 use super::{Pkg, TempDir, plain_deck};
 use crate::account::Account;
-use crate::state::SyncErrorKind;
-use crate::sync::Event;
+use crate::sync::{Event, SyncErrorKind};
 
 /// Local changes the server has not confirmed.
 fn unacked(s: &Store) -> usize {

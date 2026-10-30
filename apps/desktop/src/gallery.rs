@@ -10,7 +10,7 @@ use gpui_kit::component::input::InputState;
 use gpui_kit::*;
 use inza_render::Side;
 
-use crate::card::{self, Ctx, legend};
+use crate::card::{self, Ctx};
 use crate::fixtures::{self, Fixture};
 use crate::theme::{AppTheme, FONT_UI, Palette};
 use crate::ui;
@@ -216,7 +216,7 @@ impl Gallery {
                             .text_color(p.ink)
                             .child("Inza"),
                     )
-                    .child(legend(
+                    .child(ui::legend(
                         format!("Card fixtures · {}", self.fixtures.len()),
                         p,
                     )),
@@ -393,7 +393,7 @@ impl Render for Gallery {
                     .gap(px(10.0))
                     .w(px(CARD_WIDTH))
                     .flex_none()
-                    .child(legend(caption, &p))
+                    .child(ui::legend(caption, &p))
                     .children(card)
             };
             let front_card = front.as_ref().map(|c| {
@@ -415,7 +415,7 @@ impl Render for Gallery {
                         .items_center()
                         .justify_center()
                         .gap(px(8.0))
-                        .child(legend("Press Space to show the answer", &p))
+                        .child(ui::legend("Press Space to show the answer", &p))
                         .into_any_element(),
                 )
             };
@@ -448,7 +448,7 @@ impl Render for Gallery {
                 .w(px(CARD_WIDTH * 2.0 + 24.0))
                 .child(bar);
             if let Some(g) = self.last_grade {
-                footer = footer.child(legend(
+                footer = footer.child(ui::legend(
                     format!(
                         "Last grade: {} · ↑ ↓ fixture · ← → card",
                         GRADES[g as usize - 1]
@@ -456,7 +456,7 @@ impl Render for Gallery {
                     &p,
                 ));
             } else {
-                footer = footer.child(legend(
+                footer = footer.child(ui::legend(
                     "Space shows the answer · 1–4 grade · ↑ ↓ fixture · ← → card",
                     &p,
                 ));

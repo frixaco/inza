@@ -7,7 +7,7 @@ use inza_core::sched::Phase;
 
 use super::{Pkg, keys_deck, open, open_with, plain_deck};
 use crate::account::Account;
-use crate::app::Route;
+use crate::app::{Route, Screen};
 
 #[gpui_kit::test]
 fn study_keys_reveal_grade_and_undo(cx: &mut TestAppContext) {
@@ -235,14 +235,14 @@ fn an_edit_from_study_shows_on_the_card_and_undo_reverts_it(cx: &mut TestAppCont
     let (card, _, _) = h.card();
     // The typed field has the focus: E is text there.
     h.keys("escape e");
-    assert_eq!(h.showing(), "edit");
+    assert_eq!(h.showing(), Screen::Edit);
     let edit = h.page::<crate::screens::edit::EditView>();
     let prompt = edit.read_with(h.cx, |e, _| e.part_input(0));
     h.focus(&prompt);
     h.keys("secondary-a");
     h.type_text("a table");
     h.keys("secondary-enter escape escape");
-    assert_eq!(h.showing(), "study");
+    assert_eq!(h.showing(), Screen::Study);
     assert_eq!(h.card(), (card.clone(), false, [0, 0, 1, 0]));
     assert_eq!(h.prompt("test/keys:tisch"), "a table");
     let study = h.study();

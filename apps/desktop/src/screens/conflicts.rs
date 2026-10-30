@@ -6,6 +6,7 @@ use std::collections::{BTreeMap, HashMap};
 use gpui_kit::*;
 use inza_core::{ConflictEntry, FieldChoice};
 
+use crate::format;
 use crate::state::{AppState, StateEvent};
 use crate::theme::AppTheme;
 use crate::ui::{self, Badge, Btn, Size};
@@ -158,7 +159,7 @@ impl Render for ConflictsView {
                                 .child(ui::version(
                                     SharedString::from(format!("cur-{ci}-{fi}")),
                                     "Kept on the server",
-                                    ui::content_text(&f.current),
+                                    format::content_text(&f.current),
                                     pick == Some(false),
                                     set(false),
                                     p,
@@ -166,7 +167,7 @@ impl Render for ConflictsView {
                                 .child(ui::version(
                                     SharedString::from(format!("prop-{ci}-{fi}")),
                                     "Synced later",
-                                    ui::content_text(&f.proposed),
+                                    format::content_text(&f.proposed),
                                     pick == Some(true),
                                     set(true),
                                     p,

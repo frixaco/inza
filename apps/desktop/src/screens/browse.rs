@@ -15,7 +15,9 @@ use inza_core::{CardRow, SearchQuery, ShownCard};
 
 use crate::app::{Navigate, Route};
 use crate::card::{self, Ctx};
-use crate::state::{AppState, StateEvent, lock};
+use crate::format;
+use crate::lock;
+use crate::state::{AppState, StateEvent};
 use crate::theme::{AppTheme, FONT_MONO, Palette};
 use crate::ui::{self, Badge, Btn, Size};
 
@@ -390,9 +392,9 @@ impl BrowseView {
                 p.ink2,
             )))
             .child(cell(120.0).child(state))
-            .child(cell(90.0).child(num(due_text(r.due, ui::now_ms()))))
+            .child(cell(90.0).child(num(due_text(r.due, format::now_ms()))))
             .child(cell(80.0).child(num(if r.interval_days > 0 {
-                ui::fmt_secs(r.interval_days as f64 * 86400.0)
+                format::duration(r.interval_days as f64 * 86400.0)
             } else {
                 "—".into()
             })))
@@ -443,7 +445,7 @@ impl BrowseView {
                         if on { p.ink } else { p.ink3 },
                     ))
                     .child(ui::text(
-                        ui::fmt_int(count as u32),
+                        format::number(count as u32),
                         13.0,
                         18.0,
                         FontWeight::MEDIUM,
@@ -462,7 +464,7 @@ fn due_text(due: Due, now_ms: i64) -> String {
     match due {
         Due::New { position } => format!("#{}", position + 1),
         Due::At { ms } if ms <= now_ms => "now".into(),
-        Due::At { ms } => format!("in {}", ui::fmt_secs((ms - now_ms) as f64 / 1000.0)),
+        Due::At { ms } => format!("in {}", format::duration((ms - now_ms) as f64 / 1000.0)),
         Due::Day { day } => format!("day {day}"),
     }
 }

@@ -6,6 +6,7 @@ use std::rc::Rc;
 use gpui_kit::*;
 use inza_core::{Stats, StudyFilter};
 
+use crate::format;
 use crate::state::{AppState, StateEvent};
 use crate::theme::{AppTheme, Palette};
 use crate::ui;
@@ -121,7 +122,9 @@ fn sections(s: &Stats, p: &Palette) -> Vec<Div> {
     let answered = r.young_passed + r.young_failed + r.mature_passed + r.mature_failed;
     let mut cards = ui::section(
         "Cards",
-        Some(ui::legend(format!("{} in total", ui::fmt_int(s.total_cards)), p).into_any_element()),
+        Some(
+            ui::legend(format!("{} in total", format::number(s.total_cards)), p).into_any_element(),
+        ),
         p,
     )
     .child(ui::stats([
@@ -134,7 +137,7 @@ fn sections(s: &Stats, p: &Palette) -> Vec<Div> {
         cards = cards.child(ui::small(
             format!(
                 "{} archived cards keep their history and are not studied.",
-                ui::fmt_int(s.archived_cards)
+                format::number(s.archived_cards)
             ),
             p,
         ));
@@ -163,11 +166,11 @@ fn sections(s: &Stats, p: &Palette) -> Vec<Div> {
     }
     vec![
         ui::section("Today", None, p).child(ui::stats([
-            ui::stat("Reviews", ui::fmt_int(s.reviews_today), Some(p.ink), p),
+            ui::stat("Reviews", format::number(s.reviews_today), Some(p.ink), p),
             ui::stat("Time", duration(s.time_today_ms), Some(p.ink), p),
             ui::stat(
                 "Due now",
-                ui::fmt_int(s.due.learning + s.due.review),
+                format::number(s.due.learning + s.due.review),
                 Some(p.ink),
                 p,
             ),
@@ -193,12 +196,12 @@ fn sections(s: &Stats, p: &Palette) -> Vec<Div> {
                 r.mature_retention.map(|_| p.ink),
                 p,
             ),
-            ui::stat("Answered", ui::fmt_int(answered), Some(p.ink), p),
+            ui::stat("Answered", format::number(answered), Some(p.ink), p),
         ])),
         ui::section(
             "Forecast",
             Some(
-                ui::legend(format!("{} due in {DAYS} days", ui::fmt_int(total)), p)
+                ui::legend(format!("{} due in {DAYS} days", format::number(total)), p)
                     .into_any_element(),
             ),
             p,
