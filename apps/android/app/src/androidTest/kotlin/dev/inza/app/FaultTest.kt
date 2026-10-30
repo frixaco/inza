@@ -94,9 +94,10 @@ class FaultTest {
     private fun cards(store: AccountStore, deck: String): Int =
         AppJson.parseToJsonElement(store.call("search", """{"query":{"deck":"$deck","limit":1}}""")).jsonObject["total"]!!.jsonPrimitive.int
 
-    /** The connections the proxy cut on route [name] (`api` or `s3`). */
-    private fun cuts(name: String): Int =
-        AppJson.parseToJsonElement(d.fault("stats")).jsonObject.getValue(name).jsonObject.getValue("cut").jsonPrimitive.int
+    /** The proxy's counters for route [name] (`api` or `s3`): `cut` connections, `bytesUp`. */
+    private fun stats(name: String) = AppJson.parseToJsonElement(d.fault("stats")).jsonObject.getValue(name).jsonObject
+
+    private fun cuts(name: String): Int = stats(name).getValue("cut").jsonPrimitive.int
 
     @Test
     fun aSyncCutInTheMiddleIsSentAgainAndLosesNothing() {
@@ -148,8 +149,7 @@ class FaultTest {
         assertEquals("the server has every note once", 3_000, cards(d.replica(), deck))
     }
 
-    private fun bytesUp(): Long =
-        AppJson.parseToJsonElement(d.fault("stats")).jsonObject.getValue("api").jsonObject.getValue("bytesUp").jsonPrimitive.long
+    private fun bytesUp(): Long = stats("api").getValue("bytesUp").jsonPrimitive.long
 
     @Test
     fun aMediaUploadCutInTheMiddleIsSentAgain() {
@@ -296,14 +296,6 @@ class FaultTest {
         assertEquals(20_000, localCards(deck))
         d.until("the import reached the server", 900_000) { d.settledAfter(changedAt) }
         assertEquals(20_000, cards(d.replica(), deck))
-    }
-
-    @Test
-    fun aRecreatedActivityKeepsItsScreen() {
-        d.waitFor("Settings").performClick()
-        d.waitFor("Sign out")
-        compose.activityRule.scenario.recreate()
-        d.waitFor("Sign out")
     }
 
     @Test

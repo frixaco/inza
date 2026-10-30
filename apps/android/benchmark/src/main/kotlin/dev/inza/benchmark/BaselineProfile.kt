@@ -2,9 +2,7 @@ package dev.inza.benchmark
 
 import androidx.benchmark.macro.junit4.BaselineProfileRule
 import androidx.test.ext.junit.runners.AndroidJUnit4
-import androidx.test.uiautomator.By
 import androidx.test.uiautomator.Direction
-import androidx.test.uiautomator.Until
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -30,11 +28,8 @@ class BaselineProfile {
         openDeck(HotPaths.LARGE)
         repeat(3) { studyOnce() }
         device.pressBack()
-        if (!device.hasObject(By.text("Browse"))) device.pressBack()
-        device.wait(Until.findObject(By.text("Browse")), HotPaths.TIMEOUT).click()
-        val list = device.wait(Until.findObject(By.res("browse-list")), HotPaths.TIMEOUT)
-        list.setGestureMargin(device.displayWidth / 10)
-        list.fling(Direction.DOWN)
+        val list = openBrowse()
+        repeat(3) { list.fling(Direction.DOWN) }
         list.fling(Direction.UP)
     }
 }

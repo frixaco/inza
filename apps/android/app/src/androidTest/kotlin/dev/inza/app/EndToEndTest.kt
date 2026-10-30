@@ -76,6 +76,14 @@ class EndToEndTest {
     private fun importPicked(name: String, title: String) = d.importPicked(d.packageFile(name, deckId), title)
 
     @Test
+    fun aRecreatedActivityKeepsItsScreen() {
+        d.waitFor("Settings").performClick()
+        d.waitFor("Appearance")
+        compose.activityRule.scenario.recreate()
+        d.waitFor("Appearance")
+    }
+
+    @Test
     fun aPickedPackageImportsAndExportsWithItsIds() {
         importPicked("media-deck", "Media test")
         assertEquals(listOf(deckId), runBlocking { graph.core.decks().map { it.packageId ?: it.id } })
