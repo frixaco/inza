@@ -525,3 +525,51 @@ fn study_index_follows_local_and_pulled_changes() {
     assert_eq!(b.tags().unwrap(), a.tags().unwrap());
     assert!(b.tags().unwrap().iter().any(|(t, _)| t == "new/tag"));
 }
+
+/// Two connections to one database file, as an app with a sync worker has
+/// them: the study index of one sees the commits of the other.
+#[test]
+fn study_index_sees_other_connections() {
+    let dir = std::env::temp_dir().join(format!("inza-two-conn-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("inza.db");
+    let clock = Arc::new(AtomicI64::new(T0));
+    let open = || {
+        let conn = rusqlite::Connection::open(&path).unwrap();
+        conn.pragma_update(None, "journal_mode", "WAL").unwrap();
+        Store::open(conn, TestEnv::new(clock.clone(), 1)).unwrap()
+    };
+    let mut ui = open();
+    let mut worker = open();
+    let all = StudyFilter::default();
+    // The UI reads first, so its index exists before the worker writes.
+    assert!(ui.next_card(&all).unwrap().is_none());
+    assert!(ui.deck_counts().unwrap().is_empty());
+
+    let files =
+        deck::load_dir(Path::new(env!("CARGO_MANIFEST_DIR")).join("../deck/tests/fixtures/kaishi"))
+            .unwrap();
+    worker
+        .apply_import(&import::prepare(&files).unwrap(), &ImportChoices::default())
+        .unwrap();
+    assert_eq!(ui.queue(&all).unwrap(), worker.queue(&all).unwrap());
+    assert_eq!(ui.deck_counts().unwrap(), worker.deck_counts().unwrap());
+
+    // An answer on the worker leaves the UI's queue; a suspend on the UI
+    // leaves the worker's.
+    clock.store(T0 + 60_000, Ordering::Relaxed);
+    let first = ui.next_card(&all).unwrap().unwrap().card_id;
+    worker.answer(&first, Grade::Good, 1_000, &all).unwrap();
+    assert_ne!(ui.next_card(&all).unwrap().unwrap().card_id, first);
+    let second = ui.next_card(&all).unwrap().unwrap().card_id;
+    ui.suspend(&[second.clone()], true).unwrap();
+    assert_eq!(ui.queue(&all).unwrap(), worker.queue(&all).unwrap());
+    for s in [&ui, &worker] {
+        if let Some(d) = s.check_study_index().unwrap() {
+            panic!("{d}");
+        }
+    }
+    drop((ui, worker));
+    let _ = std::fs::remove_dir_all(&dir);
+}

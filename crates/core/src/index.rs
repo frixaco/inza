@@ -14,6 +14,10 @@
 //! and note to `temp.core_dirty`, and the index reads those records again.
 //! The triggers are temporary: they are not part of the database file.
 //!
+//! Changes on another connection (a sync worker, the CLI): temporary
+//! triggers do not see them, but SQLite's `data_version` changes when
+//! another connection commits. The index then reads everything again.
+//!
 //! Strings are shared: a card holds its note key, deck ID, and tags as
 //! `Arc`s of its note's and deck's, and the map key is its own ID.
 
@@ -85,6 +89,9 @@ pub(crate) struct StudyIndex {
     in_transaction: Vec<(u16, Vec<u8>)>,
     /// Loaded inside a transaction: loaded again after it.
     loaded_in_transaction: bool,
+    /// SQLite's `data_version` at the load: it changes when another
+    /// connection commits.
+    data_version: i64,
 }
 
 impl StudyIndex {
@@ -167,6 +174,7 @@ impl StudyIndex {
     pub fn load(c: &Connection) -> Result<StudyIndex> {
         let mut ix = StudyIndex {
             loaded_in_transaction: !c.is_autocommit(),
+            data_version: data_version(c)?,
             ..StudyIndex::default()
         };
         if c.is_autocommit() {
@@ -241,10 +249,14 @@ impl StudyIndex {
     }
 
     /// Reads again the records that changed since the last call. Returns
-    /// false when so many changed that a full [`StudyIndex::load`] is
-    /// cheaper; the caller then loads it again.
+    /// false when the index must be loaded again: another connection
+    /// committed, or so many records changed that a full
+    /// [`StudyIndex::load`] is cheaper.
     pub fn refresh(&mut self, c: &Connection) -> Result<bool> {
         if self.loaded_in_transaction && c.is_autocommit() {
+            return Ok(false);
+        }
+        if data_version(c)? != self.data_version {
             return Ok(false);
         }
         let mut dirty: Vec<(u16, Vec<u8>)> = {
@@ -429,6 +441,11 @@ fn id_parts(id: &str) -> Option<(usize, usize)> {
     let deck = id.find(':')?;
     let note = deck + 1 + id[deck + 1..].find(':')?;
     Some((note, deck))
+}
+
+fn data_version(c: &Connection) -> Result<i64> {
+    Ok(c.prepare_cached("PRAGMA data_version")?
+        .query_row([], |r| r.get(0))?)
 }
 
 fn blob<'a>(r: &'a Row<'_>, i: usize) -> rusqlite::Result<&'a [u8]> {
