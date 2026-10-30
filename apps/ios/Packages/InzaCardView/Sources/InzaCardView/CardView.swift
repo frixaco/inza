@@ -5,7 +5,7 @@ import UIKit
 /// Draws a `Card` (the `inza-render` card tree) natively with TextKit 2.
 ///
 ///     let view = CardView()
-///     try view.show(json: cardJSON)   // serde JSON of `inza_render::Card`
+///     view.show(card)   // a `Card` decoded with `Card.decoder()`
 ///
 /// The view sizes itself: its intrinsic height follows its width, so it
 /// works in Auto Layout and in manual layout through `sizeThatFits`.
@@ -80,11 +80,6 @@ public final class CardView: UIView {
     public func show(_ card: Card) {
         self.card = card
         rebuild()
-    }
-
-    /// Decodes the serde JSON of an `inza_render::Card` and shows it.
-    public func show(json: Data) throws {
-        show(try Card.decode(json))
     }
 
     // MARK: Layout

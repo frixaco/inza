@@ -115,19 +115,6 @@ final class RuleView: UIView {
     }
 }
 
-/// Fixed empty space.
-final class SpacerView: UIView {
-    let height: CGFloat
-    init(height: CGFloat) {
-        self.height = height
-        super.init(frame: .zero)
-    }
-
-    required init?(coder: NSCoder) { fatalError() }
-
-    override func sizeThatFits(_ size: CGSize) -> CGSize { CGSize(width: 0, height: height) }
-}
-
 /// A row of views that wraps onto more lines, centered or leading.
 final class FlowView: UIView {
     var gap: CGFloat = 12

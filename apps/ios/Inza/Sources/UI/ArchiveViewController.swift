@@ -108,13 +108,7 @@ final class ArchiveViewController: ScrollingFormViewController {
             case let .array(parts)?: parts.compactMap { $0["html"]?.string }.first
             default: nil
             }
-            if let html {
-                let text = html.replacingOccurrences(of: "<[^>]+>", with: "", options: .regularExpression)
-                    .replacingOccurrences(of: "&lt;", with: "<").replacingOccurrences(of: "&gt;", with: ">")
-                    .replacingOccurrences(of: "&amp;", with: "&")
-                    .trimmingCharacters(in: .whitespacesAndNewlines)
-                if !text.isEmpty { return text }
-            }
+            if let text = html.map(HTMLText.plain), !text.isEmpty { return text }
         }
         return ""
     }
