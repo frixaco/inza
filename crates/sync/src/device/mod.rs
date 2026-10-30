@@ -1729,11 +1729,11 @@ CREATE TABLE IF NOT EXISTS media_local(
     // ---- checks for tests and the simulation (§14) ----
 
     pub fn confirmed_dump(&self) -> Result<StateDump> {
-        dump(&mut SqliteState::new(&self.conn, "c_", self.ct()))
+        SqliteState::new(&self.conn, "c_", self.ct()).dump()
     }
 
     pub fn local_dump(&self) -> Result<StateDump> {
-        dump(&mut SqliteState::new(&self.conn, "l_", self.ct()))
+        SqliteState::new(&self.conn, "l_", self.ct()).dump()
     }
 
     /// Invariant 3 of §14: the local view equals the confirmed state plus
