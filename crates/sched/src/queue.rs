@@ -246,9 +246,9 @@ fn entry(card: &QueueCard, kind: QueueEntryKind, due_ms: Option<i64>) -> QueueEn
 /// - Suspended, manually buried, and filtered-out cards are left out.
 /// - A card whose schedule is invalid ([`Schedule::validate`]) is not
 ///   dropped. `phase` decides its kind: a new card that is not due as new
-///   is a new card at its `new_position`; a learning, relearning, or review
-///   card due as new is due today; a review card due at a time is due on
-///   the day of that time.
+///   is a new card at the end of the new-card order; a learning,
+///   relearning, or review card due as new is due today; a review card due
+///   at a time is due on the day of that time.
 pub fn build_queue<'a>(
     req: &QueueRequest,
     cards: impl IntoIterator<Item = &'a QueueCard>,

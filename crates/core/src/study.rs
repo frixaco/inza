@@ -287,7 +287,6 @@ impl Store {
         l: &Loaded,
         preset: &PresetView,
         grade: Grade,
-        duration_ms: u32,
     ) -> Result<AnswerInput> {
         let day = self.today()?;
         let user = self.user_settings()?;
@@ -306,7 +305,6 @@ impl Store {
             grade,
             day,
             preset: preset.preset.clone(),
-            duration_ms,
             load_balance,
         })
     }
@@ -349,7 +347,7 @@ impl Store {
     pub fn preview_answers(&mut self, card_id: &str) -> Result<AllAnswers> {
         let l = self.load_card(card_id)?;
         let preset = self.preset(&l.deck.preset)?;
-        let input = self.answer_input(&l, &preset, Grade::Good, 0)?;
+        let input = self.answer_input(&l, &preset, Grade::Good)?;
         Ok(sched::preview_answers(&input)?)
     }
 
@@ -369,7 +367,7 @@ impl Store {
             return Err(invalid(format!("card {card_id} is archived")));
         }
         let preset = self.preset(&l.deck.preset)?;
-        let input = self.answer_input(&l, &preset, grade, duration_ms)?;
+        let input = self.answer_input(&l, &preset, grade)?;
         let out = sched::answer_card(&input)?;
         let card_rid = RecordId::from(card_id);
         let mut bodies = vec![Body::Review {

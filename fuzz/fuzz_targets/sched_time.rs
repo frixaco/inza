@@ -59,7 +59,6 @@ struct Step {
     /// Clock jump before the answer, in seconds (negative: back in time).
     jump: i32,
     grade: u8,
-    duration_ms: u32,
 }
 
 #[derive(Arbitrary, Debug)]
@@ -147,7 +146,6 @@ fuzz_target!(|input: Input| {
             grade,
             day,
             preset: preset.clone(),
-            duration_ms: st.duration_ms,
             load_balance: None,
         };
         let _ = sched::preview_answers(&ai);

@@ -112,21 +112,6 @@ fn every_phase_and_grade_with_default_steps() {
             assert_eq!(s.memory, Some(states.for_grade(grade).memory), "{label}");
             let lapse = start.phase == Phase::Review && grade == Grade::Again;
             assert_eq!(s.lapses, start.lapses + u32::from(lapse), "{label}");
-            assert_eq!(out.event.grade, grade);
-            assert_eq!(out.event.before, *start);
-            assert_eq!(out.event.after, *s);
-            assert_eq!(out.event.memory_after, s.memory);
-            assert_eq!(out.event.last_interval, start.interval());
-            assert_eq!(out.event.elapsed_days, start.elapsed_days(today));
-            assert_eq!(
-                out.event.kind,
-                match start.phase {
-                    Phase::New | Phase::Learning => ReviewKind::Learning,
-                    Phase::Review => ReviewKind::Review,
-                    Phase::Relearning => ReviewKind::Relearning,
-                },
-                "{label}"
-            );
             match want {
                 Some((phase, secs, remaining)) => {
                     assert_eq!(
@@ -139,13 +124,13 @@ fn every_phase_and_grade_with_default_steps() {
                         "{label}: {:?}",
                         s.due
                     );
-                    assert_eq!(out.event.interval, Interval::Seconds { secs }, "{label}");
+                    assert_eq!(s.interval(), Interval::Seconds { secs }, "{label}");
                 }
                 None => {
                     assert_eq!(s.phase, Phase::Review, "{label}");
                     assert_eq!(due_day(s), today + s.interval_days as i32, "{label}");
                     assert_eq!(
-                        out.event.interval,
+                        s.interval(),
                         Interval::Days {
                             days: s.interval_days
                         }
@@ -175,20 +160,6 @@ fn every_phase_and_grade_with_default_steps() {
 }
 
 #[test]
-fn retrievability_in_the_event() {
-    let p = DeckPreset::default();
-    let d = ctx(T0);
-    let rev = review(d.today, 10, 10.0, 15);
-    let out = answer_card(&input("c", &rev, Grade::Good, d, &p)).unwrap();
-    let expected = current_retrievability(rev.memory.unwrap(), 15, &[]).unwrap();
-    assert_eq!(out.event.retrievability, Some(expected));
-    // FSRS: R = 0.9 at t = S, lower after.
-    assert!(expected < 0.9);
-    let out = answer_card(&input("c", &Schedule::new(0), Grade::Good, d, &p)).unwrap();
-    assert_eq!(out.event.retrievability, None);
-}
-
-#[test]
 fn steps_of_a_day_or_more_are_due_on_days() {
     // At 12:00 with the day starting at 04:00, the next day starts in 16 h.
     // A step reaching it is due on day today + (secs - 16 h) / 24 h + 1, as
@@ -208,7 +179,7 @@ fn steps_of_a_day_or_more_are_due_on_days() {
         assert_eq!((after.phase, after.step_secs), (phase, secs), "{label}");
         assert_eq!(after.due, Due::Day { day: today + days }, "{label}");
         assert_eq!(
-            out.event.interval,
+            after.interval(),
             Interval::Days { days: days as u32 },
             "{label}"
         );
@@ -619,7 +590,7 @@ fn only_review_lapses_count_toward_leeches() {
     assert_eq!(relearning.lapses, 2);
     let o = answer_card(&input("c", &relearning, Grade::Again, d, &p)).unwrap();
     assert_eq!(o.schedule.lapses, 2);
-    assert!(!o.leeched && !o.suspend && !o.event.leeched);
+    assert!(!o.leeched && !o.suspend);
     // A learning card answered Again: no lapse.
     let learning = answer("c", &Schedule::new(0), Grade::Again, T0 - HOUR, &p);
     let o = answer_card(&input("c", &learning, Grade::Again, d, &p)).unwrap();
@@ -631,7 +602,7 @@ fn only_review_lapses_count_toward_leeches() {
         ..review(d.today, 10, 10.0, 10)
     };
     let o = answer_card(&input("c", &rev, Grade::Again, d, &p)).unwrap();
-    assert!(o.leeched && o.suspend && o.event.leeched);
+    assert!(o.leeched && o.suspend);
     let o = answer_card(&input("c", &rev, Grade::Good, d, &p)).unwrap();
     assert!(!o.leeched && !o.suspend);
     // Threshold 0: never.

@@ -10,14 +10,10 @@ use crate::fuzz::{
     fuzz_factor, fuzz_range, fuzz_seed, fuzzed_interval, fuzzed_learning_secs,
     minimum_passing_interval,
 };
-use crate::memory::{
-    MemoryNextStates, allow_short_term, current_retrievability, next_memory_states,
-};
+use crate::memory::{MemoryNextStates, allow_short_term, next_memory_states};
 use crate::settings::{DeckPreset, LeechAction};
 use crate::steps::Steps;
-use crate::types::{
-    Due, Grade, Interval, MemoryState, Phase, ReviewEventData, ReviewKind, Schedule,
-};
+use crate::types::{Due, Grade, MemoryState, Phase, Schedule};
 
 /// Review load for load balancing (Anki's load balancer). Load balancing
 /// applies to intervals of at most 90 days.
@@ -39,8 +35,6 @@ pub struct AnswerInput {
     pub grade: Grade,
     pub day: DayContext,
     pub preset: DeckPreset,
-    /// Passed through to the review event.
-    pub duration_ms: u32,
     /// `None` turns load balancing off for this answer.
     pub load_balance: Option<LoadBalanceInfo>,
 }
@@ -49,7 +43,6 @@ pub struct AnswerInput {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct AnswerOutcome {
     pub schedule: Schedule,
-    pub event: ReviewEventData,
     /// The card became a leech: add the `leech` tag to its note.
     pub leeched: bool,
     /// Suspend the card (leech action Suspend).
@@ -373,35 +366,8 @@ fn outcome_for(input: &AnswerInput, grade: Grade, states: &MemoryNextStates) -> 
         }
     }
 
-    let elapsed_days = s.elapsed_days(today);
-    let retrievability = s
-        .memory
-        .filter(|_| s.phase != Phase::New)
-        .and_then(|m| current_retrievability(m, elapsed_days, &preset.fsrs_parameters).ok());
-    let interval = match after.due {
-        Due::Day { day } if after.phase != Phase::Review => Interval::Days {
-            days: (day - today).max(0) as u32,
-        },
-        _ => after.interval(),
-    };
-    let event = ReviewEventData {
-        card_id: input.card_id.clone(),
-        time_ms: input.day.now_ms,
-        grade,
-        duration_ms: input.duration_ms,
-        kind: ReviewKind::from_phase(s.phase),
-        before: s.clone(),
-        after: after.clone(),
-        interval,
-        last_interval: s.interval(),
-        elapsed_days,
-        retrievability,
-        memory_after: Some(memory),
-        leeched,
-    };
     AnswerOutcome {
         schedule: after,
-        event,
         leeched,
         suspend: leeched && preset.leech_action == LeechAction::Suspend,
     }
@@ -422,8 +388,8 @@ fn memory_states(input: &AnswerInput) -> Result<MemoryNextStates, SchedError> {
     )
 }
 
-/// Answer a card with `input.grade`. Returns the new schedule and the review
-/// event to store with it.
+/// Answer a card with `input.grade`: the new schedule, and whether the
+/// card became a leech.
 pub fn answer_card(input: &AnswerInput) -> Result<AnswerOutcome, SchedError> {
     let states = memory_states(input)?;
     Ok(outcome_for(input, input.grade, &states))

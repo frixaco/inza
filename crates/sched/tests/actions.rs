@@ -120,12 +120,9 @@ fn set_due_date_keeps_memory_and_counts_and_clears_steps() {
     assert_eq!(s.last_review_day, learning.last_review_day);
     // Answered today: 0 days elapsed, so the interval is the delay.
     assert_eq!(s.interval_days, 3);
-    // A new card remembers its position, so forget can restore it.
+    // A new card becomes a review card with no memory state.
     let s = set_due_date("c", &Schedule::new(42), spec(2, 2, false), &d);
-    assert_eq!(
-        (s.phase, s.new_position, s.memory),
-        (Phase::Review, 42, None)
-    );
+    assert_eq!((s.phase, s.memory), (Phase::Review, None));
     // "0!" on a reviewed card: due today, interval at least a day.
     let s = set_due_date("c", &review(d.today, 30, 30.0, 12), spec(0, 0, true), &d);
     assert_eq!((due_day(&s), s.interval_days), (d.today, 1));
@@ -141,7 +138,6 @@ fn forget_resets_to_new_at_the_position() {
     let rev = Schedule {
         lapses: 3,
         reps: 12,
-        new_position: 5,
         ..review(DAY0, 30, 30.0, 30)
     };
     let kept = forget(&rev, 5, false);
@@ -152,7 +148,7 @@ fn forget_resets_to_new_at_the_position() {
         (0, 0, 0)
     );
     assert_eq!((kept.memory, kept.last_review_day), (None, None));
-    assert_eq!((kept.reps, kept.lapses, kept.new_position), (12, 3, 5));
+    assert_eq!((kept.reps, kept.lapses), (12, 3));
     let reset = forget(&rev, 8, true);
     assert_eq!((reset.reps, reset.lapses), (0, 0));
     assert_eq!(reset, Schedule::new(8));
@@ -240,7 +236,7 @@ fn reposition_randomized_is_a_seeded_permutation() {
 #[test]
 fn with_position_changes_only_new_cards() {
     let s = with_position(&Schedule::new(1), 9);
-    assert_eq!((s.due, s.new_position), (Due::New { position: 9 }, 9));
+    assert_eq!(s.due, Due::New { position: 9 });
     let rev = review(DAY0, 5, 5.0, 5);
     assert_eq!(with_position(&rev, 9), rev);
 }

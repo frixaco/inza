@@ -39,7 +39,6 @@ pub fn input(
         grade,
         day,
         preset: p.clone(),
-        duration_ms: 1_000,
         load_balance: None,
     }
 }

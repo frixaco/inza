@@ -91,5 +91,5 @@ pub use settings::{
 };
 pub use stats::{ForecastDay, RetentionReview, TrueRetention, forecast, true_retention};
 pub use types::{
-    CardFlags, Due, Grade, Interval, MemoryState, Phase, ReviewEventData, ReviewKind, Schedule,
+    CardFlags, Due, Grade, Interval, MemoryState, Phase, ReviewKind, Schedule,
 };

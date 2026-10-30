@@ -25,7 +25,6 @@ fn input(card: &str, s: &Schedule, grade: Grade, now_ms: i64, preset: &DeckPrese
         grade,
         day: ctx(now_ms),
         preset: preset.clone(),
-        duration_ms: 4_000,
         load_balance: None,
     }
 }
@@ -137,7 +136,6 @@ fn lapse_goes_to_relearning_then_back_to_review() {
     let t = day_start_ms(&boundary(), due_day(&s)).unwrap() + 6 * HOUR;
 
     let lapse = answer("c", &s, Grade::Again, t, &p);
-    assert_eq!(lapse.event.kind, ReviewKind::Review);
     s = lapse.schedule;
     assert_eq!(s.phase, Phase::Relearning);
     assert_eq!(s.lapses, 1);
@@ -147,7 +145,6 @@ fn lapse_goes_to_relearning_then_back_to_review() {
 
     // Good on the only relearning step: back to review.
     let back = answer("c", &s, Grade::Good, t + 10 * MIN, &p);
-    assert_eq!(back.event.kind, ReviewKind::Relearning);
     assert_eq!(back.schedule.phase, Phase::Review);
     assert_eq!(back.schedule.lapses, 1);
     assert!(due_day(&back.schedule) > today);
@@ -216,7 +213,7 @@ fn leech_tag_and_suspend() {
     };
     s.due = Due::Day { day: ctx(T0).today };
     let o = answer("c", &s, Grade::Again, T0, &p);
-    assert!(o.leeched && o.event.leeched && !o.suspend);
+    assert!(o.leeched && !o.suspend);
     p.leech_action = LeechAction::Suspend;
     let o = answer("c", &s, Grade::Again, T0, &p);
     assert!(o.leeched && o.suspend);

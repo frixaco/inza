@@ -442,11 +442,6 @@ impl Store {
             ) else {
                 continue;
             };
-            let kind = match b.phase {
-                Phase::New | Phase::Learning => sched::ReviewKind::Learning,
-                Phase::Review => sched::ReviewKind::Review,
-                Phase::Relearning => sched::ReviewKind::Relearning,
-            };
             let last = match b.interval() {
                 sched::Interval::Days { days } => days,
                 sched::Interval::Seconds { .. } => 0,
@@ -454,7 +449,7 @@ impl Store {
             rr.push(sched::RetentionReview {
                 time_ms: time,
                 grade: g,
-                kind,
+                kind: sched::ReviewKind::from_phase(b.phase),
                 last_interval_days: last,
             });
         }
