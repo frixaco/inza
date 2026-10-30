@@ -291,7 +291,7 @@ impl StudyView {
                 let entry = inza_core::sched::next_card(&q, format::now_ms());
                 self.show(entry, Some(q.counts), window, cx)
             }
-            Err(e) => self.error = Some(e.to_string()),
+            Err(e) => self.error = Some(format!("Inza could not read the queue: {e}")),
         }
     }
 
@@ -347,7 +347,7 @@ impl StudyView {
         let (counts, front, images) = match shown {
             Ok(x) => x,
             Err(e) => {
-                self.error = Some(e.to_string());
+                self.error = Some(format!("Inza could not show the card: {e}"));
                 return cx.notify();
             }
         };
@@ -977,7 +977,7 @@ impl Render for StudyView {
                 "study",
                 false,
                 div()
-                    .child(ui::notice(Some(p.again), &p).child(ui::error_text(e.clone(), &p)))
+                    .child(ui::error_notice(e.clone(), &p))
                     .child(div().child(
                         ui::button("back", "Back to decks", Btn::Default, Size::Md, &p).on_click(
                             |_, window, cx| {
@@ -1086,11 +1086,10 @@ impl Render for StudyView {
             .items_center()
             .child(tools_left)
             .child(ui::hint_side(undo, "Z", &p));
-        let notice = self.notice.clone().map(|n| {
-            ui::notice(Some(p.again), &p)
-                .debug_selector(|| "study-notice".into())
-                .child(ui::error_text(n, &p))
-        });
+        let notice = self
+            .notice
+            .clone()
+            .map(|n| ui::error_notice(n, &p).debug_selector(|| "study-notice".into()));
         let dock = div()
             .w_full()
             .flex()

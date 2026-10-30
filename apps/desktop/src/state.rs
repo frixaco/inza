@@ -200,7 +200,7 @@ impl AppState {
                 self.overview = o;
                 self.error = None;
             }
-            Err(e) => self.error = Some(e.to_string()),
+            Err(e) => self.error = Some(format!("Inza could not read the decks: {e}")),
         }
         if self.sync.is_some() {
             crate::status::set_due(self.overview.due());

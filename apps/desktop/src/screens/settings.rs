@@ -83,10 +83,13 @@ impl SettingsView {
         let r = (|| {
             let hour = parse_hour(&day)?;
             let mut s = self.state.read(cx).store();
-            let mut u = s.user_settings().map_err(|e| e.to_string())?;
-            u.settings.day_start_hour = hour;
-            u.settings.timezone = tz;
-            s.set_user_settings(&u).map_err(|e| e.to_string())
+            s.user_settings()
+                .and_then(|mut u| {
+                    u.settings.day_start_hour = hour;
+                    u.settings.timezone = tz;
+                    s.set_user_settings(&u)
+                })
+                .map_err(|e| format!("Inza could not save the study day: {e}"))
         })();
         if r.is_ok() {
             self.state.update(cx, |s, cx| s.changed(cx));

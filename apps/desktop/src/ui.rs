@@ -77,7 +77,8 @@ pub fn mono(s: impl Into<SharedString>, color: Hsla) -> Div {
         .child(s.into())
 }
 
-/// `.error-text`.
+/// An error line in the type of `.progress__error`, for a failure that
+/// belongs to one control, shown next to it.
 pub fn error_text(s: impl Into<SharedString>, p: &Palette) -> Div {
     text(s, 14.0, 20.0, FontWeight::NORMAL, p.again_ink)
 }
@@ -473,7 +474,8 @@ pub fn list_item(first: bool, p: &Palette) -> Div {
     d
 }
 
-/// A failure the learner should see: an error-toned `.notice`.
+/// A failure that stops a screen or its content: [`error_text`] in an
+/// error-toned [`notice`].
 pub fn error_notice(message: impl Into<SharedString>, p: &Palette) -> Div {
     notice(Some(p.again), p).child(error_text(message, p))
 }
@@ -525,7 +527,9 @@ pub fn tabs(id: &'static str, tabs: Vec<Tab>, p: &Palette) -> Div {
     row
 }
 
-/// `.notice`: `warn` or error tone, or plain.
+/// A bordered message box on the surface, plain or with a warning or error
+/// tone. The design system has no notice class; this one uses its card
+/// surface, line and radius.
 pub fn notice(tone: Option<Hsla>, p: &Palette) -> Div {
     div()
         .flex()

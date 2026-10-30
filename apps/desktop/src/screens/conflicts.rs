@@ -64,8 +64,8 @@ impl ConflictsView {
                 self.rejected = rej.into_iter().map(|r| (r.reason, r.seq)).collect();
                 self.error = None;
             }
-            (Err(e), _) => self.error = Some(e.to_string()),
-            (_, Err(e)) => self.error = Some(e.to_string()),
+            (Err(e), _) => self.error = Some(format!("Inza could not read the conflicts: {e}")),
+            (_, Err(e)) => self.error = Some(format!("Inza could not read the conflicts: {e}")),
         }
         cx.notify();
     }
@@ -96,7 +96,7 @@ impl ConflictsView {
                 self.reload(cx);
                 self.state.update(cx, |s, cx| s.changed(cx));
             }
-            Err(e) => self.error = Some(e.to_string()),
+            Err(e) => self.error = Some(format!("Inza could not resolve the conflict: {e}")),
         }
         cx.notify();
     }
@@ -117,7 +117,7 @@ impl Render for ConflictsView {
             p,
         ));
         if let Some(e) = &self.error {
-            col = col.child(ui::error_text(e.clone(), p));
+            col = col.child(ui::error_notice(e.clone(), p));
         }
         if self.open.is_empty() && self.rejected.is_empty() {
             col = col.child(ui::body("No open conflicts.", p));

@@ -142,6 +142,11 @@ impl Account {
     }
 
     pub fn save(&self) -> Result<(), String> {
+        self.write()
+            .map_err(|e| format!("Inza could not save the settings of this computer: {e}"))
+    }
+
+    fn write(&self) -> Result<(), String> {
         std::fs::create_dir_all(&self.dir).map_err(|e| format!("{}: {e}", self.dir.display()))?;
         let p = self.dir.join("desktop.json");
         let tmp = self.dir.join("desktop.json.tmp");

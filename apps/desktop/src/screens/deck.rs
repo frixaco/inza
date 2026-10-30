@@ -180,7 +180,7 @@ impl DeckView {
         let (deck, shared_with, preset) = match r {
             Ok(r) => r,
             Err(e) => {
-                self.error = Some(e.to_string());
+                self.error = Some(format!("Inza could not open the deck: {e}"));
                 return cx.notify();
             }
         };
@@ -247,7 +247,7 @@ impl DeckView {
                 .read(cx)
                 .store()
                 .set_preset(&p)
-                .map_err(|e| e.to_string())
+                .map_err(|e| format!("Inza could not save the options: {e}"))
         });
         match r {
             Ok(()) => {
@@ -280,7 +280,7 @@ impl DeckView {
                         },
                     )
                 })
-                .map_err(|e| e.to_string())
+                .map_err(|e| format!("Inza could not give the deck its own options: {e}"))
         });
         match r {
             Ok(()) => {
@@ -356,9 +356,11 @@ impl DeckView {
                     .export_zip(&id, &opts)
                     .map_err(|e| e.to_string())?;
                 std::fs::write(&path, zip).map_err(|e| format!("{}: {e}", path.display()))?;
-                Ok(path)
+                Ok::<_, String>(path)
             });
-            let r: Result<PathBuf, String> = write.await;
+            let r = write
+                .await
+                .map_err(|e| format!("Inza could not export the deck: {e}"));
             this.update(cx, |this, cx| {
                 this.export = Some(r.map(|p| format!("Saved to {}.", p.display())));
                 cx.notify();
@@ -741,7 +743,7 @@ impl Render for DeckView {
             }
             None => {
                 if let Some(e) = &self.error {
-                    col = col.child(ui::error_text(e.clone(), p));
+                    col = col.child(ui::error_notice(e.clone(), p));
                 }
             }
         }

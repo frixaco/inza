@@ -61,7 +61,7 @@ impl Render for DecksView {
         }
         let mut col = div().child(head);
         if let Some(e) = &state.error {
-            col = col.child(ui::notice(Some(p.again), &p).child(ui::error_text(e.clone(), &p)));
+            col = col.child(ui::error_notice(e.clone(), &p));
         }
         if !o.loaded {
             // The first read of a large store takes a moment; no "No

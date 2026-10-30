@@ -247,7 +247,7 @@ impl EditView {
         let note = match Self::read_note(form, cx) {
             Ok(n) => n,
             Err(e) => {
-                self.error = Some(e);
+                self.error = Some(format!("Inza could not save the note: {e}"));
                 cx.notify();
                 return;
             }
@@ -269,7 +269,7 @@ impl EditView {
                 self.saved = true;
                 self.state.update(cx, |s, cx| s.changed(cx));
             }
-            Err(e) => self.error = Some(e.to_string()),
+            Err(e) => self.error = Some(format!("Inza could not save the note: {e}")),
         }
         cx.notify();
     }
@@ -301,7 +301,7 @@ impl Render for EditView {
             col = col.child(head);
         }
         if let Some(e) = &self.error {
-            col = col.child(ui::notice(Some(p.again), p).child(ui::error_text(e.clone(), p)));
+            col = col.child(ui::error_notice(e.clone(), p));
         }
         if self.warned {
             col = col.child(ui::notice(Some(p.hard), p).child(ui::small(

@@ -56,7 +56,7 @@ impl StatsView {
             .read(cx)
             .store()
             .stats(&filter, DAYS)
-            .map_err(|e| e.to_string());
+            .map_err(|e| format!("Inza could not read the stats: {e}"));
         cx.notify();
     }
 
@@ -229,7 +229,7 @@ impl Render for StatsView {
         let mut col = div().child(ui::page_head("Stats", &p).child(self.deck_select(&p, cx)));
         col = match &self.stats {
             Ok(s) => col.children(sections(s, &p)),
-            Err(e) => col.child(ui::error_text(e.clone(), &p)),
+            Err(e) => col.child(ui::error_notice(e.clone(), &p)),
         };
         div()
             .track_focus(&self.focus)
