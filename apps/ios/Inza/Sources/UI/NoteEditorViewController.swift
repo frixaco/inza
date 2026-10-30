@@ -12,9 +12,9 @@ final class NoteEditorViewController: ScrollingFormViewController {
     private var noteType = ""
     /// One text view per (field, part index).
     private var editors: [(field: String, part: Int, view: FieldTextView)] = []
-    private let typedField = UITextField()
-    private let tagsField = UITextField()
-    private let errorLabel = label(nil, .small)
+    private let typedField = TextField(text: nil, placeholder: "The expected typed answer", bordered: false)
+    private let tagsField = TextField(text: nil, placeholder: "jlpt/n5 verbs", bordered: false)
+    private let status = StatusLabel()
     private let saveItem = UIBarButtonItem(title: "Save", style: .done, target: nil, action: nil)
     var onSaved: (() -> Void)?
 
@@ -56,10 +56,9 @@ final class NoteEditorViewController: ScrollingFormViewController {
         saveItem.primaryAction = UIAction(title: "Save") { [weak self] _ in self?.save() }
         saveItem.isEnabled = false
         navigationItem.rightBarButtonItem = saveItem
-        errorLabel.textColor = Palette.againInk
         Task {
             do {
-                let view = try await AppCore.shared.call("note", ["key": key], as: JSONValue.self)
+                let view = try await AppCore.shared.note(key: key)
                 note = view["note"] ?? .null
                 noteType = note["type"]?.string ?? ""
                 render(deck: view["deck_id"]?.string ?? "", id: view["note_id"]?.string ?? "")
@@ -75,7 +74,7 @@ final class NoteEditorViewController: ScrollingFormViewController {
         let head = label("\(noteType.replacingOccurrences(of: "_", with: " ")) · \(deck) · \(id)", .meta)
         head.numberOfLines = 2
         column.addArrangedSubview(head)
-        column.addArrangedSubview(errorLabel)
+        column.addArrangedSubview(status)
 
         for (field, required) in Self.fields[noteType] ?? [] {
             var parts = note[field]?.array ?? []
@@ -96,11 +95,10 @@ final class NoteEditorViewController: ScrollingFormViewController {
             }
         }
         if noteType == "prompt_response" {
-            styleField(typedField, text: note["typed"]?.string, placeholder: "The expected typed answer")
+            typedField.text = note["typed"]?.string
             addSection("Typed answer (optional)", [typedField])
         }
-        styleField(tagsField, text: (note["tags"]?.array ?? []).compactMap(\.string).joined(separator: " "),
-                   placeholder: "jlpt/n5 verbs")
+        tagsField.text = (note["tags"]?.array ?? []).compactMap(\.string).joined(separator: " ")
         addSection("Tags · separated by spaces, levels with /", [tagsField])
 
         let hint = label("Fields are safe HTML, such as <b>, <ruby> and <span data-cloze=\"c1\">. Media stays as it is.", .small)
@@ -110,18 +108,6 @@ final class NoteEditorViewController: ScrollingFormViewController {
         column.setCustomSpacing(32, after: hint)
         let row = UIStackView(arrangedSubviews: [delete, UIView()])
         column.addArrangedSubview(row)
-    }
-
-    private func styleField(_ field: UITextField, text: String?, placeholder: String) {
-        field.text = text
-        field.placeholder = placeholder
-        field.font = UIFontMetrics(forTextStyle: .body).scaledFont(for: CardFonts.ui(16))
-        field.adjustsFontForContentSizeCategory = true
-        field.textColor = Palette.ink
-        field.tintColor = Palette.focus
-        field.autocapitalizationType = .none
-        field.autocorrectionType = .no
-        field.heightAnchor.constraint(greaterThanOrEqualToConstant: 44).isActive = true
     }
 
     /// The note as edited on screen.
@@ -136,17 +122,17 @@ final class NoteEditorViewController: ScrollingFormViewController {
     private func save() {
         view.endEditing(true)
         saveItem.isEnabled = false
-        errorLabel.text = nil
+        status.show(nil)
         let edited = editedNote()
         Task {
             defer { saveItem.isEnabled = true }
             do {
-                try await AppCore.shared.perform("edit_note", ["key": key, "note": edited])
+                try await AppCore.shared.editNote(key: key, note: edited)
                 AppCore.localChange()
                 onSaved?()
                 dismiss(animated: true)
             } catch {
-                errorLabel.text = describe(error)
+                status.show(error)
                 scroll.setContentOffset(.zero, animated: true)
             }
         }
@@ -161,7 +147,7 @@ final class NoteEditorViewController: ScrollingFormViewController {
             guard let self else { return }
             Task {
                 do {
-                    try await AppCore.shared.perform("delete_note", ["key": self.key])
+                    try await AppCore.shared.deleteNote(key: self.key)
                     AppCore.localChange()
                     self.onSaved?()
                     self.dismiss(animated: true)

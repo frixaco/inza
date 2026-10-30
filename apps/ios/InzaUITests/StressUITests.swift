@@ -60,9 +60,10 @@ final class StressUITests: XCTestCase {
         let search = app.searchFields.firstMatch
         if !search.isHittable { app.swipeDown(velocity: .fast); app.swipeDown(velocity: .fast) }
         search.tap()
-        measure("\(tag): search '1999' shows its card") {
-            search.typeText("1999")
-            XCTAssertTrue(app.staticTexts["単語 1999 — word number 1999"].waitForExistence(timeout: 20))
+        // One match: the list holds only the cells near the screen.
+        measure("\(tag): search '11999' shows its card") {
+            search.typeText("11999")
+            XCTAssertTrue(app.staticTexts["単語 11999 — word number 11999"].waitForExistence(timeout: 20))
         }
         shot(app, "62-stress-\(tag)-search", appearance)
         // The search stays active and hides the navigation bar; study

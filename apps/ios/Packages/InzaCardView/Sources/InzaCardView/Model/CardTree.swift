@@ -66,11 +66,6 @@ public struct Card: Decodable, Sendable {
         decoder.keyDecodingStrategy = .convertFromSnakeCase
         return decoder
     }
-
-    /// Decodes the serde JSON of one `Card`.
-    public static func decode(_ json: Data) throws -> Card {
-        try decoder().decode(Card.self, from: json)
-    }
 }
 
 public enum Field: String, Codable, Sendable {

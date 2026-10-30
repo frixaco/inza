@@ -46,8 +46,7 @@ final class PerformanceTests: XCTestCase {
             "  - id: c\n    type: prompt_response\n    prompt: |\n        \(html)\n    answer: A\n"
         }
         let deck = try await importDeck(at: package, into: core)
-        let query: [String: any Sendable] = ["deck": deck, "limit": 1]
-        let rows = try await core.call("search", ["query": query], as: SearchPage.self).rows
+        let rows = try await core.search(SearchQuery(deck: deck, limit: 1)).rows
         let row = try XCTUnwrap(rows.first)
         return try await core.show(card: row.cardId, back: false).card
     }
@@ -149,9 +148,9 @@ final class PerformanceTests: XCTestCase {
         }
     }
 
-    /// Browse with 500 cards of the large account, scrolled from top to
-    /// bottom in steps of 300 pt: each step lays out and commits, as a
-    /// frame of a scroll does.
+    /// Browse on the large account: its first 500 items (pages already
+    /// loaded), scrolled from top to bottom in steps of 300 pt. Each step
+    /// lays out and commits, as a frame of a scroll does.
     func testScrollBrowse() async throws {
         let (core, _) = try await account()
         let browse = BrowseViewController(deckId: nil)
@@ -162,18 +161,26 @@ final class PerformanceTests: XCTestCase {
         window.rootViewController = nav
         window.isHidden = false
         defer { window.isHidden = true }
-        await eventually("Browse shows its cards", timeout: 30) { !browse.loading && browse.tableView.numberOfRows(inSection: 0) == 500 }
-        let table = browse.tableView!
+        let list = try XCTUnwrap(browse.collectionView)
+        await eventually("Browse shows its cards", timeout: 30) { !browse.loading && list.numberOfItems(inSection: 0) > 500 }
+        for item in stride(from: 0, to: 500, by: BrowseViewController.pageSize) {
+            list.scrollToItem(at: IndexPath(item: item, section: 0), at: .top, animated: false)
+            list.layoutIfNeeded()
+            await eventually("the page of item \(item) loads", timeout: 30) { !browse.loading }
+        }
+        list.scrollToItem(at: IndexPath(item: 499, section: 0), at: .top, animated: false)
+        list.layoutIfNeeded()
+        let end = try XCTUnwrap(list.layoutAttributesForItem(at: IndexPath(item: 499, section: 0))).frame.maxY
         measure(metrics: [XCTClockMetric()], options: options) {
-            var y: CGFloat = -table.adjustedContentInset.top
-            while y < table.contentSize.height - table.bounds.height {
+            var y: CGFloat = -list.adjustedContentInset.top
+            while y < end - list.bounds.height {
                 y += 300
-                table.contentOffset.y = y
-                table.layoutIfNeeded()
+                list.contentOffset.y = y
+                list.layoutIfNeeded()
                 CATransaction.flush()
             }
-            table.contentOffset.y = -table.adjustedContentInset.top
-            table.layoutIfNeeded()
+            list.contentOffset.y = -list.adjustedContentInset.top
+            list.layoutIfNeeded()
         }
     }
 }

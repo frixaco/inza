@@ -19,11 +19,6 @@ struct Credential: Codable, Equatable, Sendable {
     var refreshToken: String?
     var tokenEndpoint: String?
     var clientID: String?
-
-    // `token` and `expires`: the keys of earlier builds.
-    enum CodingKeys: String, CodingKey {
-        case accessToken = "token", expires, refreshToken, tokenEndpoint, clientID
-    }
 }
 
 /// How the account signs in on its server.
@@ -335,4 +330,14 @@ struct Auth: Sendable {
         return Credential(accessToken: token, expires: Date().addingTimeInterval(ttl),
                           refreshToken: (o["refresh_token"] as? String) ?? previous, tokenEndpoint: endpoint, clientID: clientID)
     }
+}
+
+/// A finished sign-in, not saved yet.
+struct SignIn: Sendable {
+    var server: URL
+    var account: String
+    var method: SignInMethod
+    var credential: Credential
+
+    var key: String { SyncSettings.key(server: server.absoluteString, account: account) }
 }

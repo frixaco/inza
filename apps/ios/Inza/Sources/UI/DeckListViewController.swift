@@ -53,7 +53,7 @@ final class DeckListViewController: UITableViewController, UIDocumentPickerDeleg
                 self?.push(StatsViewController(deckId: nil))
             },
             UIAction(title: "Sync issues", image: UIImage(systemName: "arrow.triangle.branch")) { [weak self] _ in
-                self?.push(ConflictsViewController())
+                self?.push(SyncIssuesViewController())
             },
             UIAction(title: "Archive", image: UIImage(systemName: "archivebox")) { [weak self] _ in
                 self?.push(ArchiveViewController())
@@ -138,9 +138,9 @@ final class DeckListViewController: UITableViewController, UIDocumentPickerDeleg
             do {
                 let rows = try await Self.rows(core)
                 let all = rows.isEmpty ? .zero : try await core.queue(decks: []).counts
-                let conflicts = try await core.call("conflicts", ["open_only": true], as: [ConflictEntry].self)
+                let conflicts = try await core.openConflictCount()
                 self.all = all
-                openConflicts = conflicts.count
+                openConflicts = conflicts
                 show(rows)
                 updateHeader()
                 empty.isHidden = !rows.isEmpty
@@ -182,7 +182,7 @@ final class DeckListViewController: UITableViewController, UIDocumentPickerDeleg
             return
         }
         let header = DeckListHeader(conflicts: openConflicts, due: all.total, decks: rows.count)
-        header.onConflicts = { [weak self] in self?.push(ConflictsViewController()) }
+        header.onConflicts = { [weak self] in self?.push(SyncIssuesViewController()) }
         header.onStudyAll = { [weak self] in self?.open(nil) }
         let size = header.systemLayoutSizeFitting(CGSize(width: tableView.bounds.width, height: 0),
                                                   withHorizontalFittingPriority: .required,
@@ -248,13 +248,12 @@ final class DeckListViewController: UITableViewController, UIDocumentPickerDeleg
     /// shows the preview. Nothing is written until the learner applies it.
     func prepare(url: URL, scoped: Bool) {
         let accessing = scoped && url.startAccessingSecurityScopedResource()
-        let path = url.path
         let loading = UIAlertController(title: "Reading the package…", message: url.lastPathComponent, preferredStyle: .alert)
         present(loading, animated: true)
         Task { [weak self] in
             defer { if accessing { url.stopAccessingSecurityScopedResource() } }
             do {
-                let package = try await AppCore.shared.detached { try prepareImport(path: path) }
+                let package = try await AppCore.shared.prepareImport(path: url.path)
                 loading.dismiss(animated: true) {
                     let preview = ImportPreviewViewController(package: package) { deckId in
                         self?.reload()
@@ -338,9 +337,9 @@ final class DeckListViewController: UITableViewController, UIDocumentPickerDeleg
     private func archive(_ deck: DeckInfo) {
         Task {
             do {
-                try await AppCore.shared.perform("archive_deck", ["id": deck.id])
+                try await AppCore.shared.archiveDeck(deck.id)
                 AppCore.localChange()
-            } catch { showError(error) }
+            } catch { showError(error, title: "Could not archive the deck") }
         }
     }
 
@@ -353,9 +352,9 @@ final class DeckListViewController: UITableViewController, UIDocumentPickerDeleg
         alert.addAction(UIAlertAction(title: "Delete", style: .destructive) { [weak self] _ in
             Task {
                 do {
-                    try await AppCore.shared.perform("delete_deck", ["id": deck.id])
+                    try await AppCore.shared.deleteDeck(deck.id)
                     AppCore.localChange()
-                } catch { self?.showError(error) }
+                } catch { self?.showError(error, title: "Could not delete the deck") }
             }
         })
         present(alert, animated: true)
@@ -425,9 +424,8 @@ private final class DeckListHeader: UIStackView {
 
 /// `.deck-row`: title, today's progress and card count, the three queue
 /// counts, and a thin meter along the bottom for today's progress.
-private final class DeckCell: UITableViewCell {
+private final class DeckCell: BoxCell {
     static let id = "deck"
-    private let box = UIView()
     private let title = label(nil, .heading)
     private let sub = label(nil, .meta)
     private let counts = CountsView()
@@ -436,13 +434,6 @@ private final class DeckCell: UITableViewCell {
 
     override init(style: UITableViewCell.CellStyle, reuseIdentifier: String?) {
         super.init(style: style, reuseIdentifier: reuseIdentifier)
-        backgroundColor = .clear
-        selectionStyle = .none
-        box.backgroundColor = Palette.surface
-        box.layer.cornerRadius = Metrics.radiusControl
-        box.layer.cornerCurve = .continuous
-        box.layer.borderWidth = 1
-        box.clipsToBounds = true
         title.font = UIFontMetrics(forTextStyle: .headline).scaledFont(for: CardFonts.ui(17, weight: 600))
         title.numberOfLines = 2
         let text = UIStackView(arrangedSubviews: [title, sub])
@@ -457,15 +448,10 @@ private final class DeckCell: UITableViewCell {
         row.addArrangedSubview(text)
         row.addArrangedSubview(countsRow)
         row.spacing = 12
-        for v in [row, box, meter] { v.translatesAutoresizingMaskIntoConstraints = false }
+        for v in [row, meter] { v.translatesAutoresizingMaskIntoConstraints = false }
         box.addSubview(row)
         box.addSubview(meter)
-        contentView.addSubview(box)
         NSLayoutConstraint.activate([
-            box.topAnchor.constraint(equalTo: contentView.topAnchor, constant: 4),
-            box.bottomAnchor.constraint(equalTo: contentView.bottomAnchor, constant: -4),
-            box.leadingAnchor.constraint(equalTo: contentView.readableContentGuide.leadingAnchor),
-            box.trailingAnchor.constraint(equalTo: contentView.readableContentGuide.trailingAnchor),
             row.topAnchor.constraint(equalTo: box.topAnchor, constant: 12),
             row.bottomAnchor.constraint(equalTo: meter.topAnchor, constant: -12),
             row.leadingAnchor.constraint(equalTo: box.leadingAnchor, constant: 16),
@@ -474,11 +460,8 @@ private final class DeckCell: UITableViewCell {
             meter.trailingAnchor.constraint(equalTo: box.trailingAnchor),
             meter.bottomAnchor.constraint(equalTo: box.bottomAnchor),
             meter.heightAnchor.constraint(equalToConstant: 3),
-            box.heightAnchor.constraint(greaterThanOrEqualToConstant: 64),
         ])
-        registerForTraitChanges([UITraitUserInterfaceStyle.self]) { (cell: DeckCell, _: UITraitCollection) in cell.updateBorder() }
         registerForTraitChanges([UITraitPreferredContentSizeCategory.self]) { (cell: DeckCell, _: UITraitCollection) in cell.updateAxis() }
-        updateBorder()
         updateAxis()
         isAccessibilityElement = true
         accessibilityTraits = .button
@@ -494,15 +477,6 @@ private final class DeckCell: UITableViewCell {
         row.alignment = large ? .fill : .center
         title.numberOfLines = large ? 0 : 2
         sub.numberOfLines = large ? 0 : 1
-    }
-
-    private func updateBorder() {
-        box.layer.borderColor = Palette.line.resolvedColor(with: traitCollection).cgColor
-    }
-
-    override func setHighlighted(_ highlighted: Bool, animated: Bool) {
-        super.setHighlighted(highlighted, animated: animated)
-        box.backgroundColor = highlighted ? Palette.hover : Palette.surface
     }
 
     func configure(_ row: DeckListViewController.Row) {

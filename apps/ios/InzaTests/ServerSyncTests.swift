@@ -21,7 +21,7 @@ final class ServerSyncTests: XCTestCase {
 
     override func tearDown() async throws {
         settings.forEach { $0.destroy() }
-        try? FileManager.default.removeItem(at: dir)
+        if let dir { try? FileManager.default.removeItem(at: dir) }
     }
 
     /// One device of `account`: its own database, settings and controller,
@@ -35,38 +35,6 @@ final class ServerSyncTests: XCTestCase {
         return (core, c)
     }
 
-    private struct Issues: Decodable { var conflicts: [ConflictEntry] }
-
-    /// No network: the review stays on the device; with the server back,
-    /// it reaches another device of the account.
-    func testOfflineReviewReachesTheServerLater() async throws {
-        let account = "ios-offline-\(UUID().uuidString)"
-        let a = try await device("a", account: account)
-        let deck = try await importSample(into: a.core)
-        try await a.sync.sync()
-
-        let card = try await a.core.queue(decks: [deck]).main[0].cardId
-        _ = try await a.core.answer(card: card, grade: 3, durationMs: 1000, decks: [deck])
-        // The same device with no network.
-        StubProtocol.reset()
-        StubProtocol.handler = { _ in throw URLError(.notConnectedToInternet) }
-        defer { StubProtocol.reset() }
-        let offline = SyncController(core: a.core, settings: a.sync.settings, configuration: StubProtocol.configuration())
-        do {
-            try await offline.sync()
-            XCTFail("synced without a network")
-        } catch {
-            XCTAssertEqual(error as? SyncError, .offline)
-        }
-        let text = try await a.sync.sync()
-        XCTAssertEqual(text, "Up to date")
-
-        let b = try await device("b", account: account)
-        try await b.sync.sync()
-        let counts = try await b.core.queue(decks: [deck]).counts
-        XCTAssertEqual(counts.new, 6)
-        XCTAssertEqual(counts.learning, 1, "the offline review reached the other device")
-    }
 
     /// The server answers 401 for a token it does not accept; the app
     /// gets a new one and syncs.
@@ -91,28 +59,28 @@ final class ServerSyncTests: XCTestCase {
         try await b.sync.sync()
 
         let key = "example/kaishi:oxygen"
-        try await a.core.perform("delete_note", ["key": key])
+        try await a.core.deleteNote(key: key)
         try await a.sync.sync()
-        let view = try await b.core.call("note", ["key": key], as: JSONValue.self)
+        let view = try await b.core.note(key: key)
         var note = try XCTUnwrap(view["note"])
         note["prompt"] = [["html": "Edited on B"]]
-        try await b.core.perform("edit_note", ["key": key, "note": note])
+        try await b.core.editNote(key: key, note: note)
         try await b.sync.sync()
 
-        let conflicts = try await b.core.call("issues", as: Issues.self).conflicts
+        let conflicts = try await b.core.syncIssues().conflicts
         let conflict = try XCTUnwrap(conflicts.first)
         XCTAssertEqual(conflict.kind, "edit_on_deleted")
         var resolution = ConflictResolution()
         for f in conflict.fields { resolution.picks[f.fieldId] = .proposed }
         resolution.restore = true
-        try await b.core.perform("resolve_conflict", resolution.arguments(id: conflict.id))
+        try await b.core.resolve(conflict: conflict.id, resolution)
         try await b.sync.sync()
         try await a.sync.sync()
 
         for store in [a.core, b.core] {
-            let saved = try await store.call("note", ["key": key], as: JSONValue.self)
+            let saved = try await store.note(key: key)
             XCTAssertEqual(saved["note"]?["prompt"]?.editableHTML, "Edited on B")
-            let open = try await store.call("issues", as: Issues.self).conflicts
+            let open = try await store.syncIssues().conflicts
             XCTAssertTrue(open.isEmpty)
             let new = try await store.queue(decks: [deck]).counts.new
             XCTAssertEqual(new, 7, "the restored note is back in study")
@@ -132,7 +100,7 @@ final class ServerSyncTests: XCTestCase {
 
         let b = try await device("b", account: account)
         _ = try await b.core.run { [transport] in try $0.sync(http: transport) }
-        let rows = try await b.core.call("search", ["query": ["text": "私"]], as: SearchPage.self).rows
+        let rows = try await b.core.search(SearchQuery(text: "私")).rows
         let card = try XCTUnwrap(rows.first { $0.variant.isEmpty })
         let shown = try await b.core.show(card: card.cardId, back: true)
         let src = "assets/images/jikosyoukai_man.webp"

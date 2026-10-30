@@ -83,8 +83,7 @@ final class StudySession {
         }
         let queue = try await core.queue(decks: decks)
         counts = queue.counts
-        let filter = try AppCore.json(["decks": decks])
-        let id = try await core.run { try $0.nextCard(filterJson: filter) }
+        let id = try await core.nextCard(decks: decks)
         let entry = id.flatMap { id in (queue.learning + queue.main).first { $0.cardId == id } }
             ?? id.map { QueueEntry(cardId: $0, noteId: "", deckId: "", kind: .review, dueMs: nil) }
         guard let entry else {
@@ -152,19 +151,21 @@ final class StudySession {
 
     /// Buries the card on screen until tomorrow.
     func buryCurrent() async throws {
-        try await flag("bury", ["cards": [current?.entry.cardId].compactMap { $0 }], notice: .buried)
+        guard let card = current?.entry.cardId else { return }
+        try await change(notice: .buried) { try await $0.bury(cards: [card]) }
     }
 
     /// Suspends the card on screen.
     func suspendCurrent() async throws {
-        try await flag("suspend", ["cards": [current?.entry.cardId].compactMap { $0 }, "suspended": true], notice: .suspended)
+        guard let card = current?.entry.cardId else { return }
+        try await change(notice: .suspended) { try await $0.suspend(cards: [card]) }
     }
 
-    private func flag(_ op: String, _ args: [String: any Sendable], notice: Notice) async throws {
-        guard current != nil, !busy else { return }
+    private func change(notice: Notice, _ body: (AppCore) async throws -> Void) async throws {
+        guard !busy else { return }
         busy = true
         defer { busy = false }
-        try await core.perform(op, args)
+        try await body(core)
         onNotice?(notice)
         AppCore.localChange()
         try await load()

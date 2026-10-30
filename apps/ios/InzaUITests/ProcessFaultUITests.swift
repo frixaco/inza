@@ -8,7 +8,9 @@
 import XCTest
 
 final class ProcessFaultUITests: XCTestCase {
-    private let notes = 20_000
+    /// Enough notes that the import outlasts the launch: with the release
+    /// core 20 000 notes imported in about 1 s, before `launch()` returned.
+    private let notes = 50_000
     /// The sync tests use fewer notes: the server checks a pending import
     /// group with a query that slows down as the group grows (a 5000-note
     /// push takes about 27 s), see the pass 3 report.
@@ -44,7 +46,7 @@ final class ProcessFaultUITests: XCTestCase {
     func testKillDuringImport() throws {
         let deck = try writeDeck(id: "faults/kill-import", count: notes)
         var outcomes: [String] = []
-        for (i, wait) in [0.8, 2.0, 4.0].enumerated() {
+        for (i, wait) in [0.0, 1.0, 2.5].enumerated() {
             let app = launch(reset: i == 0, ["-importPath", deck.path])
             Thread.sleep(forTimeInterval: wait)
             app.terminate()
@@ -96,12 +98,12 @@ final class ProcessFaultUITests: XCTestCase {
     func testKillDuringSync() throws {
         // The deck row shows only after the sync (the deck list waits
         // behind it on the core queue), so the kills count from launch.
-        // More notes than the other sync test, and early kills: since the
-        // server's pass 4, 3000 notes reach it before a kill 1.5 s after
-        // launch.
-        let notes = 10_000
+        // More notes than the other sync test, and early kills: with the
+        // release core, 10 000 notes reached the server before `launch()`
+        // returned.
+        let notes = 30_000
         let deck = try writeDeck(id: "faults/kill-sync", count: notes)
-        for (i, wait) in [0.5, 1.0, 1.5, 2.5, 3.5, 5.0].enumerated() {
+        for (i, wait) in [0.0, 0.5, 1.0, 2.0, 3.5, 5.0].enumerated() {
             let api = try ServerAPI.fromEnvironment(account: "ios-ui-kill-sync-\(i)-\(UUID().uuidString)")
             let id = "faults/kill-sync"
             let app = launch(api.signIn + ["-importPath", deck.path])

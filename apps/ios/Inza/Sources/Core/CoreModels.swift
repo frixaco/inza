@@ -313,8 +313,20 @@ struct CardRow: Decodable, Hashable {
     func hash(into h: inout Hasher) { h.combine(cardId) }
 }
 
+/// `inza_core::SearchQuery`: every set criterion must match. `state` is
+/// a state filter (`new`, `learning`, `review`, `suspended`, `archived`, …).
+struct SearchQuery: Encodable, Sendable {
+    var deck: String?
+    var text: String?
+    var state: String?
+    /// Rows to skip, and the most to return (0: no limit).
+    var offset = 0
+    var limit = 0
+}
+
 /// `inza_core::SearchPage`: one page of rows (after `offset`, at most
-/// `limit`), the number of matches, and the matches per state.
+/// `limit`), the number of matches, and the matches per state filter
+/// (`all` for none), so each tab shows its count from one search.
 struct SearchPage: Decodable {
     var total: Int
     var counts: [String: Int]
@@ -336,6 +348,68 @@ struct ConflictEntry: Decodable {
     var kind: String
     var fields: [Field]
     var open: Bool
+}
+
+/// The `issues` operation: open conflicts and the events the server
+/// rejected (SYNC §9.5).
+struct SyncIssues: Decodable {
+    struct Rejected: Decodable { var reason: String; var seq: Int64? }
+    var rejected: [Rejected]
+    var conflicts: [ConflictEntry]
+}
+
+/// The learner's choice for one conflict: per field, the kept value, the
+/// other value, or a new value (`FieldChoice` in the core), and for a
+/// deleted record, whether to restore it.
+struct ConflictResolution: Equatable {
+    enum Pick: Equatable {
+        case current, proposed
+        case value(JSONValue)
+
+        /// A new value for a text field, in the field's own shape: one
+        /// part with only HTML. Empty text clears the field.
+        static func html(_ text: String) -> Pick {
+            let t = text.trimmingCharacters(in: .whitespacesAndNewlines)
+            return .value(t.isEmpty ? .null : [["html": .string(t)]])
+        }
+    }
+
+    var picks: [UInt32: Pick] = [:]
+    var restore = false
+
+    /// True when every field has a pick. A field without a pick would keep
+    /// the server value silently, so the app asks for each one.
+    func isComplete(_ conflict: ConflictEntry) -> Bool {
+        conflict.fields.allSatisfy { picks[$0.fieldId] != nil }
+    }
+
+    func arguments(id: String) -> [String: any Sendable] {
+        var choices: [String: JSONValue] = [:]
+        for (field, pick) in picks {
+            choices[String(field)] = switch pick {
+            case .current: ["choice": "current"]
+            case .proposed: ["choice": "proposed"]
+            case let .value(v): ["choice": "value", "value": v]
+            }
+        }
+        return ["id": id, "choices": JSONValue.object(choices), "restore": restore]
+    }
+}
+
+extension JSONValue {
+    /// The HTML of a content field with at most one part that holds only
+    /// HTML (DECK §1 short form), so it can be edited as text. nil when the
+    /// value has media, labels or more parts.
+    var editableHTML: String? {
+        switch self {
+        case .null: ""
+        case let .string(s): s
+        case let .array(parts) where parts.isEmpty: ""
+        case let .array(parts) where parts.count == 1:
+            if case let .object(o) = parts[0], o.count == 1 { o["html"]?.string } else { nil }
+        default: nil
+        }
+    }
 }
 
 /// `inza_core::UserSettingsView`, kept as JSON so a write sends back every
@@ -432,4 +506,36 @@ struct OptimizeReport: Decodable {
     var reviewCount: Int
     var logLossBefore: Double
     var logLossAfter: Double
+}
+
+// MARK: Media
+
+/// `inza_core::MediaSyncReport`.
+struct MediaSyncReport: Decodable {
+    var uploaded: Int
+    var alreadyOnServer: Int
+    var tooLarge: [String]
+    var uploadFailed: [String]
+    var downloaded: Int
+    var unavailable: [String]
+    var downloadFailed: [String]
+
+    var summary: String {
+        var parts: [String] = []
+        if uploaded > 0 { parts.append("\(uploaded) uploaded") }
+        if downloaded > 0 { parts.append("\(downloaded) downloaded") }
+        if !unavailable.isEmpty { parts.append("\(unavailable.count) not on the server yet") }
+        let failed = uploadFailed.count + downloadFailed.count
+        if failed > 0 { parts.append("\(failed) failed, retried at the next sync") }
+        if !tooLarge.isEmpty { parts.append("\(tooLarge.count) over 100 MB") }
+        return parts.isEmpty ? "Media up to date" : "Media: " + parts.joined(separator: ", ")
+    }
+}
+
+/// `inza_core::MediaStatus`.
+struct MediaStatus: Decodable {
+    var local: Int
+    var pendingUpload: Int
+    var missing: Int
+    var missingDueSoon: Int
 }

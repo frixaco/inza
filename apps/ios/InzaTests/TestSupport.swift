@@ -25,8 +25,7 @@ var sampleDeckURL: URL {
 @discardableResult
 func importSample(into core: AppCore, choices: ImportChoices = ImportChoices()) async throws -> String {
     let package = try prepareImport(path: try sampleDeckURL.path)
-    let json = try await core.run { [json = choices.json] in try $0.applyImport(package: package, choicesJson: json) }
-    return try AppCore.decode(ImportReport.self, json).deckId
+    return try await core.applyImport(package, choices: choices)
 }
 
 /// A copy of the sample deck with `line` of its notes file replaced.
@@ -58,11 +57,11 @@ extension SyncSettings {
 
     /// Signed in with the dev issuer as `account`, with a token that is
     /// valid for an hour.
-    func signInForTest(server: String, account: String, token: String = "test-token") {
+    func signInForTest(server: String, account: String) {
         serverURL = server
         self.account = account
         method = .dev
-        credential = Credential(accessToken: token, expires: Date().addingTimeInterval(3600))
+        credential = Credential(accessToken: "test-token", expires: Date().addingTimeInterval(3600))
     }
 }
 
@@ -356,8 +355,7 @@ func writeDeck(in dir: URL, id: String, title: String, count: Int,
 @discardableResult
 func importDeck(at url: URL, into core: AppCore) async throws -> String {
     let package = try prepareImport(path: url.path)
-    let json = try await core.run { try $0.applyImport(package: package, choicesJson: ImportChoices().json) }
-    return try AppCore.decode(ImportReport.self, json).deckId
+    return try await core.applyImport(package)
 }
 
 /// The fault proxy of scripts/test-ios.sh (fault-proxy.py), or a skip.
