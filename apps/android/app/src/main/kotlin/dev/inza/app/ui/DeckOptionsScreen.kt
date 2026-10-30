@@ -10,6 +10,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -28,7 +29,6 @@ import dev.inza.app.ui.components.BtnKind
 import dev.inza.app.ui.components.BtnSize
 import dev.inza.app.ui.components.Centered
 import dev.inza.app.ui.components.Divider
-import dev.inza.app.ui.components.EmptyState
 import dev.inza.app.ui.components.ErrorText
 import dev.inza.app.ui.components.Field
 import dev.inza.app.ui.components.NumberField
@@ -83,10 +83,9 @@ fun DeckOptionsScreen(ctx: ScreenContext, deckId: String) {
         data != null -> {
             val (deck, preset, sharing) = data
             // A save or a separation changes the preset's ID or values: start the form again from them.
-            androidx.compose.runtime.key(preset) { DeckOptions(ctx, deck, preset, sharing) }
+            key(preset) { DeckOptions(ctx, deck, preset, sharing) }
         }
-        loaded.error != null -> Screen("Options", ctx.nav::pop, "deck-options") { Centered { ErrorText(loaded.error!!) } }
-        else -> Screen("Options", ctx.nav::pop, "deck-options") { EmptyState("Loading…") }
+        else -> Screen("Options", ctx.nav::pop, "deck-options") { LoadPlaceholder(loaded) }
     }
 }
 
@@ -100,7 +99,6 @@ private fun DeckOptions(ctx: ScreenContext, deck: DeckView, saved: PresetView, s
     var relearning by remember { mutableStateOf(stepsText(saved.preset.relearningStepsMins)) }
     var error by remember { mutableStateOf<UserError?>(null) }
     var busy by remember { mutableStateOf(false) }
-    var optimized by remember { mutableStateOf<String?>(null) }
     val p = view.preset
     fun edit(change: DeckPreset.() -> DeckPreset) {
         view = view.copy(preset = p.change())
@@ -179,14 +177,15 @@ private fun DeckOptions(ctx: ScreenContext, deck: DeckView, saved: PresetView, s
                     }
                     Divider()
                     val trained = p.fsrsParameters.isNotEmpty()
-                    SettingRow("Train on your reviews", optimized ?: if (trained) "Trained parameters in use." else "Uses the default parameters until trained.") {
+                    SettingRow("Train on your reviews", if (trained) "Trained parameters in use." else "Uses the default parameters until trained.") {
                         Btn("Train", {
                             run {
+                                // A notice, not this screen: new parameters reload the form.
                                 val r = core.optimize(saved.id)
-                                optimized = when {
-                                    r.improved -> "Trained on ${count(r.reviewCount, "review")}. Log loss ${"%.3f".format(r.logLossBefore)} → ${"%.3f".format(r.logLossAfter)}."
-                                    else -> "Trained on ${count(r.reviewCount, "review")}; the parameters in use are as good, so they stay."
-                                }
+                                ctx.notify(
+                                    if (r.improved) "Trained on ${count(r.reviewCount, "review")}. Log loss ${"%.3f".format(r.logLossBefore)} → ${"%.3f".format(r.logLossAfter)}."
+                                    else "Trained on ${count(r.reviewCount, "review")}; the parameters in use are as good, so they stay.",
+                                )
                             }
                         }, size = BtnSize.Sm, enabled = !busy && !dirty)
                     }

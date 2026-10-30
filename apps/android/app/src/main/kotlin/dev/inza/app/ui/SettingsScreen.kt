@@ -45,6 +45,7 @@ import dev.inza.app.ui.components.Switch
 import dev.inza.app.ui.components.T
 import dev.inza.app.ui.components.Type
 import dev.inza.cardview.theme.LocalInzaColors
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 import java.util.TimeZone
 
@@ -68,6 +69,8 @@ fun SettingsScreen(ctx: ScreenContext) {
             try {
                 block()?.let(ctx::notify)
                 error = null
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
                 error = e.toUserError()
             } finally {
@@ -77,7 +80,15 @@ fun SettingsScreen(ctx: ScreenContext) {
     }
 
     fun saveSettings(view: UserSettingsView) {
-        scope.launch { runCatching { graph.core.setUserSettings(view) }.onFailure { error = it.toUserError() } }
+        scope.launch {
+            try {
+                graph.core.setUserSettings(view)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                error = e.toUserError()
+            }
+        }
     }
 
     Screen("Settings", ctx.nav::pop, "settings") {
@@ -199,21 +210,20 @@ private fun SignInForm(ctx: ScreenContext, busy: Boolean, work: (suspend () -> S
             }
         }
         val p = provider
+        val found = p?.getOrNull()
         when {
             p == null -> T("Looking up the server…", Type.small, c.ink3)
-            p.isFailure -> ErrorText(p.exceptionOrNull()!!.toUserError())
-            else -> when (val found = p.getOrThrow()) {
-                is SignIn.Provider.Dev -> {
-                    T("This server signs in by account name only. Use it for development, never on a public server.", Type.small, c.ink3)
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Field(name, { name = it }, "Account name", Modifier.weight(1f))
-                        Btn("Sign in", { work { signIn(ctx, name.trim()) } }, kind = BtnKind.Solid, enabled = name.isNotBlank() && !busy)
-                    }
+            found == null -> p.exceptionOrNull()?.let { ErrorText(it.toUserError()) }
+            found is SignIn.Provider.Dev -> {
+                T("This server signs in by account name only. Use it for development, never on a public server.", Type.small, c.ink3)
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Field(name, { name = it }, "Account name", Modifier.weight(1f))
+                    Btn("Sign in", { work { signIn(ctx, name.trim()) } }, kind = BtnKind.Solid, enabled = name.isNotBlank() && !busy)
                 }
-                is SignIn.Provider.Browser -> {
-                    T("Signs in with ${found.issuer.removePrefix("https://")} in the browser.", Type.small, c.ink3)
-                    Btn("Sign in", { work { signIn(ctx, "") } }, Modifier.fillMaxWidth(), kind = BtnKind.Solid, enabled = !busy)
-                }
+            }
+            found is SignIn.Provider.Browser -> {
+                T("Signs in with ${found.issuer.removePrefix("https://")} in the browser.", Type.small, c.ink3)
+                Btn("Sign in", { work { signIn(ctx, "") } }, Modifier.fillMaxWidth(), kind = BtnKind.Solid, enabled = !busy)
             }
         }
     }

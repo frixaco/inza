@@ -40,7 +40,6 @@ import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
-import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.layout.boundsInWindow
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalDensity
@@ -55,6 +54,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
+import dev.inza.app.core.UserError
 import dev.inza.cardview.theme.InzaFonts
 import dev.inza.cardview.theme.InzaTokens
 import dev.inza.cardview.theme.LocalInzaColors
@@ -66,7 +66,7 @@ val LocalHardwareKeyboard = staticCompositionLocalOf { false }
 val TwoPaneWidth = 840.dp
 
 /** The widest a column of reading content gets. */
-val ContentWidth = 760.dp
+private val ContentWidth = 760.dp
 
 /** A screen: its top bar above its content. */
 @Composable
@@ -126,22 +126,20 @@ private fun BackButton(label: String, onClick: () -> Unit) {
     }
 }
 
-/** A chevron pointing left, turned by [degrees] (180 points right). */
+/** A chevron pointing left. */
 @Composable
-fun Chevron(color: Color, size: Dp = 18.dp, degrees: Float = 0f) {
-    Canvas(Modifier.size(size)) {
-        val w = this.size.width
+private fun Chevron(color: Color) {
+    Canvas(Modifier.size(18.dp)) {
+        val w = size.width
         val stroke = 1.75.dp.toPx()
-        rotate(degrees) {
-            drawLine(color, Offset(w * 0.62f, w * 0.22f), Offset(w * 0.34f, w * 0.5f), stroke, StrokeCap.Round)
-            drawLine(color, Offset(w * 0.34f, w * 0.5f), Offset(w * 0.62f, w * 0.78f), stroke, StrokeCap.Round)
-        }
+        drawLine(color, Offset(w * 0.62f, w * 0.22f), Offset(w * 0.34f, w * 0.5f), stroke, StrokeCap.Round)
+        drawLine(color, Offset(w * 0.34f, w * 0.5f), Offset(w * 0.62f, w * 0.78f), stroke, StrokeCap.Round)
     }
 }
 
 /** The brand: a small orange mark and the name. */
 @Composable
-fun Brand() {
+private fun Brand() {
     val c = LocalInzaColors.current
     Row(verticalAlignment = Alignment.CenterVertically) {
         Box(Modifier.size(10.dp).background(c.orange, RoundedCornerShape(3.dp)))
@@ -238,7 +236,7 @@ fun EmptyState(title: String, text: String? = null, modifier: Modifier = Modifie
 
 /** An error in the Again ink, with each deck problem and its fix. */
 @Composable
-fun ErrorText(error: dev.inza.app.core.UserError, modifier: Modifier = Modifier) {
+fun ErrorText(error: UserError, modifier: Modifier = Modifier) {
     val c = LocalInzaColors.current
     Column(modifier, verticalArrangement = Arrangement.spacedBy(6.dp)) {
         T(error.message, Type.small, c.againInk)

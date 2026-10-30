@@ -10,6 +10,9 @@ import androidx.compose.runtime.remember
 import dev.inza.app.core.Core
 import dev.inza.app.core.UserError
 import dev.inza.app.core.toUserError
+import dev.inza.app.ui.components.Centered
+import dev.inza.app.ui.components.EmptyState
+import dev.inza.app.ui.components.ErrorText
 import kotlinx.coroutines.CancellationException
 
 /** Data a screen loads from the core: the last good value, and the error of the last load. */
@@ -36,4 +39,11 @@ fun <T> Core.observe(vararg keys: Any?, load: suspend Core.() -> T): State<Loade
         }
     }
     return state
+}
+
+/** What a screen shows until its data loads: the error of the load, or [loading] while it runs. */
+@Composable
+fun LoadPlaceholder(loaded: Loaded<*>, loading: String = "Loading…") {
+    val error = loaded.error
+    if (error != null) Centered { ErrorText(error) } else EmptyState(loading)
 }

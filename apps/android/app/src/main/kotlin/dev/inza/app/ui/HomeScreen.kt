@@ -35,8 +35,6 @@ import dev.inza.app.core.UserError
 import dev.inza.app.core.userMessage
 import dev.inza.app.sync.SyncOutcome
 import dev.inza.app.sync.SyncStatus
-import dev.inza.app.ui.components.Badge
-import dev.inza.app.ui.components.BadgeKind
 import dev.inza.app.ui.components.Btn
 import dev.inza.app.ui.components.BtnKind
 import dev.inza.app.ui.components.BtnSize
@@ -56,6 +54,7 @@ import dev.inza.app.ui.components.TopBar
 import dev.inza.app.ui.components.TwoPane
 import dev.inza.app.ui.components.Type
 import dev.inza.cardview.theme.LocalInzaColors
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 
 /** What the deck list shows. */
@@ -286,12 +285,14 @@ private fun DeckMenu(ctx: ScreenContext, deck: DeckView, onDismiss: () -> Unit) 
                     try {
                         ctx.graph.core.deleteDeck(deck.id)
                         ctx.notifyUndoable("Deleted ${deck.title}.")
+                    } catch (e: CancellationException) {
+                        throw e
                     } catch (e: Exception) {
                         ctx.notify("Could not delete the deck: ${e.userMessage()}")
                     }
                 }
             }, size = BtnSize.Sm)
         }
-        Badge("Reviewed cards stay archived with their history.", BadgeKind.Neutral)
+        T("Reviewed cards stay archived with their history.", Type.meta, c.ink3)
     }
 }

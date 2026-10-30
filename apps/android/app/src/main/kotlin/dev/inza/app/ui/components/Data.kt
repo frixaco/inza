@@ -49,7 +49,7 @@ import dev.inza.cardview.theme.InzaFonts
 import dev.inza.cardview.theme.InzaTokens
 import dev.inza.cardview.theme.LocalInzaColors
 
-enum class BadgeKind { Neutral, New, Learn, Review, Warn, Suspended }
+enum class BadgeKind { Neutral, New, Learn, Review, Suspended }
 
 /** `.badge`, with the queue dot for queue kinds. */
 @Composable
@@ -59,7 +59,6 @@ fun Badge(text: String, kind: BadgeKind = BadgeKind.Neutral, modifier: Modifier 
         BadgeKind.New -> c.easyInk to c.easy.copy(alpha = 0.12f)
         BadgeKind.Learn -> c.againInk to c.again.copy(alpha = 0.12f)
         BadgeKind.Review -> c.goodInk to c.good.copy(alpha = 0.12f)
-        BadgeKind.Warn -> c.hardInk to c.hard.copy(alpha = 0.16f)
         BadgeKind.Suspended -> c.ink3 to Color.Transparent
         BadgeKind.Neutral -> c.ink2 to c.sunk
     }
@@ -73,7 +72,7 @@ fun Badge(text: String, kind: BadgeKind = BadgeKind.Neutral, modifier: Modifier 
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(6.dp),
     ) {
-        if (kind in setOf(BadgeKind.New, BadgeKind.Learn, BadgeKind.Review, BadgeKind.Warn)) Led(fg)
+        if (kind in setOf(BadgeKind.New, BadgeKind.Learn, BadgeKind.Review)) Led(fg)
         T(text, TextStyle(fontFamily = InzaFonts.ui, fontWeight = FontWeight.Medium, fontSize = 13.sp, lineHeight = 13.sp), fg, maxLines = 1)
     }
 }
@@ -211,11 +210,11 @@ fun Tabs(items: List<Pair<String, String?>>, selected: Int, onSelect: (Int) -> U
 
 /** `.stat`: a legend above a value. */
 @Composable
-fun Stat(label: String, value: String, modifier: Modifier = Modifier, valueColor: Color? = null) {
+fun Stat(label: String, value: String, modifier: Modifier = Modifier) {
     val c = LocalInzaColors.current
     Column(modifier.semantics(mergeDescendants = true) {}, verticalArrangement = Arrangement.spacedBy(2.dp)) {
         T(label, Type.legend, c.ink3, maxLines = 1)
-        T(value, Type.stat, valueColor ?: c.ink, maxLines = 1)
+        T(value, Type.stat, c.ink, maxLines = 1)
     }
 }
 

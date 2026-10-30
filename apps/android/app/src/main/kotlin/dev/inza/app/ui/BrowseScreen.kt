@@ -28,7 +28,6 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
@@ -131,8 +130,11 @@ class SearchResults(private val core: Core, private val query: SearchQuery) {
         val stale = revision != this.revision
         val read = if (stale) (wanted + pages.keys).toSortedSet() else wanted.filter { it !in pages }
         for (n in read) {
-            // Past the last match: nothing to read (the first page is always read, for the counts).
-            if (n > 0 && n * PAGE_ROWS >= (total ?: 0)) break
+            // Past the last match: nothing to read, and pages kept there are stale. The first page is always read, for the counts.
+            if (n > 0 && n * PAGE_ROWS >= (total ?: 0)) {
+                pages.keys.removeAll { it >= n }
+                break
+            }
             try {
                 val page = core.search(query.copy(offset = n * PAGE_ROWS, limit = PAGE_ROWS))
                 pages[n] = page.rows
@@ -317,11 +319,11 @@ private fun CardDetail(ctx: ScreenContext, row: CardRow) {
     val c = LocalInzaColors.current
     val graph = ctx.graph
     val core = graph.core
-    val scope = rememberCoroutineScope()
     val revision by core.changes.collectAsState()
     val loaded by core.observe(row.cardId) { show(row.cardId, back = true) }
+    // In the graph's scope: a delete closes this panel before it is announced.
     fun act(done: String, block: suspend () -> Unit) {
-        scope.launch {
+        graph.scope.launch {
             try {
                 block()
                 ctx.notifyUndoable(done)

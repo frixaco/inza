@@ -16,10 +16,12 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
@@ -30,8 +32,6 @@ import dev.inza.app.ui.components.Centered
 import dev.inza.app.ui.components.CountsHead
 import dev.inza.app.ui.components.CountsRow
 import dev.inza.app.ui.components.Divider
-import dev.inza.app.ui.components.EmptyState
-import dev.inza.app.ui.components.ErrorText
 import dev.inza.app.ui.components.Led
 import dev.inza.app.ui.components.Meter
 import dev.inza.app.ui.components.Panel
@@ -55,8 +55,7 @@ fun StatsScreen(ctx: ScreenContext, deckId: String?) {
         val stats = loaded.value?.first
         when {
             stats != null -> StatsContent(stats, days) { days = it }
-            loaded.error != null -> Centered { ErrorText(loaded.error!!) }
-            else -> EmptyState("Counting…")
+            else -> LoadPlaceholder(loaded, "Counting…")
         }
     }
 }
@@ -112,7 +111,7 @@ fun StatsContent(stats: Stats, days: Int, onDays: (Int) -> Unit) {
 }
 
 @Composable
-private fun Share(label: String, n: Int, fraction: Float, color: androidx.compose.ui.graphics.Color) {
+private fun Share(label: String, n: Int, fraction: Float, color: Color) {
     val c = LocalInzaColors.current
     Column(Modifier.fillMaxWidth().padding(vertical = 10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
         Row(Modifier.fillMaxWidth()) {
@@ -151,8 +150,8 @@ private fun Forecast(days: List<ForecastDay>) {
     val total = days.sumOf { it.learning + it.review }
     Column(Modifier.padding(vertical = 14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
-            Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) { Led(c.good); T("Review", Type.meta, c.ink2) }
-            Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) { Led(c.again); T("Learning", Type.meta, c.ink2) }
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) { Led(c.good); T("Review", Type.meta, c.ink2) }
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) { Led(c.again); T("Learning", Type.meta, c.ink2) }
             Spacer(Modifier.weight(1f))
             T("Most in a day: ${number(most)}", Type.meta, c.ink3)
         }

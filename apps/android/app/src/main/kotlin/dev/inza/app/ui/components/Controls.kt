@@ -20,7 +20,6 @@ import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
-import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
@@ -133,7 +132,6 @@ fun Field(
     mono: Boolean = false,
     keyboardType: KeyboardType = KeyboardType.Text,
     imeAction: ImeAction = ImeAction.Done,
-    onDone: (() -> Unit)? = null,
 ) {
     val c = LocalInzaColors.current
     val interaction = remember { MutableInteractionSource() }
@@ -148,7 +146,6 @@ fun Field(
         cursorBrush = SolidColor(c.focus),
         interactionSource = interaction,
         keyboardOptions = KeyboardOptions(keyboardType = keyboardType, imeAction = imeAction, autoCorrectEnabled = !mono),
-        keyboardActions = KeyboardActions(onDone = { onDone?.invoke() }, onSearch = { onDone?.invoke() }, onGo = { onDone?.invoke() }),
         decorationBox = { inner ->
             FieldFrame(focused) {
                 if (value.isEmpty()) T(placeholder, style, c.ink3, maxLines = 1)

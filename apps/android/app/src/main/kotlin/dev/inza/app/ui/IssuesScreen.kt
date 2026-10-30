@@ -39,6 +39,7 @@ import dev.inza.app.ui.components.SectionHeading
 import dev.inza.app.ui.components.T
 import dev.inza.app.ui.components.Type
 import dev.inza.cardview.theme.LocalInzaColors
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 
 /**
@@ -51,8 +52,7 @@ fun IssuesScreen(ctx: ScreenContext) {
     Screen("Sync issues", ctx.nav::pop, "issues") {
         val issues = loaded.value
         when {
-            issues == null && loaded.error != null -> Centered { ErrorText(loaded.error!!) }
-            issues == null -> EmptyState("Loading…")
+            issues == null -> LoadPlaceholder(loaded)
             issues.conflicts.isEmpty() && issues.rejected.isEmpty() -> EmptyState("No sync issues", "Every change on this device and the server agrees.")
             else -> IssuesContent(issues) { conflict, choices, restore ->
                 ctx.graph.core.resolveConflict(conflict, choices, restore)
@@ -102,6 +102,8 @@ private fun ConflictCard(conflict: Conflict, resolve: suspend (Conflict, Map<Int
         scope.launch {
             try {
                 resolve(conflict, choices.toMap(), restore)
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
                 error = e.toUserError()
             }
