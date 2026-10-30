@@ -76,7 +76,7 @@ final class BrowseViewController: UITableViewController, UISearchResultsUpdating
         loading = true
         Task {
             do {
-                let rows = try await core.call("search", args, as: [CardRow].self)
+                let rows = try await core.call("search", args, as: SearchPage.self).rows
                 if deckTitles.isEmpty {
                     deckTitles = Dictionary((try? await core.decks())?.map { ($0.id, $0.title) } ?? [], uniquingKeysWith: { a, _ in a })
                 }

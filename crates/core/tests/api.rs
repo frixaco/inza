@@ -134,8 +134,10 @@ fn operations_round_trip_through_json() {
         call(&mut s, "tags", &json!({})).unwrap(),
         json!([["c/b", 1]])
     );
-    let rows = call(&mut s, "search", &json!({"query": {"tags": ["c"]}})).unwrap();
-    assert_eq!(rows.as_array().unwrap().len(), 2);
+    let page = call(&mut s, "search", &json!({"query": {"tags": ["c"], "limit": 1}})).unwrap();
+    assert_eq!(page["total"], 2);
+    assert_eq!(page["counts"]["new"], 2);
+    assert_eq!(page["rows"].as_array().unwrap().len(), 1);
     let stats = call(&mut s, "stats", &json!({"days": 3})).unwrap();
     assert_eq!(stats["total_cards"], 2);
     assert_eq!(stats["forecast"].as_array().unwrap().len(), 3, "{stats}");

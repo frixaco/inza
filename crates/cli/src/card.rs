@@ -22,6 +22,7 @@ pub fn run(cx: &mut Ctx, c: CardCmd) -> Result {
             state,
             note_type,
             archived,
+            offset,
             limit,
         } => {
             let q = SearchQuery {
@@ -39,10 +40,11 @@ pub fn run(cx: &mut Ctx, c: CardCmd) -> Result {
                 }),
                 note_type,
                 include_archived: archived,
+                offset,
                 limit,
             };
             let mut s = cx.store()?;
-            let rows = s.search(&q)?;
+            let rows = s.search(&q)?.rows;
             let today = s.today()?.today;
             cx.out.emit(&rows, |a| card_table(&rows, today, a));
         }

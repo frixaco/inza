@@ -333,7 +333,29 @@ export interface SearchQuery {
   state?: StateFilter | null
   note_type?: string | null
   include_archived?: boolean
+  /** Rows to skip (a page). */
+  offset?: number
+  /** Rows at most; 0 or absent: all. */
   limit?: number
+}
+
+/** `search`: matches per state filter (`all`: no filter). */
+export interface SearchCounts {
+  all: number
+  new: number
+  learning: number
+  review: number
+  due: number
+  suspended: number
+  buried: number
+  archived: number
+}
+
+/** `search`: one page of rows, the number of matches, and the matches per state. */
+export interface SearchPage {
+  total: number
+  counts: SearchCounts
+  rows: CardRow[]
 }
 
 export interface CardRow {

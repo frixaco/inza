@@ -15,7 +15,6 @@ import dev.inza.app.ui.syncLine
 import dev.inza.ffi.AccountStore
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.int
-import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.long
@@ -91,10 +90,10 @@ class FaultTest {
         core.applyImport(pkg, dev.inza.app.core.ImportChoices()).deckId
     }
 
-    private fun localCards(deck: String) = runBlocking { core.search(SearchQuery(deck = deck)).size }
+    private fun localCards(deck: String) = runBlocking { core.search(SearchQuery(deck = deck)).rows.size }
 
     private fun cards(store: AccountStore, deck: String): Int =
-        AppJson.parseToJsonElement(store.call("search", """{"query":{"deck":"$deck"}}""")).jsonArray.size
+        AppJson.parseToJsonElement(store.call("search", """{"query":{"deck":"$deck","limit":1}}""")).jsonObject["total"]!!.jsonPrimitive.int
 
     /** The connections the proxy cut on route [name] (`api` or `s3`). */
     private fun cuts(name: String): Int =
@@ -166,7 +165,7 @@ class FaultTest {
         graph.sync.syncNow()
         d.until("uploaded", 60_000) { runBlocking { core.mediaStatus().pendingUpload } == 0 }
         val sha = runBlocking {
-            val card = core.search(SearchQuery(deck = deck)).first().cardId
+            val card = core.search(SearchQuery(deck = deck)).rows.first().cardId
             core.show(card, back = false).media.values.single().sha256
         }
         val local = runBlocking { core.media(sha) }!!

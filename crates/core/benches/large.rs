@@ -120,7 +120,7 @@ fn collection() -> Collection {
     let today = then + 20;
     let cards: Vec<String> = store
         .search(&SearchQuery::default())
-        .unwrap()
+        .unwrap().rows
         .into_iter()
         .map(|r| r.card_id)
         .collect();
@@ -227,7 +227,7 @@ fn study(c: &mut Criterion) {
         })
     });
     g.bench_function("search_all", |b| {
-        b.iter(|| black_box(s.search(&SearchQuery::default()).unwrap()))
+        b.iter(|| black_box(s.search(&SearchQuery::default()).unwrap().rows))
     });
     g.bench_function("stats_all", |b| {
         b.iter(|| black_box(s.stats(&all, 30).unwrap()))

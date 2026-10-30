@@ -294,7 +294,7 @@ fn resolved_delete_conflicts_leave_the_note_and_its_cards_consistent() {
     let cards = |s: &mut Store| {
         let mut ids: Vec<String> = s
             .search(&inza_core::SearchQuery::default())
-            .unwrap()
+            .unwrap().rows
             .into_iter()
             .filter(|r| r.note_key == key)
             .map(|r| r.card_id)
@@ -406,7 +406,7 @@ fn a_deleted_deck_comes_back_with_its_notes_on_reimport_or_restore() {
         a.delete_note(gone).unwrap();
         sync(&mut a, &mut server, T0);
         sync(&mut b, &mut server, T0);
-        let cards_before = b.search(&Default::default()).unwrap().len();
+        let cards_before = b.search(&Default::default()).unwrap().rows.len();
 
         a.delete_deck(deck_id).unwrap();
         sync(&mut a, &mut server, T0 + 1);
@@ -441,7 +441,7 @@ fn a_deleted_deck_comes_back_with_its_notes_on_reimport_or_restore() {
         for s in [&mut a, &mut b] {
             assert!(s.conflicts(true).unwrap().is_empty(), "{how}");
             assert_eq!(s.decks().unwrap().len(), 1, "{how}");
-            let rows = s.search(&Default::default()).unwrap();
+            let rows = s.search(&Default::default()).unwrap().rows;
             assert_eq!(rows.len(), cards_before, "{how}");
             assert!(rows.iter().all(|r| r.note_key != gone), "{how}");
             assert_eq!(s.card_history(answered).unwrap().len(), 1, "{how}");

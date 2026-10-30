@@ -30,7 +30,7 @@ fn study_keys_reveal_grade_and_undo(cx: &mut TestAppContext) {
     // leaves the field. Undo brings the answered card back, unanswered.
     h.keys("escape z");
     assert_eq!(h.card(), (first.clone(), false, [0; 4]));
-    let reps = h.store(|s| s.search(&Default::default()).unwrap());
+    let reps = h.store(|s| s.search(&Default::default()).unwrap().rows);
     assert!(reps.iter().all(|r| r.reps == 0), "the review was undone");
 }
 
@@ -79,7 +79,7 @@ fn each_grade_key_answers_with_its_grade(cx: &mut TestAppContext) {
         graded.push((key, card.unwrap()));
     }
     assert_eq!(h.card().2, [1, 1, 1, 1]);
-    let rows = h.store(|s| s.search(&Default::default()).unwrap());
+    let rows = h.store(|s| s.search(&Default::default()).unwrap().rows);
     let row = |key: &str| {
         let id = &graded.iter().find(|(k, _)| *k == key).unwrap().1;
         rows.iter().find(|r| &r.card_id == id).unwrap()

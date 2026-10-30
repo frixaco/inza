@@ -47,7 +47,7 @@ final class PerformanceTests: XCTestCase {
         }
         let deck = try await importDeck(at: package, into: core)
         let query: [String: any Sendable] = ["deck": deck, "limit": 1]
-        let rows = try await core.call("search", ["query": query], as: [CardRow].self)
+        let rows = try await core.call("search", ["query": query], as: SearchPage.self).rows
         let row = try XCTUnwrap(rows.first)
         return try await core.show(card: row.cardId, back: false).card
     }

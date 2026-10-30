@@ -4,7 +4,7 @@ mod common;
 
 use common::*;
 use inza_core::sched::{DueDateSpec, Grade, Phase};
-use inza_core::{SearchQuery, StateFilter, Store};
+use inza_core::{SearchCounts, SearchQuery, StateFilter, Store};
 
 fn due(days: u32) -> DueDateSpec {
     DueDateSpec {
@@ -65,7 +65,7 @@ fn states() -> (Store, Clock) {
 fn ids(s: &mut Store, q: SearchQuery) -> Vec<String> {
     let mut v: Vec<String> = s
         .search(&q)
-        .unwrap()
+        .unwrap().rows
         .into_iter()
         .map(|r| r.card_id)
         .collect();
@@ -142,7 +142,58 @@ fn search_filters() {
         limit: 3,
         ..Default::default()
     };
-    assert_eq!(s.search(&limited).unwrap().len(), 3);
+    assert_eq!(s.search(&limited).unwrap().rows.len(), 3);
+}
+
+/// A page: rows after `offset`, at most `limit`, in card ID order; the
+/// total and the count of each state are of every match.
+#[test]
+fn search_pages_and_counts_states() {
+    let (mut s, _clock) = states();
+    let page = s
+        .search(&SearchQuery {
+            deck: Some("me/b".into()),
+            offset: 2,
+            limit: 3,
+            ..Default::default()
+        })
+        .unwrap();
+    let rows: Vec<&str> = page.rows.iter().map(|r| r.card_id.as_str()).collect();
+    assert_eq!(rows, ["me/b:gone:c2", "me/b:later:", "me/b:learn:"]);
+    assert_eq!(page.total, 7);
+    assert_eq!(
+        page.counts,
+        SearchCounts {
+            all: 7,
+            new: 4,
+            learning: 1,
+            review: 2,
+            due: 2,
+            suspended: 1,
+            buried: 1,
+            archived: 1,
+        }
+    );
+    // The counts follow the other criteria, not the state filter; the
+    // total follows the state filter.
+    let page = s
+        .search(&SearchQuery {
+            text: Some("first second".into()),
+            state: Some(StateFilter::New),
+            limit: 1,
+            ..Default::default()
+        })
+        .unwrap();
+    assert_eq!((page.total, page.rows.len()), (2, 1));
+    assert_eq!((page.counts.all, page.counts.new, page.counts.archived), (5, 2, 0));
+    // A page past the end is empty.
+    let past = SearchQuery {
+        offset: 100,
+        ..Default::default()
+    };
+    let page = s.search(&past).unwrap();
+    assert!(page.rows.is_empty());
+    assert_eq!(page.total, 8);
 }
 
 #[test]

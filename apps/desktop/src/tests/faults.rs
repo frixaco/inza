@@ -79,7 +79,7 @@ fn a_sync_cut_in_the_middle_loses_nothing() {
     );
     let mut b = Device::new(&srv.proxy.url, &srv.token(&u));
     assert!(
-        b.wait(180.0, |s| s.search(&Default::default()).unwrap().len()
+        b.wait(180.0, |s| s.search(&Default::default()).unwrap().rows.len()
             == cards)
     );
     assert!(integrity_ok(&a.store()) && integrity_ok(&b.store()));
@@ -338,7 +338,7 @@ fn the_app_quits_in_the_middle_of_a_sync() {
     c.kill();
     let mut b = Device::new(&srv.proxy.url, &srv.token(&u));
     assert!(
-        b.wait(120.0, |s| s.search(&Default::default()).unwrap().len()
+        b.wait(120.0, |s| s.search(&Default::default()).unwrap().rows.len()
             == 3000)
     );
     drop(keep);
@@ -371,7 +371,7 @@ fn the_app_quits_in_the_middle_of_an_import() {
             .unwrap()
             .open_store()
             .unwrap();
-        assert_eq!(s.search(&Default::default()).unwrap().len(), 20000);
+        assert_eq!(s.search(&Default::default()).unwrap().rows.len(), 20000);
         drop(s);
         let acct_dir = TempDir::new();
         Account::open(acct_dir.0.clone())
@@ -386,7 +386,7 @@ fn the_app_quits_in_the_middle_of_an_import() {
             .open_store()
             .unwrap();
         assert!(integrity_ok(&s));
-        let cards = s.search(&Default::default()).unwrap().len();
+        let cards = s.search(&Default::default()).unwrap().rows.len();
         let decks = s.decks().unwrap().len();
         eprintln!("import of {full:?} killed at {frac}: {decks} decks, {cards} cards");
         assert!(
@@ -395,6 +395,6 @@ fn the_app_quits_in_the_middle_of_an_import() {
         );
         let prepared = inza_core::import::prepare_path(&path).unwrap();
         s.apply_import(&prepared, &Default::default()).unwrap();
-        assert_eq!(s.search(&Default::default()).unwrap().len(), 20000);
+        assert_eq!(s.search(&Default::default()).unwrap().rows.len(), 20000);
     }
 }

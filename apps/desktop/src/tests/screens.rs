@@ -60,7 +60,7 @@ fn the_editor_returns_to_the_screen_it_opened_from(cx: &mut TestAppContext) {
     assert_eq!(h.showing(), "browse");
     let browse = h.page::<BrowseView>();
     let selected = browse.read_with(h.cx, |b, _| b.selected_card().map(str::to_string));
-    let second = h.store(|s| s.search(&Default::default()).unwrap()[1].card_id.clone());
+    let second = h.store(|s| s.search(&Default::default()).unwrap().rows[1].card_id.clone());
     assert_eq!(selected, Some(second));
     // The list has the focus again.
     h.keys("down");

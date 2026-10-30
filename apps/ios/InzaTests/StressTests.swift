@@ -125,7 +125,7 @@ final class StressTests: XCTestCase {
                           ("search state new in deck", ["state": "new", "deck": deck])] {
             var query = q
             query["limit"] = 500
-            let rows = try await time(name, limit: 5) { try await core.call("search", ["query": query], as: [CardRow].self) }
+            let rows = try await time(name, limit: 5) { try await core.call("search", ["query": query], as: SearchPage.self).rows }
             XCTAssertLessThanOrEqual(rows.count, 500)
         }
     }

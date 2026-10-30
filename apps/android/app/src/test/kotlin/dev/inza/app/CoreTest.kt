@@ -138,17 +138,17 @@ class CoreTest {
         val deckId = importSample()
         val card = core.next(deckId).second!!.cardId
         core.suspendCards(listOf(card), true)
-        val rows = core.search(SearchQuery(deck = deckId))
+        val rows = core.search(SearchQuery(deck = deckId)).rows
         assertTrue(rows.first { it.cardId == card }.suspended)
         assertNotEquals(card, core.next(deckId).second?.cardId)
         core.suspendCards(listOf(card), false)
-        assertTrue(!core.search(SearchQuery(deck = deckId)).first { it.cardId == card }.suspended)
+        assertTrue(!core.search(SearchQuery(deck = deckId)).rows.first { it.cardId == card }.suspended)
     }
 
     @Test
     fun editingANoteKeepsWhatTheEditorDoesNotShow() = runBlocking<Unit> {
         val deckId = importSample()
-        val row = core.search(SearchQuery(deck = deckId, text = "oxygen")).first()
+        val row = core.search(SearchQuery(deck = deckId, text = "oxygen")).rows.first()
         val stored = core.note(row.noteKey)
         val edited = editedNote(stored.note, mapOf("answer" to listOf("O₂ is the molecule; O the element")), "chemistry")
         core.editNote(row.noteKey, edited)
@@ -159,7 +159,7 @@ class CoreTest {
         assertEquals("[\"chemistry\"]", after.note["tags"].toString())
 
         // The parts of the richer note keep their labels and media when one part's HTML changes.
-        val rich = core.search(SearchQuery(deck = deckId, text = "polite")).first { it.noteKey.endsWith("kaishi-0002-私") }
+        val rich = core.search(SearchQuery(deck = deckId, text = "polite")).rows.first { it.noteKey.endsWith("kaishi-0002-私") }
         val richNote = core.note(rich.noteKey).note
         val html = contentHtml(richNote["answer"]).toMutableList().also { it[0] = "I (polite)" }
         core.editNote(rich.noteKey, editedNote(richNote, mapOf("answer" to html), "jlpt/n5 pronoun"))
@@ -171,7 +171,7 @@ class CoreTest {
     @Test
     fun anInvalidEditComesBackAsDeckProblems() = runBlocking<Unit> {
         val deckId = importSample()
-        val row = core.search(SearchQuery(deck = deckId, text = "oxygen")).first()
+        val row = core.search(SearchQuery(deck = deckId, text = "oxygen")).rows.first()
         val stored = core.note(row.noteKey)
         try {
             core.editNote(row.noteKey, editedNote(stored.note, mapOf("prompt" to listOf("")), ""))

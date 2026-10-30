@@ -368,6 +368,27 @@ data class CardRow(
     val buried: Boolean = false,
 )
 
+/** Matches of a search per state filter ([all]: no filter). */
+@Serializable
+data class SearchCounts(
+    val all: Int = 0,
+    val new: Int = 0,
+    val learning: Int = 0,
+    val review: Int = 0,
+    val due: Int = 0,
+    val suspended: Int = 0,
+    val buried: Int = 0,
+    val archived: Int = 0,
+)
+
+/** One page of a search, the number of matches, and the matches per state. */
+@Serializable
+data class SearchPage(
+    val total: Int = 0,
+    val counts: SearchCounts = SearchCounts(),
+    val rows: List<CardRow> = emptyList(),
+)
+
 @Serializable
 data class ForecastDay(val day: Int, val learning: Int = 0, val review: Int = 0)
 
