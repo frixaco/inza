@@ -4,19 +4,21 @@
 //! `.card__face`, `.t-card-*`, `.legend`, `.btn`) and match the iOS and
 //! Android painters, so the shared screenshot set lines up.
 
+use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
 use std::sync::Arc;
 
 use gpui_kit::component::input::{Input, InputState};
 use gpui_kit::*;
+use inza_math::MathLayout;
 use inza_render::{
     Baseline, Block, BlockAttrs, Card, DefinitionKind, DiffKind, Dir, Field, FrontSize, Inline,
     MaskNode, MaskState, MediaKind, MediaPlacement, MediaSlot, NoteType, OcclusionNode, PartNode,
     Section, Shape, Style, TableCell, TypedComparison,
 };
 
-use crate::text::{Align, Item, Para, RichText, Run};
+use crate::text::{self, Align, Item, Lru, Para, RichText, Run};
 use crate::theme::{FONT_CARD, FONT_MONO, Palette};
 use crate::ui::{self, Badge};
 
@@ -845,15 +847,29 @@ fn run_for(style: &Style, env: &Env, p: &Palette) -> Run {
     }
 }
 
+thread_local! {
+    /// Math laid out in recent frames, by source and size.
+    static MATH: RefCell<Lru<u64, Result<Rc<MathLayout>, String>>> = RefCell::new(Lru::new(512));
+}
+
 fn math_item(mathml: &str, run: &Run, p: &Palette, display: bool) -> Item {
     let source = if display && !mathml.contains("display=") {
         mathml.replacen("<math", "<math display=\"block\"", 1)
     } else {
         mathml.to_string()
     };
-    match inza_math::layout(&source, run.size) {
+    let key = text::key(&(&source, run.size.to_bits()));
+    let layout = MATH.with_borrow_mut(|cache| {
+        cache.get_or_insert_with(key, || {
+            inza_math::layout(&source, run.size)
+                .map(Rc::new)
+                .map_err(|e| e.to_string())
+        })
+    });
+    match layout {
         Ok(layout) => Item::Math {
-            layout: Rc::new(layout),
+            key,
+            layout,
             color: run.color,
             fallback: font(FONT_CARD),
         },

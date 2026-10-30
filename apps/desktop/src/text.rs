@@ -5,7 +5,15 @@
 //! [`RichText`] breaks the paragraph at Unicode line break opportunities
 //! (UAX #14), shapes each fragment with GPUI's text system, wraps greedily,
 //! and paints fragments, ruby, math glyphs, and fields on shared baselines.
+//!
+//! Views draw again on every hover and caret blink, so a paragraph keeps
+//! its shaped fragments between frames: they are cached by the hash of its
+//! content ([`PIECES`]), and a frame that draws the same card again skips
+//! breaking and shaping.
 
+use std::cell::RefCell;
+use std::collections::HashMap;
+use std::hash::{Hash, Hasher};
 use std::rc::Rc;
 
 use gpui_kit::*;
@@ -42,6 +50,8 @@ pub enum Item {
     },
     /// Laid-out math, drawn from the bundled math font by glyph ID.
     Math {
+        /// Identifies the layout: the hash of its source and size.
+        key: u64,
         layout: Rc<MathLayout>,
         color: Hsla,
         /// For the layout's fallback text runs.
@@ -58,7 +68,7 @@ pub enum Item {
     },
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub enum Align {
     Start,
     Center,
@@ -77,6 +87,99 @@ pub struct Para {
     pub size: f32,
     /// CSS `line-height` as a multiple of the font size.
     pub line_height: f32,
+}
+
+impl Hash for Run {
+    fn hash<H: Hasher>(&self, h: &mut H) {
+        self.font.hash(h);
+        self.size.to_bits().hash(h);
+        self.color.hash(h);
+        self.background.hash(h);
+        self.background_radius.to_bits().hash(h);
+        self.underline.hash(h);
+        self.strike.hash(h);
+        self.shift.to_bits().hash(h);
+        self.link.hash(h);
+    }
+}
+
+impl Hash for Item {
+    fn hash<H: Hasher>(&self, h: &mut H) {
+        std::mem::discriminant(self).hash(h);
+        match self {
+            Item::Text(text, run) => (text, run).hash(h),
+            Item::Break => {}
+            Item::Ruby { base, annotation } => (base, annotation).hash(h),
+            Item::Math {
+                key,
+                color,
+                fallback,
+                ..
+            } => (key, color, fallback).hash(h),
+            Item::Field {
+                text,
+                placeholder,
+                run,
+                placeholder_color,
+                fill,
+                border,
+            } => (text, placeholder, run, placeholder_color, fill, border).hash(h),
+        }
+    }
+}
+
+impl Hash for Para {
+    fn hash<H: Hasher>(&self, h: &mut H) {
+        (self.align, self.rtl, self.wrap).hash(h);
+        self.size.to_bits().hash(h);
+        self.line_height.to_bits().hash(h);
+    }
+}
+
+/// A cache that drops its least recently used half when it is full.
+pub struct Lru<K, V> {
+    map: HashMap<K, (V, u64)>,
+    clock: u64,
+    capacity: usize,
+}
+
+impl<K: Hash + Eq, V: Clone> Lru<K, V> {
+    pub fn new(capacity: usize) -> Self {
+        Lru {
+            map: HashMap::new(),
+            clock: 0,
+            capacity,
+        }
+    }
+
+    pub fn get_or_insert_with(&mut self, key: K, make: impl FnOnce() -> V) -> V {
+        self.clock += 1;
+        if let Some((v, used)) = self.map.get_mut(&key) {
+            *used = self.clock;
+            return v.clone();
+        }
+        if self.map.len() >= self.capacity {
+            let mut ages: Vec<u64> = self.map.values().map(|(_, used)| *used).collect();
+            let half = ages.len() / 2;
+            let cut = *ages.select_nth_unstable(half).1;
+            self.map.retain(|_, (_, used)| *used > cut);
+        }
+        let v = make();
+        self.map.insert(key, (v.clone(), self.clock));
+        v
+    }
+}
+
+thread_local! {
+    /// Paragraphs of recent frames, by the hash of their items and settings.
+    static PIECES: RefCell<Lru<u64, Rc<Vec<Piece>>>> = RefCell::new(Lru::new(4096));
+}
+
+/// The hash of anything hashable, for cache keys.
+pub fn key(value: &impl Hash) -> u64 {
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    value.hash(&mut h);
+    h.finish()
 }
 
 pub struct RichText {
@@ -332,6 +435,7 @@ fn prepare(items: &[Item], para: &Para, window: &Window) -> Vec<Piece> {
                 layout,
                 color,
                 fallback,
+                ..
             } => pieces.push(Piece {
                 width: layout.width,
                 trail: 0.0,
@@ -472,7 +576,11 @@ impl Element for RichText {
         window: &mut Window,
         _cx: &mut App,
     ) -> (LayoutId, Self::RequestLayoutState) {
-        let pieces = Rc::new(prepare(&self.items, &self.para, window));
+        let pieces = PIECES.with_borrow_mut(|cache| {
+            cache.get_or_insert_with(key(&(&self.items, &self.para)), || {
+                Rc::new(prepare(&self.items, &self.para, window))
+            })
+        });
         let measured = pieces.clone();
         let wrap = self.para.wrap;
         let layout_id = window.request_measured_layout(
@@ -783,7 +891,21 @@ pub fn paint_math(
 
 #[cfg(test)]
 mod tests {
-    use super::{Brk, Kind, Piece, break_lines};
+    use super::{Brk, Kind, Lru, Piece, break_lines};
+
+    /// A hit keeps the value; a full cache drops the entries used least
+    /// recently, not the one just used.
+    #[test]
+    fn the_cache_drops_what_was_used_least_recently() {
+        let mut c = Lru::new(4);
+        for k in ["a", "b", "c", "d"] {
+            c.get_or_insert_with(k, || k.to_uppercase());
+        }
+        assert_eq!(c.get_or_insert_with("a", || unreachable!()), "A");
+        c.get_or_insert_with("e", || "E".into());
+        assert_eq!(c.get_or_insert_with("a", || unreachable!()), "A");
+        assert_eq!(c.get_or_insert_with("b", || "new".into()), "new");
+    }
 
     fn piece(width: f32, trail: f32, brk: Brk) -> Piece {
         Piece {
