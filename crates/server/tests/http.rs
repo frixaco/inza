@@ -953,6 +953,35 @@ fn web_app_static_files_and_health() {
     assert_eq!(get("/decks/jlpt/n5"), (200, "<!doctype html>INDEX".into()));
     assert_eq!(get("/v1/nothing-here").0, 404);
     assert_eq!(get("/healthz"), (200, "ok".into()));
+
+    // Hashed build files are cached for good; the app shell is checked on
+    // every load, so a new build shows at once. A missing asset is not the
+    // app shell.
+    let head = |p: &str, encoding: Option<&str>| {
+        let mut r = ts.http.get(format!("{}{p}", ts.url));
+        if let Some(e) = encoding {
+            r = r.header("accept-encoding", e);
+        }
+        let r = r.send().unwrap();
+        let h = |n: &str| r.headers().get(n).map(|v| v.to_str().unwrap().to_string());
+        (
+            r.status().as_u16(),
+            h("cache-control"),
+            h("content-encoding"),
+        )
+    };
+    let immutable = Some("public, max-age=31536000, immutable".to_string());
+    assert_eq!(head("/assets/app.js", None), (200, immutable.clone(), None));
+    assert_eq!(head("/", None), (200, Some("no-cache".into()), None));
+    assert_eq!(head("/study", None), (200, Some("no-cache".into()), None));
+    assert_eq!(head("/assets/gone-1234.js", None), (404, None, None));
+    // The core as WASM is several MiB: compressed when the client takes it.
+    std::fs::write(dir.join("assets/core.wasm"), vec![7u8; 64 * 1024]).unwrap();
+    for (accept, encoding) in [("br", "br"), ("gzip", "gzip"), ("identity", "")] {
+        let (status, cache, enc) = head("/assets/core.wasm", Some(accept));
+        assert_eq!((status, cache), (200, immutable.clone()), "{accept}");
+        assert_eq!(enc.unwrap_or_default(), encoding, "{accept}");
+    }
     std::fs::remove_dir_all(dir).unwrap();
 }
 

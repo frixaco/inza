@@ -45,7 +45,6 @@ use inza_sync::wire::{self, CONTENT_TYPE_CBOR, CONTENT_TYPE_CBOR_ZSTD};
 use serde::Deserialize;
 use sqlx_core::query::query;
 use sqlx_postgres::Postgres;
-use tower_http::services::{ServeDir, ServeFile};
 use tower_http::trace::TraceLayer;
 
 use crate::auth::{self, AuthContext, Authed};
@@ -693,8 +692,7 @@ pub fn router(st: AppState, web_dir: Option<&std::path::Path>) -> Router {
         .merge(api::routes(ops.clone()))
         .merge(mcp::routes(ops));
     if let Some(dir) = web_dir {
-        let index = dir.join("index.html");
-        app = app.fallback_service(ServeDir::new(dir).fallback(ServeFile::new(index)));
+        app = app.fallback_service(crate::web::routes(dir));
     }
     // A slow body cannot hold a request open (Timeouts).
     let t = st.timeouts();

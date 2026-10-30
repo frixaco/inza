@@ -13,8 +13,8 @@
 //!   [`dev_issuer`]: a local OIDC issuer for development (feature
 //!   `dev-issuer`).
 //! - [`push`]: APNs/FCM sender trait. [`domain`]: the seam to the core.
-//! - [`serve`]: the accept loop. [`maintenance`]: the hourly media GC and
-//!   log pruning.
+//! - [`web`]: the web app's static files. [`serve`]: the accept loop.
+//!   [`maintenance`]: the hourly media GC and log pruning.
 
 pub mod api;
 pub mod app;
@@ -34,6 +34,7 @@ pub mod s3;
 pub mod serve;
 pub mod snapshot;
 pub mod tools;
+pub mod web;
 pub mod workos;
 
 use std::sync::Arc;
