@@ -305,7 +305,11 @@ impl Store {
                 counts: SearchCounts::default(),
                 rows: Vec::new(),
             };
-            let limit = if q.limit == 0 { usize::MAX } else { q.limit as usize };
+            let limit = if q.limit == 0 {
+                usize::MAX
+            } else {
+                q.limit as usize
+            };
             let mut last_note: Option<(&str, Option<NoteView>)> = None;
             for c in cards {
                 let card = &c.queue;

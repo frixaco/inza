@@ -120,7 +120,8 @@ fn collection() -> Collection {
     let today = then + 20;
     let cards: Vec<String> = store
         .search(&SearchQuery::default())
-        .unwrap().rows
+        .unwrap()
+        .rows
         .into_iter()
         .map(|r| r.card_id)
         .collect();

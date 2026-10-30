@@ -294,7 +294,8 @@ fn resolved_delete_conflicts_leave_the_note_and_its_cards_consistent() {
     let cards = |s: &mut Store| {
         let mut ids: Vec<String> = s
             .search(&inza_core::SearchQuery::default())
-            .unwrap().rows
+            .unwrap()
+            .rows
             .into_iter()
             .filter(|r| r.note_key == key)
             .map(|r| r.card_id)
@@ -563,7 +564,7 @@ fn study_index_sees_other_connections() {
     worker.answer(&first, Grade::Good, 1_000, &all).unwrap();
     assert_ne!(ui.next_card(&all).unwrap().unwrap().card_id, first);
     let second = ui.next_card(&all).unwrap().unwrap().card_id;
-    ui.suspend(&[second.clone()], true).unwrap();
+    ui.suspend(std::slice::from_ref(&second), true).unwrap();
     assert_eq!(ui.queue(&all).unwrap(), worker.queue(&all).unwrap());
     for s in [&ui, &worker] {
         if let Some(d) = s.check_study_index().unwrap() {

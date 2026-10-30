@@ -209,14 +209,12 @@ impl BrowseView {
             ..SearchQuery::default()
         };
         let store = self.state.read(cx).store_handle();
-        let search = cx
-            .background_executor()
-            .spawn(async move {
-                lock(&store)
-                    .search(&q)
-                    .map(|page| page.rows)
-                    .map_err(|e| e.to_string())
-            });
+        let search = cx.background_executor().spawn(async move {
+            lock(&store)
+                .search(&q)
+                .map(|page| page.rows)
+                .map_err(|e| e.to_string())
+        });
         self.search = cx.spawn(async move |this, cx| {
             let r = search.await;
             this.update(cx, |this, cx| this.show(r, cx)).ok();

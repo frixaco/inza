@@ -90,6 +90,4 @@ pub use settings::{
     UserSettings,
 };
 pub use stats::{ForecastDay, RetentionReview, TrueRetention, forecast, true_retention};
-pub use types::{
-    CardFlags, Due, Grade, Interval, MemoryState, Phase, ReviewKind, Schedule,
-};
+pub use types::{CardFlags, Due, Grade, Interval, MemoryState, Phase, ReviewKind, Schedule};

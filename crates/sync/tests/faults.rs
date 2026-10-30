@@ -94,7 +94,11 @@ impl World {
         };
         w.server.faults = w.faults.clone();
         for i in 0..n {
-            w.add(Connection::open_in_memory().unwrap(), i as u64 + 1, BTreeMap::new());
+            w.add(
+                Connection::open_in_memory().unwrap(),
+                i as u64 + 1,
+                BTreeMap::new(),
+            );
         }
         w
     }
@@ -276,7 +280,10 @@ impl World {
                 let e = store
                     .event_by_id(&a, id)
                     .unwrap_or_else(|| panic!("{what}: device {i}: {id:?} is not on the server"));
-                assert_eq!(e.body_hash, *h, "{what}: device {i}: {id:?} has other bytes");
+                assert_eq!(
+                    e.body_hash, *h,
+                    "{what}: device {i}: {id:?} has other bytes"
+                );
                 if e.outcome.is_pending() {
                     assert!(
                         events.iter().any(|x| x.group_id == e.group_id
@@ -579,7 +586,10 @@ fn group_split_across_batches_with_the_last_part_lost() {
         key: note(&format!("big{i}")),
         fields: vec![
             (0, val("basic")),
-            (1, inza_sync::cbor::enc(ciborium::value::Value::Bytes(vec![i as u8; 400 * 1024]))),
+            (
+                1,
+                inza_sync::cbor::enc(ciborium::value::Value::Bytes(vec![i as u8; 400 * 1024])),
+            ),
         ],
         tags: vec![],
     };

@@ -65,7 +65,8 @@ fn states() -> (Store, Clock) {
 fn ids(s: &mut Store, q: SearchQuery) -> Vec<String> {
     let mut v: Vec<String> = s
         .search(&q)
-        .unwrap().rows
+        .unwrap()
+        .rows
         .into_iter()
         .map(|r| r.card_id)
         .collect();
@@ -185,7 +186,10 @@ fn search_pages_and_counts_states() {
         })
         .unwrap();
     assert_eq!((page.total, page.rows.len()), (2, 1));
-    assert_eq!((page.counts.all, page.counts.new, page.counts.archived), (5, 2, 0));
+    assert_eq!(
+        (page.counts.all, page.counts.new, page.counts.archived),
+        (5, 2, 0)
+    );
     // A page past the end is empty.
     let past = SearchQuery {
         offset: 100,

@@ -492,7 +492,8 @@ impl Device {
     pub fn cards(&self) -> usize {
         self.store()
             .search(&inza_core::SearchQuery::default())
-            .unwrap().rows
+            .unwrap()
+            .rows
             .len()
     }
 }

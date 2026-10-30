@@ -504,19 +504,22 @@ fn counts(r: &Req) -> DueCounts {
 }
 
 fn request(cards: Vec<QueueCard>, preset: DeckPreset) -> Req {
-    Req { cards, req: QueueRequest {
-        decks: vec![DeckToday {
-            deck_id: "d".into(),
-            preset,
-            new_done_today: 0,
-            reviews_done_today: 0,
-        }],
-        tag_filter: vec![],
-        user: UserSettings::default(),
-        user_new_done_today: 0,
-        user_reviews_done_today: 0,
-        day: ctx(T0),
-    } }
+    Req {
+        cards,
+        req: QueueRequest {
+            decks: vec![DeckToday {
+                deck_id: "d".into(),
+                preset,
+                new_done_today: 0,
+                reviews_done_today: 0,
+            }],
+            tag_filter: vec![],
+            user: UserSettings::default(),
+            user_new_done_today: 0,
+            user_reviews_done_today: 0,
+            day: ctx(T0),
+        },
+    }
 }
 
 fn ids(q: &StudyQueue) -> Vec<String> {

@@ -84,7 +84,8 @@ fn suspend_and_bury_leave_the_queue_without_changing_the_schedule() {
             state: Some(StateFilter::Suspended),
             ..Default::default()
         })
-        .unwrap().rows;
+        .unwrap()
+        .rows;
     assert_eq!(suspended.len(), 1);
     assert_eq!(suspended[0].card_id, c1);
     s.suspend(std::slice::from_ref(&c1), false).unwrap();
