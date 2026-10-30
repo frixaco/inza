@@ -8,9 +8,12 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.runtime.Composable
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.drawscope.Stroke
@@ -39,12 +42,8 @@ class MathMetrics(
 /**
  * The hook for Inza's MathML layout engine (a separate Rust crate): it
  * measures sanitized MathML at the surrounding text size and draws the
- * positioned glyphs it produced.
- *
- * Inline math sits in a text placeholder centered on the text
- * (`TextCenter`). A painter that aligns on the baseline makes the box tall
- * enough that [MathMetrics.baselinePx] falls on the text baseline
- * ([GlyphMathPainter]).
+ * positioned glyphs it produced. Inline math sits in a text placeholder
+ * centered on the text (`TextCenter`).
  */
 interface MathPainter {
     fun measure(mathml: String, display: Boolean, style: TextStyle, density: Density, measurer: TextMeasurer): MathMetrics
@@ -56,7 +55,7 @@ interface MathPainter {
 internal fun MathPainter.measure(mathml: String, display: Boolean, style: TextStyle, env: PaintEnv): MathMetrics =
     measure(mathml, display, style, env.density, env.measurer)
 
-/** Until the math engine is wired in: a dashed box that shows the MathML source. */
+/** A dashed box that shows the MathML source: the fallback when the engine cannot lay out a formula. */
 object PlaceholderMathPainter : MathPainter {
     private const val INLINE_CHARS = 28
 
@@ -86,8 +85,8 @@ object PlaceholderMathPainter : MathPainter {
             val stroke = 1.dp.toPx()
             drawRoundRect(
                 color = border,
-                topLeft = androidx.compose.ui.geometry.Offset(stroke / 2, stroke / 2),
-                size = androidx.compose.ui.geometry.Size(size.width - stroke, size.height - stroke),
+                topLeft = Offset(stroke / 2, stroke / 2),
+                size = Size(size.width - stroke, size.height - stroke),
                 cornerRadius = CornerRadius(4.dp.toPx()),
                 style = Stroke(stroke, pathEffect = PathEffect.dashPathEffect(floatArrayOf(4 * stroke, 3 * stroke))),
             )
@@ -96,7 +95,7 @@ object PlaceholderMathPainter : MathPainter {
         if (!display) {
             Box(
                 Modifier.fillMaxSize().then(dashed).padding(horizontal = 6.dp).semantics { contentDescription = "Math" },
-                contentAlignment = androidx.compose.ui.Alignment.CenterStart,
+                contentAlignment = Alignment.CenterStart,
             ) {
                 BasicText(inlineText(mathml), style = inlineStyle(style).copy(color = ink), softWrap = false, maxLines = 1)
             }

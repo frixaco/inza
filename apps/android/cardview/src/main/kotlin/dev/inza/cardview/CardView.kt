@@ -20,6 +20,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.text.TextMeasurer
 import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.Dp
@@ -30,7 +31,6 @@ import dev.inza.cardview.model.TypedComparison
 import dev.inza.cardview.theme.InzaColors
 import dev.inza.cardview.theme.InzaTokens
 import dev.inza.cardview.theme.LocalInzaColors
-import androidx.compose.ui.text.TextMeasurer
 
 /**
  * Compares a typed answer with the expected one. The core's `compare_typed`
@@ -51,15 +51,11 @@ class CardViewHooks(
 
 /** Learner state of one shown card: typed text per slot, open hints. */
 @Stable
-class CardViewState(
-    typed: Map<Int, String> = emptyMap(),
-    hintsOpen: Boolean = false,
-) {
+class CardViewState(typed: Map<Int, String> = emptyMap()) {
     val typed = mutableStateMapOf<Int, String>().apply { putAll(typed) }
-    val openSections = mutableStateMapOf<String, Boolean>()
-    internal val hintsOpenByDefault = hintsOpen
+    private val openSections = mutableStateMapOf<String, Boolean>()
 
-    fun isOpen(key: String): Boolean = openSections[key] ?: hintsOpenByDefault
+    fun isOpen(key: String): Boolean = openSections[key] ?: false
     fun toggle(key: String) {
         openSections[key] = !isOpen(key)
     }

@@ -2,6 +2,7 @@ package dev.inza.cardview
 
 import android.graphics.Paint
 import android.graphics.Typeface
+import android.graphics.fonts.Font
 import android.os.Build
 import androidx.annotation.RequiresApi
 import androidx.compose.foundation.Canvas
@@ -14,6 +15,8 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
@@ -25,6 +28,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextMeasurer
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.unit.Density
+import androidx.compose.ui.unit.DpSize
 import androidx.compose.ui.unit.TextUnit
 import dev.inza.cardview.theme.LocalInzaColors
 import kotlinx.serialization.json.Json
@@ -140,7 +144,7 @@ class GlyphMathPainter(private val engine: MathEngine) : MathPainter {
             Canvas(Modifier.fillMaxSize().semantics { contentDescription = "Math" }, onDraw = draw)
             return
         }
-        val size = with(LocalDensity.current) { androidx.compose.ui.unit.DpSize(metrics.widthPx.toDp(), metrics.heightPx.toDp()) }
+        val size = with(LocalDensity.current) { DpSize(metrics.widthPx.toDp(), metrics.heightPx.toDp()) }
         Box(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), contentAlignment = Alignment.Center) {
             Canvas(Modifier.size(size).semantics { contentDescription = "Math" }, onDraw = draw)
         }
@@ -148,7 +152,7 @@ class GlyphMathPainter(private val engine: MathEngine) : MathPainter {
 
     private fun DrawScope.drawMath(box: MathBox, top: Float, ink: Color) {
         for (r in box.rules) {
-            drawRect(ink, androidx.compose.ui.geometry.Offset(r.x, top + r.y), androidx.compose.ui.geometry.Size(r.w, r.h))
+            drawRect(ink, Offset(r.x, top + r.y), Size(r.w, r.h))
         }
         drawIntoCanvas { canvas ->
             val c = canvas.nativeCanvas
@@ -213,7 +217,7 @@ private class GlyphFont(private val bytes: ByteArray) {
     private fun buildFont(bytes: ByteArray): Any? = runCatching {
         val buffer = ByteBuffer.allocateDirect(bytes.size).order(ByteOrder.nativeOrder()).put(bytes)
         buffer.flip()
-        android.graphics.fonts.Font.Builder(buffer).build()
+        Font.Builder(buffer).build()
     }.getOrNull()
 
     @RequiresApi(31)
@@ -225,7 +229,7 @@ private class GlyphFont(private val bytes: ByteArray) {
             positions[2 * i + 1] = top + g.y
         }
         val p = Paint(paint).apply { textSize = size }
-        canvas.drawGlyphs(ids, 0, positions, 0, group.size, font as android.graphics.fonts.Font, p)
+        canvas.drawGlyphs(ids, 0, positions, 0, group.size, font as Font, p)
     }
 }
 

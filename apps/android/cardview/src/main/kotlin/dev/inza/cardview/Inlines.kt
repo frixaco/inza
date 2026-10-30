@@ -4,8 +4,8 @@ import androidx.compose.foundation.text.BasicText
 import androidx.compose.foundation.text.InlineTextContent
 import androidx.compose.foundation.text.appendInlineContent
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
@@ -32,11 +32,13 @@ import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.intl.LocaleList
 import androidx.compose.ui.text.style.BaselineShift
+import androidx.compose.ui.text.style.ResolvedTextDirection
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.withLink
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.TextUnit
+import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.em
 import androidx.compose.ui.unit.isSpecified
 import androidx.compose.ui.unit.sp
@@ -50,7 +52,6 @@ import dev.inza.cardview.theme.colorShades
 import dev.inza.cardview.theme.defaultMarkBackground
 import dev.inza.cardview.theme.highlightColor
 import kotlin.math.max
-import kotlin.math.roundToInt
 
 /** A rounded box drawn behind a range of text: mark, background color, code, kbd, cloze hole. */
 internal class Decoration(
@@ -312,7 +313,7 @@ private fun DrawScope.drawDecorations(layout: TextLayoutResult, decorations: Lis
             if (lineStart >= lineEnd) continue
             val a = layout.getHorizontalPosition(lineStart, usePrimaryDirection = true)
             val b = if (lineEnd == layout.getLineEnd(line)) {
-                if (layout.getParagraphDirection(lineStart) == androidx.compose.ui.text.style.ResolvedTextDirection.Rtl) {
+                if (layout.getParagraphDirection(lineStart) == ResolvedTextDirection.Rtl) {
                     layout.getLineLeft(line)
                 } else {
                     layout.getLineRight(line)
@@ -332,7 +333,7 @@ private fun DrawScope.drawDecorations(layout: TextLayoutResult, decorations: Lis
             val size = Size(right - left + 2 * pad, bottom - top)
             d.fill?.let { drawRoundRect(it, topLeft, size, radius) }
             d.border?.let {
-                val stroke = 1.dpPx(this)
+                val stroke = 1.dp.toPx()
                 drawRoundRect(
                     color = it,
                     topLeft = topLeft + Offset(stroke / 2, stroke / 2),
@@ -348,14 +349,11 @@ private fun DrawScope.drawDecorations(layout: TextLayoutResult, decorations: Lis
     }
 }
 
-private fun Int.dpPx(scope: DrawScope): Float = this * scope.density
-
 /** A paragraph of inlines with an accessible description for `title`, if any. */
 @Composable
 internal fun InlineParagraph(
     inlines: List<Inline>,
     style: TextStyle,
-    modifier: Modifier = Modifier,
     softWrap: Boolean = true,
     description: String? = null,
 ) {
@@ -368,7 +366,5 @@ internal fun InlineParagraph(
         style
     }
     val semantics = if (description != null) Modifier.semantics { contentDescription = description } else Modifier
-    RichTextView(rich, effective, modifier.then(semantics), softWrap)
+    RichTextView(rich, effective, semantics, softWrap)
 }
-
-internal fun Float.roundPx(): Int = roundToInt()

@@ -29,6 +29,7 @@ import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextDecoration
+import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import dev.inza.cardview.model.DiffKind
@@ -86,7 +87,7 @@ internal fun InlineTypedField(slot: Int, placeholder: String?, style: TextStyle)
     val env = LocalPaintEnv.current
     val colors = env.colors
     val shape = RoundedCornerShape(6.dp)
-    val fieldStyle = style.copy(color = colors.ink, textAlign = TextAlign.Center, lineHeight = androidx.compose.ui.unit.TextUnit.Unspecified)
+    val fieldStyle = style.copy(color = colors.ink, textAlign = TextAlign.Center, lineHeight = TextUnit.Unspecified)
     BasicTextField(
         value = env.state.typed[slot].orEmpty(),
         onValueChange = { env.state.typed[slot] = it },
