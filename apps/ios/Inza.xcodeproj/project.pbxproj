@@ -54,7 +54,6 @@
 		CA7AEA4ECC8A8F8F9294FA97 /* HTTPTransport.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5FB8372E5DB760D936A151D7 /* HTTPTransport.swift */; };
 		CBE21519AA4F70200095D227 /* ImportPreviewViewController.swift in Sources */ = {isa = PBXBuildFile; fileRef = C7D2DE684C6B7678F6F284EC /* ImportPreviewViewController.swift */; };
 		CE1AADF6645AC25E65A292DE /* CoreMathRenderer.swift in Sources */ = {isa = PBXBuildFile; fileRef = 236D1568A09132B5F384B662 /* CoreMathRenderer.swift */; };
-		CED2928C5DC9F95CC925B8CE /* ConflictsViewController.swift in Sources */ = {isa = PBXBuildFile; fileRef = C0A327D330EE84F9EDC56F9E /* ConflictsViewController.swift */; };
 		D693FC235FE2A5FD97CDBBEE /* CardPreviewViewController.swift in Sources */ = {isa = PBXBuildFile; fileRef = E236B38A092C88DAA9AC59BB /* CardPreviewViewController.swift */; };
 		D8E84967594B79F70DCFB2E0 /* SyncController.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3E06FDEAEB79A6C997C728D0 /* SyncController.swift */; };
 		E0C7E693DA9E38740862855B /* ProcessFaultUITests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8362DDA1F0E2BC2F6FD1F3D8 /* ProcessFaultUITests.swift */; };
@@ -71,6 +70,7 @@
 		FA4965062F193E51DC5AEBAF /* CoreFlowTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 528033974DAE8E39DCB81748 /* CoreFlowTests.swift */; };
 		FCC28AE079F2965A59D7E34E /* StudyFlowUITests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 00A9E66E5F4696C94FAB15E7 /* StudyFlowUITests.swift */; };
 		FD83E1D194EB0D436A105C0F /* SyncUITests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 059C2315176288740EA0AA0C /* SyncUITests.swift */; };
+		FF1A87A5261D3CBAE3AE5A23 /* SyncIssuesViewController.swift in Sources */ = {isa = PBXBuildFile; fileRef = 914410F2379AF8F3F1AAECEA /* SyncIssuesViewController.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -135,6 +135,7 @@
 		8B2B16C1554F41AD00299135 /* FixtureViewController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FixtureViewController.swift; sourceTree = "<group>"; };
 		8D8B2085DDB3EEF0C83113D5 /* TimeZonePickerViewController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TimeZonePickerViewController.swift; sourceTree = "<group>"; };
 		906B791EAB0E4B2B45BC0634 /* Inza.app */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = wrapper.application; path = Inza.app; sourceTree = BUILT_PRODUCTS_DIR; };
+		914410F2379AF8F3F1AAECEA /* SyncIssuesViewController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SyncIssuesViewController.swift; sourceTree = "<group>"; };
 		93C1C1DE26BA50F1E7D7067A /* Feedback.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Feedback.swift; sourceTree = "<group>"; };
 		99F44FF6BA224042B0309D16 /* CoreModels.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CoreModels.swift; sourceTree = "<group>"; };
 		A499D211F885361293DF493A /* LiveServerTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LiveServerTests.swift; sourceTree = "<group>"; };
@@ -143,7 +144,6 @@
 		B5EED000FC689184E8638480 /* Auth.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Auth.swift; sourceTree = "<group>"; };
 		B632153E4971C94EDBC51B5B /* HeavyCardTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HeavyCardTests.swift; sourceTree = "<group>"; };
 		B813F191F8439F51021ACFC7 /* SplitViewTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SplitViewTests.swift; sourceTree = "<group>"; };
-		C0A327D330EE84F9EDC56F9E /* ConflictsViewController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ConflictsViewController.swift; sourceTree = "<group>"; };
 		C0F3F70C94DDF3C9CB19AAA4 /* InzaCardView */ = {isa = PBXFileReference; lastKnownFileType = folder; name = InzaCardView; path = Packages/InzaCardView; sourceTree = SOURCE_ROOT; };
 		C2BBDC59093BB6CD58CC3B89 /* NoteEditorViewController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NoteEditorViewController.swift; sourceTree = "<group>"; };
 		C7D2DE684C6B7678F6F284EC /* ImportPreviewViewController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ImportPreviewViewController.swift; sourceTree = "<group>"; };
@@ -180,7 +180,6 @@
 				2318D69E44D7BCF88F174098 /* BrowseViewController.swift */,
 				2CE043693E312C086E2FA2C4 /* CardActions.swift */,
 				E236B38A092C88DAA9AC59BB /* CardPreviewViewController.swift */,
-				C0A327D330EE84F9EDC56F9E /* ConflictsViewController.swift */,
 				CB7D8FF45D8DAA108F0BDD16 /* DeckListViewController.swift */,
 				4F56F87E7CE3042D77170D07 /* DeckOptionsViewController.swift */,
 				C7D2DE684C6B7678F6F284EC /* ImportPreviewViewController.swift */,
@@ -188,6 +187,7 @@
 				228A77C059A6F441C3E66E3E /* SettingsViewController.swift */,
 				5DAC38903662A7F8497F2AD2 /* StatsViewController.swift */,
 				8ADE44628D3F7F3745CC2FBD /* StudyViewController.swift */,
+				914410F2379AF8F3F1AAECEA /* SyncIssuesViewController.swift */,
 				8D8B2085DDB3EEF0C83113D5 /* TimeZonePickerViewController.swift */,
 				33785542A442DDC1975FA7EA /* Components */,
 			);
@@ -603,7 +603,6 @@
 				AF5B8B37A9E4D25A3C228F3A /* BrowseViewController.swift in Sources */,
 				EA23A3E7E42D35F3D5507C36 /* CardActions.swift in Sources */,
 				D693FC235FE2A5FD97CDBBEE /* CardPreviewViewController.swift in Sources */,
-				CED2928C5DC9F95CC925B8CE /* ConflictsViewController.swift in Sources */,
 				7788101F5746224B8E6F6CF9 /* Controls.swift in Sources */,
 				EC509C6F10B6F376FAC43842 /* CoreAPI.swift in Sources */,
 				CE1AADF6645AC25E65A292DE /* CoreMathRenderer.swift in Sources */,
@@ -629,6 +628,7 @@
 				0266AEA4A9786C9400661D4C /* StudySession.swift in Sources */,
 				BF3C147EAE2C3A6117B2771C /* StudyViewController.swift in Sources */,
 				D8E84967594B79F70DCFB2E0 /* SyncController.swift in Sources */,
+				FF1A87A5261D3CBAE3AE5A23 /* SyncIssuesViewController.swift in Sources */,
 				587437BEB5FCF6D454AEDB0A /* SyncSettings.swift in Sources */,
 				EF2D8A0E350050122E95575B /* Text.swift in Sources */,
 				C6E3C8C59C79DA1104E1AEA6 /* TimeZonePickerViewController.swift in Sources */,
@@ -641,7 +641,7 @@
 /* Begin PBXTargetDependency section */
 		75C60E6C2A18BDB6B60C84BA /* PBXTargetDependency */ = {
 			isa = PBXTargetDependency;
-			productRef = "TEMP_131A3137-9583-48C6-B310-64539B3EDEDC" /* InzaCardView */;
+			productRef = "TEMP_6DF16E51-68F9-49E4-AA67-12FBB29C5942" /* InzaCardView */;
 		};
 		96A46E9B55A9B880CD508EE5 /* PBXTargetDependency */ = {
 			isa = PBXTargetDependency;
@@ -956,7 +956,7 @@
 			isa = XCSwiftPackageProductDependency;
 			productName = InzaCardView;
 		};
-		"TEMP_131A3137-9583-48C6-B310-64539B3EDEDC" /* InzaCardView */ = {
+		"TEMP_6DF16E51-68F9-49E4-AA67-12FBB29C5942" /* InzaCardView */ = {
 			isa = XCSwiftPackageProductDependency;
 			productName = InzaCardView;
 		};

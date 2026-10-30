@@ -1,16 +1,17 @@
-// Sync conflicts (SYNC §6.2, §6.3). Each open conflict shows both versions
-// of each field side by side: the value the server kept and the value that
-// came second. The learner picks one per field or writes a new value. A
-// conflict on a deleted record can keep the delete or restore the record
-// with the edit. Events the server rejected (§9.5) are listed below.
+// Sync issues (SYNC §8.5). Each open conflict (§6.2, §6.3) shows both
+// versions of each field side by side: the value the server kept and the
+// value that came second. The learner picks one per field or writes a new
+// value. A conflict on a deleted record can keep the delete or restore the
+// record with the edit. Changes the server rejected (§9.5) are listed
+// below.
 
 import InzaCardView
 import UIKit
 
-final class ConflictsViewController: ScrollingFormViewController {
+final class SyncIssuesViewController: ScrollingFormViewController {
     override init(nibName: String? = nil, bundle: Bundle? = nil) {
         super.init(nibName: nil, bundle: nil)
-        title = "Conflicts"
+        title = "Sync issues"
         navigationItem.largeTitleDisplayMode = .never
     }
 
@@ -27,7 +28,7 @@ final class ConflictsViewController: ScrollingFormViewController {
             do {
                 render(try await AppCore.shared.syncIssues())
             } catch {
-                showError(error, title: "Could not load conflicts")
+                showError(error, title: "Could not load the sync issues")
             }
         }
     }
@@ -35,7 +36,7 @@ final class ConflictsViewController: ScrollingFormViewController {
     private func render(_ issues: SyncIssues) {
         clear()
         if issues.conflicts.isEmpty && issues.rejected.isEmpty {
-            column.addArrangedSubview(label("No conflicts", .heading))
+            column.addArrangedSubview(label("No sync issues", .heading))
             column.addArrangedSubview(label("When two devices change the same field differently, the server keeps the first change and both versions appear here. Nothing is overwritten until you choose.", .body))
             return
         }

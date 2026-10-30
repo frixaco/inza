@@ -38,10 +38,10 @@ final class StudyViewController: UIViewController {
         let item = UIBarButtonItem(image: UIImage(systemName: "ellipsis"), menu: UIMenu(children: [
             UIAction(title: "Edit note", image: UIImage(systemName: "pencil")) { [weak self] _ in self?.editNote() },
             UIAction(title: "Bury until tomorrow", image: UIImage(systemName: "moon.zzz")) { [weak self] _ in
-                self?.run { try await $0.buryCurrent() }
+                self?.run("Could not bury the card") { try await $0.buryCurrent() }
             },
             UIAction(title: "Suspend card", image: UIImage(systemName: "pause.circle")) { [weak self] _ in
-                self?.run { try await $0.suspendCurrent() }
+                self?.run("Could not suspend the card") { try await $0.suspendCurrent() }
             },
         ]))
         item.accessibilityLabel = "Card actions"
@@ -113,7 +113,7 @@ final class StudyViewController: UIViewController {
         session.onNotice = { [weak self] in self?.show($0) }
         let center = NotificationCenter.default
         observers.append(center.addObserver(forName: SyncController.didFinish, object: nil, queue: .main) { [weak self] _ in
-            MainActor.assumeIsolated { self?.run { try await $0.refresh() } }
+            MainActor.assumeIsolated { self?.run("Could not show the next card") { try await $0.refresh() } }
         })
         observers.append(center.addObserver(forName: UITextField.textDidBeginEditingNotification, object: nil, queue: .main) { [weak self] _ in
             MainActor.assumeIsolated { self?.isTyping = true }
@@ -122,7 +122,7 @@ final class StudyViewController: UIViewController {
             MainActor.assumeIsolated { self?.isTyping = false }
         })
         render()
-        run { try await $0.start() }
+        run("Could not show the next card") { try await $0.start() }
     }
 
     override func viewDidAppear(_ animated: Bool) {
@@ -135,10 +135,10 @@ final class StudyViewController: UIViewController {
         media.stop()
     }
 
-    /// Runs a session action; an error shows an alert.
-    private func run(_ action: @escaping (StudySession) async throws -> Void) {
+    /// Runs a session action; an error shows an alert titled `failure`.
+    private func run(_ failure: String, _ action: @escaping (StudySession) async throws -> Void) {
         Task {
-            do { try await action(session) } catch { showError(error) }
+            do { try await action(session) } catch { showError(error, title: failure) }
         }
     }
 
@@ -178,7 +178,7 @@ final class StudyViewController: UIViewController {
             if let at = nextLearningAt {
                 // A learning card comes back today: show it when it is due.
                 learningTimer = Timer.scheduledTimer(withTimeInterval: max(1, at.timeIntervalSinceNow), repeats: false) { [weak self] _ in
-                    MainActor.assumeIsolated { self?.run { try await $0.refresh() } }
+                    MainActor.assumeIsolated { self?.run("Could not show the next card") { try await $0.refresh() } }
                 }
             }
         case let .card(current):
@@ -324,19 +324,19 @@ final class StudyViewController: UIViewController {
     private func reveal() {
         guard let c = session.current, !c.revealed else { return }
         view.endEditing(true)
-        run { [cardView] in try await $0.reveal(typed: cardView.typedInputs.values) }
+        run("Could not show the answer") { [cardView] in try await $0.reveal(typed: cardView.typedInputs.values) }
     }
 
     private func grade(_ grade: Int) {
         guard session.current?.revealed == true else { return }
         grades.setEnabled(false)
         media.stop()
-        run { try await $0.answer(grade) }
+        run("Could not save the answer") { try await $0.answer(grade) }
     }
 
     private func undo() {
         guard session.canUndo else { return }
-        run { try await $0.undo() }
+        run("Could not undo") { try await $0.undo() }
     }
 
     private func replay() {
@@ -347,7 +347,7 @@ final class StudyViewController: UIViewController {
     private func editNote() {
         guard let c = session.current else { return }
         NoteEditorViewController.present(key: c.front.noteKey, from: self) { [weak self] in
-            self?.run { try await $0.refresh() }
+            self?.run("Could not show the next card") { try await $0.refresh() }
         }
     }
 

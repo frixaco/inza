@@ -23,9 +23,12 @@ final class AppDelegate: UIResponder, UIApplicationDelegate {
         // at launch, with no preview (the fault tests kill the app during it).
         if let path = UserDefaults.standard.string(forKey: "importPath") {
             Task { @MainActor in
-                let package = try await AppCore.shared.prepareImport(path: path)
-                _ = try await AppCore.shared.applyImport(package)
-                AppCore.localChange()
+                do {
+                    _ = try await AppCore.shared.applyImport(AppCore.shared.prepareImport(path: path))
+                    AppCore.localChange()
+                } catch {
+                    NSLog("Launch import of %@ failed: %@", path, String(describing: error))
+                }
             }
         }
         CardFonts.register()

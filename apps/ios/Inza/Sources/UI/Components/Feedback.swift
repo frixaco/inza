@@ -1,5 +1,5 @@
 // What the app tells the learner: queue counts, progress meters, short
-// notices, and error alerts.
+// notices, the status line of a form, and error alerts.
 
 import InzaCardView
 import UIKit
@@ -164,8 +164,38 @@ final class NoticeView: UIView {
     }
 }
 
+/// A line under a form action that says how it went: progress in ink-3,
+/// success in good ink, failure in again ink (`.progress__error`).
+final class StatusLabel: UILabel {
+    enum Tone { case progress, success, failure }
+
+    init() {
+        super.init(frame: .zero)
+        font = TextStyle.small.font
+        adjustsFontForContentSizeCategory = true
+        numberOfLines = 0
+    }
+
+    required init?(coder: NSCoder) { fatalError() }
+
+    func show(_ message: String?, _ tone: Tone = .progress) {
+        text = message
+        textColor = switch tone {
+        case .progress: Palette.ink3
+        case .success: Palette.goodInk
+        case .failure: Palette.againInk
+        }
+    }
+
+    func show(_ error: Error) {
+        show(describe(error), .failure)
+    }
+}
+
 extension UIViewController {
-    func showError(_ error: Error, title: String = "Something went wrong") {
+    /// An alert for an action or a load that failed. `title` says what
+    /// failed ("Could not …"); the message is the core's explanation.
+    func showError(_ error: Error, title: String) {
         let alert = UIAlertController(title: title, message: describe(error), preferredStyle: .alert)
         alert.addAction(UIAlertAction(title: "OK", style: .default))
         present(alert, animated: true)

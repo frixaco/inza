@@ -93,7 +93,7 @@ final class ArchiveViewController: ScrollingFormViewController {
                     AppCore.localChange()
                 } catch {
                     button?.isEnabled = true
-                    self?.showError(error, title: "Could not restore")
+                    self?.showError(error, title: "Could not restore it")
                 }
             }
         }, for: .primaryActionTriggered)

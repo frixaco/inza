@@ -13,9 +13,9 @@ import UIKit
 
 final class BrowseViewController: UITableViewController, UISearchResultsUpdating, UITableViewDataSourcePrefetching {
     /// Rows per page of the search.
-    static let pageSize = 200
+    nonisolated static let pageSize = 200
     /// Pages kept on each side of the page loaded last.
-    static let pagesAround = 2
+    nonisolated static let pagesAround = 2
 
     /// The tabs, by the core's state filter (nil: every live card).
     private static let tabStates: [(title: String, state: String?)] = [

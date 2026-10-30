@@ -243,7 +243,7 @@ final class ImportPreviewViewController: ScrollingFormViewController {
                 dismiss(animated: true) { self.onApplied(deckId) }
             } catch {
                 applyButton.isEnabled = true
-                showError(error, title: "Could not import")
+                showError(error, title: "Could not import the deck")
             }
         }
     }

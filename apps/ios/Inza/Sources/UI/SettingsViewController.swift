@@ -6,9 +6,9 @@ import InzaCardView
 import UIKit
 
 final class SettingsViewController: ScrollingFormViewController, UITextFieldDelegate {
-    private let serverField = UITextField()
-    private let subjectField = UITextField()
-    private let status = label(nil, .small)
+    private let serverField = TextField(text: nil, placeholder: "https://…", bordered: false)
+    private let subjectField = TextField(text: nil, placeholder: "Any name, such as me", bordered: false)
+    private let status = StatusLabel()
     private var settings: UserSettings?
     private var mediaStatus: MediaStatus?
 
@@ -22,6 +22,14 @@ final class SettingsViewController: ScrollingFormViewController, UITextFieldDele
 
     override func viewDidLoad() {
         super.viewDidLoad()
+        for field in [serverField, subjectField] {
+            field.clearButtonMode = .whileEditing
+            field.returnKeyType = .done
+            field.delegate = self
+        }
+        serverField.keyboardType = .URL
+        serverField.accessibilityLabel = "Server"
+        subjectField.accessibilityLabel = "Account name"
         NotificationCenter.default.addObserver(self, selector: #selector(reloadMedia), name: SyncController.didFinish, object: nil)
         Task {
             settings = try? await AppCore.shared.userSettings()
@@ -41,22 +49,6 @@ final class SettingsViewController: ScrollingFormViewController, UITextFieldDele
         }
     }
 
-    private func field(_ field: UITextField, placeholder: String, text: String?) -> UIView {
-        field.text = text
-        field.placeholder = placeholder
-        field.font = UIFontMetrics(forTextStyle: .body).scaledFont(for: CardFonts.ui(16))
-        field.adjustsFontForContentSizeCategory = true
-        field.textColor = Palette.ink
-        field.tintColor = Palette.focus
-        field.autocapitalizationType = .none
-        field.autocorrectionType = .no
-        field.clearButtonMode = .whileEditing
-        field.returnKeyType = .done
-        field.delegate = self
-        field.heightAnchor.constraint(greaterThanOrEqualToConstant: 44).isActive = true
-        return field
-    }
-
     func textFieldShouldReturn(_ textField: UITextField) -> Bool {
         textField.resignFirstResponder()
         return true
@@ -71,9 +63,8 @@ final class SettingsViewController: ScrollingFormViewController, UITextFieldDele
     private func render() {
         clear()
         // Account and sync.
-        let server = labeled("Server", field(serverField, placeholder: "https://…", text: sync.serverURL))
-        serverField.keyboardType = .URL
-        serverField.accessibilityLabel = "Server"
+        serverField.text = sync.serverURL
+        let server = labeled("Server", serverField)
         var account: [UIView] = [server]
         if let name = sync.account {
             let signOut = InzaButton("Sign out", kind: .ghost, size: .sm) { [weak self] in
@@ -90,14 +81,12 @@ final class SettingsViewController: ScrollingFormViewController, UITextFieldDele
             }
             account.append(settingRow("Sync", hint: hint, control: syncButton))
         } else {
-            let name = labeled("Account name · development servers only", field(subjectField, placeholder: "Any name, such as me", text: subjectField.text))
-            subjectField.accessibilityLabel = "Account name"
-            account.append(name)
+            account.append(labeled("Account name · development servers only", subjectField))
             let signIn = InzaButton("Sign in", kind: .solid, size: .md) { [weak self] in self?.signIn() }
             account.append(settingRow("Sign in", hint: "Opens the server's sign-in page. A development server signs in the account name.", control: signIn))
         }
         addSection("Sync", account)
-        status.text = nil
+        status.show(nil)
         column.addArrangedSubview(status)
 
         // Media (SYNC §10).
@@ -120,14 +109,10 @@ final class SettingsViewController: ScrollingFormViewController, UITextFieldDele
 
         // Study.
         if let settings {
-            let typed = UISwitch()
-            typed.onTintColor = Palette.ink
-            typed.isOn = settings.typedAnswers
-            typed.addAction(UIAction { [weak self, weak typed] _ in
-                guard let self, let typed else { return }
-                self.settings?.typedAnswers = typed.isOn
-                self.save()
-            }, for: .valueChanged)
+            let typed = inzaSwitch(settings.typedAnswers, label: "Typed answers") { [weak self] on in
+                self?.settings?.typedAnswers = on
+                self?.save()
+            }
             let hour = UIStepper()
             hour.minimumValue = 0
             hour.maximumValue = 23
@@ -205,8 +190,7 @@ final class SettingsViewController: ScrollingFormViewController, UITextFieldDele
         view.endEditing(true)
         let server = serverField.text ?? sync.serverURL
         let name = subjectField.text
-        status.text = "Signing in…"
-        status.textColor = TextStyle.small.color
+        status.show("Signing in…")
         Task {
             do {
                 let signIn = try await SyncController.shared.authenticate(server: server, account: name)
@@ -216,7 +200,7 @@ final class SettingsViewController: ScrollingFormViewController, UITextFieldDele
                     try await finish(signIn, replacing: false)
                 }
             } catch {
-                showStatus(error)
+                status.show(error)
             }
         }
     }
@@ -229,11 +213,11 @@ final class SettingsViewController: ScrollingFormViewController, UITextFieldDele
             message: "This device holds the decks of \(other). Signing in as \(signIn.account) removes them from this device. They stay in that account on its server; changes that did not sync yet are lost.",
             preferredStyle: .alert)
         alert.addAction(UIAlertAction(title: "Cancel", style: .cancel) { [weak self] _ in
-            self?.status.text = "Not signed in. The decks of \(other) stay on this device."
+            self?.status.show("Not signed in. The decks of \(other) stay on this device.")
         })
         alert.addAction(UIAlertAction(title: "Replace", style: .destructive) { [weak self] _ in
             Task { [weak self] in
-                do { try await self?.finish(signIn, replacing: true) } catch { self?.showStatus(error) }
+                do { try await self?.finish(signIn, replacing: true) } catch { self?.status.show(error) }
             }
         })
         present(alert, animated: true)
@@ -246,23 +230,16 @@ final class SettingsViewController: ScrollingFormViewController, UITextFieldDele
         syncNow()
     }
 
-    private func showStatus(_ error: Error) {
-        status.text = describe(error)
-        status.textColor = Palette.againInk
-    }
-
     private func syncNow() {
-        status.text = "Syncing…"
-        status.textColor = TextStyle.small.color
+        status.show("Syncing…")
         Task {
             do {
                 let result = try await SyncController.shared.sync()
                 render()
-                status.text = result
+                status.show(result)
             } catch {
                 render()
-                status.text = describe(error)
-                status.textColor = Palette.againInk
+                status.show(error)
             }
         }
     }

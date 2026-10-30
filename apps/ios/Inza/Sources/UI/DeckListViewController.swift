@@ -53,7 +53,7 @@ final class DeckListViewController: UITableViewController, UIDocumentPickerDeleg
                 self?.push(StatsViewController(deckId: nil))
             },
             UIAction(title: "Sync issues", image: UIImage(systemName: "arrow.triangle.branch")) { [weak self] _ in
-                self?.push(ConflictsViewController())
+                self?.push(SyncIssuesViewController())
             },
             UIAction(title: "Archive", image: UIImage(systemName: "archivebox")) { [weak self] _ in
                 self?.push(ArchiveViewController())
@@ -182,7 +182,7 @@ final class DeckListViewController: UITableViewController, UIDocumentPickerDeleg
             return
         }
         let header = DeckListHeader(conflicts: openConflicts, due: all.total, decks: rows.count)
-        header.onConflicts = { [weak self] in self?.push(ConflictsViewController()) }
+        header.onConflicts = { [weak self] in self?.push(SyncIssuesViewController()) }
         header.onStudyAll = { [weak self] in self?.open(nil) }
         let size = header.systemLayoutSizeFitting(CGSize(width: tableView.bounds.width, height: 0),
                                                   withHorizontalFittingPriority: .required,
@@ -339,7 +339,7 @@ final class DeckListViewController: UITableViewController, UIDocumentPickerDeleg
             do {
                 try await AppCore.shared.archiveDeck(deck.id)
                 AppCore.localChange()
-            } catch { showError(error) }
+            } catch { showError(error, title: "Could not archive the deck") }
         }
     }
 
@@ -354,7 +354,7 @@ final class DeckListViewController: UITableViewController, UIDocumentPickerDeleg
                 do {
                     try await AppCore.shared.deleteDeck(deck.id)
                     AppCore.localChange()
-                } catch { self?.showError(error) }
+                } catch { self?.showError(error, title: "Could not delete the deck") }
             }
         })
         present(alert, animated: true)

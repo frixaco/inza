@@ -82,7 +82,7 @@ final class SyncUITests: XCTestCase {
         XCTAssertTrue(keep.isEnabled)
         shot(app, "52-conflict-chosen", appearance)
         keep.tap()
-        XCTAssertTrue(app.staticTexts["No conflicts"].waitForExistence(timeout: 10))
+        XCTAssertTrue(app.staticTexts["No sync issues"].waitForExistence(timeout: 10))
         waitUntil(30, "the server has the phone's version") { (try? api.prompt(oxygen)) == "Phone version" }
         app.terminate()
     }

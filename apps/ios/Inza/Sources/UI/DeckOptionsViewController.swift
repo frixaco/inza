@@ -13,8 +13,8 @@ final class DeckOptionsViewController: ScrollingFormViewController {
     private var sharedWith: [DeckInfo] = []
     private let titleField: TextField
     private let saveButton = InzaButton("Save options", kind: .solid, size: .lg)
-    private let status = label(nil, .small)
-    private let optimizeStatus = label(nil, .small)
+    private let status = StatusLabel()
+    private let optimizeStatus = StatusLabel()
     private var learnSteps = TextField(text: nil)
     private var relearnSteps = TextField(text: nil)
     private var includePersonal = false
@@ -203,16 +203,14 @@ final class DeckOptionsViewController: ScrollingFormViewController {
 
     private func edited() {
         saveButton.isEnabled = hasChanges
-        status.text = hasChanges ? "Unsaved changes" : nil
-        status.textColor = Palette.ink3
+        status.show(hasChanges ? "Unsaved changes" : nil)
     }
 
     private func save() {
         view.endEditing(true)
         guard var p = preset else { return }
         guard let learn = Self.parseSteps(learnSteps.text), let relearn = Self.parseSteps(relearnSteps.text) else {
-            status.text = "Steps are minutes greater than 0, separated by spaces, such as “1 10”."
-            status.textColor = Palette.againInk
+            status.show("Steps are minutes greater than 0, separated by spaces, such as “1 10”.", .failure)
             return
         }
         p["learning_steps_mins"] = JSONValue(learn)
@@ -230,12 +228,10 @@ final class DeckOptionsViewController: ScrollingFormViewController {
                 saved = p
                 AppCore.localChange()
                 edited()
-                status.text = "Saved"
-                status.textColor = Palette.goodInk
+                status.show("Saved", .success)
             } catch {
                 edited()
-                status.text = describe(error)
-                status.textColor = Palette.againInk
+                status.show(error)
             }
         }
     }
@@ -256,16 +252,16 @@ final class DeckOptionsViewController: ScrollingFormViewController {
 
     private func optimize() {
         guard let id = preset?.id else { return }
-        optimizeStatus.text = "Optimizing…"
+        optimizeStatus.show("Optimizing…")
         Task {
             do {
                 let r = try await AppCore.shared.optimize(preset: id)
-                optimizeStatus.text = r.improved
+                optimizeStatus.show(r.improved
                     ? "New parameters from \(r.reviewCount.formatted()) reviews (log loss \(String(format: "%.3f", r.logLossBefore)) → \(String(format: "%.3f", r.logLossAfter)))."
-                    : "Kept the parameters: \(r.reviewCount.formatted()) reviews did not improve them."
+                    : "Kept the parameters: \(r.reviewCount.formatted()) reviews did not improve them.", r.improved ? .success : .progress)
                 if r.improved { SyncController.shared.syncSoon() }
             } catch {
-                optimizeStatus.text = describe(error)
+                optimizeStatus.show(error)
             }
         }
     }

@@ -165,9 +165,13 @@ final class NumberField: UIView, UITextFieldDelegate {
     }
 }
 
-/// A one-line text input in the same frame as `NumberField`.
+/// A one-line text input. Bordered, it has the frame of `NumberField`;
+/// plain, it is a row of a panel, which draws the frame.
 final class TextField: UITextField {
-    init(text: String?, placeholder: String? = nil) {
+    private let bordered: Bool
+
+    init(text: String?, placeholder: String? = nil, bordered: Bool = true) {
+        self.bordered = bordered
         super.init(frame: .zero)
         self.text = text
         self.placeholder = placeholder
@@ -175,7 +179,7 @@ final class TextField: UITextField {
         adjustsFontForContentSizeCategory = true
         textColor = Palette.ink
         tintColor = Palette.focus
-        backgroundColor = Palette.surface
+        backgroundColor = bordered ? Palette.surface : .clear
         autocapitalizationType = .none
         autocorrectionType = .no
         layer.cornerRadius = Metrics.radiusControl
@@ -190,14 +194,16 @@ final class TextField: UITextField {
     required init?(coder: NSCoder) { fatalError() }
 
     private func updateBorder() {
+        guard bordered else { return }
         let color = isEditing ? Palette.focus : Palette.lineStrong
         layer.borderColor = color.resolvedColor(with: traitCollection).cgColor
         layer.borderWidth = isEditing ? 2 : 1
     }
 
-    override func textRect(forBounds bounds: CGRect) -> CGRect { bounds.insetBy(dx: 12, dy: 0) }
-    override func editingRect(forBounds bounds: CGRect) -> CGRect { bounds.insetBy(dx: 12, dy: 0) }
-    override func placeholderRect(forBounds bounds: CGRect) -> CGRect { bounds.insetBy(dx: 12, dy: 0) }
+    private var inset: CGFloat { bordered ? 12 : 0 }
+    override func textRect(forBounds bounds: CGRect) -> CGRect { super.textRect(forBounds: bounds.insetBy(dx: inset, dy: 0)) }
+    override func editingRect(forBounds bounds: CGRect) -> CGRect { super.editingRect(forBounds: bounds.insetBy(dx: inset, dy: 0)) }
+    override func placeholderRect(forBounds bounds: CGRect) -> CGRect { super.placeholderRect(forBounds: bounds.insetBy(dx: inset, dy: 0)) }
 }
 
 /// A choice from a short list: a `.btn--sm` that opens a menu and shows the
