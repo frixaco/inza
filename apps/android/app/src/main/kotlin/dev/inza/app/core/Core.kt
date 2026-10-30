@@ -1,22 +1,20 @@
 package dev.inza.app.core
 
+import androidx.tracing.trace
 import dev.inza.cardview.MathEngine
 import dev.inza.cardview.TypedComparer
 import dev.inza.cardview.model.CardJson
 import dev.inza.cardview.model.TypedComparison
 import dev.inza.ffi.AccountStoreInterface
 import dev.inza.ffi.PreparedPackage
-import androidx.tracing.trace
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.KSerializer
-import kotlinx.serialization.Serializable
 import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
@@ -25,19 +23,6 @@ import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import kotlinx.serialization.json.putJsonArray
 import kotlinx.serialization.json.putJsonObject
-
-/** A browser search (`SearchQuery`): the rows after [offset], at most [limit] (0: all). */
-@Serializable
-data class SearchQuery(
-    val deck: String? = null,
-    val text: String? = null,
-    val state: StateFilter? = null,
-    val offset: Int = 0,
-    val limit: Int = 0,
-)
-
-/** A deck with today's counts. */
-data class DeckSummary(val deck: DeckView, val counts: DueCounts)
 
 /**
  * The account on this device, through the Rust core's [AccountStoreInterface]
@@ -48,7 +33,6 @@ data class DeckSummary(val deck: DeckView, val counts: DueCounts)
  * reload on [changes] instead of being told by whoever wrote. The sync worker
  * has its own connection and reports its pulls with [remoteChanged].
  */
-@OptIn(ExperimentalCoroutinesApi::class)
 class Core(
     private val store: AccountStoreInterface,
     private val thread: CoroutineDispatcher = Dispatchers.IO.limitedParallelism(1),

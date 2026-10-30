@@ -195,6 +195,8 @@ class SignIn(private val account: Account, private val http: OkHttpClient, priva
 
     private fun execute(request: Request): JsonObject = http.newCall(request).execute().use { r ->
         val text = r.body?.string().orEmpty()
+        // A busy or failing provider is like no network: the caller tries again later.
+        if (r.code == 429 || r.code >= 500) throw IOException("The sign-in server is not available (HTTP ${r.code}).")
         if (!r.isSuccessful) {
             val detail = runCatching { AppJson.parseToJsonElement(text).jsonObject }.getOrNull()
                 ?.let { it.string("error_description") ?: it.string("error") }

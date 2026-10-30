@@ -28,7 +28,6 @@ import dev.inza.app.ui.components.BtnSize
 import dev.inza.app.ui.components.ButtonRow
 import dev.inza.app.ui.components.Centered
 import dev.inza.app.ui.components.DangerBtn
-import dev.inza.app.ui.components.EmptyState
 import dev.inza.app.ui.components.ErrorText
 import dev.inza.app.ui.components.Field
 import dev.inza.app.ui.components.Screen
@@ -129,8 +128,7 @@ fun NoteEditorScreen(ctx: ScreenContext, key: String) {
     val n = draft.note
     when {
         n != null -> NoteEditor(ctx, n, draft)
-        loaded.error != null -> Screen("Edit note", ctx.nav::pop, "edit-note") { Centered { ErrorText(loaded.error!!) } }
-        else -> Screen("Edit note", ctx.nav::pop, "edit-note") { EmptyState("Loading the note…") }
+        else -> Screen("Edit note", ctx.nav::pop, "edit-note") { LoadPlaceholder(loaded, "Loading the note…") }
     }
 }
 
@@ -156,8 +154,7 @@ private fun NoteEditor(ctx: ScreenContext, view: NoteView, draft: Draft) {
         scope.launch {
             try {
                 ctx.graph.core.editNote(view.key, edited)
-                // The editor closes, so Undo runs in the app's scope.
-                ctx.notify(Notice("Saved.", "Undo" to { ctx.graph.scope.launch { runCatching { ctx.graph.core.undo() } } }))
+                ctx.notifyUndoable("Saved.")
                 ctx.nav.pop()
             } catch (e: CancellationException) {
                 throw e

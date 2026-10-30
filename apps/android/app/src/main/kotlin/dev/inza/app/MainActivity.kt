@@ -81,7 +81,7 @@ class MainActivity : ComponentActivity(), Host {
             // A sign-in to another account opens its database in a new graph.
             val current = app.graphs.collectAsState().value ?: return@setContent
             current.fold(
-                onSuccess = { g -> key(g) { InzaApp(g, this, fixtures = { loadAssetFixtures(assets) }, nav = g.nav, notices = notices) } },
+                onSuccess = { g -> key(g) { InzaApp(g, this, notices) } },
                 onFailure = { Unavailable(it.userMessage()) },
             )
         }
@@ -144,7 +144,7 @@ class MainActivity : ComponentActivity(), Host {
                 withContext(Dispatchers.IO) { resolver.openOutputStream(uri)!!.use { it.write(bytes) } }
                 Notice("Exported $title.")
             } catch (e: Exception) {
-                Notice("Export failed: ${e.userMessage()}")
+                Notice("Could not export $title: ${e.userMessage()}")
             }
         }
     }

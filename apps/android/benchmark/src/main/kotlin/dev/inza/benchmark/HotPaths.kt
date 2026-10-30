@@ -15,6 +15,7 @@ import androidx.test.platform.app.InstrumentationRegistry
 import androidx.test.uiautomator.By
 import androidx.test.uiautomator.Direction
 import androidx.test.uiautomator.UiDevice
+import androidx.test.uiautomator.UiObject2
 import androidx.test.uiautomator.Until
 import org.junit.BeforeClass
 import org.junit.Rule
@@ -114,9 +115,7 @@ class HotPaths {
     fun browseScroll() = bench(listOf(section("core.search"), FrameTimingMetric(), MemoryUsageMetric(MemoryUsageMetric.Mode.Max)),
         setup = { openApp() },
     ) {
-        device.findObject(By.text("Browse")).click()
-        val list = device.wait(Until.findObject(By.res("browse-list")), TIMEOUT)
-        list.setGestureMargin(device.displayWidth / 10)
+        val list = openBrowse()
         repeat(3) { list.fling(Direction.DOWN) }
         repeat(3) { list.fling(Direction.UP) }
     }
@@ -134,11 +133,7 @@ class HotPaths {
     ) {
         repeat(3) { studyOnce() }
         device.pressBack()
-        if (!device.hasObject(By.text("Browse"))) device.pressBack()
-        device.wait(Until.findObject(By.text("Browse")), TIMEOUT).click()
-        val list = device.wait(Until.findObject(By.res("browse-list")), TIMEOUT)
-        list.setGestureMargin(device.displayWidth / 10)
-        list.fling(Direction.DOWN)
+        openBrowse().fling(Direction.DOWN)
     }
 
     private fun section(name: String, mode: TraceSectionMetric.Mode = TraceSectionMetric.Mode.First) =
@@ -201,4 +196,13 @@ internal fun MacrobenchmarkScope.studyOnce() {
     val grades = device.wait(Until.findObject(By.res("grades")), HotPaths.TIMEOUT)
     grades.findObject(By.text("Again")).click()
     check(device.wait(Until.hasObject(By.res("reveal")), HotPaths.TIMEOUT)) { "no next card" }
+}
+
+/** From the deck list or a deck opened from it: opens Browse and returns its list, ready to fling. */
+internal fun MacrobenchmarkScope.openBrowse(): UiObject2 {
+    if (!device.hasObject(By.text("Browse"))) device.pressBack()
+    device.wait(Until.findObject(By.text("Browse")), HotPaths.TIMEOUT).click()
+    val list = device.wait(Until.findObject(By.res("browse-list")), HotPaths.TIMEOUT)
+    list.setGestureMargin(device.displayWidth / 10)
+    return list
 }

@@ -21,8 +21,8 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import dev.inza.cardview.model.Block
-import dev.inza.cardview.model.FrontSize
 import dev.inza.cardview.model.Field
+import dev.inza.cardview.model.FrontSize
 import dev.inza.cardview.model.MediaKind
 import dev.inza.cardview.model.MediaPlacement
 import dev.inza.cardview.model.PartNode
@@ -155,9 +155,8 @@ private fun CollapsibleSection(section: Section.Content) {
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        val label = if (section.field == Field.Hint) "Hint" else "More"
         BasicText(
-            text = (if (open) "▾  " else "▸  ") + label,
+            text = (if (open) "▾  " else "▸  ") + "Hint",
             style = TextStyle(
                 fontFamily = InzaFonts.ui,
                 fontWeight = FontWeight.Medium,
@@ -168,7 +167,7 @@ private fun CollapsibleSection(section: Section.Content) {
             ),
             modifier = Modifier
                 .clip(RoundedCornerShape(InzaTokens.r3))
-                .clickable(role = Role.Button, onClickLabel = if (open) "Hide $label" else "Show $label") {
+                .clickable(role = Role.Button, onClickLabel = if (open) "Hide hint" else "Show hint") {
                     env.state.toggle(key)
                 }
                 .heightIn(min = InzaTokens.hSm)

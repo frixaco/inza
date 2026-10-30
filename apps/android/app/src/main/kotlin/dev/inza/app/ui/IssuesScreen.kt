@@ -14,17 +14,17 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.setValue
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import dev.inza.app.core.Conflict
 import dev.inza.app.core.ConflictKind
 import dev.inza.app.core.ConflictSide
-import dev.inza.app.core.Rejection
 import dev.inza.app.core.SyncIssues
-import dev.inza.app.core.userMessage
+import dev.inza.app.core.UserError
+import dev.inza.app.core.toUserError
 import dev.inza.app.ui.components.Btn
 import dev.inza.app.ui.components.BtnKind
 import dev.inza.app.ui.components.BtnSize
@@ -39,6 +39,7 @@ import dev.inza.app.ui.components.SectionHeading
 import dev.inza.app.ui.components.T
 import dev.inza.app.ui.components.Type
 import dev.inza.cardview.theme.LocalInzaColors
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 
 /**
@@ -51,8 +52,7 @@ fun IssuesScreen(ctx: ScreenContext) {
     Screen("Sync issues", ctx.nav::pop, "issues") {
         val issues = loaded.value
         when {
-            issues == null && loaded.error != null -> Centered { ErrorText(loaded.error!!) }
-            issues == null -> EmptyState("Loading…")
+            issues == null -> LoadPlaceholder(loaded)
             issues.conflicts.isEmpty() && issues.rejected.isEmpty() -> EmptyState("No sync issues", "Every change on this device and the server agrees.")
             else -> IssuesContent(issues) { conflict, choices, restore ->
                 ctx.graph.core.resolveConflict(conflict, choices, restore)
@@ -64,7 +64,6 @@ fun IssuesScreen(ctx: ScreenContext) {
 
 @Composable
 fun IssuesContent(issues: SyncIssues, resolve: suspend (Conflict, Map<Int, ConflictSide>, Boolean) -> Unit) {
-    val c = LocalInzaColors.current
     LazyColumn(Modifier.fillMaxSize()) {
         if (issues.conflicts.isNotEmpty()) {
             item {
@@ -83,7 +82,7 @@ fun IssuesContent(issues: SyncIssues, resolve: suspend (Conflict, Map<Int, Confl
                     Panel {
                         issues.rejected.forEachIndexed { i, r ->
                             if (i > 0) Divider()
-                            Rejected(r)
+                            T(r.reason.ifBlank { "The server gave no reason." }, Type.body, LocalInzaColors.current.ink, Modifier.padding(vertical = 12.dp))
                         }
                     }
                 }
@@ -98,13 +97,15 @@ private fun ConflictCard(conflict: Conflict, resolve: suspend (Conflict, Map<Int
     val c = LocalInzaColors.current
     val scope = rememberCoroutineScope()
     val choices = remember(conflict.id) { mutableStateMapOf<Int, ConflictSide>() }
-    var error by remember(conflict.id) { mutableStateOf<String?>(null) }
+    var error by remember(conflict.id) { mutableStateOf<UserError?>(null) }
     fun submit(restore: Boolean) {
         scope.launch {
             try {
                 resolve(conflict, choices.toMap(), restore)
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
-                error = e.userMessage()
+                error = e.toUserError()
             }
         }
     }
@@ -129,7 +130,7 @@ private fun ConflictCard(conflict: Conflict, resolve: suspend (Conflict, Map<Int
                     Version("Other device", jsonText(field.proposed), side == ConflictSide.Proposed, Modifier.weight(1f)) { choices[field.fieldId] = ConflictSide.Proposed }
                 }
             }
-            error?.let { T(it, Type.small, c.againInk) }
+            error?.let { ErrorText(it) }
             ButtonRow {
                 when (conflict.kind) {
                     ConflictKind.EditOnDeleted, ConflictKind.StaleDelete -> {
@@ -140,13 +141,5 @@ private fun ConflictCard(conflict: Conflict, resolve: suspend (Conflict, Map<Int
                 }
             }
         }
-    }
-}
-
-@Composable
-private fun Rejected(r: Rejection) {
-    val c = LocalInzaColors.current
-    Column(Modifier.fillMaxWidth().padding(vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-        T(r.reason.ifBlank { "The server gave no reason." }, Type.body, c.ink)
     }
 }

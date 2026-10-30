@@ -1,5 +1,6 @@
 package dev.inza.app
 
+import android.util.Log
 import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.test.captureToImage
 import androidx.compose.ui.test.hasContentDescription
@@ -9,9 +10,10 @@ import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.test.espresso.intent.Intents
 import androidx.test.ext.junit.runners.AndroidJUnit4
-import android.util.Log
+import dev.inza.app.sync.SyncController
 import kotlinx.coroutines.runBlocking
 import org.junit.After
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Assume.assumeTrue
 import org.junit.Before
@@ -35,7 +37,7 @@ import org.junit.runner.RunWith
 @RunWith(AndroidJUnit4::class)
 class LiveTest {
     private companion object {
-        const val LIMIT_MS = dev.inza.app.sync.SyncController.DEBOUNCE_MS + 2_000
+        const val LIMIT_MS = SyncController.DEBOUNCE_MS + 2_000
     }
 
     @get:Rule
@@ -47,11 +49,7 @@ class LiveTest {
     private val deck = d.arg("deck")
 
     @get:Rule
-    val onFailure = object : org.junit.rules.TestWatcher() {
-        override fun failed(e: Throwable, description: org.junit.runner.Description) {
-            d.screenshot("failed-live-$role")
-        }
-    }
+    val onFailure = d.screenshotOnFailure { "failed-live-$role" }
 
     @Before
     fun setUp() {
@@ -122,7 +120,7 @@ class LiveTest {
         d.until("media uploaded") { runBlocking { d.graph.core.mediaStatus().pendingUpload } == 0 }
 
         fun newCards() = runBlocking { d.graph.core.summaries().first.firstOrNull()?.counts?.new }
-        assertTrue(newCards() == newBefore)
+        assertEquals(newBefore, newCards())
         d.until("reader's answer arrives", 120_000) { newCards() == newBefore - 1 }
         val seen = System.currentTimeMillis()
         lag("answer-seen", seen, "reader-answered")

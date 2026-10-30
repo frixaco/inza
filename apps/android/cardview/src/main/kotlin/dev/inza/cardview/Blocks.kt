@@ -18,6 +18,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
@@ -43,6 +44,7 @@ import dev.inza.cardview.model.Inline
 import dev.inza.cardview.model.TableCell
 import dev.inza.cardview.theme.InzaFonts
 import dev.inza.cardview.theme.InzaTokens
+import dev.inza.cardview.theme.colorShades
 import kotlin.math.max
 
 /** The style and alignment blocks inherit from their container. */
@@ -116,7 +118,7 @@ private fun BlockView(block: Block, parent: BlockCtx) {
                         .drawBehind {
                             val w = 3.dp.toPx()
                             val x = if (layoutDirection == LayoutDirection.Rtl) size.width - w else 0f
-                            drawRoundRect(bar, Offset(x, 0f), Size(w, size.height), androidx.compose.ui.geometry.CornerRadius(w / 2))
+                            drawRoundRect(bar, Offset(x, 0f), Size(w, size.height), CornerRadius(w / 2))
                         }
                         .padding(start = 15.dp),
                 )
@@ -145,20 +147,22 @@ private fun BlockView(block: Block, parent: BlockCtx) {
         }
         is Block.DefinitionList -> {
             val ctx = parent.with(block.attrs).copy(centered = false)
-            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                for (entry in block.entries) {
-                    val entryCtx = ctx.with(entry.attrs)
-                    when (entry.kind) {
-                        DefinitionKind.Term -> BlocksView(
-                            entry.blocks,
-                            entryCtx.copy(style = entryCtx.style.copy(fontWeight = FontWeight.Bold)),
-                            Modifier.padding(top = 4.dp),
-                        )
-                        DefinitionKind.Description -> BlocksView(
-                            entry.blocks,
-                            entryCtx.copy(style = entryCtx.style.copy(color = env.colors.ink2)),
-                            Modifier.padding(start = 24.dp),
-                        )
+            Directional(ctx.dir) {
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    for (entry in block.entries) {
+                        val entryCtx = ctx.with(entry.attrs)
+                        when (entry.kind) {
+                            DefinitionKind.Term -> BlocksView(
+                                entry.blocks,
+                                entryCtx.copy(style = entryCtx.style.copy(fontWeight = FontWeight.Bold)),
+                                Modifier.padding(top = 4.dp),
+                            )
+                            DefinitionKind.Description -> BlocksView(
+                                entry.blocks,
+                                entryCtx.copy(style = entryCtx.style.copy(color = env.colors.ink2)),
+                                Modifier.padding(start = 24.dp),
+                            )
+                        }
                     }
                 }
             }
@@ -169,7 +173,7 @@ private fun BlockView(block: Block, parent: BlockCtx) {
             val metrics = remember(block, style, env) {
                 env.hooks.math.measure(block.mathml, display = true, style = style, env = env)
             }
-            val color = block.style.color?.let { dev.inza.cardview.theme.colorShades(it, env.colors.dark).text }
+            val color = block.style.color?.let { colorShades(it, env.colors.dark).text }
             env.hooks.math.Draw(block.mathml, display = true, metrics = metrics, style = style, color = color)
         }
         Block.Rule -> Box(
@@ -195,7 +199,7 @@ internal fun Directional(dir: Dir?, content: @Composable () -> Unit) {
 @Composable
 private fun CodeBlockView(block: Block.CodeBlock, ctx: BlockCtx) {
     val env = LocalPaintEnv.current
-    // `pre` drops a leading newline in HTML; a trailing one would draw an empty line.
+    // A trailing newline would draw an empty line.
     val inlines = remember(block) {
         val last = block.inlines.lastOrNull()
         if (last is Inline.Text && last.text.endsWith("\n")) {

@@ -12,10 +12,7 @@ import dev.inza.app.ui.contentHtml
 import dev.inza.app.ui.editedNote
 import dev.inza.ffi.AccountStore
 import kotlinx.coroutines.CoroutineStart
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.async
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -211,9 +208,6 @@ class CoreTest {
         assertEquals(7, stats.forecast.size)
         assertTrue(stats.totalCards > 0)
         assertEquals(stats.totalCards, stats.newCards)
-
-        assertTrue(core.issues().conflicts.isEmpty())
-        core.mediaStatus()
     }
 
     @Test

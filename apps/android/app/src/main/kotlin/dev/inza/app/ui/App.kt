@@ -5,7 +5,6 @@ import android.net.Uri
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.isSystemInDarkTheme
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
@@ -29,27 +28,21 @@ import androidx.compose.ui.semantics.testTagsAsResourceId
 import androidx.compose.ui.unit.dp
 import dev.inza.app.AppGraph
 import dev.inza.app.BuildConfig
-import dev.inza.app.Fixture
-import dev.inza.app.FixtureGallery
 import dev.inza.app.account.ThemeChoice
-import dev.inza.app.ui.components.Btn
-import dev.inza.app.ui.components.BtnKind
-import dev.inza.app.ui.components.BtnSize
+import dev.inza.app.core.AppJson
 import dev.inza.app.ui.components.LocalHardwareKeyboard
-import dev.inza.app.ui.components.Screen
 import dev.inza.app.ui.components.LocalNoticeSpace
 import dev.inza.app.ui.components.NoticeBar
 import dev.inza.app.ui.components.NoticeSpace
-import dev.inza.app.ui.components.noticeArea
 import dev.inza.app.ui.components.TwoPaneWidth
+import dev.inza.app.ui.components.noticeArea
 import dev.inza.cardview.theme.InzaTheme
 import dev.inza.cardview.theme.LocalInzaColors
-import dev.inza.app.core.AppJson
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.launch
 import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.builtins.serializer
-import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.flow.StateFlow
 
 /** What the screens ask of the activity: the system's file pickers and the browser. */
 interface Host {
@@ -171,13 +164,8 @@ data class Notice(val text: String, val action: Pair<String, () -> Unit>? = null
 
 /** The app: the theme, the route on top of the stack, and the notice bar. */
 @Composable
-fun InzaApp(
-    graph: AppGraph,
-    host: Host,
-    fixtures: () -> List<Fixture>,
-    nav: Nav = remember { Nav() },
-    notices: StateFlow<Notice?> = remember { MutableStateFlow(null) },
-) {
+fun InzaApp(graph: AppGraph, host: Host, notices: StateFlow<Notice?>) {
+    val nav = graph.nav
     val choice by graph.account.theme.collectAsState()
     val dark = when (choice) {
         ThemeChoice.System -> isSystemInDarkTheme()
@@ -211,7 +199,7 @@ fun InzaApp(
             ) {
                 val wide = maxWidth >= TwoPaneWidth
                 val ctx = ScreenContext(graph, nav, host, wide) { notice = it }
-                Route(ctx, nav.top, dark, fixtures)
+                Route(ctx, nav.top, dark)
                 notice?.let { n ->
                     NoticeBar(
                         n.text,
@@ -234,10 +222,16 @@ class ScreenContext(
     val notify: (Notice) -> Unit,
 ) {
     fun notify(text: String) = notify(Notice(text))
+
+    /**
+     * A notice for a change just made, with Undo. The undo runs in the
+     * graph's scope: the screen or dialog that made the change may be gone.
+     */
+    fun notifyUndoable(text: String) = notify(Notice(text, "Undo" to { graph.scope.launch { runCatching { graph.core.undo() } } }))
 }
 
 @Composable
-private fun Route(ctx: ScreenContext, route: Route, dark: Boolean, fixtures: () -> List<Fixture>) {
+private fun Route(ctx: ScreenContext, route: Route, dark: Boolean) {
     val nav = ctx.nav
     when (route) {
         Route.Home -> HomeScreen(ctx)
@@ -249,14 +243,6 @@ private fun Route(ctx: ScreenContext, route: Route, dark: Boolean, fixtures: () 
         is Route.Stats -> StatsScreen(ctx, route.deckId)
         Route.Issues -> IssuesScreen(ctx)
         Route.Settings -> SettingsScreen(ctx)
-        Route.Gallery -> if (BuildConfig.DEBUG) {
-            var galleryDark by remember(dark) { mutableStateOf(dark) }
-            val list = remember { fixtures() }
-            Screen("Card fixtures · ${list.size}", nav::pop, "fixtures", actions = {
-                Btn(if (galleryDark) "Light" else "Dark", { galleryDark = !galleryDark }, kind = BtnKind.Ghost, size = BtnSize.Sm)
-            }) {
-                InzaTheme(galleryDark) { FixtureGallery(list, ctx.graph.previewHooks) }
-            }
-        }
+        Route.Gallery -> if (BuildConfig.DEBUG) GalleryScreen(ctx, dark)
     }
 }

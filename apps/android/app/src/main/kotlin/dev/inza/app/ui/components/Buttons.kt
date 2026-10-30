@@ -9,9 +9,9 @@ import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.FlowRowScope
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
@@ -42,6 +42,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.coerceAtLeast
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import dev.inza.app.core.Grade
@@ -54,11 +55,15 @@ import kotlinx.coroutines.delay
 enum class BtnKind { Default, Solid, Ghost, Danger }
 
 enum class BtnSize(val height: Dp, val padding: Dp, val fontSize: Int) {
-    Sm(36.dp, 12.dp, 14),
-    Md(44.dp, 16.dp, 15),
+    Sm(InzaTokens.hSm, 12.dp, 14),
+    Md(InzaTokens.hMd, 16.dp, 15),
     Lg(52.dp, 20.dp, 16),
     Xl(60.dp, 24.dp, 17),
 }
+
+/** The tap area is at least [InzaTokens.hMd] tall; a smaller face is centered in it (`.btn--sm::after`). */
+private fun Modifier.hitArea(size: BtnSize, onClick: Modifier): Modifier =
+    then(onClick).heightIn(min = InzaTokens.hMd).padding(vertical = ((InzaTokens.hMd - size.height) / 2).coerceAtLeast(0.dp))
 
 /** The 2 px focus ring, 2 px outside the control (`:focus-visible`). Shown for keyboard focus only. */
 fun Modifier.focusRing(focused: Boolean, color: Color, radius: Dp): Modifier = drawWithContent {
@@ -121,14 +126,13 @@ fun Btn(
     val raised = kind != BtnKind.Ghost && enabled && !pressed
     Row(
         modifier
+            .hitArea(size, Modifier.clickable(interaction, indication = null, enabled = enabled, role = Role.Button, onClick = onClick))
             .focusRing(focused, c.focus, InzaTokens.r3)
-            .heightIn(min = 44.dp)
             .then(if (raised) Modifier.shadow(0.5.dp, shape, clip = false) else Modifier)
             .height(size.height)
             .clip(shape)
             .background(face)
             .border(1.dp, edge, shape)
-            .clickable(interaction, indication = null, enabled = enabled, role = Role.Button, onClick = onClick)
             .padding(horizontal = size.padding),
         horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.CenterHorizontally),
         verticalAlignment = Alignment.CenterVertically,
@@ -160,14 +164,16 @@ fun DangerBtn(text: String, confirm: String, onConfirm: () -> Unit, modifier: Mo
     val shape = RoundedCornerShape(InzaTokens.r3)
     Row(
         modifier
-            .heightIn(min = 44.dp)
+            .hitArea(
+                size,
+                Modifier.clickable(role = Role.Button) {
+                    armed = false
+                    onConfirm()
+                },
+            )
             .height(size.height)
             .clip(shape)
             .background(c.again)
-            .clickable(role = Role.Button) {
-                armed = false
-                onConfirm()
-            }
             .padding(horizontal = size.padding),
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -177,7 +183,7 @@ fun DangerBtn(text: String, confirm: String, onConfirm: () -> Unit, modifier: Mo
 
 /** `.kbd`: a key hint. */
 @Composable
-fun Kbd(key: String, onSolid: Boolean = false) {
+private fun Kbd(key: String, onSolid: Boolean = false) {
     val c = LocalInzaColors.current
     val shape = RoundedCornerShape(InzaTokens.r1)
     Box(

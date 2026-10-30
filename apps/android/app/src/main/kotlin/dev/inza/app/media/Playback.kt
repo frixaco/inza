@@ -14,6 +14,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withTimeoutOrNull
@@ -123,14 +124,7 @@ class Playback(context: Context, private val media: MediaRepository, private val
 
     /** Waits a moment for the video's view (it may still be loading), then plays it through. */
     private suspend fun playVideo(key: String) {
-        val handle = withTimeoutOrNull(VIDEO_WAIT_MS) {
-            var h = videos.value[key]
-            while (h == null) {
-                delay(50)
-                h = videos.value[key]
-            }
-            h
-        } ?: return
+        val handle = withTimeoutOrNull(VIDEO_WAIT_MS) { videos.first { key in it }.getValue(key) } ?: return
         try {
             playToEnd(handle)
         } finally {

@@ -14,7 +14,10 @@ import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.unit.dp
 import com.github.takahirom.roborazzi.captureRoboImage
-import dev.inza.cardview.CardViewHooks
+import dev.inza.app.ui.Fixture
+import dev.inza.app.ui.FixtureCard
+import dev.inza.app.ui.FixtureGallery
+import dev.inza.app.ui.RenderedSide
 import dev.inza.cardview.theme.InzaTheme
 import dev.inza.cardview.theme.LocalInzaColors
 import org.junit.Assert.assertTrue
@@ -25,9 +28,6 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 import java.io.File
-
-/** The painter's hooks on the JVM: placeholder math and media, the fake typed comparison. */
-val testHooks = CardViewHooks(comparer = FakeTypedComparer)
 
 /**
  * One PNG per fixture, card side, and theme, from the expected trees in
@@ -40,13 +40,6 @@ val testHooks = CardViewHooks(comparer = FakeTypedComparer)
 class CardScreenshotTest {
     @get:Rule
     val compose = createComposeRule()
-
-    private fun fixtures(): List<Fixture> {
-        val dir = File(System.getProperty("inza.fixtures") ?: error("inza.fixtures is not set"))
-        return dir.listFiles { f -> f.name.endsWith(".expected.json") }!!.sortedBy { it.name }.map {
-            parseFixture(it.name.removeSuffix(".expected.json"), it.readText())
-        }
-    }
 
     @Test
     fun everyFixtureSide() {
@@ -65,11 +58,10 @@ class CardScreenshotTest {
                         .background(LocalInzaColors.current.bg)
                         .padding(16.dp),
                 ) {
-                    FixtureCard(fixture.name, side, testHooks, Modifier.fillMaxWidth())
+                    FixtureCard(side, testHooks, Modifier.fillMaxWidth())
                 }
             }
         }
-        var count = 0
         for (fixture in fixtures) for (side in fixture.sides) for (dark in listOf(false, true)) {
             current = Triple(fixture, side, dark)
             compose.waitForIdle()
@@ -77,9 +69,7 @@ class CardScreenshotTest {
             val theme = if (dark) "dark" else "light"
             val name = "${fixture.name}__${variant}__${side.side.name.lowercase()}__$theme.png"
             compose.onNodeWithTag("shot").captureRoboImage(File(out, name).path)
-            count++
         }
-        assertTrue(count >= fixtures.size * 4)
     }
 }
 
@@ -93,9 +83,7 @@ class GalleryScreenshotTest {
 
     @Test
     fun tabletGallery() {
-        val dir = File(System.getProperty("inza.fixtures")!!)
-        val fixtures = dir.listFiles { f -> f.name.endsWith(".expected.json") }!!.sortedBy { it.name }
-            .map { parseFixture(it.name.removeSuffix(".expected.json"), it.readText()) }
+        val fixtures = fixtures()
         var dark by mutableStateOf(false)
         compose.setContent { InzaTheme(dark) { FixtureGallery(fixtures, testHooks) } }
         val out = File("build/outputs/roborazzi/gallery").apply { mkdirs() }

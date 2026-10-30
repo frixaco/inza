@@ -1,13 +1,12 @@
 package dev.inza.app
 
-import androidx.test.core.app.ApplicationProvider
 import dev.inza.app.account.Account
-import dev.inza.app.account.Secrets
 import dev.inza.app.account.SignIn
 import dev.inza.app.account.Tokens
 import dev.inza.app.core.Core
 import dev.inza.app.sync.SyncController
 import dev.inza.app.sync.SyncOutcome
+import dev.inza.app.sync.isLiveReply
 import dev.inza.ffi.AccountStore
 import dev.inza.ffi.AccountStoreInterface
 import dev.inza.ffi.HttpTransport
@@ -22,10 +21,10 @@ import kotlinx.coroutines.test.runTest
 import okhttp3.OkHttpClient
 import okhttp3.WebSocket
 import okhttp3.WebSocketListener
-import okio.ByteString
-import okio.ByteString.Companion.toByteString
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
+import okio.ByteString
+import okio.ByteString.Companion.toByteString
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
@@ -38,20 +37,6 @@ import java.io.File
 import java.lang.reflect.Proxy
 import java.nio.file.Files
 import kotlin.random.Random
-
-/** Tokens in the clear: Robolectric has no Android Keystore. */
-object PlainSecrets : Secrets {
-    override fun seal(plain: String) = plain
-    override fun open(sealed: String) = sealed
-}
-
-/** An account signed in to [server] with a token that does not run out. */
-fun signedInAccount(server: String): Account {
-    val account = Account(ApplicationProvider.getApplicationContext(), PlainSecrets)
-    account.setServerUrl(server).getOrThrow()
-    account.storeTokens(Tokens("token"), account = "tester", tokenEndpoint = null)
-    return account
-}
 
 /**
  * The sync triggers, debounce, period, and backoff of [SyncController]
@@ -154,7 +139,6 @@ class SyncControllerTest {
             database = database ?: account.databaseName(),
             signIn = SignIn(account, OkHttpClient(), ""),
             syncStore = lazyOf(store),
-            mediaStore = lazyOf(store),
             unmetered = { false },
             scope = backgroundScope,
             clock = { EPOCH + testScheduler.currentTime },
@@ -234,9 +218,9 @@ class SyncControllerTest {
         val caps = listOf(1_000L, 2_000, 4_000, 8_000, 16_000, 32_000, 64_000, 128_000, 256_000, 300_000, 300_000)
         assertEquals(caps.map { it + 1 }, bounds.take(caps.size))
         val waits = syncs.zipWithNext { a, b -> b - a }
-        assertEquals(bounds.map { (it) / 2 }.take(waits.size), waits)
+        assertEquals(bounds.map { it / 2 }.take(waits.size), waits)
         val outcome = sync.status.value.outcome
-        assertTrue("$outcome", outcome is SyncOutcome.WillRetry && outcome.message == "The server could not be reached.")
+        assertTrue("$outcome", outcome is SyncOutcome.WillRetry && outcome.message == "The server cannot be reached.")
         assertNull("an unreachable server is not a sync", sync.status.value.lastSyncedMs)
 
         // A success resets the backoff: the next failure waits at most 1 s again.
@@ -480,13 +464,13 @@ class SyncControllerTest {
 
     @Test
     fun liveRepliesAndPushesAreToldApart() {
-        assertEquals(true, dev.inza.app.sync.isLiveReply(REPLY))
-        assertEquals(false, dev.inza.app.sync.isLiveReply(PUSH))
+        assertEquals(true, isLiveReply(REPLY))
+        assertEquals(false, isLiveReply(PUSH))
         // A map of 24 entries has its length in the next byte.
-        assertEquals(false, dev.inza.app.sync.isLiveReply(byteArrayOf(0xb8.toByte(), 24, 0x00, 0x40)))
-        assertEquals(true, dev.inza.app.sync.isLiveReply(byteArrayOf(0xbf.toByte(), 0x00, 0x01)))
-        assertNull("a zstd frame", dev.inza.app.sync.isLiveReply(byteArrayOf(0x28, 0xb5.toByte(), 0x2f, 0xfd.toByte(), 0)))
-        assertNull(dev.inza.app.sync.isLiveReply(ByteArray(0)))
+        assertEquals(false, isLiveReply(byteArrayOf(0xb8.toByte(), 24, 0x00, 0x40)))
+        assertEquals(true, isLiveReply(byteArrayOf(0xbf.toByte(), 0x00, 0x01)))
+        assertNull("a zstd frame", isLiveReply(byteArrayOf(0x28, 0xb5.toByte(), 0x2f, 0xfd.toByte(), 0)))
+        assertNull(isLiveReply(ByteArray(0)))
     }
 
     private companion object {

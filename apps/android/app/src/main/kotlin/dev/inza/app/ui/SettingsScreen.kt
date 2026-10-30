@@ -25,13 +25,15 @@ import androidx.compose.ui.unit.dp
 import dev.inza.app.BuildConfig
 import dev.inza.app.account.SignIn
 import dev.inza.app.account.ThemeChoice
+import dev.inza.app.core.UserError
 import dev.inza.app.core.UserSettingsView
-import dev.inza.app.core.userMessage
+import dev.inza.app.core.toUserError
 import dev.inza.app.ui.components.Btn
 import dev.inza.app.ui.components.BtnKind
 import dev.inza.app.ui.components.BtnSize
 import dev.inza.app.ui.components.Centered
 import dev.inza.app.ui.components.Divider
+import dev.inza.app.ui.components.ErrorText
 import dev.inza.app.ui.components.Field
 import dev.inza.app.ui.components.NumberField
 import dev.inza.app.ui.components.Panel
@@ -43,6 +45,7 @@ import dev.inza.app.ui.components.Switch
 import dev.inza.app.ui.components.T
 import dev.inza.app.ui.components.Type
 import dev.inza.cardview.theme.LocalInzaColors
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 import java.util.TimeZone
 
@@ -55,17 +58,21 @@ fun SettingsScreen(ctx: ScreenContext) {
     val sync by graph.sync.status.collectAsState()
     val theme by graph.account.theme.collectAsState()
     val loaded by graph.core.observe { userSettings() to mediaStatus() }
-    var message by remember { mutableStateOf<String?>(null) }
+    var error by remember { mutableStateOf<UserError?>(null) }
     var busy by remember { mutableStateOf(false) }
 
+    /** Runs a sign-in step alone; its result goes to the notice bar, a failure under the sync panel. */
     fun work(block: suspend () -> String?) {
         if (busy) return
         busy = true
         scope.launch {
-            message = try {
-                block()
+            try {
+                block()?.let(ctx::notify)
+                error = null
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
-                e.userMessage()
+                error = e.toUserError()
             } finally {
                 busy = false
             }
@@ -73,7 +80,15 @@ fun SettingsScreen(ctx: ScreenContext) {
     }
 
     fun saveSettings(view: UserSettingsView) {
-        scope.launch { runCatching { graph.core.setUserSettings(view) }.onFailure { message = it.userMessage() } }
+        scope.launch {
+            try {
+                graph.core.setUserSettings(view)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                error = e.toUserError()
+            }
+        }
     }
 
     Screen("Settings", ctx.nav::pop, "settings") {
@@ -84,7 +99,7 @@ fun SettingsScreen(ctx: ScreenContext) {
                     val s = session
                     if (s != null) {
                         SettingRow("Signed in as ${s.account}", graph.account.server.collectAsState().value) {
-                            Btn("Sign out", { graph.account.signOut(); message = "Signed out. Your decks stay on this device." }, size = BtnSize.Sm)
+                            Btn("Sign out", { graph.account.signOut(); ctx.notify("Signed out. Your decks stay on this device.") }, size = BtnSize.Sm)
                         }
                         Divider()
                         val line = syncLine(sync, signedIn = true, System.currentTimeMillis())
@@ -95,7 +110,7 @@ fun SettingsScreen(ctx: ScreenContext) {
                         SignInForm(ctx, busy, ::work)
                     }
                 }
-                message?.let { T(it, Type.small, c.ink2, Modifier.padding(top = 8.dp)) }
+                error?.let { ErrorText(it, Modifier.padding(top = 8.dp)) }
 
                 val media = loaded.value?.second
                 if (media != null) {
@@ -191,25 +206,24 @@ private fun SignInForm(ctx: ScreenContext, busy: Boolean, work: (suspend () -> S
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             Field(server, { server = it }, "https://inza.example.com", Modifier.weight(1f), mono = true, keyboardType = KeyboardType.Uri)
             if (server.trim().trimEnd('/') != saved) {
-                Btn("Use", { work { graph.account.setServerUrl(server).fold({ server = it; null }, { it.message }) } }, size = BtnSize.Md)
+                Btn("Use", { work { server = graph.account.setServerUrl(server).getOrThrow(); null } }, size = BtnSize.Md)
             }
         }
         val p = provider
+        val found = p?.getOrNull()
         when {
             p == null -> T("Looking up the server…", Type.small, c.ink3)
-            p.isFailure -> T(p.exceptionOrNull()?.userMessage().orEmpty(), Type.small, c.againInk)
-            else -> when (val found = p.getOrThrow()) {
-                is SignIn.Provider.Dev -> {
-                    T("This server signs in by account name only. Use it for development, never on a public server.", Type.small, c.ink3)
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Field(name, { name = it }, "Account name", Modifier.weight(1f))
-                        Btn("Sign in", { work { signIn(ctx, name.trim()) } }, kind = BtnKind.Solid, enabled = name.isNotBlank() && !busy)
-                    }
+            found == null -> p.exceptionOrNull()?.let { ErrorText(it.toUserError()) }
+            found is SignIn.Provider.Dev -> {
+                T("This server signs in by account name only. Use it for development, never on a public server.", Type.small, c.ink3)
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Field(name, { name = it }, "Account name", Modifier.weight(1f))
+                    Btn("Sign in", { work { signIn(ctx, name.trim()) } }, kind = BtnKind.Solid, enabled = name.isNotBlank() && !busy)
                 }
-                is SignIn.Provider.Browser -> {
-                    T("Signs in with ${found.issuer.removePrefix("https://")} in the browser.", Type.small, c.ink3)
-                    Btn("Sign in", { work { signIn(ctx, "") } }, Modifier.fillMaxWidth(), kind = BtnKind.Solid, enabled = !busy)
-                }
+            }
+            found is SignIn.Provider.Browser -> {
+                T("Signs in with ${found.issuer.removePrefix("https://")} in the browser.", Type.small, c.ink3)
+                Btn("Sign in", { work { signIn(ctx, "") } }, Modifier.fillMaxWidth(), kind = BtnKind.Solid, enabled = !busy)
             }
         }
     }

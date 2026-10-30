@@ -31,7 +31,6 @@ data class InzaColors(
     val ink2: Color,
     val ink3: Color,
     val orange: Color,
-    val orangeInk: Color,
     val focus: Color,
     val again: Color,
     val hard: Color,
@@ -45,9 +44,7 @@ data class InzaColors(
     val hardInk: Color,
     val goodInk: Color,
     val easyInk: Color,
-    val onGood: Color,
     val heat2: Color,
-    val scrim: Color,
 ) {
     companion object {
         val Light = InzaColors(
@@ -62,7 +59,6 @@ data class InzaColors(
             ink2 = Color(0xFF45433E),
             ink3 = Color(0xFF5F5C56),
             orange = Color(0xFFFF5A00),
-            orangeInk = Color(0xFF953200),
             focus = Color(0xFFD14800),
             again = Color(0xFFC1272D),
             hard = Color(0xFFF2B630),
@@ -76,9 +72,7 @@ data class InzaColors(
             hardInk = Color(0xFF7A4F00),
             goodInk = Color(0xFF1D6535),
             easyInk = Color(0xFF1A55B0),
-            onGood = Color(0xFFFFFFFF),
             heat2 = Color(0xFFA19D94),
-            scrim = Color(0x661C1B19),
         )
 
         val Dark = InzaColors(
@@ -93,7 +87,6 @@ data class InzaColors(
             ink2 = Color(0xFFC2BEB6),
             ink3 = Color(0xFF9A968E),
             orange = Color(0xFFFF5A00),
-            orangeInk = Color(0xFFFF7A33),
             focus = Color(0xFFFF7A33),
             again = Color(0xFFC62F33),
             hard = Color(0xFFE9AD27),
@@ -107,9 +100,7 @@ data class InzaColors(
             hardInk = Color(0xFFF2C14E),
             goodInk = Color(0xFF73D394),
             easyInk = Color(0xFF82B8FF),
-            onGood = Color(0xFFFFFFFF),
             heat2 = Color(0xFF615F59),
-            scrim = Color(0xA6000000),
         )
     }
 }
@@ -151,7 +142,7 @@ fun colorShades(name: ColorName, dark: Boolean): ColorShades {
 fun defaultMarkBackground(dark: Boolean): Color = colorShades(ColorName.Yellow, dark).background
 
 /** The color name of a code highlight kind (`HighlightKind::color_name`). `null` is ordinary ink. */
-fun highlightColorName(kind: HighlightKind): ColorName? = when (kind) {
+private fun highlightColorName(kind: HighlightKind): ColorName? = when (kind) {
     HighlightKind.Comment -> ColorName.Gray
     HighlightKind.Keyword -> ColorName.Purple
     HighlightKind.Operator -> null
@@ -201,24 +192,14 @@ object InzaFonts {
     )
 }
 
-/** Sizes, spacing, and radii of tokens.css. */
+/** Sizes, control heights, and radii of tokens.css. */
 object InzaTokens {
     val textLabel = 13.sp
-    val textMeta = 13.sp
     val textBody = 16.sp
     val textHeading = 20.sp
-    val textTitle = 28.sp
     val textCardWord = 72.sp
     val textCardSentence = 26.sp
     val textCardAnswer = 22.sp
-
-    val s1 = 4.dp
-    val s2 = 8.dp
-    val s3 = 12.dp
-    val s4 = 16.dp
-    val s6 = 24.dp
-    val s8 = 32.dp
-    val s12 = 48.dp
 
     val hSm = 36.dp
     val hMd = 44.dp

@@ -7,6 +7,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.aspectRatio
@@ -23,7 +24,9 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
@@ -32,7 +35,6 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.clipRect
-import androidx.compose.ui.graphics.drawscope.withTransform
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -40,6 +42,7 @@ import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import dev.inza.cardview.model.MaskState
@@ -201,7 +204,7 @@ internal fun AudioButton(slot: MediaSlot) {
 }
 
 /** Note-level media: one row between the front and the answer. */
-@OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun MediaRow(slots: List<MediaSlot>) {
     Column(
@@ -220,7 +223,7 @@ internal fun MediaRow(slots: List<MediaSlot>) {
 }
 
 @Composable
-private fun PlayGlyph(color: Color, size: androidx.compose.ui.unit.Dp) {
+private fun PlayGlyph(color: Color, size: Dp) {
     Canvas(Modifier.size(size)) {
         val w = this.size.width
         val h = this.size.height
@@ -238,7 +241,7 @@ private fun PlayGlyph(color: Color, size: androidx.compose.ui.unit.Dp) {
 private fun ImageGlyph(color: Color) {
     Canvas(Modifier.size(width = 36.dp, height = 28.dp)) {
         val stroke = 1.5.dp.toPx()
-        drawRoundRect(color, style = Stroke(stroke), cornerRadius = androidx.compose.ui.geometry.CornerRadius(3.dp.toPx()))
+        drawRoundRect(color, style = Stroke(stroke), cornerRadius = CornerRadius(3.dp.toPx()))
         drawCircle(color, radius = size.height * 0.1f, center = Offset(size.width * 0.7f, size.height * 0.32f))
         val path = Path().apply {
             moveTo(size.width * 0.12f, size.height * 0.82f)
@@ -286,13 +289,13 @@ internal fun OcclusionView(node: OcclusionNode) {
 private fun shapePath(shape: Shape, scale: Float): Path = Path().apply {
     when (shape) {
         is Shape.Rect -> addRect(
-            androidx.compose.ui.geometry.Rect(
+            Rect(
                 Offset(shape.x.toFloat() * scale, shape.y.toFloat() * scale),
                 Size(shape.w.toFloat() * scale, shape.h.toFloat() * scale),
             ),
         )
         is Shape.Ellipse -> addOval(
-            androidx.compose.ui.geometry.Rect(
+            Rect(
                 Offset(shape.x.toFloat() * scale, shape.y.toFloat() * scale),
                 Size(shape.w.toFloat() * scale, shape.h.toFloat() * scale),
             ),
@@ -325,13 +328,11 @@ private fun DrawScope.drawMask(path: Path, state: MaskState, active: Boolean, co
             drawPath(path, colors.focus, style = Stroke(stroke))
         }
         MaskState.Uncovered -> if (active) {
-            withTransform({}) {
-                drawPath(
-                    path,
-                    colors.focus,
-                    style = Stroke(stroke, pathEffect = PathEffect.dashPathEffect(floatArrayOf(4 * stroke, 2.5f * stroke))),
-                )
-            }
+            drawPath(
+                path,
+                colors.focus,
+                style = Stroke(stroke, pathEffect = PathEffect.dashPathEffect(floatArrayOf(4 * stroke, 2.5f * stroke))),
+            )
         }
     }
 }

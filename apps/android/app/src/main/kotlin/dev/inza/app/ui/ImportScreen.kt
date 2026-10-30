@@ -2,7 +2,6 @@ package dev.inza.app.ui
 
 import android.content.Context
 import androidx.compose.foundation.border
-import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -14,6 +13,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -28,7 +28,6 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
-import dev.inza.app.core.Core
 import dev.inza.app.core.FieldConflict
 import dev.inza.app.core.ImportChoices
 import dev.inza.app.core.ImportPreview
@@ -127,23 +126,21 @@ fun ImportScreen(ctx: ScreenContext, source: ImportSource) {
                         }
                     }
                 },
-                onApply = { apply(core, p, ctx, scope) { phase = it } },
+                onApply = {
+                    scope.launch {
+                        phase = ImportPhase.Applying(p.preview.title)
+                        try {
+                            core.applyImport(p.pkg, p.choices)
+                            ctx.notify("Imported ${p.preview.title}.")
+                            ctx.nav.pop()
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (e: Exception) {
+                            phase = ImportPhase.Failed(e.toUserError())
+                        }
+                    }
+                },
             )
-        }
-    }
-}
-
-private fun apply(core: Core, p: ImportPhase.Preview, ctx: ScreenContext, scope: kotlinx.coroutines.CoroutineScope, set: (ImportPhase) -> Unit) {
-    scope.launch {
-        set(ImportPhase.Applying(p.preview.title))
-        try {
-            core.applyImport(p.pkg, p.choices)
-            ctx.notify("Imported ${p.preview.title}.")
-            ctx.nav.pop()
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            set(ImportPhase.Failed(e.toUserError()))
         }
     }
 }

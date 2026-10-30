@@ -46,6 +46,9 @@ data class DueCounts(val new: Int = 0, val learning: Int = 0, val review: Int = 
     val total: Int get() = new + learning + review
 }
 
+/** A deck with today's counts. */
+data class DeckSummary(val deck: DeckView, val counts: DueCounts)
+
 /** One deck's counts, from the core's `deck_counts`. */
 @Serializable
 data class DeckCounts(@SerialName("deck_id") val deckId: String, val counts: DueCounts)
@@ -350,6 +353,16 @@ enum class StateFilter {
     @SerialName("buried") Buried,
     @SerialName("archived") Archived,
 }
+
+/** A browser search (`SearchQuery`): the rows after [offset], at most [limit] (0: all). */
+@Serializable
+data class SearchQuery(
+    val deck: String? = null,
+    val text: String? = null,
+    val state: StateFilter? = null,
+    val offset: Int = 0,
+    val limit: Int = 0,
+)
 
 @Serializable
 data class CardRow(

@@ -18,8 +18,6 @@ val CardJson: Json = Json {
     classDiscriminator = "type"
 }
 
-fun decodeCard(json: String): Card = CardJson.decodeFromString(Card.serializer(), json)
-
 @Serializable
 enum class Side {
     @SerialName("front") Front,

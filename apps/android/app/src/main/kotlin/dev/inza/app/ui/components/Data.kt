@@ -1,11 +1,9 @@
 package dev.inza.app.ui.components
 
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.ExperimentalFoundationApi
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
-import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsFocusedAsState
@@ -20,6 +18,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -31,17 +30,17 @@ import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
-import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.Dp
-import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import dev.inza.app.core.DueCounts
@@ -50,7 +49,7 @@ import dev.inza.cardview.theme.InzaFonts
 import dev.inza.cardview.theme.InzaTokens
 import dev.inza.cardview.theme.LocalInzaColors
 
-enum class BadgeKind { Neutral, New, Learn, Review, Warn, Suspended }
+enum class BadgeKind { Neutral, New, Learn, Review, Suspended }
 
 /** `.badge`, with the queue dot for queue kinds. */
 @Composable
@@ -60,7 +59,6 @@ fun Badge(text: String, kind: BadgeKind = BadgeKind.Neutral, modifier: Modifier 
         BadgeKind.New -> c.easyInk to c.easy.copy(alpha = 0.12f)
         BadgeKind.Learn -> c.againInk to c.again.copy(alpha = 0.12f)
         BadgeKind.Review -> c.goodInk to c.good.copy(alpha = 0.12f)
-        BadgeKind.Warn -> c.hardInk to c.hard.copy(alpha = 0.16f)
         BadgeKind.Suspended -> c.ink3 to Color.Transparent
         BadgeKind.Neutral -> c.ink2 to c.sunk
     }
@@ -74,7 +72,7 @@ fun Badge(text: String, kind: BadgeKind = BadgeKind.Neutral, modifier: Modifier 
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(6.dp),
     ) {
-        if (kind in setOf(BadgeKind.New, BadgeKind.Learn, BadgeKind.Review, BadgeKind.Warn)) Led(fg)
+        if (kind in setOf(BadgeKind.New, BadgeKind.Learn, BadgeKind.Review)) Led(fg)
         T(text, TextStyle(fontFamily = InzaFonts.ui, fontWeight = FontWeight.Medium, fontSize = 13.sp, lineHeight = 13.sp), fg, maxLines = 1)
     }
 }
@@ -212,11 +210,11 @@ fun Tabs(items: List<Pair<String, String?>>, selected: Int, onSelect: (Int) -> U
 
 /** `.stat`: a legend above a value. */
 @Composable
-fun Stat(label: String, value: String, modifier: Modifier = Modifier, valueColor: Color? = null) {
+fun Stat(label: String, value: String, modifier: Modifier = Modifier) {
     val c = LocalInzaColors.current
     Column(modifier.semantics(mergeDescendants = true) {}, verticalArrangement = Arrangement.spacedBy(2.dp)) {
         T(label, Type.legend, c.ink3, maxLines = 1)
-        T(value, Type.stat, valueColor ?: c.ink, maxLines = 1)
+        T(value, Type.stat, c.ink, maxLines = 1)
     }
 }
 
