@@ -8,6 +8,7 @@ use inza_core::sched::Phase;
 use super::{Pkg, keys_deck, open, open_with, plain_deck};
 use crate::account::Account;
 use crate::app::{Route, Screen};
+use crate::state::StateEvent;
 
 #[gpui_kit::test]
 fn study_keys_reveal_grade_and_undo(cx: &mut TestAppContext) {
@@ -351,6 +352,44 @@ fn an_image_shows_once_it_is_decoded(cx: &mut TestAppContext) {
     h.run();
     assert_eq!(study.read_with(h.cx, |s, _| s.images_shown()), 1);
     h.keys("space");
+    assert_eq!(study.read_with(h.cx, |s, _| s.images_shown()), 1);
+}
+
+/// An image this device lacks shows once the sync worker fetches it, on
+/// the side on screen.
+#[gpui_kit::test]
+fn a_fetched_image_shows_on_the_card_on_screen(cx: &mut TestAppContext) {
+    let mut png = std::io::Cursor::new(Vec::new());
+    image::RgbaImage::new(40, 30)
+        .write_to(&mut png, image::ImageFormat::Png)
+        .unwrap();
+    let png = png.into_inner();
+    let deck = Pkg {
+        id: "test/pic",
+        title: "Pic",
+        notes: "notes:\n  - id: pic\n    type: prompt_response\n    prompt: What is this?\n    \
+                answer:\n      - html: A picture\n        media:\n          - kind: image\n            \
+                src: assets/images/pic.png\n            alt: A picture\n"
+            .into(),
+        assets: vec![("assets/images/pic.png", png.clone())],
+    };
+    let mut h = open_with(cx, &[deck]);
+    h.store(|s| {
+        s.device()
+            .connection()
+            .execute("DELETE FROM core_media", [])
+            .unwrap()
+    });
+    h.go(Route::Study(None));
+    let study = h.study();
+    h.keys("space");
+    h.run();
+    assert_eq!(study.read_with(h.cx, |s, _| s.images_shown()), 0);
+
+    h.store(|s| s.put_media(&png).unwrap());
+    h.state
+        .update(h.cx, |_, cx| cx.emit(StateEvent::MediaFetched));
+    h.run();
     assert_eq!(study.read_with(h.cx, |s, _| s.images_shown()), 1);
 }
 

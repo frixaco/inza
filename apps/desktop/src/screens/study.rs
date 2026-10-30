@@ -729,33 +729,28 @@ impl StudyView {
         self.read_ahead(window, cx);
     }
 
-    /// Media of the card on screen arrived: show it.
+    /// Media of the card on screen arrived: each side reads which of its
+    /// media are still missing, and the new images show.
     fn reload_media(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(id) = self.card_id().map(str::to_string) else {
-            return;
-        };
-        let reloaded = self.state.update(cx, |state, cx| {
-            let front = state.store().show_card(&id, Side::Front).ok()?;
-            let back = state.store().show_card(&id, Side::Back).ok()?;
-            let images = (state.card_images(&front, cx), state.card_images(&back, cx));
-            Some((front.media, back.media, images))
-        });
-        let (Some((front_media, back_media, (front_images, back_images))), Some(card)) =
-            (reloaded, &mut self.card)
-        else {
-            return;
-        };
-        card.front.media = front_media;
-        card.front_images = front_images;
-        match &mut card.back {
-            Some(back) => {
-                back.card.media = back_media;
-                back.images = back_images;
+        let Some(card) = &mut self.card else { return };
+        let id = card.entry.card_id.clone();
+        {
+            let state = self.state.read(cx);
+            let mut store = state.store();
+            if let Ok(front) = store.show_card(&id, Side::Front) {
+                card.front.media = front.media;
             }
-            // The back read ahead names the media as missing.
-            None => self.read_ahead(window, cx),
+            if let Some(back) = &mut card.back
+                && let Ok(b) = store.show_card(&id, Side::Back)
+            {
+                back.card.media = b.media;
+            }
         }
-        cx.notify();
+        if card.back.is_none() {
+            // The back read ahead names the media as missing.
+            self.read_ahead(window, cx);
+        }
+        self.refresh_images(cx);
     }
 
     /// Images of the card on screen that were decoded since it showed.
