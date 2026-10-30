@@ -365,19 +365,4 @@ final class SyncControllerTests: XCTestCase {
                           credential: Credential(accessToken: "a", expires: .distantFuture))
         XCTAssertNil(controller.otherAccount(than: same))
     }
-
-    // MARK: Settings
-
-    /// Earlier builds stored `{token, expires}` in the keychain: still a
-    /// sign-in, and no token stays in user defaults.
-    func testEarlierTokenFormatStillSignsIn() throws {
-        let expires = Date(timeIntervalSince1970: 2_000_000_000)
-        struct Old: Encodable { var token: String; var expires: Date }
-        settings.keychain.set(try JSONEncoder().encode(Old(token: "old-token", expires: expires)), for: "token")
-        settings.defaults.set("leaked", forKey: "sync.token")
-        XCTAssertEqual(settings.credential?.accessToken, "old-token")
-        XCTAssertEqual(settings.credential?.expires, expires)
-        XCTAssertNil(settings.defaults.object(forKey: "sync.token"))
-        XCTAssertEqual(settings.method, .dev, "earlier builds had only the dev issuer")
-    }
 }

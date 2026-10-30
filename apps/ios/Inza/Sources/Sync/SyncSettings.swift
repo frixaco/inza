@@ -28,28 +28,15 @@ final class SyncSettings: @unchecked Sendable {
         set { defaults.set(newValue, forKey: "sync.subject") }
     }
 
-    /// Earlier builds had only the dev issuer.
+    /// Set at sign-in.
     var method: SignInMethod {
         get { defaults.string(forKey: "sync.method").flatMap(SignInMethod.init(rawValue:)) ?? .dev }
         set { defaults.set(newValue.rawValue, forKey: "sync.method") }
     }
 
     var credential: Credential? {
-        get {
-            dropLegacyToken()
-            return keychain.data("token").flatMap { try? JSONDecoder().decode(Credential.self, from: $0) }
-        }
-        set {
-            dropLegacyToken()
-            keychain.set(newValue.flatMap { try? JSONEncoder().encode($0) }, for: "token")
-        }
-    }
-
-    /// Earlier builds kept the token in user defaults: remove it.
-    private func dropLegacyToken() {
-        guard defaults.object(forKey: "sync.token") != nil || defaults.object(forKey: "sync.tokenExpires") != nil else { return }
-        defaults.removeObject(forKey: "sync.token")
-        defaults.removeObject(forKey: "sync.tokenExpires")
+        get { keychain.data("token").flatMap { try? JSONDecoder().decode(Credential.self, from: $0) } }
+        set { keychain.set(newValue.flatMap { try? JSONEncoder().encode($0) }, for: "token") }
     }
 
     /// `server account`: one account on one server.

@@ -19,11 +19,6 @@ struct Credential: Codable, Equatable, Sendable {
     var refreshToken: String?
     var tokenEndpoint: String?
     var clientID: String?
-
-    // `token` and `expires`: the keys of earlier builds.
-    enum CodingKeys: String, CodingKey {
-        case accessToken = "token", expires, refreshToken, tokenEndpoint, clientID
-    }
 }
 
 /// How the account signs in on its server.
