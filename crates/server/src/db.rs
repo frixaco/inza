@@ -84,6 +84,11 @@ pub fn migrator() -> Migrator {
                 "events group end",
                 include_str!("../migrations/0006_events_group_end.sql"),
             ),
+            m(
+                7,
+                "idempotency created",
+                include_str!("../migrations/0007_idempotency_created.sql"),
+            ),
         ]),
         ..Migrator::DEFAULT
     }
