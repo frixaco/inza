@@ -146,6 +146,7 @@ impl StudyView {
                 |this, _, ev: &StateEvent, window, cx| match ev {
                     StateEvent::Synced => this.after_sync(window, cx),
                     StateEvent::MediaFetched => this.reload_media(window, cx),
+                    StateEvent::ImagesReady => this.refresh_images(cx),
                 },
             )];
         let mut view = StudyView {
@@ -242,6 +243,15 @@ impl StudyView {
             .into_iter()
             .map(|(_, c)| (c.typed.clone(), c.correct))
             .collect()
+    }
+
+    /// Decoded images of the side on screen, for tests.
+    #[cfg(test)]
+    pub fn images_shown(&self) -> usize {
+        self.card.as_ref().map_or(0, |c| match &c.back {
+            Some(back) => back.images.len(),
+            None => c.front_images.len(),
+        })
     }
 
     /// The card tree of the front on screen, as JSON.
@@ -745,6 +755,18 @@ impl StudyView {
             // The back read ahead names the media as missing.
             None => self.read_ahead(window, cx),
         }
+        cx.notify();
+    }
+
+    /// Images of the card on screen that were decoded since it showed.
+    fn refresh_images(&mut self, cx: &mut Context<Self>) {
+        let Some(card) = &mut self.card else { return };
+        self.state.update(cx, |state, cx| {
+            card.front_images = state.card_images(&card.front, cx);
+            if let Some(back) = &mut card.back {
+                back.images = state.card_images(&back.card, cx);
+            }
+        });
         cx.notify();
     }
 

@@ -301,21 +301,24 @@ fn bench(run_dir: &Path, r: &mut Report) -> Result<()> {
     cx.update_window(handle, |_, window, _| window.remove_window())?;
 
     // ---- heavy cards ----
+    let mut photo = None;
     for id in HEAVY {
         let card_id = format!("{HEAVY_DECK}:{id}:");
-        let (shown, images, show) = cx.update(|cx| {
-            state.update(cx, |s, cx| {
-                let t = Instant::now();
-                let shown = s.store().show_card(&card_id, Side::Back);
-                let show = t.elapsed();
-                shown.map(|shown| {
-                    let images = s.card_images(&shown, cx);
-                    (shown, images, show)
-                })
-            })
-        })?;
+        let t = Instant::now();
+        let shown = state.read_with(&cx, |s, _| s.store().show_card(&card_id, Side::Back))?;
+        let show = t.elapsed();
+        // An image not decoded yet decodes off the main thread.
+        let t = Instant::now();
+        let mut images = cx.update(|cx| state.update(cx, |s, cx| s.card_images(&shown, cx)));
+        let images_sync = t.elapsed();
+        cx.run_until_parked();
+        let images_total = t.elapsed();
+        if images.is_empty() {
+            images = cx.update(|cx| state.update(cx, |s, cx| s.card_images(&shown, cx)));
+        }
+        let decoded = !images.is_empty();
         let shot = HeavyShot {
-            card: shown.card,
+            card: shown.card.clone(),
             images,
         };
         let t = Instant::now();
@@ -330,35 +333,28 @@ fn bench(run_dir: &Path, r: &mut Report) -> Result<()> {
             .map(|_| draw(&mut cx, h))
             .collect::<Result<Vec<_>>>()?;
         r.ms(&format!("heavy {id}: core show_card"), show);
+        if decoded {
+            r.ms(&format!("heavy {id}: images (sync)"), images_sync);
+            r.ms(&format!("heavy {id}: images decoded (total)"), images_total);
+            photo = Some(shown);
+        }
         r.ms(&format!("heavy {id}: open + first frame"), open);
         r.spread(&format!("heavy {id}: redraw"), frames);
         cx.update_window(h, |_, window, _| window.remove_window())?;
     }
 
     // ---- images ----
-    // Not the heavy card's picture, which the cache holds already.
     let bytes = big_png(2400, 1601)?;
     let t = Instant::now();
     let img = crate::media::decode(&bytes).context("decode")?;
     r.ms("image: decode 2400×1601 PNG", t.elapsed());
     drop(img);
-    let sha = state.read_with(&cx, |s, _| s.store().put_media(&bytes))?;
+    let photo = photo.context("the heavy image did not decode")?;
     let t = Instant::now();
     cx.update(|cx| {
-        state.update(cx, |s, _| {
-            let store = s.store_handle();
-            let store = crate::lock(&store);
-            s.images.get(&store, &sha);
-        })
-    });
-    r.ms("image: cache miss (read + decode)", t.elapsed());
-    let t = Instant::now();
-    cx.update(|cx| {
-        state.update(cx, |s, _| {
-            let store = s.store_handle();
-            let store = crate::lock(&store);
+        state.update(cx, |s, cx| {
             for _ in 0..1000 {
-                s.images.get(&store, &sha);
+                s.card_images(&photo, cx);
             }
         })
     });

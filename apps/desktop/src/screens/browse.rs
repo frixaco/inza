@@ -170,10 +170,10 @@ impl BrowseView {
                     _ => {}
                 },
             ),
-            cx.subscribe(&state, |this, _, ev: &StateEvent, cx| {
-                if matches!(ev, StateEvent::Synced) {
-                    this.search(cx);
-                }
+            cx.subscribe(&state, |this, _, ev: &StateEvent, cx| match ev {
+                StateEvent::Synced => this.search(cx),
+                StateEvent::ImagesReady => this.refresh_preview_images(cx),
+                StateEvent::MediaFetched => {}
             }),
         ];
         BrowseView {
@@ -420,6 +420,14 @@ impl BrowseView {
         }
         self.selected = Some((index, row));
         cx.notify();
+    }
+
+    /// Images of the preview that were decoded since it showed.
+    fn refresh_preview_images(&mut self, cx: &mut Context<Self>) {
+        if let Some((shown, images)) = &mut self.preview {
+            *images = self.state.update(cx, |s, cx| s.card_images(shown, cx));
+            cx.notify();
+        }
     }
 
     fn step(&mut self, by: isize, cx: &mut Context<Self>) {

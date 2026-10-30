@@ -18,7 +18,7 @@ use inza_core::{DeckView, RecordStatus, ShownCard, Store, StudyFilter};
 use crate::account::{Account, ThemeChoice};
 use crate::audio::Audio;
 use crate::lock;
-use crate::media::ImageCache;
+use crate::media::{self, ImageCache};
 use crate::net::Prompt;
 use crate::sync::{Event, SyncError, SyncHandle};
 
@@ -83,6 +83,8 @@ pub enum StateEvent {
     Synced,
     /// Media that a shown card needed arrived.
     MediaFetched,
+    /// Images that a shown card needed were decoded.
+    ImagesReady,
 }
 
 pub struct AppState {
@@ -329,20 +331,56 @@ impl AppState {
         }
     }
 
-    /// Decoded images of a side, by asset path.
+    /// The decoded images of a side, by asset path. An image not decoded
+    /// yet starts to decode off the main thread, and
+    /// [`StateEvent::ImagesReady`] follows; the painter draws a placeholder
+    /// meanwhile.
     pub fn card_images(
         &mut self,
         shown: &ShownCard,
         cx: &mut Context<Self>,
     ) -> HashMap<String, Arc<RenderImage>> {
-        let store = self.store.clone();
-        let store = lock(&store);
-        let images = self.images.for_card(&store, &shown.card, &shown.media);
-        if !self.images.evicted.is_empty() {
-            // The window frees their textures when it draws next.
-            cx.notify();
+        let mut out = HashMap::new();
+        for (src, sha) in media::card_images(&shown.card, &shown.media) {
+            match self.images.get(&sha) {
+                Some(Some(img)) => {
+                    out.insert(src, img);
+                }
+                Some(None) => {}
+                None => self.decode(sha, cx),
+            }
         }
-        images
+        out
+    }
+
+    fn decode(&mut self, sha: String, cx: &mut Context<Self>) {
+        if !self.images.decoding.insert(sha.clone()) {
+            return;
+        }
+        let store = self.store.clone();
+        let read = cx.background_executor().spawn({
+            let sha = sha.clone();
+            async move {
+                let bytes = lock(&store).get_media(&sha).ok().flatten()?;
+                Some(media::decode(&bytes))
+            }
+        });
+        cx.spawn(async move |this, cx| {
+            let decoded = read.await;
+            this.update(cx, |this, cx| {
+                this.images.decoding.remove(&sha);
+                // Not on this device: asked again next time (a sync may
+                // bring it).
+                let Some(img) = decoded else { return };
+                this.images.insert(&sha, img);
+                cx.emit(StateEvent::ImagesReady);
+                // Images the cache dropped: the window frees their
+                // textures when it draws next.
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
     }
 
     /// Plays these assets of a side in order, stopping what plays. Assets

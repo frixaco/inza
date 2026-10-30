@@ -168,6 +168,7 @@ fn a_typed_cloze_takes_the_answer_in_its_field(cx: &mut TestAppContext) {
         notes: "notes:\n  - id: rust-move\n    type: cloze\n    typed: true\n    \
                 text: Assigning a value <span data-cloze=\"c1\" title=\"verb\">moves</span> it.\n"
             .into(),
+        ..Pkg::default()
     };
     let mut h = open_with(cx, &[deck]);
     h.go(Route::Study(None));
@@ -199,6 +200,7 @@ fn tab_moves_between_the_fields_of_a_typed_cloze(cx: &mut TestAppContext) {
         notes: "notes:\n  - id: three\n    type: cloze\n    typed: true\n    \
                 text: <span data-cloze=\"c1\">a1</span>, <span data-cloze=\"c1\">b</span> and <span data-cloze=\"c1\">c3</span>\n"
             .into(),
+        ..Pkg::default()
     };
     let mut h = open_with(cx, &[deck]);
     h.go(Route::Study(None));
@@ -326,6 +328,32 @@ fn a_locked_store_or_a_full_disk_keeps_the_card_and_answers_again(cx: &mut TestA
     assert!(!h.drawn("study-notice"));
 }
 
+/// An image decodes off the main thread, then shows on the card on
+/// screen, front and back.
+#[gpui_kit::test]
+fn an_image_shows_once_it_is_decoded(cx: &mut TestAppContext) {
+    let mut png = std::io::Cursor::new(Vec::new());
+    image::RgbaImage::new(40, 30)
+        .write_to(&mut png, image::ImageFormat::Png)
+        .unwrap();
+    let deck = Pkg {
+        id: "test/pic",
+        title: "Pic",
+        notes: "notes:\n  - id: pic\n    type: prompt_response\n    prompt:\n      \
+                - html: What is this?\n        media:\n          - kind: image\n            \
+                src: assets/images/pic.png\n            alt: A picture\n    answer: A picture\n"
+            .into(),
+        assets: vec![("assets/images/pic.png", png.into_inner())],
+    };
+    let mut h = open_with(cx, &[deck]);
+    h.go(Route::Study(None));
+    let study = h.study();
+    h.run();
+    assert_eq!(study.read_with(h.cx, |s, _| s.images_shown()), 1);
+    h.keys("space");
+    assert_eq!(study.read_with(h.cx, |s, _| s.images_shown()), 1);
+}
+
 /// Sixty nested quotes are valid (the validator allows 64 levels) and used
 /// to overflow the stack while GPUI laid the answer out.
 #[gpui_kit::test]
@@ -345,6 +373,7 @@ fn a_deeply_nested_answer_renders_without_overflowing_the_stack(cx: &mut TestApp
             id: "stress/deep",
             title: "Deep",
             notes,
+            ..Pkg::default()
         }],
     );
     h.go(Route::Study(None));
@@ -385,6 +414,7 @@ fn wide_math_scrolls_inside_the_card(cx: &mut TestAppContext) {
             id: "stress/math",
             title: "Math",
             notes,
+            ..Pkg::default()
         }],
     );
     // The narrowest window, tall enough to show the matrix above the dock.
