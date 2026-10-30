@@ -57,11 +57,11 @@ extension SyncSettings {
 
     /// Signed in with the dev issuer as `account`, with a token that is
     /// valid for an hour.
-    func signInForTest(server: String, account: String, token: String = "test-token") {
+    func signInForTest(server: String, account: String) {
         serverURL = server
         self.account = account
         method = .dev
-        credential = Credential(accessToken: token, expires: Date().addingTimeInterval(3600))
+        credential = Credential(accessToken: "test-token", expires: Date().addingTimeInterval(3600))
     }
 }
 

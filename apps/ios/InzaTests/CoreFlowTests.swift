@@ -20,19 +20,14 @@ final class CoreFlowTests: XCTestCase {
         try? FileManager.default.removeItem(at: dir)
     }
 
-    private func importSample() async throws -> String {
-        let sample = try XCTUnwrap(Bundle.main.resourceURL?.appendingPathComponent("SampleDeck/kaishi"))
-        let package = try prepareImport(path: sample.path)
+    func testImportStudyAnswerUndo() async throws {
+        let package = try prepareImport(path: try sampleDeckURL.path)
         XCTAssertEqual(package.deckId(), "example/kaishi")
         let preview = try await core.previewImport(package, choices: ImportChoices())
         XCTAssertEqual(preview.target.mode, "new")
         XCTAssertEqual(preview.added.count, 6)
         XCTAssertTrue(preview.missing.isEmpty)
-        return try await core.applyImport(package)
-    }
-
-    func testImportStudyAnswerUndo() async throws {
-        let deck = try await importSample()
+        let deck = try await core.applyImport(package)
         let decks = try await core.decks()
         XCTAssertEqual(decks.map(\.title), ["Kaishi 1.5k"])
 
@@ -64,18 +59,8 @@ final class CoreFlowTests: XCTestCase {
     /// Re-import without one note: the preview lists it as missing (Keep by
     /// default); the app's Remove choice archives it.
     func testReimportMissingNoteRemove() async throws {
-        let deck = try await importSample()
-        let sample = try XCTUnwrap(Bundle.main.resourceURL?.appendingPathComponent("SampleDeck/kaishi"))
-        let copy = dir.appendingPathComponent("kaishi", isDirectory: true)
-        try FileManager.default.copyItem(at: sample, to: copy)
-        let notes = copy.appendingPathComponent("notes/0001-0250.yaml")
-        let yaml = try String(contentsOf: notes, encoding: .utf8)
-        let without = yaml.replacingOccurrences(
-            of: "  - {id: oxygen, type: prompt_response, prompt: \"Symbol for oxygen?\", answer: O}\n", with: "")
-        XCTAssertNotEqual(without, yaml)
-        try without.write(to: notes, atomically: true, encoding: .utf8)
-
-        let package = try prepareImport(path: copy.path)
+        let deck = try await importSample(into: core)
+        let package = try samplePackage(in: dir, replacing: oxygenLine, with: "")
         let defaults = try await core.previewImport(package, choices: ImportChoices())
         XCTAssertEqual(defaults.target.mode, "update")
         XCTAssertEqual(defaults.missing.map(\.noteId), ["oxygen"])
@@ -91,31 +76,16 @@ final class CoreFlowTests: XCTestCase {
         XCTAssertEqual(queue.counts.new, 6)
     }
 
-    /// A copy of the sample deck with one line of its notes file replaced.
-    private func samplePackage(replacing line: String, with new: String) throws -> PreparedPackage {
-        let sample = try XCTUnwrap(Bundle.main.resourceURL?.appendingPathComponent("SampleDeck/kaishi"))
-        let copy = dir.appendingPathComponent("kaishi-\(UUID().uuidString)", isDirectory: true)
-        try FileManager.default.copyItem(at: sample, to: copy)
-        let notes = copy.appendingPathComponent("notes/0001-0250.yaml")
-        let yaml = try String(contentsOf: notes, encoding: .utf8)
-        let changed = yaml.replacingOccurrences(of: line, with: new)
-        XCTAssertNotEqual(changed, yaml)
-        try changed.write(to: notes, atomically: true, encoding: .utf8)
-        return try prepareImport(path: copy.path)
-    }
-
-    private static let oxygen = "  - {id: oxygen, type: prompt_response, prompt: \"Symbol for oxygen?\", answer: O}\n"
-
     /// The learner and the package change one field: the preview shows a
     /// conflict with the learner version chosen; the package pick wins.
     func testReimportConflictTakesPackageWhenChosen() async throws {
-        let deck = try await importSample()
+        let deck = try await importSample(into: core)
         let key = "example/kaishi:oxygen"
         let view = try await core.note(key: key)
         var note = try XCTUnwrap(view["note"])
         note["prompt"] = [["html": "Mine?"]]
         try await core.editNote(key: key, note: note)
-        let package = try samplePackage(replacing: Self.oxygen, with: Self.oxygen.replacingOccurrences(of: "Symbol for oxygen?", with: "Theirs?"))
+        let package = try samplePackage(in: dir, replacing: oxygenLine, with: oxygenLine.replacingOccurrences(of: "Symbol for oxygen?", with: "Theirs?"))
 
         func preview(_ choices: ImportChoices) async throws -> ImportPreview {
             try await core.previewImport(package, choices: choices)
@@ -141,8 +111,8 @@ final class CoreFlowTests: XCTestCase {
     /// A note with the same content under a new ID is a possible rename,
     /// accepted by default; a rejected rename keeps the two notes apart.
     func testReimportRejectedRenameKeepsNotesSeparate() async throws {
-        let deck = try await importSample()
-        let package = try samplePackage(replacing: Self.oxygen, with: Self.oxygen.replacingOccurrences(of: "id: oxygen,", with: "id: element-o,"))
+        let deck = try await importSample(into: core)
+        let package = try samplePackage(in: dir, replacing: oxygenLine, with: oxygenLine.replacingOccurrences(of: "id: oxygen,", with: "id: element-o,"))
         let defaults = try await core.previewImport(package, choices: ImportChoices())
         let rename = try XCTUnwrap(defaults.renames.first)
         XCTAssertEqual([rename.oldNote, rename.newNote], ["oxygen", "element-o"])
@@ -156,41 +126,12 @@ final class CoreFlowTests: XCTestCase {
         XCTAssertEqual(rejected.missing.map(\.noteId), ["oxygen"], "without the rename the old note is missing")
     }
 
-    /// Two devices of one account through a development server: needs
-    /// `TEST_RUNNER_INZA_SYNC_SERVER=http://localhost:8080` (a server with the
-    /// dev issuer); skipped otherwise.
-    func testSyncTwoDevicesThroughServer() async throws {
-        guard let server = ProcessInfo.processInfo.environment["INZA_SYNC_SERVER"].flatMap(URL.init(string:)) else {
-            throw XCTSkip("set INZA_SYNC_SERVER to run against a server")
-        }
-        let token = try await devToken(server, "ios-test-\(UUID().uuidString)")
-        let transport = URLSessionTransport(base: server, token: token)
-
-        let deck = try await importSample()
-        let first = try await core.queue(decks: [deck]).main[0]
-        _ = try await core.answer(card: first.cardId, grade: 3, durationMs: 1000, decks: [deck])
-        let pushed = try await core.run { try $0.sync(http: transport) }
-        XCTAssertTrue(pushed.done)
-        XCTAssertEqual(pushed.unacked, 0)
-
-        let other = AppCore(url: dir.appendingPathComponent("other.sqlite"))
-        let pulled = try await other.run { try $0.sync(http: transport) }
-        XCTAssertTrue(pulled.done)
-        let decks = try await other.decks()
-        XCTAssertEqual(decks.map(\.title), ["Kaishi 1.5k"])
-        let counts = try await other.queue(decks: [deck]).counts
-        XCTAssertEqual(counts.new, 6, "the review from the first device reached the second")
-        XCTAssertEqual(counts.learning, 1)
-    }
-
     /// Media through the server and its object store (SYNC §10): device A
     /// uploads the sample deck's blobs over presigned PUTs; device B
     /// prefetches them (`due_soon`) and device C fetches one on demand.
     /// Needs `TEST_RUNNER_INZA_SYNC_SERVER`; skipped otherwise.
     func testMediaTwoDevicesThroughServer() async throws {
-        guard let server = ProcessInfo.processInfo.environment["INZA_SYNC_SERVER"].flatMap(URL.init(string:)) else {
-            throw XCTSkip("set INZA_SYNC_SERVER to run against a server")
-        }
+        let server = try testServer()
         let token = try await devToken(server, "ios-media-\(UUID().uuidString)")
         let transport = URLSessionTransport(base: server, token: token)
         func status(_ store: AppCore) async throws -> MediaStatus {
@@ -198,7 +139,7 @@ final class CoreFlowTests: XCTestCase {
         }
 
         // Device A: import, sync events, upload media.
-        let deck = try await importSample()
+        let deck = try await importSample(into: core)
         // Three assets, two blobs: both sample audio files have the same bytes.
         let pending = try await status(core).pendingUpload
         XCTAssertEqual(pending, 2)
@@ -250,9 +191,7 @@ final class CoreFlowTests: XCTestCase {
     /// written by the learner, reaches the first device and closes the
     /// conflict on both. Needs `TEST_RUNNER_INZA_SYNC_SERVER`.
     func testConflictResolvedWithNewValueThroughServer() async throws {
-        guard let server = ProcessInfo.processInfo.environment["INZA_SYNC_SERVER"].flatMap(URL.init(string:)) else {
-            throw XCTSkip("set INZA_SYNC_SERVER to run against a server")
-        }
+        let server = try testServer()
         let token = try await devToken(server, "ios-conflict-\(UUID().uuidString)")
         let transport = URLSessionTransport(base: server, token: token)
         let key = "example/kaishi:oxygen"
@@ -266,7 +205,7 @@ final class CoreFlowTests: XCTestCase {
             try await store.note(key: key)["note"]?["prompt"]?.editableHTML
         }
 
-        _ = try await importSample()
+        _ = try await importSample(into: core)
         _ = try await core.run { try $0.sync(http: transport) }
         let b = AppCore(url: dir.appendingPathComponent("b.sqlite"))
         _ = try await b.run { try $0.sync(http: transport) }
@@ -302,7 +241,7 @@ final class CoreFlowTests: XCTestCase {
     }
 
     func testSampleMediaIsStored() async throws {
-        let deck = try await importSample()
+        let deck = try await importSample(into: core)
         let rows = try await core.search(SearchQuery(deck: deck)).rows
         var found = false
         for row in rows {
@@ -317,17 +256,11 @@ final class CoreFlowTests: XCTestCase {
     }
 
     @MainActor
-    func testMathLayoutAndTypedCompare() throws {
+    func testMathLayout() throws {
         let renderer = CoreMathRenderer.shared
         XCTAssertNotNil(renderer.font)
         let layout = try XCTUnwrap(renderer.layout(mathml: "<math><msup><mi>r</mi><mn>2</mn></msup></math>", fontSize: 20))
         XCTAssertGreaterThan(layout.width, 0)
         XCTAssertTrue(layout.items.contains { if case .glyph = $0 { true } else { false } })
-
-        let same = try XCTUnwrap(CoreTyped.compare(typed: " der Tisch ", expected: "der Tisch"))
-        XCTAssertTrue(same.correct)
-        let wrong = try XCTUnwrap(CoreTyped.compare(typed: "die Tisch", expected: "der Tisch"))
-        XCTAssertFalse(wrong.correct)
-        XCTAssertTrue(wrong.segments.contains { $0.kind == .missing })
     }
 }

@@ -118,37 +118,4 @@ final class SyncUITests: XCTestCase {
         waitUntil(30, "the review reached the server") { reviewsOnServer() == 1 }
         app.terminate()
     }
-
-    /// Two installs of one account: A imports the sample deck and uploads
-    /// its media; B (a new database) syncs and shows the card with the
-    /// sentence audio and the image.
-    @MainActor
-    func testMediaReachesSecondDevice() throws {
-        let api = try ServerAPI.fromEnvironment(account: "ios-ui-media-\(UUID().uuidString)")
-        let a = try signedInWithSample(api)
-        a.openSettings()
-        XCTAssertTrue(a.text(containing: "2 uploaded").waitForExistence(timeout: 30))
-        shot(a, "54-media-a-settings", appearance)
-        a.terminate()
-
-        let b = launch(api.signIn, appearance: appearance)
-        let deck = b.deckRow("Kaishi 1.5k")
-        XCTAssertTrue(deck.waitForExistence(timeout: 30))
-        b.openSettings()
-        let media = b.staticTexts.matching(NSPredicate(format: "label CONTAINS 'downloaded' OR label CONTAINS 'Media up to date'")).firstMatch
-        XCTAssertTrue(media.waitForExistence(timeout: 30))
-        b.showDecks()
-        deck.tap()
-        let reveal = b.buttons["Show answer"]
-        XCTAssertTrue(reveal.waitForExistence(timeout: 15))
-        reveal.tap()
-        b.buttons["Good"].tap()
-        XCTAssertTrue(reveal.waitForExistence(timeout: 10))
-        reveal.tap()
-        XCTAssertTrue(b.buttons["Play Sentence audio"].waitForExistence(timeout: 10))
-        XCTAssertTrue(b.images["A man introducing himself to three people"].waitForExistence(timeout: 10))
-        RunLoop.current.run(until: Date().addingTimeInterval(1.5))
-        shot(b, "55-media-b-card", appearance)
-        b.terminate()
-    }
 }

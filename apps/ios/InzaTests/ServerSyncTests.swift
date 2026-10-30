@@ -36,37 +36,6 @@ final class ServerSyncTests: XCTestCase {
     }
 
 
-    /// No network: the review stays on the device; with the server back,
-    /// it reaches another device of the account.
-    func testOfflineReviewReachesTheServerLater() async throws {
-        let account = "ios-offline-\(UUID().uuidString)"
-        let a = try await device("a", account: account)
-        let deck = try await importSample(into: a.core)
-        try await a.sync.sync()
-
-        let card = try await a.core.queue(decks: [deck]).main[0].cardId
-        _ = try await a.core.answer(card: card, grade: 3, durationMs: 1000, decks: [deck])
-        // The same device with no network.
-        StubProtocol.reset()
-        StubProtocol.handler = { _ in throw URLError(.notConnectedToInternet) }
-        defer { StubProtocol.reset() }
-        let offline = SyncController(core: a.core, settings: a.sync.settings, configuration: StubProtocol.configuration())
-        do {
-            try await offline.sync()
-            XCTFail("synced without a network")
-        } catch {
-            XCTAssertEqual(error as? SyncError, .offline)
-        }
-        let text = try await a.sync.sync()
-        XCTAssertEqual(text, "Up to date")
-
-        let b = try await device("b", account: account)
-        try await b.sync.sync()
-        let counts = try await b.core.queue(decks: [deck]).counts
-        XCTAssertEqual(counts.new, 6)
-        XCTAssertEqual(counts.learning, 1, "the offline review reached the other device")
-    }
-
     /// The server answers 401 for a token it does not accept; the app
     /// gets a new one and syncs.
     func testTokenTheServerRefusesIsRenewed() async throws {

@@ -13,9 +13,7 @@ final class StudyFlowUITests: XCTestCase {
     @MainActor
     func testImportSampleDeckAndStudy() throws {
         for appearance in appearances {
-            let app = XCUIApplication()
-            app.launchArguments = ["-resetAccount", "YES", "-uiStyle", appearance]
-            app.launch()
+            let app = launch(appearance: appearance)
 
             // Empty account: the empty state offers the sample deck.
             let sample = app.buttons["Add the sample deck"].firstMatch
@@ -89,15 +87,8 @@ final class StudyFlowUITests: XCTestCase {
     @MainActor
     func testEditorStatsAndOptions() throws {
         for appearance in appearances {
-            let app = XCUIApplication()
-            app.launchArguments = ["-resetAccount", "YES", "-uiStyle", appearance]
-            app.launch()
-            let sample = app.buttons["Add the sample deck"].firstMatch
-            XCTAssertTrue(sample.waitForExistence(timeout: 15))
-            sample.tap()
-            XCTAssertTrue(app.buttons["Import deck"].waitForExistence(timeout: 30))
-            app.buttons["Import deck"].tap()
-            XCTAssertTrue(app.buttons["Show answer"].waitForExistence(timeout: 30))
+            let app = launch(appearance: appearance)
+            app.importSampleFromEmptyState()
 
             // Card actions → Edit note: the prompt is in an editable field.
             app.navigationBars.buttons["Card actions"].tap()
@@ -141,9 +132,7 @@ final class StudyFlowUITests: XCTestCase {
     @MainActor
     func testMathFixtureRenders() throws {
         for appearance in appearances {
-            let app = XCUIApplication()
-            app.launchArguments = ["-fixture", "15-math", "-uiStyle", appearance]
-            app.launch()
+            let app = launch(reset: false, ["-fixture", "15-math"], appearance: appearance)
             XCTAssertTrue(app.navigationBars["15-math"].waitForExistence(timeout: 15))
             // Math draws through the core's layout, not the placeholder.
             XCTAssertFalse(app.otherElements["Math"].exists)

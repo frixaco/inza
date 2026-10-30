@@ -13,9 +13,7 @@ final class StudySessionTests: XCTestCase {
     override func setUp() async throws {
         dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
         core = AppCore(url: dir.appendingPathComponent("account.sqlite"))
-        let sample = try XCTUnwrap(Bundle.main.resourceURL?.appendingPathComponent("SampleDeck/kaishi"))
-        let package = try prepareImport(path: sample.path)
-        _ = try await core.applyImport(package)
+        _ = try await importSample(into: core)
     }
 
     override func tearDown() async throws {
@@ -181,6 +179,7 @@ final class StudySessionTests: XCTestCase {
         try await advance(again, to: "de-tisch")
         try await again.reveal(typed: [slot: "die Tisch"])
         XCTAssertEqual(again.current?.comparisons[slot]?.correct, false)
+        XCTAssertEqual(again.current?.comparisons[slot]?.segments.contains { $0.kind == .missing }, true)
     }
 
     func testIntervalFormat() {

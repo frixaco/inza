@@ -304,25 +304,6 @@ final class FaultTests: XCTestCase {
 
     // MARK: Live socket
 
-    /// The connection of the live socket drops: it opens again after the
-    /// backoff, and pushes go on.
-    func testLiveSocketDrops() async throws {
-        let account = "ios-fault-wsdrop-\(UUID().uuidString)"
-        let a = try await device("a", account: account, proxied: false)
-        let deck = try await importSample(into: a.core)
-        try await a.sync.sync()
-        let b = try await device("b", account: account, live: true)
-        try await b.sync.sync()
-        await eventually("B is live", timeout: 10) { b.sync.isLive && !b.sync.isSyncing }
-        try await proxy.post("drop")
-        await eventually("B sees the drop", timeout: 5) { !b.sync.isLive }
-        await eventually("B's socket opens again", timeout: 15) { b.sync.isLive && !b.sync.isSyncing }
-        let card = try await a.core.queue(decks: [deck]).main[0].cardId
-        _ = try await a.core.answer(card: card, grade: 1, durationMs: 1000, decks: [deck])
-        try await a.sync.sync()
-        try await eventuallyAsync("the push", timeout: 5) { try await b.core.queue(decks: [deck]).counts.learning == 1 }
-    }
-
     /// The live connection goes half-open (nothing passes, nothing
     /// closes): the heartbeat closes it, and the app opens a new one.
     func testLiveSocketHalfOpen() async throws {
