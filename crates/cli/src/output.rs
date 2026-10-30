@@ -33,7 +33,16 @@ impl Out {
             }
         }
     }
+
+    /// The rows of a list to print: `--limit`, else all with `--json`
+    /// (a program reads them all) and a page of [`TEXT_PAGE`] in text.
+    pub fn limit(&self, limit: Option<u32>) -> u32 {
+        limit.unwrap_or(if self.json { 0 } else { TEXT_PAGE })
+    }
 }
+
+/// The rows of a list that text shows by default.
+pub const TEXT_PAGE: u32 = 100;
 
 pub fn print_json<T: Serialize + ?Sized>(value: &T) {
     // Straight into one buffer: no copy of the whole text, and one write

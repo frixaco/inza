@@ -3,7 +3,7 @@
 
 use inza_core::render::Side;
 use inza_core::sched::{DueDateSpec, Grade, RepositionSpec, Schedule};
-use inza_core::{CardRow, RecordStatus, SearchQuery, ShownCard, StateFilter};
+use inza_core::{RecordStatus, SearchPage, SearchQuery, ShownCard, StateFilter};
 use serde::Serialize;
 use serde_json::json;
 
@@ -13,7 +13,8 @@ use crate::error::{Error, Result};
 use crate::output::Ansi;
 use crate::paint::Paint;
 use crate::text::{
-    ago, count, due, grade_name, now_ms, phase_name, span, status_name, table, truncate,
+    ago, count, due, grade_name, now_ms, page_footer, phase_name, span, status_name, table,
+    truncate,
 };
 
 pub fn run(cx: &mut Ctx, c: CardCmd) -> Result {
@@ -44,7 +45,7 @@ pub fn run(cx: &mut Ctx, c: CardCmd) -> Result {
                 note_type,
                 include_archived: archived,
                 offset,
-                limit,
+                limit: cx.out.limit(limit),
             };
             list(cx, &q)?;
         }
@@ -135,20 +136,29 @@ fn done(cx: &Ctx, cards: &[String], verb: &str, key: &str) {
     });
 }
 
+/// One page of the matching cards. `--json` prints the rows; the text
+/// says how many more match.
 fn list(cx: &mut Ctx, q: &SearchQuery) -> Result {
     let mut s = cx.store()?;
-    let rows = s.search(q)?.rows;
+    let page = s.search(q)?;
     let today = s.today()?.today;
-    cx.out.emit(&rows, |a| card_table(&rows, today, a));
+    cx.out
+        .emit(&page.rows, |a| card_table(&page, q.offset, today, a));
     Ok(())
 }
 
-fn card_table(rows: &[CardRow], today: i32, a: Ansi) -> String {
-    if rows.is_empty() {
-        return "No cards.".into();
+fn card_table(page: &SearchPage, offset: u32, today: i32, a: Ansi) -> String {
+    let footer = a.dim(&page_footer(offset, page.rows.len(), page.total, "card"));
+    if page.rows.is_empty() {
+        return if page.total == 0 {
+            "No cards.".into()
+        } else {
+            footer
+        };
     }
     let now = now_ms();
-    let cells: Vec<Vec<String>> = rows
+    let cells: Vec<Vec<String>> = page
+        .rows
         .iter()
         .map(|r| {
             let mut state = phase_name(r.phase).to_string();
@@ -169,9 +179,8 @@ fn card_table(rows: &[CardRow], today: i32, a: Ansi) -> String {
         })
         .collect();
     format!(
-        "{}\n{}",
-        table(&["CARD", "STATE", "DUE", "CONTENT"], &cells, a),
-        a.dim(&count(rows.len(), "card"))
+        "{}\n{footer}",
+        table(&["CARD", "STATE", "DUE", "CONTENT"], &cells, a)
     )
 }
 

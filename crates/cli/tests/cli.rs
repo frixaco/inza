@@ -598,6 +598,9 @@ fn card_filters_and_schedule_changes() {
         strings(&e.ok(&["card", "list", "--limit", "2"]), "card_id").len(),
         2
     );
+    // Text says how many more match and how to see them.
+    let t = stdout(&e.run(&["card", "list", "--offset", "1", "--limit", "2"]));
+    assert!(t.contains("2–3 of 4 cards. 1 more: --offset 3"), "{t}");
 
     // A batch with an unknown card changes none of them.
     e.err(&["card", "suspend", "me/p:a:", "me/p:nope:"], "not_found");

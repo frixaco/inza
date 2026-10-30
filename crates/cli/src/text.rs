@@ -60,6 +60,35 @@ pub fn ago(ms: i64, now: i64) -> String {
     }
 }
 
+/// The line under one page of a list: `3 cards`, or the rows shown, the
+/// total, and how to see the rest.
+pub fn page_footer(offset: u32, shown: usize, total: u32, noun: &str) -> String {
+    let (offset, total) = (offset as usize, total as usize);
+    if offset == 0 && shown == total {
+        return count(total, noun);
+    }
+    if shown == 0 {
+        return format!(
+            "No {noun}s from --offset {offset}: {} match.",
+            count(total, noun)
+        );
+    }
+    let end = offset + shown;
+    let rows = if shown == 1 {
+        end.to_string()
+    } else {
+        format!("{}–{end}", offset + 1)
+    };
+    let mut t = format!("{rows} of {}.", count(total, noun));
+    if end < total {
+        t.push_str(&format!(
+            " {} more: --offset {end}, or --limit 0 for all.",
+            total - end
+        ));
+    }
+    t
+}
+
 /// ` 2 new cards. 1 card archived.` after an edit or delete.
 pub fn card_changes(c: &CardChanges) -> String {
     let mut parts = Vec::new();
@@ -217,6 +246,21 @@ mod tests {
         assert_eq!(span(3 * 24 * 60 * min), "3d");
         assert_eq!(span(45 * 24 * 60 * min), "1.5mo");
         assert_eq!(span(400 * 24 * 60 * min), "1.1y");
+    }
+
+    #[test]
+    fn page_footers_say_how_to_see_the_rest() {
+        assert_eq!(page_footer(0, 3, 3, "card"), "3 cards");
+        assert_eq!(
+            page_footer(0, 100, 250, "card"),
+            "1–100 of 250 cards. 150 more: --offset 100, or --limit 0 for all."
+        );
+        assert_eq!(page_footer(200, 50, 250, "card"), "201–250 of 250 cards.");
+        assert_eq!(page_footer(249, 1, 250, "card"), "250 of 250 cards.");
+        assert_eq!(
+            page_footer(300, 0, 250, "card"),
+            "No cards from --offset 300: 250 cards match."
+        );
     }
 
     #[test]

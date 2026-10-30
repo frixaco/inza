@@ -11,7 +11,7 @@ use crate::cli::{NoteCmd, TagsCmd};
 use crate::error::{Error, Result};
 use crate::note_input::{Source, set_fields};
 use crate::output::Ansi;
-use crate::text::{card_changes, count, status_name, table, truncate};
+use crate::text::{card_changes, count, page_footer, status_name, table, truncate};
 
 #[derive(Serialize)]
 struct Changed<'a> {
@@ -126,6 +126,8 @@ pub fn run(cx: &mut Ctx, c: NoteCmd) -> Result {
             deck,
             tag,
             archived,
+            offset,
+            limit,
         } => {
             let s = cx.store()?;
             s.deck(&deck)?;
@@ -133,7 +135,16 @@ pub fn run(cx: &mut Ctx, c: NoteCmd) -> Result {
             if let Some(t) = &tag {
                 notes.retain(|n| has_tag(&n.note.tags, t));
             }
-            cx.out.emit(&notes, |a| note_table(&notes, a));
+            let total = notes.len();
+            let page: Vec<NoteView> = notes
+                .into_iter()
+                .skip(offset as usize)
+                .take(match cx.out.limit(limit) {
+                    0 => usize::MAX,
+                    n => n as usize,
+                })
+                .collect();
+            cx.out.emit(&page, |a| note_table(&page, offset, total, a));
         }
         NoteCmd::Delete { keys } => each_note(cx, &keys, "Deleted", |s, k| s.delete_note(k))?,
         NoteCmd::Archive { keys } => each_note(cx, &keys, "Archived", |s, k| s.archive_note(k))?,
@@ -176,9 +187,14 @@ fn has_tag(tags: &[String], t: &str) -> bool {
         .any(|x| x == t || x.strip_prefix(t).is_some_and(|rest| rest.starts_with('/')))
 }
 
-fn note_table(notes: &[NoteView], a: Ansi) -> String {
+fn note_table(notes: &[NoteView], offset: u32, total: usize, a: Ansi) -> String {
+    let footer = a.dim(&page_footer(offset, notes.len(), total as u32, "note"));
     if notes.is_empty() {
-        return "No notes.".into();
+        return if total == 0 {
+            "No notes.".into()
+        } else {
+            footer
+        };
     }
     let rows: Vec<Vec<String>> = notes
         .iter()
@@ -195,7 +211,10 @@ fn note_table(notes: &[NoteView], a: Ansi) -> String {
             ]
         })
         .collect();
-    table(&["NOTE", "TYPE", "CONTENT", "TAGS"], &rows, a)
+    format!(
+        "{}\n{footer}",
+        table(&["NOTE", "TYPE", "CONTENT", "TAGS"], &rows, a)
+    )
 }
 
 /// The first text of a note, for lists: its prompt, cloze text, or image.
