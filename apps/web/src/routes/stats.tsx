@@ -3,6 +3,7 @@ import { core } from '../core/client'
 import { useCore } from '../core/hooks'
 import type { DeckView, Stats } from '../core/types'
 import { fmtInt } from '../lib/format'
+import { ErrorNotice } from '../components/Notice'
 
 export const Route = createFileRoute('/stats')({
   validateSearch: (s: Record<string, unknown>): { deck?: string } => ({
@@ -48,7 +49,7 @@ function StatsPage() {
           </select>
         </label>
       </div>
-      {st.error ? <p className="error-text">{st.error.message}</p> : null}
+      {st.error ? <ErrorNotice error={st.error} /> : null}
       {s && r ? (
         <>
           <section className="section">

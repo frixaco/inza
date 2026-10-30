@@ -3,7 +3,7 @@
 // on every device until the learner chooses; delete against edit asks too.
 
 import { type Page, expect, test } from '@playwright/test'
-import { account, device, expectSynced, go, importFolder, manifest, offlineReady, signIn, writeDeck } from './helpers'
+import { account, device, expectSynced, go, importFolder, manifest, offlineReady, saveField, signIn, syncBadge, writeDeck } from './helpers'
 
 const DECK = writeDeck({
   'deck.yaml': manifest('e2e/conflict', 'Conflict deck'),
@@ -33,12 +33,6 @@ async function openNote(page: Page) {
   await expect(page.getByRole('heading', { name: 'Edit note' })).toBeVisible()
 }
 
-async function edit(page: Page, field: 'Prompt' | 'Answer', text: string) {
-  await page.getByLabel(field, { exact: true }).fill(text)
-  await page.getByRole('button', { name: 'Save' }).click()
-  await expect(page.getByRole('status')).toHaveText('Saved.')
-}
-
 /** Brings a device online and waits for its sync. */
 async function online(d: { ctx: import('@playwright/test').BrowserContext; page: Page }) {
   await d.ctx.setOffline(false)
@@ -55,8 +49,8 @@ test('edits to different fields of one note merge with no conflict', async ({ br
   const { a, b } = await twoDevices(browser)
   await a.ctx.setOffline(true)
   await b.ctx.setOffline(true)
-  await edit(a.page, 'Answer', 'Answer from A')
-  await edit(b.page, 'Prompt', 'Prompt from B')
+  await saveField(a.page, 'Answer', 'Answer from A')
+  await saveField(b.page, 'Prompt', 'Prompt from B')
   await online(a)
   await online(b)
   await expect.poll(() => values(a.page), { timeout: 15_000 }).toEqual(['Prompt from B', 'Answer from A'])
@@ -69,8 +63,8 @@ test('the same field: the first push wins, both devices show both, the choice sy
   const { a, b } = await twoDevices(browser)
   await a.ctx.setOffline(true)
   await b.ctx.setOffline(true)
-  await edit(a.page, 'Answer', 'Answer from A')
-  await edit(b.page, 'Answer', 'Answer from B')
+  await saveField(a.page, 'Answer', 'Answer from A')
+  await saveField(b.page, 'Answer', 'Answer from B')
   await online(a)
   await online(b)
   // Nothing is overwritten silently: B now shows the server's value…
@@ -85,7 +79,7 @@ test('the same field: the first push wins, both devices show both, the choice sy
     await expect(d.page.getByRole('button', { name: /Not kept · synced later/ })).toContainText('Answer from B')
   }
   // An open conflict does not block study or sync.
-  await expect(a.page.locator('.topbar__end .badge')).toHaveText('Synced')
+  await expect(syncBadge(a.page)).toHaveText('Synced')
 
   // A writes a new value (SYNC §6.2). Keep is disabled until every field
   // has a choice.
@@ -110,7 +104,7 @@ async function deleteAndEdit(browser: import('@playwright/test').Browser) {
   await a.page.getByRole('button', { name: 'Delete note' }).click()
   await a.page.getByRole('button', { name: 'Delete this note?' }).click()
   await expect(a.page.getByText('No cards match.')).toBeVisible()
-  await edit(b.page, 'Answer', 'Edited while deleted')
+  await saveField(b.page, 'Answer', 'Edited while deleted')
   await online(a)
   await online(b)
   await go(b.page, 'Conflicts')

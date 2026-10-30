@@ -1,8 +1,12 @@
 import { Link, createFileRoute, useNavigate } from '@tanstack/react-router'
 import { type ReactNode, useEffect, useRef, useState } from 'react'
-import { core, CoreCallError } from '../core/client'
+import { core } from '../core/client'
+import { coreError } from '../core/errors'
 import type { CoreError, ImportChoices, ImportPreview, MissingChoice, Pick, PreparedInfo } from '../core/types'
-import { contentText, fmtBytes, fmtInt, tooLargeText } from '../lib/format'
+import { contentText, fmtBytes, fmtInt } from '../lib/format'
+import { type PathFile, entryFiles, packageFiles } from '../lib/package-files'
+import { ErrorNotice } from '../components/Notice'
+import { Segmented } from '../components/Segmented'
 
 export const Route = createFileRoute('/import')({ component: Import })
 
@@ -21,48 +25,7 @@ const changed = (p: ImportPreview) =>
   p.updated.filter((u) => u.package_fields.length || u.tags_added.length || u.tags_removed.length || u.type_change || u.restored
     || u.conflicts.some((c) => c.chosen === 'package'))
 
-function errOf(e: unknown): CoreError {
-  const err: CoreError = e instanceof CoreCallError ? e.core : { kind: 'internal', message: String((e as Error)?.message ?? e) }
-  const big = tooLargeText(err.message)
-  return big ? { ...err, message: big.replace('nothing was saved', 'nothing was imported') } : err
-}
-
-/** A file of a package with its path from the picked or dropped folder. */
-interface PathFile {
-  path: string
-  file: File
-}
-
-/** The files under the package root, the folder that holds `deck.yaml`
- *  (the shallowest one). Hidden files such as `.DS_Store` are left out. */
-async function packageFiles(files: PathFile[]): Promise<Record<string, ArrayBuffer>> {
-  const deck = files.map((f) => f.path).filter((p) => p === 'deck.yaml' || p.endsWith('/deck.yaml')).sort((a, b) => a.length - b.length)[0]
-  const root = deck ? deck.slice(0, -'deck.yaml'.length) : ''
-  const out: Record<string, ArrayBuffer> = {}
-  for (const { path, file } of files) {
-    if (!path.startsWith(root)) continue
-    const rel = path.slice(root.length)
-    if (rel.split('/').some((s) => s.startsWith('.'))) continue
-    out[rel] = await file.arrayBuffer()
-  }
-  return out
-}
-
-/** Every file under a dropped folder (File System Entry API). */
-async function entryFiles(entry: FileSystemEntry, prefix = ''): Promise<PathFile[]> {
-  if (entry.isFile) {
-    const file = await new Promise<File>((ok, fail) => (entry as FileSystemFileEntry).file(ok, fail))
-    return [{ path: prefix + entry.name, file }]
-  }
-  const reader = (entry as FileSystemDirectoryEntry).createReader()
-  const out: PathFile[] = []
-  // readEntries returns at most about 100 entries per call.
-  for (;;) {
-    const batch = await new Promise<FileSystemEntry[]>((ok, fail) => reader.readEntries(ok, fail))
-    if (!batch.length) return out
-    for (const e of batch) out.push(...(await entryFiles(e, `${prefix}${entry.name}/`)))
-  }
-}
+const errOf = (e: unknown) => coreError(e, 'nothing was imported')
 
 function Import() {
   const [stage, setStage] = useState<Stage>({ kind: 'pick' })
@@ -143,7 +106,7 @@ function Import() {
   return (
     <main className="main">
       <div className="page-head"><h1 className="t-title">Import</h1></div>
-      {error ? <ErrorBox e={error} /> : null}
+      {error ? <ErrorNotice error={error} summary={(n) => `The package has ${plural(n, 'problem')}. Nothing was imported.`} /> : null}
 
       {stage.kind === 'pick' ? (
         <div
@@ -220,27 +183,6 @@ function Import() {
   )
 }
 
-function ErrorBox({ e }: { e: CoreError }) {
-  return (
-    <div className="notice notice--error" role="alert">
-      <div className="stack">
-        <span className="error-text">{e.problems?.length ? `The package has ${e.problems.length} problem${e.problems.length > 1 ? 's' : ''}. Nothing was imported.` : e.message}</span>
-        {e.problems?.length ? (
-          <ul className="problems">
-            {e.problems.slice(0, 50).map((p, i) => (
-              <li key={i}>
-                <span className="mono c-ink-3">{[p.file, p.note_id, p.field].filter(Boolean).join(' · ')}{p.line ? `:${p.line}` : ''}</span>
-                <span className="t-small c-ink">{p.message}</span>
-                {p.fix ? <span className="mono c-good">{p.fix}</span> : null}
-              </li>
-            ))}
-          </ul>
-        ) : null}
-      </div>
-    </div>
-  )
-}
-
 function Stat({ label, value, cls }: { label: string; value: number; cls?: string }) {
   return (
     <div className="stat">
@@ -256,16 +198,6 @@ function Section({ title, meta, children }: { title: string; meta?: ReactNode; c
       <div className="section__head"><span className="legend legend--ink">{title}</span>{meta ? <span className="legend">{meta}</span> : null}</div>
       {children}
     </section>
-  )
-}
-
-function Seg<T extends string>({ value, options, onChange, label }: { value: T; options: [T, string][]; onChange: (v: T) => void; label: string }) {
-  return (
-    <div className="seg" role="group" aria-label={label}>
-      {options.map(([v, l]) => (
-        <button key={v} type="button" aria-pressed={value === v} onClick={() => onChange(v)}>{l}</button>
-      ))}
-    </div>
   )
 }
 
@@ -320,7 +252,7 @@ function Preview({
             <span className="t-small c-ink">
               {p.target.title_differs ? 'A deck with this ID exists, but its title differs. The decks may be unrelated.' : 'You already have this deck.'}
             </span>
-            <Seg
+            <Segmented
               label="Target deck"
               value={mode === 'update' ? 'update' : 'separate'}
               options={[['update', 'Update this deck'], ['separate', 'Import as a separate deck']]}
@@ -397,7 +329,7 @@ function Preview({
               <div key={m.note_id} className="list__item">
                 <span className="list__title mono">{m.note_id}</span>
                 {m.remembered ? <span className="t-meta">Kept earlier</span> : null}
-                <Seg label={`Note ${m.note_id}`} value={m.choice} options={[['keep', 'Keep'], ['remove', 'Remove']]} onChange={(v) => setMissing(m.note_id, v)} />
+                <Segmented label={`Note ${m.note_id}`} value={m.choice} options={[['keep', 'Keep'], ['remove', 'Remove']]} onChange={(v) => setMissing(m.note_id, v)} />
               </div>
             ))}
           </div>
@@ -412,7 +344,7 @@ function Preview({
               return (
                 <div key={id} className="list__item">
                   <span className="list__title mono">{id}</span>
-                  <Seg
+                  <Segmented
                     label={`Deleted note ${id}`}
                     value={on ? 'restore' : 'skip'}
                     options={[['skip', 'Skip'], ['restore', 'Restore']]}
@@ -436,7 +368,7 @@ function Preview({
             {p.renames.map((r) => (
               <div key={r.new_note} className="list__item">
                 <span className="list__title mono">{r.old_note} → {r.new_note}</span>
-                <Seg
+                <Segmented
                   label={`Rename ${r.old_note}`}
                   value={r.accepted ? 'move' : 'separate'}
                   options={[['move', 'Move history'], ['separate', 'Keep separate']]}

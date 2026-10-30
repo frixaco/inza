@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react'
 import { core } from './client'
+import { coreError } from './errors'
 import type { SyncStatus } from './protocol'
 import type { CoreError } from './types'
 
@@ -34,7 +35,8 @@ export function useCore<T>(load: () => Promise<T>, deps: unknown[], refresh: (op
       },
       (e) => {
         if (g !== gen.current) return
-        setError(e?.core ?? { kind: 'internal', message: String(e?.message ?? e) })
+        // The database did not open: the app root says so once, for every page.
+        setError(core.fatal ? null : coreError(e))
         setLoading(false)
       },
     )

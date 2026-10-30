@@ -20,7 +20,7 @@ import { mkdirSync, writeFileSync } from 'node:fs'
 import { cpus, loadavg } from 'node:os'
 import { dirname } from 'node:path'
 import { type BrowserContext, type Page, expect, test } from '@playwright/test'
-import { bigDeck, front, go, importFolder } from './helpers'
+import { bigDeck, front, go, heapMiB, importFolder } from './helpers'
 
 const NOTES = Number(process.env.PERF_NOTES ?? 20_000)
 const ANSWERS = Number(process.env.PERF_ANSWERS ?? 200)
@@ -93,14 +93,6 @@ const ops = (page: Page) => page.evaluate(() => ((window as any).__inzaPerf as P
 const workerPerf = (page: Page) =>
   page.evaluate(() => (window as any).__inzaCore.run('perf') as Promise<{ wasmBytes: number; initMs: number; openMs: number; opfsWrites: number; opfsWriteBytes: number; opfsFlushes: number }>)
 
-async function heapMiB(page: Page): Promise<number> {
-  const cdp = await page.context().newCDPSession(page)
-  await cdp.send('HeapProfiler.collectGarbage')
-  await cdp.send('Performance.enable')
-  const m = await cdp.send('Performance.getMetrics')
-  await cdp.detach()
-  return (m.metrics.find((x) => x.name === 'JSHeapUsedSize')?.value ?? 0) / 2 ** 20
-}
 
 async function opfsMiB(page: Page): Promise<number> {
   const u = await page.evaluate(async () => (await navigator.storage.estimate()) as StorageEstimate & { usageDetails?: { fileSystem?: number } })

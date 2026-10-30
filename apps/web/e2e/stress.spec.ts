@@ -3,8 +3,8 @@
 // fails only on a limit far above the measured value, so a slow machine
 // does not fail it but a regression by an order of magnitude does.
 
-import { type Page, expect, test } from '@playwright/test'
-import { bigDeck, device, front, go, importFolder, manifest, writeDeck } from './helpers'
+import { expect, test } from '@playwright/test'
+import { bigDeck, device, front, go, heapMiB, importFolder, manifest, writeDeck } from './helpers'
 
 const BIG = Number(process.env.STRESS_NOTES ?? 20_000)
 
@@ -23,14 +23,6 @@ async function timed<T>(f: () => Promise<T>): Promise<[T, number]> {
   return [v, performance.now() - t]
 }
 
-/** JS heap of the page and of its workers (CDP), in MiB. */
-async function heapMiB(page: Page): Promise<number> {
-  const cdp = await page.context().newCDPSession(page)
-  await cdp.send('Performance.enable')
-  const m = await cdp.send('Performance.getMetrics')
-  const used = m.metrics.find((x) => x.name === 'JSHeapUsedSize')?.value ?? 0
-  return used / 2 ** 20
-}
 
 test('many decks: the deck list and the palette load in one pass', async ({ browser }) => {
   const { page } = await device(browser)
@@ -86,17 +78,17 @@ test('a deck with tens of thousands of notes: import, deck list, browse, search,
   })
   record('deck list', list, 'ms')
 
-  // Browse: all cards in one search, the first 500 drawn.
+  // Browse: all cards in one search, one page drawn; scrolling loads more.
+  const total = `${BIG.toLocaleString('en-US')} cards`
   const [, browse] = await timed(async () => {
     await go(page, 'Browse')
-    await expect(page.getByText(/^The first 500 of /)).toBeVisible({ timeout: 60_000 })
+    await expect(page.getByText(`200 of ${total}`)).toBeVisible({ timeout: 60_000 })
   })
   record(`browse all ${BIG} cards`, browse, 'ms')
   const [, scroll] = await timed(async () => {
-    for (let i = 0; i < 20; i++) await page.mouse.wheel(0, 2_000)
-    await page.locator('table.table tbody tr').last().scrollIntoViewIfNeeded()
+    while ((await page.locator('table.table tbody tr').count()) < 1_000) await page.mouse.wheel(0, 4_000)
   })
-  record('browse: scroll 500 rows to the end', scroll, 'ms')
+  record('browse: scroll until 1,000 rows are loaded', scroll, 'ms')
   const [, search] = await timed(async () => {
     await page.getByLabel('Search note text').fill(`Question number ${BIG - 2}`)
     await expect(page.locator('table.table tbody tr')).toHaveCount(1, { timeout: 60_000 })
@@ -104,7 +96,7 @@ test('a deck with tens of thousands of notes: import, deck list, browse, search,
   record('search one note by text (includes the 200 ms debounce)', search, 'ms')
   const [, many] = await timed(async () => {
     await page.getByLabel('Search note text').fill('Fact')
-    await expect(page.getByText(`The first 500 of ${(BIG / 10).toLocaleString('en-US')} cards.`, { exact: false })).toBeVisible({ timeout: 60_000 })
+    await expect(page.getByText(`200 of ${(BIG / 10).toLocaleString('en-US')} cards`)).toBeVisible({ timeout: 60_000 })
   })
   record(`search a word in ${BIG / 10} notes (includes the debounce)`, many, 'ms')
 

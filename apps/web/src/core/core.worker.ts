@@ -193,7 +193,6 @@ const handlers: Record<string, (a: Args) => unknown> = {
   },
   exportZip: (a) => buffer(db().exportZip(a.deck, !!a.includePersonal)),
   media: (a) => buffer(db().getMedia(a.sha256)),
-  mediaStatus: () => json(db().mediaStatus()),
   sync: () => network(() => json(db().sync(request))),
   syncMedia: (a) => network(() => json(db().syncMedia(request, JSON.stringify({ download: a.download ?? 'none' })))),
   fetchMedia: (a) => network(() => buffer(db().fetchMedia(request, a.sha256))),

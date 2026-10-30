@@ -6,54 +6,14 @@
 // closes, the lock passes to the next tab, which announces itself; the
 // other tabs then send again the requests that had no answer.
 
-import { databaseName, session } from './auth'
+import { session } from './auth'
+import { CoreCallError, lostWrite, storageFullError } from './errors'
+import { PERF, recordOp } from './perf'
 import { type CoreFailure, type SyncStatus, type TabMessage, type WorkerRequest, type WorkerResponse, isWrite, opName } from './protocol'
+import { databaseName, persistStorage, storageFull, storagePersisted } from './storage'
 import { SyncLoop } from './sync'
 
 const TAB = crypto.randomUUID()
-
-/** One worker operation, recorded for the performance test
- *  (e2e/perf.spec.ts) when localStorage `inza.perf` is set: the whole
- *  round trip, the time inside the worker, and (mode `bytes`) the size of
- *  the answer as JSON. */
-export interface PerfOp {
-  op: string
-  at: number
-  ms: number
-  workerMs: number
-  bytes: number
-}
-const PERF_MODE = typeof localStorage === 'undefined' ? null : localStorage.getItem('inza.perf')
-/** `bytes` also measures answer sizes; that costs main-thread time, so the
- *  timing runs use `1`. */
-const PERF = PERF_MODE === '1' || PERF_MODE === 'bytes'
-const perfOps: PerfOp[] = []
-if (PERF) (globalThis as { __inzaPerf?: PerfOp[] }).__inzaPerf = perfOps
-
-/** True when a failed write looks like a full storage: SQLite's own
- *  errors for it (after one, SQLite has already rolled back, so the core's
- *  rollback fails), or a quota that is (nearly) used up. */
-async function storageFull(message: string): Promise<boolean> {
-  if (/QuotaExceeded|disk is full|SQLITE_FULL|disk I\/O error|cannot rollback - no transaction is active/i.test(message)) return true
-  const e = await navigator.storage?.estimate?.().catch(() => null)
-  return !!e && e.quota != null && e.usage != null && e.quota - e.usage < 1 << 20
-}
-
-export class CoreCallError extends Error {
-  constructor(public core: CoreFailure) {
-    super(core.message)
-  }
-}
-
-/** The message of any error a core call can throw. */
-export function errorMessage(e: unknown): string {
-  return e instanceof Error ? e.message : String(e)
-}
-
-/** A write whose answer was lost when the tab holding the database closed. */
-function lostWrite(): CoreCallError {
-  return new CoreCallError({ kind: 'interrupted', message: 'The Inza tab that held the database closed. Check whether the change was saved, then try again.' })
-}
 
 type Waiting = { op: string; args: Record<string, unknown>; resolve: (v: unknown) => void; reject: (e: unknown) => void }
 
@@ -80,24 +40,23 @@ class Core {
   private answered = new Set<string>()
   private sync: SyncLoop | null = null
   private changeListeners = new Set<(ops: string[]) => void>()
+  private statusListeners = new Set<() => void>()
 
   constructor() {
     this.opened = new Promise((ok) => (this.markOpened = ok))
   }
-  private statusListeners = new Set<() => void>()
 
   start() {
     if (this.started || typeof window === 'undefined') return
     this.started = true
     this.bc = new BroadcastChannel('inza')
     this.bc.onmessage = (e: MessageEvent<TabMessage>) => this.onTab(e.data)
-    navigator.storage?.persisted?.().then((p) => (this.persisted = p))
+    storagePersisted().then((p) => (this.persisted = p))
     navigator.locks.request('inza-db', () => this.lead())
-    const poke = () => (this.leader ? this.sync?.soon(0) : this.post({ type: 'poke' }))
-    window.addEventListener('focus', poke)
-    window.addEventListener('online', poke)
+    window.addEventListener('focus', () => this.syncNow())
+    window.addEventListener('online', () => this.syncNow())
     document.addEventListener('visibilitychange', () => {
-      if (document.visibilityState === 'visible') poke()
+      if (document.visibilityState === 'visible') this.syncNow()
       else if (this.leader) this.sync?.background()
     })
     this.post({ type: 'hello' })
@@ -124,7 +83,7 @@ class Core {
     }
     this.markOpened()
     // The browser may delete OPFS data unless storage is persistent (SYNC §9.8).
-    navigator.storage?.persist?.().then((p) => (this.persisted = p))
+    persistStorage().then((p) => (this.persisted = p))
     this.sync = new SyncLoop(
       account,
       (op, args = {}, transfer = []) => this.toWorker(op, args, transfer),
@@ -168,7 +127,7 @@ class Core {
   private async reopen() {
     for (;;) {
       await new Promise((ok) => setTimeout(ok, 3_000))
-      const r = await this.toWorker('open', { name: databaseName() })
+      const r = await this.toWorker('open', { name: databaseName(), perf: PERF })
       if (!r.ok) continue
       this.fatal = null
       this.ready = Promise.resolve()
@@ -188,15 +147,8 @@ class Core {
   private toWorker(op: string, args: Record<string, unknown> = {}, transfer: Transferable[] = []): Promise<WorkerResponse> {
     const id = this.workerSeq++
     return new Promise((resolve) => {
-      const t = performance.now()
-      this.workerWaiting.set(id, !PERF ? resolve : (r) => {
-        const ms = performance.now() - t
-        const name = op === 'call' ? `call:${String(args.op)}` : op
-        const v = r.ok ? r.value : null
-        const bytes = PERF_MODE !== 'bytes' || v == null ? 0 : v instanceof ArrayBuffer ? v.byteLength : JSON.stringify(v).length
-        perfOps.push({ op: name, at: t, ms, workerMs: (r.ok && r.ms) || 0, bytes })
-        resolve(r)
-      })
+      const at = performance.now()
+      this.workerWaiting.set(id, PERF ? (r) => (recordOp(opName(op, args), at, r), resolve(r)) : resolve)
       this.worker!.postMessage({ id, op, args } satisfies WorkerRequest, transfer)
     })
   }
@@ -210,9 +162,7 @@ class Core {
     const transfer = Object.values(args).filter((v): v is ArrayBuffer => v instanceof ArrayBuffer)
     const r = await this.toWorker(op, args, transfer)
     if (!r.ok && isWrite(op, args) && (await storageFull(r.error.message))) {
-      // The core's error for a full disk does not say so (it reports the
-      // failed rollback); the learner needs to know why.
-      return { ...r, error: { ...r.error, kind: 'storage_full', message: `Inza could not write to this browser's storage, most likely because it is full, so the change was not saved. Free some space (other sites' data, or close private windows) and try again. (${r.error.message})` } }
+      return { ...r, error: storageFullError(r.error) }
     }
     if (r.ok && isWrite(op, args)) {
       this.announce([opName(op, args)])

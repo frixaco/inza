@@ -46,7 +46,7 @@ export interface SyncStatus {
 
 /** Worker operations that change nothing a page shows. */
 const READ_WORKER_OPS = new Set([
-  'open', 'setAuth', 'queue', 'next', 'render', 'preview', 'media', 'fetchMedia', 'mediaStatus',
+  'open', 'setAuth', 'queue', 'next', 'render', 'preview', 'media', 'fetchMedia',
   'compareTyped', 'prepareZip', 'prepareFiles', 'previewImport', 'dropPackage', 'exportZip',
   'sync', 'syncMedia', 'liveRequest', 'liveMessage', 'perf',
 ])

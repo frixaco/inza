@@ -1,13 +1,14 @@
 import { Link, createFileRoute } from '@tanstack/react-router'
 import { type ReactNode, useEffect, useState } from 'react'
-import { core, CoreCallError } from '../core/client'
+import { core } from '../core/client'
+import { errorMessage } from '../core/errors'
 import { useCore } from '../core/hooks'
 import type { DeckView, PresetView } from '../core/types'
 import { fmtInt } from '../lib/format'
+import { ErrorNotice } from '../components/Notice'
+import { Segmented } from '../components/Segmented'
 
 export const Route = createFileRoute('/deck/$id')({ component: DeckOptions })
-
-const msg = (e: unknown) => (e instanceof CoreCallError ? e.message : String((e as Error)?.message ?? e))
 
 /** "1 10" ⇄ [1, 10]: learning steps in minutes. */
 const stepsText = (s: number[]) => s.map((x) => String(+x.toFixed(2))).join(' ')
@@ -103,7 +104,7 @@ function DeckOptions() {
     setRelearn(stepsText(data.data.preset.preset.relearning_steps_mins))
   }, [data.data])
 
-  if (data.error) return <main className="main"><p className="error-text">{data.error.message}</p></main>
+  if (data.error) return <main className="main"><ErrorNotice error={data.error} /></main>
   if (!data.data || !p) return <main className="main"><p className="t-meta">Loading…</p></main>
   const { deck, sharedWith } = data.data
   const s = p.preset
@@ -126,7 +127,7 @@ function DeckOptions() {
       await core.call('set_preset', { preset: { ...p, preset: { ...s, learning_steps_mins: ls, relearning_steps_mins: rs } } })
       setSaved(true)
     } catch (e) {
-      setError(msg(e))
+      setError(errorMessage(e))
     } finally {
       setBusy(false)
     }
@@ -140,7 +141,7 @@ function DeckOptions() {
       await core.call('set_preset', { preset: { ...p, id: pid, name: deck.title } })
       await core.call('edit_deck', { id: deck.id, edit: { preset: pid } })
     } catch (e) {
-      setError(msg(e))
+      setError(errorMessage(e))
     }
   }
 
@@ -152,7 +153,7 @@ function DeckOptions() {
         ? `New parameters from ${fmtInt(r.review_count)} reviews (log loss ${r.log_loss_before.toFixed(3)} → ${r.log_loss_after.toFixed(3)}).`
         : `Kept the parameters: ${fmtInt(r.review_count)} reviews did not improve them.`)
     } catch (e) {
-      setOptimized(msg(e))
+      setOptimized(errorMessage(e))
     }
   }
 
@@ -192,11 +193,7 @@ function DeckOptions() {
           <Row name="Maximum interval" htmlFor="o-max"><Num id="o-max" value={s.maximum_interval_days} min={1} max={36500} onChange={(v) => set({ maximum_interval_days: v })} unit="days" /></Row>
           <Row name="Leech threshold" hint="Lapses; 0 turns leech detection off" htmlFor="o-leech"><Num id="o-leech" value={s.leech_threshold} max={99} onChange={(v) => set({ leech_threshold: v })} unit="lapses" /></Row>
           <Row name="Leech action">
-            <div className="seg" role="group" aria-label="Leech action">
-              {(['tag', 'suspend'] as const).map((a) => (
-                <button key={a} type="button" aria-pressed={s.leech_action === a} onClick={() => set({ leech_action: a })}>{a === 'tag' ? 'Tag only' : 'Suspend'}</button>
-              ))}
-            </div>
+            <Segmented label="Leech action" value={s.leech_action} options={[['tag', 'Tag only'], ['suspend', 'Suspend']]} onChange={(v) => set({ leech_action: v })} />
           </Row>
           <Row name="New card order" htmlFor="o-gather">
             <Select id="o-gather" value={s.order.new_gather} onChange={(v) => set({ order: { ...s.order, new_gather: v } })}
@@ -253,7 +250,7 @@ function Export({ deck }: { deck: DeckView }) {
       a.click()
       setTimeout(() => URL.revokeObjectURL(url), 10_000)
     } catch (e) {
-      setError(msg(e))
+      setError(errorMessage(e))
     }
   }
   return (

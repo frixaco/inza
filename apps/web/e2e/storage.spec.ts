@@ -3,12 +3,12 @@
 // is full, and an old tab blocks the database files.
 
 import { type Page, expect, test } from '@playwright/test'
-import { deckCounts, device, front, go, importFolder, manifest, slowCore, writeDeck } from './helpers'
+import { deckCounts, device, front, go, importFolder, manifest, notePath, slowCore, writeDeck } from './helpers'
 
 const NOTES = Array.from({ length: 8 }, (_, i) => `  - {id: n${i}, type: prompt_response, prompt: Prompt ${i}, answer: Answer ${i}}`).join('\n')
 const DECK = writeDeck({ 'deck.yaml': manifest('e2e/tabs', 'Tabs deck'), 'notes/a.yaml': `notes:\n${NOTES}\n` })
 
-const note = (i: number) => `/edit/${encodeURIComponent(`e2e/tabs:n${i}`)}`
+const note = (i: number) => notePath('e2e/tabs', `n${i}`)
 
 async function edit(page: Page, i: number, text: string) {
   await page.goto(note(i))

@@ -177,10 +177,13 @@ export async function signIn(page: Page, name: string) {
   await expectSynced(page)
 }
 
+/** The sync badge in the top bar. */
+export const syncBadge = (page: Page) => page.locator('.topbar__end .badge')
+
 /** The top bar says Synced: nothing waits to be sent and the last sync
  *  worked. */
 export async function expectSynced(page: Page, timeout = 15_000) {
-  await expect(page.locator('.topbar__end .badge')).toHaveText('Synced', { timeout })
+  await expect(syncBadge(page)).toHaveText('Synced', { timeout })
 }
 
 /** Imports a package folder through the folder picker and confirms. */
@@ -203,6 +206,34 @@ export async function deckCounts(page: Page, title: string): Promise<number[]> {
   const row = page.locator('.deck-row').filter({ has: page.locator('.deck-row__title').filter({ hasText: exactly(title) }) })
   await expect(row).toBeVisible()
   return (await row.locator('.deck-row__main > .counts__row > span').allTextContents()).map((t) => Number(t.replace(/,/g, '')))
+}
+
+/** The editor page of a note. */
+export const notePath = (deck: string, note: string) => `/edit/${encodeURIComponent(`${deck}:${note}`)}`
+
+/** Writes `text` into a field of the open note editor and saves it. */
+export async function saveField(page: Page, field: string, text: string) {
+  await page.getByLabel(field, { exact: true }).fill(text)
+  await page.getByRole('button', { name: 'Save' }).click()
+  await expect(page.getByRole('status')).toHaveText('Saved.')
+}
+
+/** The decoded size of a card image once its bytes are shown, and
+ *  whether they come from this device (a blob URL). */
+export async function imageSize(page: Page, alt: string, timeout = 10_000) {
+  const img = page.getByRole('img', { name: alt })
+  await expect(img).toHaveJSProperty('complete', true, { timeout })
+  return img.evaluate((el: HTMLImageElement) => [el.naturalWidth, el.naturalHeight, el.src.startsWith('blob:')])
+}
+
+/** JS heap of the page after a garbage collection (CDP), in MiB. */
+export async function heapMiB(page: Page): Promise<number> {
+  const cdp = await page.context().newCDPSession(page)
+  await cdp.send('HeapProfiler.collectGarbage')
+  await cdp.send('Performance.enable')
+  const m = await cdp.send('Performance.getMetrics')
+  await cdp.detach()
+  return (m.metrics.find((x) => x.name === 'JSHeapUsedSize')?.value ?? 0) / 2 ** 20
 }
 
 /** Text of the card's front area (`.cf-front`). */

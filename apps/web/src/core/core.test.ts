@@ -13,7 +13,8 @@ globalThis.localStorage = {
   },
 } as Storage
 
-const { codeChallenge, databaseName } = await import('./auth')
+const { codeChallenge } = await import('./auth')
+const { databaseName } = await import('./storage')
 const { isWrite } = await import('./protocol')
 const { backoffMs, failedStatus, liveReply } = await import('./sync')
 

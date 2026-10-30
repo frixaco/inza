@@ -4,6 +4,8 @@ import { core } from '../core/client'
 import { useCore } from '../core/hooks'
 import type { DeckCounts, DeckView, DueCounts } from '../core/types'
 import { fmtInt } from '../lib/format'
+import { Meter } from '../components/Meter'
+import { ErrorNotice } from '../components/Notice'
 
 export const Route = createFileRoute('/')({ component: Decks })
 
@@ -13,18 +15,6 @@ interface DeckRowData {
   total: number
   done: number
   cards: number
-}
-
-/** The DeckRow progress rule: today's answers out of today's work. */
-function Meter({ done, left }: { done: number; left: number }) {
-  const n = 48
-  const all = done + left
-  const on = all ? Math.round((done / all) * n) : 0
-  return (
-    <div className="meter meter--rule" aria-hidden="true">
-      {Array.from({ length: n }, (_, i) => <i key={i} className={i < on ? 'on' : undefined} />)}
-    </div>
-  )
 }
 
 async function loadDecks(): Promise<{ rows: DeckRowData[]; all: DueCounts }> {
@@ -82,7 +72,7 @@ function Decks() {
           </span>
         ) : null}
       </div>
-      {error ? <div className="notice notice--error"><span className="error-text">{error.message}</span></div> : null}
+      {error ? <ErrorNotice error={error} /> : null}
       {data && data.rows.length === 0 ? (
         <div className="empty">
           <p className="t-body" style={{ margin: 0 }}>No decks yet. Import a deck package (a folder or a ZIP).</p>
@@ -118,7 +108,7 @@ function Decks() {
                   <Count n={r.counts.review} cls="c-review" />
                 </div>
               </div>
-              <Meter done={r.done} left={r.total} />
+              <Meter done={r.done} left={r.total} cells={48} rule />
             </div>
           ))}
         </div>

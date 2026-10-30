@@ -184,7 +184,8 @@ test('a note too big for one sync event: the import says so and imports nothing'
   const error = page.locator('.notice--error')
   await expect(button.or(error).first()).toBeVisible({ timeout: 30_000 })
   if (await button.isVisible()) await button.click()
-  await expect(error).toContainText('A note is too large to sync (635 KiB; the limit is 512 KiB), so nothing was imported.', { timeout: 30_000 })
+  // The core checks the size when it reads the package and names the note.
+  await expect(error).toContainText('a note can be at most 512 KiB, with its import bookkeeping; too large: note `huge`', { timeout: 30_000 })
   // One transaction: not even the small note came in.
   await page.getByRole('navigation', { name: 'Main' }).getByRole('link', { name: 'Decks' }).click()
   await expect(page.getByText('No decks yet.')).toBeVisible()

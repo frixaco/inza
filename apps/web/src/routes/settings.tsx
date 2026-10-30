@@ -1,11 +1,14 @@
 import { createFileRoute } from '@tanstack/react-router'
 import { useEffect, useState } from 'react'
-import { core, CoreCallError, errorMessage } from '../core/client'
+import { core } from '../core/client'
+import { errorMessage } from '../core/errors'
 import { useCore, useSyncStatus } from '../core/hooks'
-import { type Issuer, beginSignIn, databaseName, discover, session, signInDev, signOut } from '../core/auth'
+import { type Issuer, beginSignIn, discover, session, signInDev, signOut } from '../core/auth'
+import { databaseName } from '../core/storage'
 import type { UserSettingsView } from '../core/types'
 import { type Theme, getTheme, setTheme } from '../lib/theme'
 import { ago, fmtInt } from '../lib/format'
+import { Segmented } from '../components/Segmented'
 
 export const Route = createFileRoute('/settings')({ component: Settings })
 
@@ -33,7 +36,7 @@ function Settings() {
     try {
       await core.call('set_user_settings', { settings: { ...user.data, settings: { ...user.data.settings, ...patch } } })
     } catch (e) {
-      setError(e instanceof CoreCallError ? e.message : String(e))
+      setError(errorMessage(e))
     }
   }
 
@@ -48,16 +51,10 @@ function Settings() {
         <div className="settings">
           <div className="setting setting--switch">
             <div className="setting__text">
-              <span className="setting__name" id="theme-label">Theme</span>
+              <span className="setting__name">Theme</span>
               <span className="setting__hint">This browser only</span>
             </div>
-            <div className="seg" role="group" aria-labelledby="theme-label">
-              {(['light', 'dark'] as const).map((t) => (
-                <button key={t} type="button" aria-pressed={theme === t} onClick={() => { setTheme(t); setT(t) }}>
-                  {t === 'light' ? 'Light' : 'Dark'}
-                </button>
-              ))}
-            </div>
+            <Segmented<Theme> label="Theme" value={theme} options={[['light', 'Light'], ['dark', 'Dark']]} onChange={(t) => { setTheme(t); setT(t) }} />
           </div>
         </div>
       </section>
