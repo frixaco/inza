@@ -1,24 +1,29 @@
-//! The study index: what the queue, the counts, and load balancing need
-//! of every card, kept in memory by the [`Store`].
+//! The study index: what the queue, the counts, search, and load balancing
+//! need of every card, kept in memory by the [`Store`](crate::Store).
 //!
 //! Reading every card and note record for each call cost about 0.5 s at
 //! 50 000 notes. The index reads them one time, with only the columns it
 //! needs, and then reads again only the records that changed.
 //!
-//! Every writer changes the local view through the `l_records` and
-//! `l_card_state` tables: commits, pulled events, local view rebuilds,
-//! snapshots, and repairs. A change of a record's fields or tags always
-//! writes its `l_records` row again (`SqliteState::put_record`, and the
-//! rebuilds copy all three tables). Temporary triggers on this connection
-//! write the key of each changed card and note to `temp.core_dirty`, so the
-//! index sees every change, also changes made outside the core. The triggers
-//! are temporary: they are not part of the database file.
+//! Changes on the store's own connection: every writer changes the local
+//! view through the `l_records` and `l_card_state` tables (commits, pulled
+//! events, local view rebuilds, snapshots, repairs). A change of a record's
+//! fields or tags always writes its `l_records` row again
+//! (`SqliteState::put_record`, and the rebuilds copy all three tables).
+//! Temporary triggers on this connection write the key of each changed card
+//! and note to `temp.core_dirty`, and the index reads those records again.
+//! The triggers are temporary: they are not part of the database file.
+//!
+//! Strings are shared: a card holds its note key, deck ID, and tags as
+//! `Arc`s of its note's and deck's, and the map key is its own ID.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::ops::Bound::{Included, Unbounded};
+use std::sync::Arc;
 
 use inza_sched::{CardFlags, QueueCard, Schedule};
 use inza_sync::types::Status;
-use rusqlite::{Connection, OptionalExtension, params};
+use rusqlite::{Connection, OptionalExtension, Row, params};
 
 use crate::codec;
 use crate::error::Result;
@@ -61,18 +66,20 @@ pub(crate) struct IndexedCard {
     pub queue: QueueCard,
 }
 
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 struct NoteEntry {
-    status: Option<Status>,
-    tags: Vec<String>,
+    status: Status,
+    tags: Arc<[String]>,
 }
 
 #[derive(Default)]
 pub(crate) struct StudyIndex {
     /// By card ID. Deleted cards are left out.
-    cards: BTreeMap<String, IndexedCard>,
-    /// By note key.
-    notes: HashMap<String, NoteEntry>,
+    cards: BTreeMap<Arc<str>, IndexedCard>,
+    /// By note key. Deleted notes are kept: their cards may not be.
+    notes: HashMap<Arc<str>, NoteEntry>,
+    /// Deck IDs, so that the cards of a deck share one.
+    decks: HashSet<Arc<str>>,
     /// Keys read inside a transaction. A rollback takes back their rows
     /// and their `core_dirty` rows, so they are read again after it.
     in_transaction: Vec<(u16, Vec<u8>)>,
@@ -90,21 +97,21 @@ impl StudyIndex {
     pub fn deck_cards<'a>(&'a self, deck: &str) -> impl Iterator<Item = &'a IndexedCard> + 'a {
         let prefix = format!("{deck}:");
         self.cards
-            .range(prefix.clone()..)
+            .range::<str, _>((Included(prefix.as_str()), Unbounded))
             .take_while(move |(id, _)| id.starts_with(&prefix))
             .map(|(_, c)| c)
     }
 
     /// The status of a note, if it exists.
     pub fn note_status(&self, key: &str) -> Option<Status> {
-        self.notes.get(key).and_then(|n| n.status)
+        self.notes.get(key).map(|n| n.status)
     }
 
     /// Live notes per deck ID.
     pub fn live_notes_per_deck(&self) -> BTreeMap<String, u32> {
         let mut out = BTreeMap::new();
         for (key, n) in &self.notes {
-            if n.status == Some(Status::Live)
+            if n.status == Status::Live
                 && let Some((deck, _)) = key.split_once(':')
             {
                 *out.entry(deck.to_string()).or_default() += 1;
@@ -122,8 +129,8 @@ impl StudyIndex {
     pub fn tag_counts(&self) -> BTreeMap<String, u32> {
         let mut m: BTreeMap<String, u32> = BTreeMap::new();
         for n in self.notes.values() {
-            if n.status == Some(Status::Live) {
-                for t in &n.tags {
+            if n.status == Status::Live {
+                for t in n.tags.iter() {
                     *m.entry(t.clone()).or_default() += 1;
                 }
             }
@@ -142,24 +149,15 @@ impl StudyIndex {
         if let Some(id) = other.cards.keys().find(|id| !self.cards.contains_key(*id)) {
             return Some(format!("card {id} is missing from the index"));
         }
-        let live = |m: &HashMap<String, NoteEntry>| -> BTreeMap<String, NoteEntry> {
-            m.iter()
-                .filter(|(_, n)| n.status.is_some())
-                .map(|(k, n)| (k.clone(), n.clone()))
-                .collect()
+        let sorted = |m: &HashMap<Arc<str>, NoteEntry>| -> BTreeMap<Arc<str>, NoteEntry> {
+            m.iter().map(|(k, n)| (k.clone(), n.clone())).collect()
         };
-        let (a, b) = (live(&self.notes), live(&other.notes));
-        if a != b {
-            let k = a
-                .keys()
-                .chain(b.keys())
-                .find(|k| a.get(*k) != b.get(*k))
-                .cloned()
-                .unwrap_or_default();
+        let (a, b) = (sorted(&self.notes), sorted(&other.notes));
+        if let Some(k) = a.keys().chain(b.keys()).find(|k| a.get(*k) != b.get(*k)) {
             return Some(format!(
                 "note {k}: index {:?}, records {:?}",
-                a.get(&k),
-                b.get(&k)
+                a.get(k),
+                b.get(k)
             ));
         }
         None
@@ -175,52 +173,68 @@ impl StudyIndex {
             c.prepare_cached("DELETE FROM temp.core_dirty")?
                 .execute([])?;
         }
-        {
-            let mut st = c.prepare("SELECT id, status FROM l_records WHERE rtype=?1")?;
-            let mut rows = st.query(params![NOTE])?;
-            while let Some(r) = rows.next()? {
-                let id = id_string(blob(r, 0)?);
-                ix.notes.entry(id).or_default().status = Status::from_u8(r.get(1)?);
-            }
-            let mut st = c.prepare("SELECT id, tag FROM l_tags WHERE rtype=?1")?;
-            let mut rows = st.query(params![NOTE])?;
-            while let Some(r) = rows.next()? {
-                let id = id_string(blob(r, 0)?);
-                ix.notes.entry(id).or_default().tags.push(r.get(1)?);
+        // Notes and their tags in two scans, merged by note key.
+        let mut notes: Vec<(String, Status, Vec<String>)> = Vec::new();
+        let mut st = c.prepare("SELECT id, status FROM l_records WHERE rtype=?1 ORDER BY id")?;
+        let mut rows = st.query(params![NOTE])?;
+        while let Some(r) = rows.next()? {
+            if let Some(status) = Status::from_u8(r.get(1)?) {
+                notes.push((id_string(blob(r, 0)?), status, Vec::new()));
             }
         }
-        let mut cards: BTreeMap<String, Partial> = BTreeMap::new();
-        {
-            let mut st = c.prepare("SELECT id, status FROM l_records WHERE rtype=?1")?;
-            let mut rows = st.query(params![CARD])?;
-            while let Some(r) = rows.next()? {
-                let id = id_string(blob(r, 0)?);
-                cards.entry(id).or_default().status = Status::from_u8(r.get(1)?);
-            }
-            let mut st = c.prepare(
-                "SELECT id, field, value FROM l_fields WHERE rtype=?1 AND field IN (?2, ?3, ?4)",
-            )?;
-            let mut rows =
-                st.query(params![CARD, cf::SUSPENDED, cf::BURIED_UNTIL, cf::POSITION])?;
-            while let Some(r) = rows.next()? {
-                let id = id_string(blob(r, 0)?);
-                if let Some(p) = cards.get_mut(&id) {
-                    p.field(r.get(1)?, blob(r, 2)?);
-                }
-            }
-            let mut st =
-                c.prepare("SELECT card, schedule FROM l_card_state WHERE schedule IS NOT NULL")?;
-            let mut rows = st.query([])?;
-            while let Some(r) = rows.next()? {
-                let id = id_string(blob(r, 0)?);
-                if let Some(p) = cards.get_mut(&id) {
-                    p.schedule = Some(blob(r, 1)?.to_vec());
-                }
+        let mut st = c.prepare("SELECT id, tag FROM l_tags WHERE rtype=?1 ORDER BY id, tag")?;
+        let mut rows = st.query(params![NOTE])?;
+        let mut at = 0;
+        while let Some(r) = rows.next()? {
+            if let Some(i) = seek(&notes, &mut at, blob(r, 0)?) {
+                notes[i].2.push(r.get(1)?);
             }
         }
-        for (id, p) in cards {
-            if let Some(card) = ix.finish(id.clone(), p) {
-                ix.cards.insert(id, card);
+        ix.notes = notes
+            .into_iter()
+            .map(|(key, status, tags)| {
+                let entry = NoteEntry {
+                    status,
+                    tags: tags.into(),
+                };
+                (key.into(), entry)
+            })
+            .collect();
+        // Three scans in key order, merged by card ID: one SQL join seeks
+        // three times per card and took twice as long.
+        let mut cards: Vec<(String, Status, CardColumns)> = Vec::new();
+        let mut st = c.prepare("SELECT id, status FROM l_records WHERE rtype=?1 ORDER BY id")?;
+        let mut rows = st.query(params![CARD])?;
+        while let Some(r) = rows.next()? {
+            if let Some(status) = Status::from_u8(r.get(1)?).filter(|s| *s != Status::Deleted) {
+                cards.push((id_string(blob(r, 0)?), status, CardColumns::default()));
+            }
+        }
+        // `+field`: a filter in the scan. As a key term, SQLite seeks each
+        // card's fields.
+        let mut st = c.prepare(
+            "SELECT id, field, value FROM l_fields WHERE rtype=?1 AND +field IN (?2, ?3, ?4) ORDER BY id",
+        )?;
+        let mut rows = st.query(params![CARD, cf::SUSPENDED, cf::BURIED_UNTIL, cf::POSITION])?;
+        let mut at = 0;
+        while let Some(r) = rows.next()? {
+            if let Some(i) = seek(&cards, &mut at, blob(r, 0)?) {
+                cards[i].2.field(r.get(1)?, blob(r, 2)?);
+            }
+        }
+        let mut st = c.prepare(
+            "SELECT card, schedule FROM l_card_state WHERE schedule IS NOT NULL ORDER BY card",
+        )?;
+        let mut rows = st.query([])?;
+        let mut at = 0;
+        while let Some(r) = rows.next()? {
+            if let Some(i) = seek(&cards, &mut at, blob(r, 0)?) {
+                cards[i].2.schedule = codec::decode_schedule(blob(r, 1)?).ok();
+            }
+        }
+        for (id, status, cols) in cards {
+            if let Some(card) = ix.card(id, status, cols) {
+                ix.cards.insert(card.queue.card_id.clone(), card);
             }
         }
         Ok(ix)
@@ -255,117 +269,116 @@ impl StudyIndex {
         }
         dirty.sort();
         dirty.dedup();
-        let mut cards = Vec::new();
-        for (rtype, id) in dirty {
-            let id = id_string(&id);
-            if rtype == NOTE {
-                self.reload_note(c, &id)?;
-            } else {
-                cards.push(id);
-            }
+        // Notes first: a card takes its note's tags.
+        for (_, id) in dirty.iter().filter(|(t, _)| *t == NOTE) {
+            self.reload_note(c, id)?;
         }
-        for id in cards {
-            self.reload_card(c, &id)?;
+        for (_, id) in dirty.iter().filter(|(t, _)| *t == CARD) {
+            self.reload_card(c, id)?;
         }
         Ok(true)
     }
 
-    fn reload_note(&mut self, c: &Connection, key: &str) -> Result<()> {
-        let status: Option<u8> = c
+    fn reload_note(&mut self, c: &Connection, id: &[u8]) -> Result<()> {
+        let key = id_string(id);
+        let status: Option<Status> = c
             .prepare_cached("SELECT status FROM l_records WHERE rtype=?1 AND id=?2")?
-            .query_row(params![NOTE, key.as_bytes()], |r| r.get(0))
-            .optional()?;
+            .query_row(params![NOTE, id], |r| r.get(0))
+            .optional()?
+            .and_then(Status::from_u8);
+        let Some(status) = status else {
+            self.notes.remove(key.as_str());
+            return Ok(());
+        };
         let tags: Vec<String> = c
-            .prepare_cached("SELECT tag FROM l_tags WHERE rtype=?1 AND id=?2")?
-            .query_map(params![NOTE, key.as_bytes()], |r| r.get(0))?
+            .prepare_cached("SELECT tag FROM l_tags WHERE rtype=?1 AND id=?2 ORDER BY tag")?
+            .query_map(params![NOTE, id], |r| r.get(0))?
             .collect::<rusqlite::Result<_>>()?;
         let entry = NoteEntry {
-            status: status.and_then(Status::from_u8),
-            tags,
+            status,
+            tags: tags.into(),
         };
         // The note's cards carry its tags.
         let prefix = format!("{key}:");
         for (_, card) in self
             .cards
-            .range_mut(prefix.clone()..)
+            .range_mut::<str, _>((Included(prefix.as_str()), Unbounded))
             .take_while(|(id, _)| id.starts_with(&prefix))
         {
-            card.queue.tags.clone_from(&entry.tags);
+            card.queue.tags = entry.tags.clone();
         }
-        if entry.status.is_none() && entry.tags.is_empty() {
-            self.notes.remove(key);
-        } else {
-            self.notes.insert(key.to_string(), entry);
-        }
+        self.notes.insert(key.into(), entry);
         Ok(())
     }
 
-    fn reload_card(&mut self, c: &Connection, id: &str) -> Result<()> {
-        let mut p = Partial {
-            status: c
-                .prepare_cached("SELECT status FROM l_records WHERE rtype=?1 AND id=?2")?
-                .query_row(params![CARD, id.as_bytes()], |r| r.get(0))
-                .optional()?
-                .and_then(Status::from_u8),
-            ..Partial::default()
-        };
-        {
-            let mut st = c.prepare_cached(
-                "SELECT field, value FROM l_fields WHERE rtype=?1 AND id=?2 AND field IN (?3, ?4, ?5)",
-            )?;
-            let mut rows = st.query(params![
-                CARD,
-                id.as_bytes(),
-                cf::SUSPENDED,
-                cf::BURIED_UNTIL,
-                cf::POSITION
-            ])?;
-            while let Some(r) = rows.next()? {
-                p.field(r.get(0)?, blob(r, 1)?);
-            }
-        }
-        p.schedule = c
-            .prepare_cached("SELECT schedule FROM l_card_state WHERE card=?1")?
-            .query_row(params![id.as_bytes()], |r| r.get::<_, Option<Vec<u8>>>(0))
+    fn reload_card(&mut self, c: &Connection, id: &[u8]) -> Result<()> {
+        let status: Option<Status> = c
+            .prepare_cached("SELECT status FROM l_records WHERE rtype=?1 AND id=?2")?
+            .query_row(params![CARD, id], |r| r.get(0))
             .optional()?
-            .flatten();
-        match self.finish(id.to_string(), p) {
-            Some(card) => self.cards.insert(id.to_string(), card),
-            None => self.cards.remove(id),
+            .and_then(Status::from_u8)
+            .filter(|s| *s != Status::Deleted);
+        let key = id_string(id);
+        let Some(status) = status else {
+            self.cards.remove(key.as_str());
+            return Ok(());
+        };
+        let mut cols = CardColumns::default();
+        let mut st = c.prepare_cached(
+            "SELECT field, value FROM l_fields WHERE rtype=?1 AND id=?2 AND field IN (?3, ?4, ?5)",
+        )?;
+        let mut rows = st.query(params![
+            CARD,
+            id,
+            cf::SUSPENDED,
+            cf::BURIED_UNTIL,
+            cf::POSITION
+        ])?;
+        while let Some(r) = rows.next()? {
+            cols.field(r.get(0)?, blob(r, 1)?);
+        }
+        cols.schedule = c
+            .prepare_cached("SELECT schedule FROM l_card_state WHERE card=?1")?
+            .query_row(params![id], |r| r.get::<_, Option<Vec<u8>>>(0))
+            .optional()?
+            .flatten()
+            .and_then(|b| codec::decode_schedule(&b).ok());
+        match self.card(key.clone(), status, cols) {
+            Some(card) => self.cards.insert(card.queue.card_id.clone(), card),
+            None => self.cards.remove(key.as_str()),
         };
         Ok(())
     }
 
-    fn finish(&self, id: String, p: Partial) -> Option<IndexedCard> {
-        let status = p.status.filter(|s| *s != Status::Deleted)?;
-        let (note_key, deck_id) = {
-            let mut it = id.splitn(3, ':');
-            let (d, n) = (it.next()?, it.next()?);
-            it.next()?;
-            (format!("{d}:{n}"), d.to_string())
+    /// A card with shared strings; `None` for a malformed ID.
+    fn card(&mut self, id: String, status: Status, cols: CardColumns) -> Option<IndexedCard> {
+        let (note_len, deck_len) = id_parts(&id)?;
+        let (note_id, tags) = match self.notes.get_key_value(&id[..note_len]) {
+            Some((k, n)) => (k.clone(), n.tags.clone()),
+            None => (Arc::from(&id[..note_len]), Arc::from([])),
         };
-        let decoded = p
-            .schedule
-            .as_deref()
-            .and_then(|b| codec::decode_schedule(b).ok());
-        let has_schedule = decoded.is_some();
-        let tags = self
-            .notes
-            .get(&note_key)
-            .map(|n| n.tags.clone())
-            .unwrap_or_default();
+        let deck_id = match self.decks.get(&id[..deck_len]) {
+            Some(k) => k.clone(),
+            None => {
+                let k: Arc<str> = Arc::from(&id[..deck_len]);
+                self.decks.insert(k.clone());
+                k
+            }
+        };
         Some(IndexedCard {
             status,
-            position: p.position,
-            has_schedule,
+            position: cols.position,
+            has_schedule: cols.schedule.is_some(),
             queue: QueueCard {
-                schedule: decoded.unwrap_or_else(|| Schedule::new(p.position)),
+                schedule: cols
+                    .schedule
+                    .unwrap_or_else(|| Schedule::new(cols.position)),
                 flags: CardFlags {
-                    suspended: p.suspended,
-                    buried_until_day: p.buried_until,
+                    suspended: cols.suspended,
+                    buried_until_day: cols.buried_until,
                 },
-                card_id: id,
-                note_id: note_key,
+                card_id: id.into(),
+                note_id,
                 deck_id,
                 tags,
             },
@@ -375,15 +388,14 @@ impl StudyIndex {
 
 /// The columns of one card as they are read.
 #[derive(Default)]
-struct Partial {
-    status: Option<Status>,
+struct CardColumns {
     suspended: bool,
     buried_until: Option<i32>,
     position: u32,
-    schedule: Option<Vec<u8>>,
+    schedule: Option<Schedule>,
 }
 
-impl Partial {
+impl CardColumns {
     /// One card field, read as [`crate::model::CardRecordView`] reads it: a
     /// value of the wrong type is the default.
     fn field(&mut self, f: u32, v: &[u8]) {
@@ -402,7 +414,24 @@ impl Partial {
     }
 }
 
-fn blob<'a>(r: &'a rusqlite::Row<'_>, i: usize) -> rusqlite::Result<&'a [u8]> {
+/// The index in `rows` (sorted by ID) of `id`, moving `at` forward: the
+/// IDs passed to it come in ascending order.
+fn seek<T, U>(rows: &[(String, T, U)], at: &mut usize, id: &[u8]) -> Option<usize> {
+    while *at < rows.len() && rows[*at].0.as_bytes() < id {
+        *at += 1;
+    }
+    (rows.get(*at)?.0.as_bytes() == id).then_some(*at)
+}
+
+/// The lengths of the note key and the deck ID at the start of a card ID
+/// `<deck>:<note>:<variant>`.
+fn id_parts(id: &str) -> Option<(usize, usize)> {
+    let deck = id.find(':')?;
+    let note = deck + 1 + id[deck + 1..].find(':')?;
+    Some((note, deck))
+}
+
+fn blob<'a>(r: &'a Row<'_>, i: usize) -> rusqlite::Result<&'a [u8]> {
     r.get_ref(i)?.as_blob().map_err(rusqlite::Error::from)
 }
 
@@ -410,7 +439,8 @@ fn id_string(b: &[u8]) -> String {
     String::from_utf8_lossy(b).into_owned()
 }
 
-/// A CBOR boolean.
+/// A CBOR boolean, read as [`crate::model::CardRecordView`] reads it: a
+/// value of another type is `None`.
 fn small_bool(v: &[u8]) -> Option<bool> {
     match v {
         [0xf5] => Some(true),
@@ -465,5 +495,12 @@ mod tests {
         assert_eq!(small_bool(&enc(&true)), Some(true));
         assert_eq!(small_bool(&enc(&false)), Some(false));
         assert_eq!(small_bool(&codec::NULL), None);
+    }
+
+    #[test]
+    fn card_id_parts() {
+        assert_eq!(id_parts("d/x:n1:"), Some((6, 3)));
+        assert_eq!(id_parts("d:n:c1"), Some((3, 1)));
+        assert_eq!(id_parts("d:n"), None);
     }
 }

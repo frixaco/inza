@@ -83,7 +83,7 @@ pub use optimizer::{
 };
 pub use queue::{
     DeckToday, DueCounts, QueueCard, QueueEntry, QueueEntryKind, QueueRequest, StudyQueue,
-    build_queue, build_queue_of, due_counts, matches_tag_filter, next_card,
+    build_queue, due_counts, matches_tag_filter, next_card,
 };
 pub use settings::{
     DeckPreset, LeechAction, MAX_INTERVAL_DAYS, NewGatherOrder, QueueOrder, ReviewMix, ReviewOrder,

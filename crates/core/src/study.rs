@@ -124,7 +124,7 @@ impl Store {
     pub fn queue(&mut self, filter: &StudyFilter) -> Result<StudyQueue> {
         let req = self.queue_request(filter)?;
         let ix = self.index()?;
-        Ok(sched::build_queue_of(&req, &queue_cards(&ix, &req)))
+        Ok(sched::build_queue(&req, queue_cards(&ix, &req)))
     }
 
     /// The due counts of every live deck, by deck ID: for each deck the
@@ -139,7 +139,6 @@ impl Store {
             .iter()
             .map(|d| {
                 let one = QueueRequest {
-                    cards: Vec::new(),
                     decks: vec![d.clone()],
                     tag_filter: Vec::new(),
                     user: req.user.clone(),
@@ -150,7 +149,7 @@ impl Store {
                 let cards = queue_cards(&ix, &one);
                 DeckCounts {
                     deck_id: d.deck_id.clone(),
-                    counts: sched::build_queue_of(&one, &cards).counts,
+                    counts: sched::build_queue(&one, cards.iter().copied()).counts,
                     reviews_today: done.get(&d.deck_id).map_or(0, |t| t.all),
                     total_cards: cards.len() as u32,
                 }
@@ -207,7 +206,6 @@ impl Store {
             });
         }
         let req = QueueRequest {
-            cards: Vec::new(),
             decks: deck_today,
             tag_filter: filter.tags.clone(),
             user: user.settings,
@@ -335,7 +333,7 @@ impl Store {
                 let off = d - day.today;
                 if (0..91).contains(&off) {
                     due[off as usize] += 1;
-                    if q.note_id == l.note.key && q.card_id != l.card.id {
+                    if *q.note_id == *l.note.key && *q.card_id != *l.card.id {
                         siblings.push(off as u32);
                     }
                 }
@@ -542,10 +540,10 @@ impl Store {
             };
             let id = &c.queue.card_id;
             let np = NewPosition {
-                card_id: id.clone(),
+                card_id: id.to_string(),
                 position,
             };
-            if want.contains(id.as_str()) {
+            if want.contains(&**id) {
                 selected.push(np)
             } else {
                 others.push(np)
@@ -554,7 +552,7 @@ impl Store {
         }
         let mut bodies = Vec::new();
         for np in sched::reposition(&selected, &others, spec) {
-            let (s, has_events) = &views[&np.card_id];
+            let (s, has_events) = &views[np.card_id.as_str()];
             let rid = RecordId::from(np.card_id.as_str());
             if *has_events {
                 bodies.push(Body::ScheduleSet {

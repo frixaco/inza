@@ -459,7 +459,7 @@ fn qcard(id: &str, note: &str, s: Schedule) -> QueueCard {
         card_id: id.into(),
         note_id: note.into(),
         deck_id: "d".into(),
-        tags: vec![],
+        tags: Vec::new().into(),
         schedule: s,
         flags: CardFlags::default(),
     }
@@ -480,9 +480,34 @@ fn review_due(today: i32, interval: u32) -> Schedule {
     }
 }
 
-fn request(cards: Vec<QueueCard>, preset: DeckPreset) -> QueueRequest {
-    QueueRequest {
-        cards,
+struct Req {
+    req: QueueRequest,
+    cards: Vec<QueueCard>,
+}
+
+impl std::ops::Deref for Req {
+    type Target = QueueRequest;
+    fn deref(&self) -> &QueueRequest {
+        &self.req
+    }
+}
+
+impl std::ops::DerefMut for Req {
+    fn deref_mut(&mut self) -> &mut QueueRequest {
+        &mut self.req
+    }
+}
+
+fn queue(r: &Req) -> StudyQueue {
+    build_queue(&r.req, &r.cards)
+}
+
+fn counts(r: &Req) -> DueCounts {
+    due_counts(&r.req, &r.cards)
+}
+
+fn request(cards: Vec<QueueCard>, preset: DeckPreset) -> Req {
+    Req { cards, req: QueueRequest {
         decks: vec![DeckToday {
             deck_id: "d".into(),
             preset,
@@ -494,7 +519,7 @@ fn request(cards: Vec<QueueCard>, preset: DeckPreset) -> QueueRequest {
         user_new_done_today: 0,
         user_reviews_done_today: 0,
         day: ctx(T0),
-    }
+    } }
 }
 
 fn ids(q: &StudyQueue) -> Vec<String> {
@@ -519,7 +544,7 @@ fn queue_limits_and_counts() {
             review_due(today, 10),
         ));
     }
-    let q = build_queue(&request(cards.clone(), DeckPreset::default()));
+    let q = queue(&request(cards.clone(), DeckPreset::default()));
     assert_eq!(
         q.counts,
         DueCounts {
@@ -547,7 +572,7 @@ fn queue_limits_and_counts() {
         },
     );
     req.decks[0].new_done_today = 7;
-    let c = due_counts(&req);
+    let c = counts(&req);
     assert_eq!(
         c,
         DueCounts {
@@ -558,7 +583,7 @@ fn queue_limits_and_counts() {
     );
     req.user.new_cards_ignore_review_limit = true;
     assert_eq!(
-        due_counts(&req),
+        counts(&req),
         DueCounts {
             new: 13,
             learning: 0,
@@ -572,7 +597,7 @@ fn queue_limits_and_counts() {
     req.user.reviews_per_day = Some(2);
     req.user.new_cards_ignore_review_limit = true;
     assert_eq!(
-        due_counts(&req),
+        counts(&req),
         DueCounts {
             new: 4,
             learning: 0,
@@ -597,9 +622,9 @@ fn limits_across_siblings_buried_do_not_use_limit() {
         bury_new: true,
         ..DeckPreset::default()
     };
-    let q = build_queue(&request(cards.clone(), preset));
+    let q = queue(&request(cards.clone(), preset));
     assert_eq!(ids(&q), vec!["a0", "b0", "c0"]);
-    let q = build_queue(&request(
+    let q = queue(&request(
         cards,
         DeckPreset {
             new_per_day: 3,
@@ -652,7 +677,7 @@ fn burying_settings_each_on_and_off() {
         ),
     ];
     let shown = |preset: DeckPreset| {
-        let q = build_queue(&request(cards.clone(), preset));
+        let q = queue(&request(cards.clone(), preset));
         let mut v: Vec<String> = q
             .main
             .iter()
@@ -715,7 +740,7 @@ fn burying_between_due_siblings_without_answers() {
         qcard("r2", "n", review_due(today, 6)),
         qcard("new", "n", Schedule::new(0)),
     ];
-    let q = build_queue(&request(
+    let q = queue(&request(
         cards.clone(),
         DeckPreset {
             bury_reviews: true,
@@ -724,7 +749,7 @@ fn burying_between_due_siblings_without_answers() {
     ));
     assert_eq!(q.counts.review, 1);
     assert_eq!(q.counts.new, 1);
-    let q = build_queue(&request(
+    let q = queue(&request(
         cards,
         DeckPreset {
             bury_new: true,
@@ -763,9 +788,9 @@ fn suspended_buried_tags_and_learning_first() {
         ..learning.clone()
     };
     let mut tagged = qcard("t", "t", review_due(today, 5));
-    tagged.tags = vec!["jlpt/n5".into()];
+    tagged.tags = vec!["jlpt/n5".to_string()].into();
     let mut other_tag = qcard("o", "o", review_due(today, 5));
-    other_tag.tags = vec!["jlptx".into()];
+    other_tag.tags = vec!["jlptx".to_string()].into();
     let cards = vec![
         suspended,
         buried,
@@ -776,7 +801,7 @@ fn suspended_buried_tags_and_learning_first() {
         tagged,
         other_tag,
     ];
-    let q = build_queue(&request(cards.clone(), DeckPreset::default()));
+    let q = queue(&request(cards.clone(), DeckPreset::default()));
     assert_eq!(
         q.learning
             .iter()
@@ -807,7 +832,7 @@ fn suspended_buried_tags_and_learning_first() {
 
     let mut req = request(cards, DeckPreset::default());
     req.tag_filter = vec!["jlpt".into()];
-    let q = build_queue(&req);
+    let q = queue(&req);
     assert_eq!(ids(&q), vec!["t"]);
     assert!(q.learning.is_empty());
     assert!(matches_tag_filter(&["jlpt".into()], &["jlpt".into()]));
@@ -829,20 +854,20 @@ fn mixing_and_review_order() {
     for i in 0..2 {
         cards.push(qcard(&format!("n{i}"), &format!("nn{i}"), Schedule::new(i)));
     }
-    let q = build_queue(&request(cards.clone(), DeckPreset::default()));
+    let q = queue(&request(cards.clone(), DeckPreset::default()));
     // Most overdue first; new cards spread evenly.
     assert_eq!(ids(&q), vec!["r3", "n0", "r2", "r1", "n1", "r0"]);
 
     let mut p = DeckPreset::default();
     p.order.new_review_mix = ReviewMix::BeforeReviews;
     p.order.review_order = ReviewOrder::IntervalsAscending;
-    let q = build_queue(&request(cards.clone(), p));
+    let q = queue(&request(cards.clone(), p));
     assert_eq!(ids(&q), vec!["n0", "n1", "r0", "r1", "r2", "r3"]);
 
     let mut p = DeckPreset::default();
     p.order.new_review_mix = ReviewMix::AfterReviews;
     p.order.review_order = ReviewOrder::RetrievabilityAscending;
-    let q = build_queue(&request(cards, p));
+    let q = queue(&request(cards, p));
     // r3 is the most overdue relative to its stability.
     assert_eq!(ids(&q)[0], "r3");
     assert_eq!(&ids(&q)[4..], ["n0", "n1"]);

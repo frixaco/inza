@@ -282,7 +282,7 @@ impl Store {
             };
             if soon {
                 // `note_id` is the note key (`deck:note`).
-                notes.insert(c.queue.note_id.clone());
+                notes.insert(c.queue.note_id.to_string());
             }
         }
         let q = self.queue(&StudyFilter::default())?;

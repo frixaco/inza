@@ -563,7 +563,7 @@ fn queue_and_forecast_keep_invalid_schedules() {
     for c in &cards {
         assert!(invalid(&c.schedule), "{}", c.card_id);
     }
-    let q = build_queue(&request(
+    let q = queue(&request(
         cards.clone(),
         vec![deck("d", DeckPreset::default())],
         d,

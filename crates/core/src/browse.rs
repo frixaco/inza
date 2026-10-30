@@ -284,7 +284,7 @@ impl Store {
             let ix = self.index()?;
             let cards = crate::study::queue_cards(&ix, &req);
             let mut s = Stats {
-                due: sched::build_queue_of(&req, &cards).counts,
+                due: sched::build_queue(&req, cards.iter().copied()).counts,
                 total_cards: 0,
                 new_cards: 0,
                 learning_cards: 0,
