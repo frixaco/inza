@@ -4,9 +4,10 @@ import appCss from '../styles.css?url'
 import { themeBootScript } from '../lib/theme'
 import { core } from '../core/client'
 import { screenUndo, useSyncStatus } from '../core/hooks'
-import { ago, fatalText, fmtInt, modK } from '../lib/format'
-import { errorMessage } from '../core/client'
+import { ago, fmtInt, modK } from '../lib/format'
+import { CoreCallError, errorMessage, fatalText } from '../core/errors'
 import { Palette } from '../components/Palette'
+import { ErrorNotice } from '../components/Notice'
 
 export const Route = createRootRoute({
   head: () => ({
@@ -74,7 +75,7 @@ function App() {
     try {
       setToast(`Undone: ${await core.run<string>('undo')}.`)
     } catch (e) {
-      setToast((e as { core?: { kind: string } }).core?.kind === 'nothing_to_undo' ? 'Nothing to undo.' : errorMessage(e))
+      setToast(e instanceof CoreCallError && e.core.kind === 'nothing_to_undo' ? 'Nothing to undo.' : errorMessage(e))
     }
   }
 
@@ -172,9 +173,7 @@ function Fatal() {
   if (!core.fatal) return null
   return (
     <div className="main" style={{ flex: 'none', paddingBottom: 0 }}>
-      <div className="notice notice--error" role="alert">
-        <span className="error-text">{fatalText(core.fatal.message)}</span>
-      </div>
+      <ErrorNotice error={fatalText(core.fatal.message)} />
     </div>
   )
 }

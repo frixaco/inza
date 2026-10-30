@@ -1,9 +1,11 @@
 import { createFileRoute } from '@tanstack/react-router'
 import { useState } from 'react'
-import { core, CoreCallError } from '../core/client'
+import { core } from '../core/client'
+import { errorMessage } from '../core/errors'
 import { useCore } from '../core/hooks'
 import type { ConflictEntry, FieldChoice, Issues } from '../core/types'
 import { contentText } from '../lib/format'
+import { ErrorNotice } from '../components/Notice'
 
 export const Route = createFileRoute('/conflicts')({ component: Conflicts })
 
@@ -28,7 +30,7 @@ function Conflicts() {
         When two devices change the same field differently, the first one to sync wins on the server and Inza keeps both versions here.
         Nothing is overwritten until you choose. Open conflicts do not block study or sync.
       </p>
-      {issues.error ? <p className="error-text">{issues.error.message}</p> : null}
+      {issues.error ? <ErrorNotice error={issues.error} /> : null}
       {issues.data && open.length === 0 && rejected.length === 0 ? <p className="t-body">No open conflicts.</p> : null}
       {open.map((c) => <ConflictCard key={c.id} c={c} />)}
       {rejected.length ? (
@@ -84,7 +86,7 @@ function ConflictCard({ c }: { c: ConflictEntry }) {
     try {
       await core.call('resolve_conflict', { id: c.id, choices, restore: restore ?? false })
     } catch (e) {
-      setError(e instanceof CoreCallError ? e.message : String(e))
+      setError(errorMessage(e))
       setBusy(false)
     }
   }

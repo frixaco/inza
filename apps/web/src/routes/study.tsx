@@ -1,6 +1,7 @@
 import { Link, createFileRoute, useNavigate } from '@tanstack/react-router'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { core, CoreCallError, errorMessage } from '../core/client'
+import { core } from '../core/client'
+import { CoreCallError, errorMessage } from '../core/errors'
 import type {
   AllAnswers, AnswerResult, DeckView, DueCounts, Grade, QueueEntry, MediaSlot, QueueEntryKind, ShownCard, StudyFilter, StudyQueue, TypedComparison,
 } from '../core/types'
@@ -9,6 +10,7 @@ import { fmtInt, fmtNext, undoText } from '../lib/format'
 import { screenUndo, useUndoLabel } from '../core/hooks'
 import { useMediaUrls, playList } from '../lib/media'
 import { nextOf } from '../lib/queue'
+import { DismissibleNotice, ErrorNotice } from '../components/Notice'
 
 export const Route = createFileRoute('/study')({
   validateSearch: (s: Record<string, unknown>): { deck?: string } => ({
@@ -268,7 +270,7 @@ function Study() {
   if (error) {
     return (
       <main className="main">
-        <div className="notice notice--error"><span className="error-text">{error}</span></div>
+        <ErrorNotice error={error} />
         <Link to="/" className="btn">Back to decks</Link>
       </main>
     )
@@ -278,7 +280,7 @@ function Study() {
     return (
       <main className="main">
         <div className="page-head"><h1 className="t-title">{title}</h1></div>
-        {notice ? <Notice text={notice} onClose={() => setNotice(null)} /> : null}
+        {notice ? <DismissibleNotice onClose={() => setNotice(null)}>{notice}</DismissibleNotice> : null}
         <div className="empty">
           <p className="t-heading" style={{ margin: 0 }}>Done for now.</p>
           <p className="t-body" style={{ margin: 0 }}>
@@ -327,7 +329,7 @@ function Study() {
           </div>
         </div>
 
-        {notice ? <Notice text={notice} onClose={() => setNotice(null)} /> : null}
+        {notice ? <DismissibleNotice onClose={() => setNotice(null)}>{notice}</DismissibleNotice> : null}
 
         <article className={`card${revealed ? ' is-revealed' : ''}`} aria-label={revealed ? 'Flashcard, answer shown' : 'Flashcard, front'} aria-live="polite">
           <header className="card__bar">
@@ -391,14 +393,5 @@ function Study() {
         </div>
       </div>
     </main>
-  )
-}
-
-function Notice({ text, onClose }: { text: string; onClose: () => void }) {
-  return (
-    <div className="notice notice--warn" role="status">
-      <span className="t-small c-ink grow">{text}</span>
-      <button className="btn btn--ghost btn--sm" onClick={onClose}>Dismiss</button>
-    </div>
   )
 }

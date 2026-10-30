@@ -14,6 +14,7 @@
 
 import { config, getToken, session } from './auth'
 import type { CoreFailure, SyncStatus, WorkerResponse } from './protocol'
+import type { SyncReport } from './types'
 
 const DEBOUNCE_MS = 2_000
 const PERIOD_MS = 5 * 60_000
@@ -28,13 +29,6 @@ const HEARTBEAT_MS = 60_000
 
 /** Runs one operation in the core worker. */
 export type WorkerCall = (op: string, args?: Record<string, unknown>, transfer?: Transferable[]) => Promise<WorkerResponse>
-
-interface SyncReport {
-  done: boolean
-  backoff: boolean
-  blocked: boolean
-  unacked: number
-}
 
 /** Full jitter: a random delay below `min(cap, base · 2^n)`. */
 export function backoffMs(failures: number, retryAfterMs?: number): number {

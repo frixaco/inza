@@ -454,13 +454,6 @@ export interface Stats {
   }
 }
 
-export interface MediaStatus {
-  local: number
-  pending_upload: number
-  missing: number
-  missing_due_soon: number
-}
-
 // ---- import ----
 
 export type Pick = 'learner' | 'package'
@@ -536,13 +529,18 @@ export interface PreparedInfo {
   noteCount: number
 }
 
+/** `sync`: what one sync did (crates/wasm `sync`). */
 export interface SyncReport {
   rounds: number
-  done: boolean
-  backoff: unknown
-  blocked: unknown
   snapshots: number
   repairs: number
+  /** The server asked the device to wait. */
+  backoff: boolean
+  /** Pulled events this version cannot read (SYNC §9.6). */
+  blocked: boolean
+  /** Up to date with the server. */
+  done: boolean
+  /** Local changes the server has not confirmed. */
   unacked: number
 }
 

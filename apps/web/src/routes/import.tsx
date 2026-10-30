@@ -1,8 +1,10 @@
 import { Link, createFileRoute, useNavigate } from '@tanstack/react-router'
 import { type ReactNode, useEffect, useRef, useState } from 'react'
-import { core, CoreCallError } from '../core/client'
+import { core } from '../core/client'
+import { coreError } from '../core/errors'
 import type { CoreError, ImportChoices, ImportPreview, MissingChoice, Pick, PreparedInfo } from '../core/types'
-import { contentText, fmtBytes, fmtInt, tooLargeText } from '../lib/format'
+import { contentText, fmtBytes, fmtInt } from '../lib/format'
+import { ErrorNotice } from '../components/Notice'
 
 export const Route = createFileRoute('/import')({ component: Import })
 
@@ -21,11 +23,7 @@ const changed = (p: ImportPreview) =>
   p.updated.filter((u) => u.package_fields.length || u.tags_added.length || u.tags_removed.length || u.type_change || u.restored
     || u.conflicts.some((c) => c.chosen === 'package'))
 
-function errOf(e: unknown): CoreError {
-  const err: CoreError = e instanceof CoreCallError ? e.core : { kind: 'internal', message: String((e as Error)?.message ?? e) }
-  const big = tooLargeText(err.message)
-  return big ? { ...err, message: big.replace('nothing was saved', 'nothing was imported') } : err
-}
+const errOf = (e: unknown) => coreError(e, 'nothing was imported')
 
 /** A file of a package with its path from the picked or dropped folder. */
 interface PathFile {
@@ -143,7 +141,7 @@ function Import() {
   return (
     <main className="main">
       <div className="page-head"><h1 className="t-title">Import</h1></div>
-      {error ? <ErrorBox e={error} /> : null}
+      {error ? <ErrorNotice error={error} summary={(n) => `The package has ${plural(n, 'problem')}. Nothing was imported.`} /> : null}
 
       {stage.kind === 'pick' ? (
         <div
@@ -217,27 +215,6 @@ function Import() {
         </div>
       ) : null}
     </main>
-  )
-}
-
-function ErrorBox({ e }: { e: CoreError }) {
-  return (
-    <div className="notice notice--error" role="alert">
-      <div className="stack">
-        <span className="error-text">{e.problems?.length ? `The package has ${e.problems.length} problem${e.problems.length > 1 ? 's' : ''}. Nothing was imported.` : e.message}</span>
-        {e.problems?.length ? (
-          <ul className="problems">
-            {e.problems.slice(0, 50).map((p, i) => (
-              <li key={i}>
-                <span className="mono c-ink-3">{[p.file, p.note_id, p.field].filter(Boolean).join(' · ')}{p.line ? `:${p.line}` : ''}</span>
-                <span className="t-small c-ink">{p.message}</span>
-                {p.fix ? <span className="mono c-good">{p.fix}</span> : null}
-              </li>
-            ))}
-          </ul>
-        ) : null}
-      </div>
-    </div>
   )
 }
 

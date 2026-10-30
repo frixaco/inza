@@ -1,8 +1,10 @@
 import { createFileRoute } from '@tanstack/react-router'
 import { useEffect, useState } from 'react'
-import { core, CoreCallError, errorMessage } from '../core/client'
+import { core } from '../core/client'
+import { errorMessage } from '../core/errors'
 import { useCore, useSyncStatus } from '../core/hooks'
-import { type Issuer, beginSignIn, databaseName, discover, session, signInDev, signOut } from '../core/auth'
+import { type Issuer, beginSignIn, discover, session, signInDev, signOut } from '../core/auth'
+import { databaseName } from '../core/storage'
 import type { UserSettingsView } from '../core/types'
 import { type Theme, getTheme, setTheme } from '../lib/theme'
 import { ago, fmtInt } from '../lib/format'
@@ -33,7 +35,7 @@ function Settings() {
     try {
       await core.call('set_user_settings', { settings: { ...user.data, settings: { ...user.data.settings, ...patch } } })
     } catch (e) {
-      setError(e instanceof CoreCallError ? e.message : String(e))
+      setError(errorMessage(e))
     }
   }
 

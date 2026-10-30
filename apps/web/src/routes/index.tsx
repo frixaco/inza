@@ -4,6 +4,7 @@ import { core } from '../core/client'
 import { useCore } from '../core/hooks'
 import type { DeckCounts, DeckView, DueCounts } from '../core/types'
 import { fmtInt } from '../lib/format'
+import { ErrorNotice } from '../components/Notice'
 
 export const Route = createFileRoute('/')({ component: Decks })
 
@@ -82,7 +83,7 @@ function Decks() {
           </span>
         ) : null}
       </div>
-      {error ? <div className="notice notice--error"><span className="error-text">{error.message}</span></div> : null}
+      {error ? <ErrorNotice error={error} /> : null}
       {data && data.rows.length === 0 ? (
         <div className="empty">
           <p className="t-body" style={{ margin: 0 }}>No decks yet. Import a deck package (a folder or a ZIP).</p>

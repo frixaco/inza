@@ -1,9 +1,11 @@
 import { createFileRoute, useNavigate } from '@tanstack/react-router'
 import { type ReactNode, useEffect, useState } from 'react'
-import { core, errorMessage } from '../core/client'
+import { core } from '../core/client'
+import { errorMessage } from '../core/errors'
 import { useCore } from '../core/hooks'
 import type { CardRow, DeckView, SearchCounts, SearchPage, StateFilter } from '../core/types'
 import { dayDate, fmtInt, fmtSecs } from '../lib/format'
+import { ErrorNotice } from '../components/Notice'
 
 export const Route = createFileRoute('/browse')({
   validateSearch: (s: Record<string, unknown>): { q?: string; deck?: string } => ({
@@ -106,7 +108,7 @@ function Browse() {
       </div>
       {tab === 'archived' && rows?.length ? <p className="t-small">Archived cards keep their schedule and history. Restore a card's note to study it again.</p> : null}
       {chosen.length && tab !== 'archived' ? <Actions cards={chosen} onDone={() => setSelected(new Set())} /> : null}
-      {page.error ? <p className="error-text">{page.error.message}</p> : null}
+      {page.error ? <ErrorNotice error={page.error} /> : null}
       {rows && rows.length === 0 ? <p className="t-body">No cards match.</p> : null}
       {rows && rows.length > 0 ? (
         <table className="table">

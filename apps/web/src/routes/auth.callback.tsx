@@ -1,8 +1,9 @@
 import { Link, createFileRoute } from '@tanstack/react-router'
 import { useEffect, useState } from 'react'
 import { completeSignIn } from '../core/auth'
-import { errorMessage } from '../core/client'
+import { errorMessage } from '../core/errors'
 import type { TabMessage } from '../core/protocol'
+import { ErrorNotice } from '../components/Notice'
 
 // The sign-in provider sends the browser back here with a code (PKCE).
 export const Route = createFileRoute('/auth/callback')({ component: Callback })
@@ -25,7 +26,7 @@ function Callback() {
     <main className="main">
       {error ? (
         <>
-          <div className="notice notice--error" role="alert"><span className="error-text">{error}</span></div>
+          <ErrorNotice error={error} />
           <Link to="/settings" className="btn">Back to settings</Link>
         </>
       ) : (

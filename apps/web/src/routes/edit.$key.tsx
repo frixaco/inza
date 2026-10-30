@@ -1,10 +1,12 @@
 import { Link, createFileRoute, useBlocker, useRouter } from '@tanstack/react-router'
 import { useEffect, useRef, useState } from 'react'
-import { core, CoreCallError, errorMessage } from '../core/client'
+import { core } from '../core/client'
+import { coreError, errorMessage } from '../core/errors'
 import { useCore } from '../core/hooks'
 import type { CoreError, Note, NoteView, Part } from '../core/types'
 import { nextClozeId } from '../lib/cloze'
-import { fmtInt, isMac, tooLargeText } from '../lib/format'
+import { fmtInt, isMac } from '../lib/format'
+import { ErrorNotice } from '../components/Notice'
 
 export const Route = createFileRoute('/edit/$key')({ component: Edit })
 
@@ -123,9 +125,7 @@ function Edit() {
       ].filter(Boolean)
       setResult(said.length ? `Saved: ${said.join(', ')}.` : 'Saved.')
     } catch (e) {
-      const err = e instanceof CoreCallError ? e.core : { kind: 'internal', message: errorMessage(e) }
-      const big = tooLargeText(err.message)
-      setError(big ? { ...err, message: big.replace('A note is', 'This note is') } : err)
+      setError(coreError(e))
     } finally {
       setBusy(false)
     }
@@ -141,7 +141,7 @@ function Edit() {
       await core.call(op, { key })
       loaded.reload()
     } catch (e) {
-      setError(e instanceof CoreCallError ? e.core : { kind: 'internal', message: errorMessage(e) })
+      setError(coreError(e))
     } finally {
       setBusy(false)
     }
@@ -181,7 +181,7 @@ function Edit() {
   if (loaded.error) {
     return (
       <main className="main">
-        <div className="notice notice--error" role="alert"><span className="error-text">{loaded.error.kind === 'not_found' ? 'This note does not exist any more.' : loaded.error.message}</span></div>
+        <ErrorNotice error={loaded.error.kind === 'not_found' ? 'This note does not exist any more.' : loaded.error} />
         <Link to="/browse" className="btn">Browse</Link>
       </main>
     )
@@ -191,7 +191,7 @@ function Edit() {
   if (view.status === 'deleted') {
     return (
       <main className="main">
-        <div className="notice notice--error" role="alert"><span className="error-text">This note does not exist any more. A later import of its deck does not add it back without asking.</span></div>
+        <ErrorNotice error="This note does not exist any more. A later import of its deck does not add it back without asking." />
         <Link to="/browse" className="btn">Browse</Link>
       </main>
     )
@@ -214,19 +214,7 @@ function Edit() {
         </div>
       ) : null}
 
-      {error ? (
-        <div className="notice notice--error" role="alert">
-          <div className="stack">
-            <span className="error-text">{error.message}</span>
-            {error.problems?.map((p, i) => (
-              <span key={i} className="t-small c-ink">
-                {p.field ? <span className="mono">{p.field}: </span> : null}{p.message}
-                {p.fix ? <span className="mono c-good"> → {p.fix}</span> : null}
-              </span>
-            ))}
-          </div>
-        </div>
-      ) : null}
+      {error ? <ErrorNotice error={error} /> : null}
 
       <div className="stack" style={{ gap: 20 }}>
         {(FIELDS[note.type] ?? []).map(({ field, label, hint, required }) => {

@@ -241,27 +241,3 @@ export async function getToken(force = false): Promise<string | null> {
     }
   })
 }
-
-// ---- one database per account ----
-
-const DATABASES = 'inza.databases'
-const LAST = 'inza.lastDatabase'
-const FIRST = 'main.sqlite3'
-
-/** The OPFS database file for the signed-in account. The first account to
- *  sign in takes over the database used before sign-in, so decks imported
- *  while signed out sync to it; every other account gets its own file.
- *  Signed out, the last used database stays open. */
-export function databaseName(): string {
-  const s = session()
-  if (!s) return localStorage.getItem(LAST) ?? FIRST
-  const map: Record<string, string> = JSON.parse(localStorage.getItem(DATABASES) ?? '{}')
-  let name = map[s.account]
-  if (!name) {
-    name = Object.values(map).includes(FIRST) ? `account-${s.account.replace(/[^A-Za-z0-9_-]/g, '_')}.sqlite3` : FIRST
-    map[s.account] = name
-    localStorage.setItem(DATABASES, JSON.stringify(map))
-  }
-  localStorage.setItem(LAST, name)
-  return name
-}

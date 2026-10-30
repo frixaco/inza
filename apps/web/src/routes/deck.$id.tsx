@@ -1,13 +1,13 @@
 import { Link, createFileRoute } from '@tanstack/react-router'
 import { type ReactNode, useEffect, useState } from 'react'
-import { core, CoreCallError } from '../core/client'
+import { core } from '../core/client'
+import { errorMessage } from '../core/errors'
 import { useCore } from '../core/hooks'
 import type { DeckView, PresetView } from '../core/types'
 import { fmtInt } from '../lib/format'
+import { ErrorNotice } from '../components/Notice'
 
 export const Route = createFileRoute('/deck/$id')({ component: DeckOptions })
-
-const msg = (e: unknown) => (e instanceof CoreCallError ? e.message : String((e as Error)?.message ?? e))
 
 /** "1 10" ⇄ [1, 10]: learning steps in minutes. */
 const stepsText = (s: number[]) => s.map((x) => String(+x.toFixed(2))).join(' ')
@@ -103,7 +103,7 @@ function DeckOptions() {
     setRelearn(stepsText(data.data.preset.preset.relearning_steps_mins))
   }, [data.data])
 
-  if (data.error) return <main className="main"><p className="error-text">{data.error.message}</p></main>
+  if (data.error) return <main className="main"><ErrorNotice error={data.error} /></main>
   if (!data.data || !p) return <main className="main"><p className="t-meta">Loading…</p></main>
   const { deck, sharedWith } = data.data
   const s = p.preset
@@ -126,7 +126,7 @@ function DeckOptions() {
       await core.call('set_preset', { preset: { ...p, preset: { ...s, learning_steps_mins: ls, relearning_steps_mins: rs } } })
       setSaved(true)
     } catch (e) {
-      setError(msg(e))
+      setError(errorMessage(e))
     } finally {
       setBusy(false)
     }
@@ -140,7 +140,7 @@ function DeckOptions() {
       await core.call('set_preset', { preset: { ...p, id: pid, name: deck.title } })
       await core.call('edit_deck', { id: deck.id, edit: { preset: pid } })
     } catch (e) {
-      setError(msg(e))
+      setError(errorMessage(e))
     }
   }
 
@@ -152,7 +152,7 @@ function DeckOptions() {
         ? `New parameters from ${fmtInt(r.review_count)} reviews (log loss ${r.log_loss_before.toFixed(3)} → ${r.log_loss_after.toFixed(3)}).`
         : `Kept the parameters: ${fmtInt(r.review_count)} reviews did not improve them.`)
     } catch (e) {
-      setOptimized(msg(e))
+      setOptimized(errorMessage(e))
     }
   }
 
@@ -253,7 +253,7 @@ function Export({ deck }: { deck: DeckView }) {
       a.click()
       setTimeout(() => URL.revokeObjectURL(url), 10_000)
     } catch (e) {
-      setError(msg(e))
+      setError(errorMessage(e))
     }
   }
   return (
