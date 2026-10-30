@@ -140,11 +140,6 @@ impl Hub {
         }
     }
 
-    /// Wakes the sockets of an account.
-    pub fn publish_account(&self, account: &AccountId) {
-        self.publish(&channel_key(account));
-    }
-
     /// Wakes every socket (after the `LISTEN` connection was lost, when
     /// notifications may have been missed).
     pub fn publish_all(&self) {
@@ -319,7 +314,7 @@ async fn run(st: AppState, account: AccountId, exp: u64, mut socket: WebSocket) 
                     close(&mut socket, 1008, "one device per socket").await;
                     break;
                 }
-                let resp = match st.sync(&account, req.clone()).await {
+                let resp = match st.sync(&account, req.clone(), None).await {
                     Ok(r) => r,
                     Err(e) => {
                         // 426, 429, 413, 400, 500: the client falls back to

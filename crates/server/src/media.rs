@@ -27,9 +27,10 @@ use inza_sync::media::{
 use inza_sync::server::ServerError;
 use inza_sync::types::{AccountId, Hash};
 
-use crate::app::{AppState, cbor_response, decode_body, now_ms, parse_hash, srv, tri};
+use crate::app::{AppState, cbor_response, decode_body, parse_hash, srv, tri};
 use crate::auth::Authed;
 use crate::db::{AccountMediaView, PgMediaIndex};
+use crate::now_ms;
 use crate::s3::S3Store;
 
 /// Items per request.

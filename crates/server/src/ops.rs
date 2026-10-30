@@ -43,8 +43,8 @@ use sqlx_core::query::query;
 use sqlx_core::row::Row;
 use sqlx_postgres::Postgres;
 
-use crate::app::{AppState, now_ms, parse_hash};
-use crate::snapshot;
+use crate::app::{AppState, parse_hash};
+use crate::{now_ms, snapshot};
 
 /// Working stores kept in memory (accounts). Older ones are dropped.
 const CACHE_ACCOUNTS: usize = 32;
@@ -118,9 +118,7 @@ impl From<inza_sync::Error> for OpError {
 }
 
 fn storage(e: sqlx_core::Error) -> OpError {
-    OpError::Server(ServerError::Internal(inza_sync::Error::Storage(format!(
-        "postgres: {e}"
-    ))))
+    OpError::Server(ServerError::Internal(crate::db::pg(e)))
 }
 
 pub fn invalid(s: impl Into<String>) -> OpError {
@@ -222,11 +220,9 @@ pub struct CoreOps {
 async fn blocking<T: Send + 'static>(
     f: impl FnOnce() -> OpResult<T> + Send + 'static,
 ) -> OpResult<T> {
-    tokio::task::spawn_blocking(f).await.unwrap_or_else(|e| {
-        Err(OpError::Server(ServerError::Internal(
-            inza_sync::Error::Storage(format!("task failed: {e}")),
-        )))
-    })
+    tokio::task::spawn_blocking(f)
+        .await
+        .unwrap_or_else(|e| Err(OpError::Server(crate::app::task_failed(e))))
 }
 
 impl CoreOps {

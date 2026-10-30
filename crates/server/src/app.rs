@@ -49,18 +49,13 @@ use tower_http::services::{ServeDir, ServeFile};
 use tower_http::trace::TraceLayer;
 
 use crate::auth::{self, AuthContext, Authed};
-use crate::db::{PgStore, PgTx, Timing};
+use crate::db::{PgStore, Timing, pg};
 use crate::live::{self, CHANNEL, Hub};
+use crate::now_ms;
 use crate::ops::CoreOps;
 use crate::push::{Platform, PushError, PushMessage, PushSender};
 use crate::s3::S3Store;
 use crate::{api, mcp, media, snapshot};
-
-pub fn now_ms() -> i64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |d| d.as_millis() as i64)
-}
 
 /// Parses a lowercase or uppercase hex SHA-256 or BLAKE3 hash.
 pub fn parse_hash(s: &str) -> Option<Hash> {
@@ -186,24 +181,7 @@ impl AppState {
         let s = self.server();
         tokio::task::spawn_blocking(move || f(s))
             .await
-            .unwrap_or_else(|e| {
-                Err(ServerError::Internal(Error::Storage(format!(
-                    "task failed: {e}"
-                ))))
-            })
-    }
-
-    /// A read-only `REPEATABLE READ` transaction on one account's replica.
-    pub async fn read<T: Send + 'static>(
-        &self,
-        account: AccountId,
-        f: impl FnOnce(&mut PgTx) -> inza_sync::Result<T> + Send + 'static,
-    ) -> Result<T, ServerError> {
-        self.blocking(move |mut s| {
-            let mut tx = s.store.begin(&account, false)?;
-            Ok(f(&mut tx)?)
-        })
-        .await
+            .unwrap_or_else(|e| Err(task_failed(e)))
     }
 
     /// The live message of one socket (§8.7): the events after `from`.
@@ -259,16 +237,8 @@ impl AppState {
     }
 
     /// One sync request (§8.3), for `POST /v1/sync` and the live socket.
+    /// `timing`: counts the request's database time.
     pub async fn sync(
-        &self,
-        account: &AccountId,
-        req: SyncRequest,
-    ) -> Result<SyncResponse, ServerError> {
-        self.sync_timed(account, req, None).await
-    }
-
-    /// [`AppState::sync`] that counts its database time in `timing`.
-    pub async fn sync_timed(
         &self,
         account: &AccountId,
         req: SyncRequest,
@@ -389,11 +359,14 @@ const NOTIFY_ATTEMPTS: u32 = 3;
 async fn detached<T: Send + 'static>(
     f: impl std::future::Future<Output = Result<T, ServerError>> + Send + 'static,
 ) -> Result<T, ServerError> {
-    tokio::spawn(f).await.unwrap_or_else(|e| {
-        Err(ServerError::Internal(Error::Storage(format!(
-            "task failed: {e}"
-        ))))
-    })
+    tokio::spawn(f)
+        .await
+        .unwrap_or_else(|e| Err(task_failed(e)))
+}
+
+/// A task that panicked or was cancelled.
+pub(crate) fn task_failed(e: tokio::task::JoinError) -> ServerError {
+    ServerError::Internal(Error::Storage(format!("task failed: {e}")))
 }
 
 /// A token bucket per account for sync requests (§9.7). The sync logic
@@ -541,7 +514,7 @@ async fn sync(
     let t0 = Instant::now();
     let req: SyncRequest = tri!(decode_body(&headers, &body));
     let timing = Arc::new(Timing::default());
-    let resp = srv!(st.sync_timed(&c.account, req, Some(timing.clone())).await);
+    let resp = srv!(st.sync(&c.account, req, Some(timing.clone())).await);
     let mut r = cbor_response(&resp);
     if let Ok(v) = server_timing(&timing, t0.elapsed()).parse() {
         r.headers_mut().insert("server-timing", v);
@@ -660,7 +633,7 @@ async fn push_register(
         .await
     {
         Ok(()) => StatusCode::NO_CONTENT.into_response(),
-        Err(e) => error_response(ServerError::Internal(Error::Storage(e.to_string()))),
+        Err(e) => error_response(ServerError::Internal(pg(e))),
     }
 }
 
