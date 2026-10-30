@@ -231,7 +231,7 @@ class PhoneScreenScreenshotTest {
     @Test fun importPreview() = capture(compose, "phone_import") { ImportPreviewContent(preview, ImportChoices(), {}, {}) }
 
     @Test fun browse() = capture(compose, "phone_browse") {
-        BrowseList("", {}, 0, {}, listOf(4, 1, 1, 1, 1), rows, null, null, {})
+        BrowseList("", {}, 0, {}, listOf(4, 1, 1, 1, 1), rows.size, rows::getOrNull, null, null, { _, _ -> })
     }
 
     @Test fun stats() = capture(compose, "phone_stats") { StatsContent(stats, 30) {} }

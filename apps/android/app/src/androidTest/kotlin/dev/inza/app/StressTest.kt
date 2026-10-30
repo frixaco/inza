@@ -10,21 +10,18 @@ import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollToIndex
 import androidx.compose.ui.test.performTextReplacement
-import androidx.test.espresso.intent.Intents
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import dev.inza.app.core.Grade
 import dev.inza.app.core.ImportChoices
 import dev.inza.app.core.SearchQuery
 import kotlinx.coroutines.runBlocking
-import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
-import java.io.File
 import java.util.zip.ZipEntry
-import java.util.zip.ZipOutputStream
 
 /**
  * Large decks and hard cards, signed out (no server). Each step logs its
@@ -41,22 +38,12 @@ class StressTest {
     private val core get() = d.graph.core
 
     @get:Rule
-    val onFailure = object : org.junit.rules.TestWatcher() {
-        override fun failed(e: Throwable, description: org.junit.runner.Description) {
-            d.screenshot("failed-${description.methodName}")
-        }
-    }
+    val onFailure = d.screenshotOnFailure()
 
     @Before
     fun setUp() {
-        Intents.init()
         d.graph.account.signOut()
         runBlocking { core.decks().forEach { core.deleteDeck(it.id) } }
-    }
-
-    @After
-    fun tearDown() {
-        Intents.release()
     }
 
     private fun <T> timed(label: String, block: () -> T): T {
@@ -93,32 +80,38 @@ class StressTest {
         val first = timed("core: next card") { runBlocking { core.next(deck).second!!.cardId } }
         timed("core: show back") { runBlocking { core.show(first, back = true) } }
         timed("core: preview answers") { runBlocking { core.previewAnswers(first) } }
-        timed("core: answer") { runBlocking { core.answer(first, dev.inza.app.core.Grade.Good, 1_000, deck) } }
+        timed("core: answer") { runBlocking { core.answer(first, Grade.Good, 1_000, deck) } }
         runBlocking { core.undo() }
         timed("deck list shows the deck") {
             compose.waitUntil(60_000) { compose.onAllNodes(hasText("Large deck")).fetchSemanticsNodes().isNotEmpty() }
         }
         d.screenshot("stress-home")
 
+        // Every row in one read, as Browse read them before it read pages: the memory it took.
         val all = timed("search all cards") { runBlocking { core.search(SearchQuery(deck = deck)).rows } }
         assertEquals(notes, all.size)
+        memory()
         val hit = timed("search one text") { runBlocking { core.search(SearchQuery(deck = deck, text = "Question ${notes - 7} of")).rows } }
         assertTrue(hit.isNotEmpty())
+        fun rowAt(i: Int) = runBlocking { core.search(SearchQuery(deck = deck, offset = i, limit = 1)).rows.single().sortField }
 
-        // Browse: open, scroll to the end, search.
+        // Browse: open, scroll to the end and to the middle (each shows its page), search.
         timed("browse opens with its list") {
             d.waitFor("Browse").performClick()
             compose.waitUntil(60_000) { compose.onAllNodes(hasTestTag("browse-list")).fetchSemanticsNodes().isNotEmpty() }
         }
         memory()
+        val last = rowAt(notes - 1)
         timed("browse scrolls to the last card") {
             compose.onNodeWithTag("browse-list").performScrollToIndex(notes - 1)
-            compose.waitForIdle()
+            d.waitFor(last, 30_000)
         }
+        val middle = rowAt(notes / 2)
         timed("browse scrolls back to the middle") {
             compose.onNodeWithTag("browse-list").performScrollToIndex(notes / 2)
-            compose.waitForIdle()
+            d.waitFor(middle, 30_000)
         }
+        memory()
         d.screenshot("stress-browse")
         timed("browse search shows the hit") {
             compose.onAllNodes(hasText("Search cards") or androidx.compose.ui.test.hasContentDescription("Search cards"))[0]
@@ -148,8 +141,7 @@ class StressTest {
     @Test
     fun hardCardsRender() {
         val id = "stress/hard-${System.currentTimeMillis()}"
-        val file = File(d.instrumentation.targetContext.filesDir, "test/hard.zip").apply { parentFile!!.mkdirs() }
-        ZipOutputStream(file.outputStream()).use { zip ->
+        val file = d.zip("hard") { zip ->
             zip.putNextEntry(ZipEntry("deck.yaml"))
             zip.write("format: open-deck\nid: $id\ntitle: Hard cards\nlanguage: en\n".toByteArray())
             zip.putNextEntry(ZipEntry("notes/hard.yaml"))
