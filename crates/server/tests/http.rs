@@ -1454,7 +1454,7 @@ fn request_size_limits() {
         status_of("/v1/sync/buckets", &|| wire::encode_bytes(cbor::to_bytes(
             &list
         ))),
-        400
+        413
     );
 }
 

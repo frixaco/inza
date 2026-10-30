@@ -452,6 +452,11 @@ pub fn error_response(e: ServerError) -> Response {
     }
 }
 
+/// The answer to a request with more items than its route takes.
+pub fn too_many() -> Response {
+    (StatusCode::PAYLOAD_TOO_LARGE, "too many items").into_response()
+}
+
 /// Decodes a §12 request body.
 #[allow(clippy::result_large_err)]
 pub fn decode_body<M: Message>(headers: &HeaderMap, body: &[u8]) -> Result<M, Response> {
@@ -575,7 +580,7 @@ async fn bucket_items(
 ) -> Response {
     let BucketList(buckets) = tri!(decode_body(&headers, &body));
     if buckets.len() > 256 {
-        return (StatusCode::BAD_REQUEST, "too many buckets").into_response();
+        return too_many();
     }
     let r = srv!(
         st.blocking(move |mut s| s.bucket_items(&c.account, &buckets))
