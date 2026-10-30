@@ -55,6 +55,47 @@ pub const CONFIRM_TTL_MS: i64 = 10 * 60 * 1000;
 /// that died during the write; another call takes it over.
 pub const CLAIM_STALE_MS: i64 = 5 * 60 * 1000;
 
+/// How long the result of a write stays stored for its idempotency key.
+/// A client retries a failed call within minutes or, offline, within days;
+/// a week covers that, and the table does not grow for ever.
+pub const IDEMPOTENCY_KEEP_MS: i64 = 7 * 24 * 3600 * 1000;
+
+/// Rows that one statement of [`delete_old_idempotency`] deletes, so that
+/// a large table is never locked for long.
+const IDEMPOTENCY_DELETE_BATCH: i64 = 1000;
+
+/// Deletes the idempotency rows made before `before`, in batches. Returns
+/// how many.
+///
+/// A claim in progress is never older than [`CLAIM_STALE_MS`] (after that,
+/// another call takes it over and moves `created_at` to its own time), so
+/// with `before` at least that far back, an old claim is a dead one. Rows
+/// that another statement holds are skipped, and each row is checked
+/// again when it is deleted, so a claim taken over meanwhile stays.
+pub async fn delete_old_idempotency(
+    pool: &sqlx_postgres::PgPool,
+    before: i64,
+) -> Result<u64, sqlx_core::Error> {
+    let mut n = 0;
+    loop {
+        let deleted = query::<Postgres>(
+            "DELETE FROM idempotency WHERE (account_id, key) IN (
+               SELECT account_id, key FROM idempotency WHERE created_at < $1
+               LIMIT $2 FOR UPDATE SKIP LOCKED)
+             AND created_at < $1",
+        )
+        .bind(before)
+        .bind(IDEMPOTENCY_DELETE_BATCH)
+        .execute(pool)
+        .await?
+        .rows_affected();
+        n += deleted;
+        if deleted < IDEMPOTENCY_DELETE_BATCH as u64 {
+            return Ok(n);
+        }
+    }
+}
+
 /// What [`CoreOps::once`] found for a key.
 enum Claim {
     /// This call holds the key now.

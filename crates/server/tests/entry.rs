@@ -719,6 +719,33 @@ fn maintenance_at(ts: &TestServer, at: i64) {
         .unwrap();
 }
 
+/// Idempotency results are kept for 7 days; maintenance deletes older
+/// rows, in batches, and leaves newer ones and claims in progress.
+#[test]
+fn maintenance_deletes_old_idempotency_rows() {
+    const DAY: i64 = 24 * 3600 * 1000;
+    let ts = TestServer::start();
+    let now = now_ms();
+    // More old rows than one delete batch takes.
+    ts.psql(&format!(
+        "INSERT INTO idempotency (account_id, key, tool, result, created_at)
+         SELECT 'old', 'k' || i, 'create_note', '{{}}', {} FROM generate_series(1, 2500) i",
+        now - 8 * DAY
+    ));
+    ts.psql(&format!(
+        "INSERT INTO idempotency (account_id, key, tool, result, created_at) VALUES
+           ('new', 'done', 'create_note', '{{}}', {}),
+           ('new', 'claim', 'create_note', '', {})",
+        now - 6 * DAY,
+        now - 60_000
+    ));
+    maintenance_at(&ts, now);
+    assert_eq!(
+        ts.psql("SELECT string_agg(account_id || '/' || key, ',' ORDER BY key) FROM idempotency"),
+        "new/claim,new/done"
+    );
+}
+
 #[test]
 fn referenced_media_survives_gc_and_snapshots_count_as_references() {
     const DAY: i64 = 24 * 3600 * 1000;

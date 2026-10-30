@@ -1,5 +1,5 @@
 //! The hourly maintenance task: media GC (§10), snapshot pruning (§11),
-//! and log pruning (§11).
+//! log pruning (§11), and old idempotency results.
 
 use std::collections::HashSet;
 use std::time::Duration;
@@ -9,6 +9,7 @@ use inza_sync::server::{Server, ServerError};
 
 use crate::app::AppState;
 use crate::db::{PgStore, pg};
+use crate::ops::{CLAIM_STALE_MS, IDEMPOTENCY_KEEP_MS, delete_old_idempotency};
 use crate::s3::S3Store;
 use crate::{now_ms, snapshot};
 
@@ -42,6 +43,7 @@ pub(crate) async fn run_forever(st: AppState) {
 /// - Snapshots replaced more than [`snapshot::KEEP_REPLACED_MS`] ago:
 ///   deleted with their media references.
 /// - Event bodies older than the log retention: pruned (§11).
+/// - Idempotency results older than [`IDEMPOTENCY_KEEP_MS`]: deleted.
 pub fn run_maintenance(
     s: &mut Server<PgStore>,
     obj: &mut S3Store,
@@ -81,8 +83,19 @@ pub fn run_maintenance(
         }
     }
     let snapshots = snapshot::prune(&mut s.store, obj, now - snapshot::KEEP_REPLACED_MS, now)?;
-    if blobs + uploads + snapshots > 0 {
-        tracing::info!(blobs, uploads, snapshots, "maintenance deleted");
+    const { assert!(IDEMPOTENCY_KEEP_MS > CLAIM_STALE_MS) };
+    let idempotency = s.store.block_on(delete_old_idempotency(
+        &s.store.pool,
+        now - IDEMPOTENCY_KEEP_MS,
+    ))?;
+    if blobs + uploads + snapshots + idempotency as usize > 0 {
+        tracing::info!(
+            blobs,
+            uploads,
+            snapshots,
+            idempotency,
+            "maintenance deleted"
+        );
     }
     let before = now - s.cfg.log_retention_ms;
     let accounts = tokio::runtime::Handle::current()
