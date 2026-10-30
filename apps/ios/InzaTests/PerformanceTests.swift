@@ -148,7 +148,7 @@ final class PerformanceTests: XCTestCase {
         }
     }
 
-    /// Browse on the large account: its first 500 rows (pages already
+    /// Browse on the large account: its first 500 items (pages already
     /// loaded), scrolled from top to bottom in steps of 300 pt. Each step
     /// lays out and commits, as a frame of a scroll does.
     func testScrollBrowse() async throws {
@@ -161,24 +161,26 @@ final class PerformanceTests: XCTestCase {
         window.rootViewController = nav
         window.isHidden = false
         defer { window.isHidden = true }
-        let table = try XCTUnwrap(browse.tableView)
-        await eventually("Browse shows its cards", timeout: 30) { !browse.loading && table.numberOfRows(inSection: 0) > 500 }
-        for row in stride(from: 0, to: 500, by: BrowseViewController.pageSize) {
-            table.scrollToRow(at: IndexPath(row: row, section: 0), at: .top, animated: false)
-            table.layoutIfNeeded()
-            await eventually("the page of row \(row) loads", timeout: 30) { !browse.loading }
+        let list = try XCTUnwrap(browse.collectionView)
+        await eventually("Browse shows its cards", timeout: 30) { !browse.loading && list.numberOfItems(inSection: 0) > 500 }
+        for item in stride(from: 0, to: 500, by: BrowseViewController.pageSize) {
+            list.scrollToItem(at: IndexPath(item: item, section: 0), at: .top, animated: false)
+            list.layoutIfNeeded()
+            await eventually("the page of item \(item) loads", timeout: 30) { !browse.loading }
         }
-        let end = table.rectForRow(at: IndexPath(row: 499, section: 0)).maxY
+        list.scrollToItem(at: IndexPath(item: 499, section: 0), at: .top, animated: false)
+        list.layoutIfNeeded()
+        let end = try XCTUnwrap(list.layoutAttributesForItem(at: IndexPath(item: 499, section: 0))).frame.maxY
         measure(metrics: [XCTClockMetric()], options: options) {
-            var y: CGFloat = -table.adjustedContentInset.top
-            while y < end - table.bounds.height {
+            var y: CGFloat = -list.adjustedContentInset.top
+            while y < end - list.bounds.height {
                 y += 300
-                table.contentOffset.y = y
-                table.layoutIfNeeded()
+                list.contentOffset.y = y
+                list.layoutIfNeeded()
                 CATransaction.flush()
             }
-            table.contentOffset.y = -table.adjustedContentInset.top
-            table.layoutIfNeeded()
+            list.contentOffset.y = -list.adjustedContentInset.top
+            list.layoutIfNeeded()
         }
     }
 }

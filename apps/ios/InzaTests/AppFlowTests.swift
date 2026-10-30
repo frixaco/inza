@@ -50,16 +50,16 @@ final class AppFlowTests: XCTestCase {
         window.rootViewController = UINavigationController(rootViewController: browse)
         window.isHidden = false
         defer { window.isHidden = true }
-        let table = try XCTUnwrap(browse.tableView)
-        await eventually("the first page", timeout: 10) { !browse.loading && table.numberOfRows(inSection: 0) == 450 }
+        let list = try XCTUnwrap(browse.collectionView)
+        await eventually("the first page", timeout: 10) { !browse.loading && list.numberOfItems(inSection: 0) == 450 }
 
-        let row = IndexPath(row: 437, section: 0)
-        table.scrollToRow(at: row, at: .middle, animated: false)
-        table.layoutIfNeeded()
-        await eventually("the page of row 437", timeout: 10) { !browse.loading }
-        table.layoutIfNeeded()
-        let expected = try await core.search(SearchQuery(deck: deck, offset: row.row, limit: 1)).rows[0].sortField
-        let texts = try XCTUnwrap(table.cellForRow(at: row)).contentView.labels.compactMap(\.text)
+        let item = IndexPath(item: 437, section: 0)
+        list.scrollToItem(at: item, at: .centeredVertically, animated: false)
+        list.layoutIfNeeded()
+        await eventually("the page of item 437", timeout: 10) { !browse.loading }
+        list.layoutIfNeeded()
+        let expected = try await core.search(SearchQuery(deck: deck, offset: item.item, limit: 1)).rows[0].sortField
+        let texts = try XCTUnwrap(list.cellForItem(at: item)).contentView.labels.compactMap(\.text)
         XCTAssertTrue(texts.contains(expected), "\(texts) shows \(expected)")
     }
 

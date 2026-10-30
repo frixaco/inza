@@ -4,15 +4,18 @@
 // history, and an archived card can be restored.
 //
 // The list holds pages of the search, not every match: a collection can
-// have hundreds of thousands of cards. The table has a row for every match;
-// a page loads when one of its rows is about to show, and only the pages
-// near the last one loaded stay in memory.
+// have hundreds of thousands of cards. The list has an item for every match;
+// a page loads when one of its items is about to show, and only the pages
+// near the last one loaded stay in memory. It is a collection view, not a
+// table: a table hands every row to accessibility, so each UI test query
+// walked all of them (25 s with 20 000 cards); a collection view hands
+// over only the items near the screen.
 
 import InzaCardView
 import UIKit
 
-final class BrowseViewController: UITableViewController, UISearchResultsUpdating, UITableViewDataSourcePrefetching {
-    /// Rows per page of the search.
+final class BrowseViewController: UICollectionViewController, UISearchResultsUpdating, UICollectionViewDataSourcePrefetching {
+    /// Items per page of the search.
     nonisolated static let pageSize = 200
     /// Pages kept on each side of the page loaded last.
     nonisolated static let pagesAround = 2
@@ -42,7 +45,7 @@ final class BrowseViewController: UITableViewController, UISearchResultsUpdating
 
     init(deckId: String?) {
         self.deckId = deckId
-        super.init(style: .plain)
+        super.init(collectionViewLayout: UICollectionViewLayout())
         title = "Browse"
         navigationItem.largeTitleDisplayMode = .never
     }
@@ -51,11 +54,12 @@ final class BrowseViewController: UITableViewController, UISearchResultsUpdating
 
     override func viewDidLoad() {
         super.viewDidLoad()
-        tableView.backgroundColor = Palette.bg
-        tableView.register(CardRowCell.self, forCellReuseIdentifier: CardRowCell.id)
-        tableView.separatorColor = Palette.line
-        tableView.cellLayoutMarginsFollowReadableWidth = true
-        tableView.prefetchDataSource = self
+        collectionView.collectionViewLayout = makeLayout()
+        collectionView.backgroundColor = Palette.bg
+        collectionView.register(CardRowCell.self, forCellWithReuseIdentifier: CardRowCell.id)
+        collectionView.register(TabsHeader.self, forSupplementaryViewOfKind: UICollectionView.elementKindSectionHeader,
+                                withReuseIdentifier: TabsHeader.id)
+        collectionView.prefetchDataSource = self
         let searchController = UISearchController(searchResultsController: nil)
         searchController.searchResultsUpdater = self
         searchController.obscuresBackgroundDuringPresentation = false
@@ -63,17 +67,23 @@ final class BrowseViewController: UITableViewController, UISearchResultsUpdating
         navigationItem.searchController = searchController
         navigationItem.hidesSearchBarWhenScrolling = false
         tabs.onSelect = { [weak self] _ in self?.search(fromTop: true) }
-        tabs.frame = CGRect(x: 0, y: 0, width: view.bounds.width, height: 44)
-        tableView.tableHeaderView = tabs
         NotificationCenter.default.addObserver(self, selector: #selector(refresh), name: AppCore.didChange, object: nil)
         search(fromTop: true)
     }
 
-    override func viewDidLayoutSubviews() {
-        super.viewDidLayoutSubviews()
-        if tabs.frame.width != tableView.bounds.width {
-            tabs.frame.size.width = tableView.bounds.width
-            tableView.tableHeaderView = tabs
+    /// A plain list with line separators and the tabs as its header,
+    /// which scrolls with the list. Swiping a card suspends or restores it.
+    private func makeLayout() -> UICollectionViewLayout {
+        var list = UICollectionLayoutListConfiguration(appearance: .plain)
+        list.backgroundColor = Palette.bg
+        list.headerMode = .supplementary
+        list.headerTopPadding = 0
+        list.separatorConfiguration.color = Palette.line
+        list.trailingSwipeActionsConfigurationProvider = { [weak self] path in self?.swipeActions(for: path) }
+        return UICollectionViewCompositionalLayout { _, environment in
+            let section = NSCollectionLayoutSection.list(using: list, layoutEnvironment: environment)
+            for header in section.boundarySupplementaryItems { header.pinToVisibleBounds = false }
+            return section
         }
     }
 
@@ -104,7 +114,7 @@ final class BrowseViewController: UITableViewController, UISearchResultsUpdating
         generation += 1
         let mine = generation
         pagesLoading = []
-        let pages = fromTop ? [0] : Set((tableView.indexPathsForVisibleRows ?? []).map { $0.row / Self.pageSize }).sorted()
+        let pages = fromTop ? [0] : Set(collectionView.indexPathsForVisibleItems.map { $0.item / Self.pageSize }).sorted()
         searching = true
         Task {
             do {
@@ -134,17 +144,17 @@ final class BrowseViewController: UITableViewController, UISearchResultsUpdating
     private func show(_ fresh: SearchResults, fromTop: Bool) {
         results = fresh
         tabs.setCounts(Self.tabStates.map { results.counts[$0.state ?? "all"] })
-        tableView.reloadData()
-        if fromTop, results.total > 0 {
-            tableView.scrollToRow(at: IndexPath(row: 0, section: 0), at: .top, animated: false)
+        collectionView.reloadData()
+        if fromTop {
+            collectionView.setContentOffset(CGPoint(x: 0, y: -collectionView.adjustedContentInset.top), animated: false)
         }
-        tableView.backgroundView = results.total == 0 ? emptyLabel() : nil
+        collectionView.backgroundView = results.total == 0 ? emptyLabel() : nil
     }
 
-    /// Loads the page that holds `row`, unless it is here or on its way.
-    private func loadPage(of row: Int) {
-        let number = row / Self.pageSize
-        guard results.pages[number] == nil, !pagesLoading.contains(number), row < results.total else { return }
+    /// Loads the page that holds `item`, unless it is here or on its way.
+    private func loadPage(of item: Int) {
+        let number = item / Self.pageSize
+        guard results.pages[number] == nil, !pagesLoading.contains(number), item < results.total else { return }
         pagesLoading.insert(number)
         let mine = generation
         Task {
@@ -155,8 +165,7 @@ final class BrowseViewController: UITableViewController, UISearchResultsUpdating
             let sameTotal = loaded.total == results.total
             results.insert(loaded, number: number)
             guard sameTotal else { return show(results, fromTop: false) }
-            let paths = (tableView.indexPathsForVisibleRows ?? []).filter { $0.row / Self.pageSize == number }
-            UIView.performWithoutAnimation { tableView.reloadRows(at: paths, with: .none) }
+            collectionView.reconfigureItems(at: collectionView.indexPathsForVisibleItems.filter { $0.item / Self.pageSize == number })
         }
     }
 
@@ -167,37 +176,44 @@ final class BrowseViewController: UITableViewController, UISearchResultsUpdating
         return l
     }
 
-    // MARK: Table
+    // MARK: List
 
-    override func tableView(_ tableView: UITableView, numberOfRowsInSection section: Int) -> Int { results.total }
+    override func collectionView(_ collectionView: UICollectionView, numberOfItemsInSection section: Int) -> Int { results.total }
 
-    override func tableView(_ tableView: UITableView, cellForRowAt indexPath: IndexPath) -> UITableViewCell {
-        let cell = tableView.dequeueReusableCell(withIdentifier: CardRowCell.id, for: indexPath) as! CardRowCell
-        if let row = results.row(indexPath.row) {
+    override func collectionView(_ collectionView: UICollectionView, cellForItemAt indexPath: IndexPath) -> UICollectionViewCell {
+        let cell = collectionView.dequeueReusableCell(withReuseIdentifier: CardRowCell.id, for: indexPath) as! CardRowCell
+        if let row = results.row(indexPath.item) {
             cell.configure(row, deck: deckId == nil ? deckTitles[row.deckId] : nil)
         } else {
             cell.configureLoading()
-            loadPage(of: indexPath.row)
+            loadPage(of: indexPath.item)
         }
         return cell
     }
 
-    func tableView(_ tableView: UITableView, prefetchRowsAt indexPaths: [IndexPath]) {
-        for row in Set(indexPaths.map { $0.row / Self.pageSize * Self.pageSize }) { loadPage(of: row) }
+    override func collectionView(_ collectionView: UICollectionView, viewForSupplementaryElementOfKind kind: String,
+                                 at indexPath: IndexPath) -> UICollectionReusableView {
+        let header = collectionView.dequeueReusableSupplementaryView(ofKind: kind, withReuseIdentifier: TabsHeader.id, for: indexPath) as! TabsHeader
+        header.show(tabs)
+        return header
     }
 
-    override func tableView(_ tableView: UITableView, willSelectRowAt indexPath: IndexPath) -> IndexPath? {
-        results.row(indexPath.row) == nil ? nil : indexPath
+    func collectionView(_ collectionView: UICollectionView, prefetchItemsAt indexPaths: [IndexPath]) {
+        for item in Set(indexPaths.map { $0.item / Self.pageSize * Self.pageSize }) { loadPage(of: item) }
     }
 
-    override func tableView(_ tableView: UITableView, didSelectRowAt indexPath: IndexPath) {
-        tableView.deselectRow(at: indexPath, animated: true)
-        guard let row = results.row(indexPath.row) else { return }
+    override func collectionView(_ collectionView: UICollectionView, shouldSelectItemAt indexPath: IndexPath) -> Bool {
+        results.row(indexPath.item) != nil
+    }
+
+    override func collectionView(_ collectionView: UICollectionView, didSelectItemAt indexPath: IndexPath) {
+        collectionView.deselectItem(at: indexPath, animated: true)
+        guard let row = results.row(indexPath.item) else { return }
         navigationController?.pushViewController(CardPreviewViewController(row: row, archived: archived), animated: true)
     }
 
-    override func tableView(_ tableView: UITableView, trailingSwipeActionsConfigurationForRowAt indexPath: IndexPath) -> UISwipeActionsConfiguration? {
-        guard let row = results.row(indexPath.row) else { return nil }
+    private func swipeActions(for indexPath: IndexPath) -> UISwipeActionsConfiguration? {
+        guard let row = results.row(indexPath.item) else { return nil }
         let action = archived
             ? UIContextualAction(style: .normal, title: "Restore") { [weak self] _, _, done in
                 self?.run("Could not restore the note", done) { try await CardActions.restore(row) }
@@ -209,8 +225,9 @@ final class BrowseViewController: UITableViewController, UISearchResultsUpdating
         return UISwipeActionsConfiguration(actions: [action])
     }
 
-    override func tableView(_ tableView: UITableView, contextMenuConfigurationForRowAt indexPath: IndexPath, point: CGPoint) -> UIContextMenuConfiguration? {
-        guard let row = results.row(indexPath.row) else { return nil }
+    override func collectionView(_ collectionView: UICollectionView, contextMenuConfigurationForItemsAt indexPaths: [IndexPath],
+                                 point: CGPoint) -> UIContextMenuConfiguration? {
+        guard indexPaths.count == 1, let row = results.row(indexPaths[0].item) else { return nil }
         let archived = archived
         return UIContextMenuConfiguration(actionProvider: { [weak self] _ in
             UIMenu(children: CardActions.menu(row, archived: archived, from: self))
@@ -252,15 +269,35 @@ private struct SearchResults {
     }
 }
 
-private final class CardRowCell: UITableViewCell {
+/// The tabs, in the list's header.
+private final class TabsHeader: UICollectionReusableView {
+    static let id = "tabs"
+
+    func show(_ tabs: TabsView) {
+        guard tabs.superview !== self else { return }
+        tabs.removeFromSuperview()
+        tabs.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(tabs)
+        NSLayoutConstraint.activate([
+            tabs.topAnchor.constraint(equalTo: topAnchor),
+            tabs.bottomAnchor.constraint(equalTo: bottomAnchor),
+            tabs.leadingAnchor.constraint(equalTo: leadingAnchor),
+            tabs.trailingAnchor.constraint(equalTo: trailingAnchor),
+            tabs.heightAnchor.constraint(equalToConstant: 44),
+        ])
+    }
+}
+
+/// A card: its sort field, deck, variant, interval and tags, and a badge
+/// with its state. The text follows the readable width, like the separator.
+private final class CardRowCell: UICollectionViewListCell {
     static let id = "card"
     private let title = label(nil, .body, lines: 2)
     private let sub = label(nil, .meta)
     private let badge = Badge("")
 
-    override init(style: UITableViewCell.CellStyle, reuseIdentifier: String?) {
-        super.init(style: style, reuseIdentifier: reuseIdentifier)
-        backgroundColor = Palette.bg
+    override init(frame: CGRect) {
+        super.init(frame: frame)
         title.textColor = Palette.ink
         title.font = UIFontMetrics(forTextStyle: .body).scaledFont(for: CardFonts.card(17))
         let text = UIStackView(arrangedSubviews: [title, sub])
@@ -271,19 +308,23 @@ private final class CardRowCell: UITableViewCell {
         row.spacing = 12
         row.translatesAutoresizingMaskIntoConstraints = false
         contentView.addSubview(row)
-        let m = contentView.layoutMarginsGuide
+        let readable = contentView.readableContentGuide
         NSLayoutConstraint.activate([
-            row.topAnchor.constraint(equalTo: m.topAnchor, constant: 4),
-            row.bottomAnchor.constraint(equalTo: m.bottomAnchor, constant: -4),
-            row.leadingAnchor.constraint(equalTo: m.leadingAnchor),
-            row.trailingAnchor.constraint(equalTo: m.trailingAnchor),
+            row.topAnchor.constraint(equalTo: contentView.layoutMarginsGuide.topAnchor, constant: 4),
+            row.bottomAnchor.constraint(equalTo: contentView.layoutMarginsGuide.bottomAnchor, constant: -4),
+            row.leadingAnchor.constraint(equalTo: readable.leadingAnchor),
+            row.trailingAnchor.constraint(equalTo: readable.trailingAnchor),
+            separatorLayoutGuide.leadingAnchor.constraint(equalTo: row.leadingAnchor),
         ])
-        let selected = UIView()
-        selected.backgroundColor = Palette.hover
-        selectedBackgroundView = selected
     }
 
     required init?(coder: NSCoder) { fatalError() }
+
+    override func updateConfiguration(using state: UICellConfigurationState) {
+        var background = UIBackgroundConfiguration.listCell()
+        background.backgroundColor = state.isHighlighted || state.isSelected ? Palette.hover : Palette.bg
+        backgroundConfiguration = background
+    }
 
     func configure(_ row: CardRow, deck: String?) {
         title.text = row.sortField.isEmpty ? row.noteKey : row.sortField
