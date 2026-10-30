@@ -76,7 +76,8 @@ pub struct Cli {
         value_name = "NAME"
     )]
     pub profile: String,
-    /// The profile directory (default: `<data dir>/inza/profiles/<profile>`).
+    /// The profile directory (default: `profiles/<profile>` in the
+    /// platform's data directory; `inza status` shows it).
     #[arg(long, global = true, env = "INZA_DATA_DIR", value_name = "DIR")]
     pub data_dir: Option<PathBuf>,
     /// The server URL for this run. `inza login` saves it in the profile.
@@ -176,7 +177,8 @@ Examples:
         /// Only cards of this deck (repeat for several).
         #[arg(long, value_name = "DECK")]
         deck: Vec<String>,
-        /// Only cards of notes with this tag or a child of it (repeat).
+        /// Only cards of notes with this tag or a child of it (repeat: any
+        /// may match).
         #[arg(long)]
         tag: Vec<String>,
         /// Days in the forecast.
@@ -513,10 +515,9 @@ pub enum NoteCmd {
 Adds a note to a stored deck. The note is YAML or JSON in the deck format
 (`inza help notes`), without the `notes:` list. Without `id`, the note gets a
 generated one. A note file (`notes:`) with one note also works; it needs its
-`id`. Media paths
-(`assets/...`) are read relative to the note file (or the current directory),
-or to --assets-dir; a path the deck already has needs no file. An invalid note
-is refused with the validator's problems.",
+`id`. Media paths (`assets/...`) are read relative to the note file (or the
+current directory), or to --assets-dir; a path the deck already has needs no
+file. An invalid note is refused with the validator's problems.",
         after_long_help = "\
 Examples:
   inza note add me/chem --note '{id: oxygen, type: prompt_response, prompt: Symbol for oxygen?, answer: O, tags: [elements]}'
@@ -542,8 +543,9 @@ Examples:
 Changes a stored note. Give the whole note, as for `note add` (its `id` may be
 left out, but cannot change), or replace top-level fields with --set
 FIELD=VALUE (VALUE is JSON when it parses as JSON, else text; a number is
-text). Cards whose cloze or mask ID stays keep their history. A value that
-starts with `-` needs `=`: `--set=answer=-2`, `--title=-5`.",
+text; an empty VALUE removes the field). Cards whose cloze or mask ID stays
+keep their history. A value that starts with `-` needs `=`:
+`--set=answer=-2`.",
         after_long_help = "\
 Examples:
   inza note edit me/chem:oxygen --set 'answer=O (atomic number 8)'
@@ -579,16 +581,24 @@ Examples:
     },
     /// List a deck's notes in new-card order.
     #[command(
-        after_long_help = "Examples:\n  inza note list me/kana\n  inza note list me/kana --tag hiragana --json"
+        after_long_help = "Examples:\n  inza note list me/kana\n  inza note list me/kana --tag hiragana --json\n  inza note list me/kana --offset 100 --limit 100"
     )]
     List {
         deck: String,
-        /// Only notes with this tag or a child of it.
+        /// Only notes with this tag or a child of it (repeat: any may
+        /// match).
         #[arg(long)]
-        tag: Option<String>,
+        tag: Vec<String>,
         /// Also list archived notes.
         #[arg(long)]
         archived: bool,
+        /// Skip this many notes: the start of a page.
+        #[arg(long, default_value_t = 0)]
+        offset: u32,
+        /// At most this many notes; 0 for all (default: 100 in text, all
+        /// with --json).
+        #[arg(long)]
+        limit: Option<u32>,
     },
     /// Delete notes; answered cards are archived with their history.
     #[command(
@@ -625,14 +635,17 @@ Examples:
   inza card list --deck me/kana --offset 100 --limit 100
   inza card list --text oxygen --json")]
     List {
+        /// Only cards of this deck.
         #[arg(long)]
         deck: Option<String>,
-        /// A tag; it includes its children (repeat: all must match).
+        /// Only cards of notes with this tag or a child of it (repeat: any
+        /// may match).
         #[arg(long)]
         tag: Vec<String>,
         /// Text in any content field, without case.
         #[arg(long)]
         text: Option<String>,
+        /// Only cards in this state.
         #[arg(long, value_enum)]
         state: Option<StateArg>,
         /// The note type: prompt_response, cloze, or occlusion.
@@ -641,12 +654,13 @@ Examples:
         /// Include archived cards.
         #[arg(long)]
         archived: bool,
-        /// Skip this many cards (a page: with --limit).
+        /// Skip this many cards: the start of a page.
         #[arg(long, default_value_t = 0)]
         offset: u32,
-        /// At most this many cards (0: all).
-        #[arg(long, default_value_t = 0)]
-        limit: u32,
+        /// At most this many cards; 0 for all (default: 100 in text, all
+        /// with --json).
+        #[arg(long)]
+        limit: Option<u32>,
     },
     /// Show a card's front, or its back.
     Show {
@@ -756,7 +770,8 @@ pub struct StudyArgs {
     /// Only cards of this deck (repeat for several).
     #[arg(long, value_name = "DECK")]
     pub deck: Vec<String>,
-    /// Only cards of notes with this tag or a child of it (repeat).
+    /// Only cards of notes with this tag or a child of it (repeat: any
+    /// may match).
     #[arg(long)]
     pub tag: Vec<String>,
     /// One card: `<deck>:<note>:<variant>`.

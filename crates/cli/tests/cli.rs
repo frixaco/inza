@@ -575,6 +575,37 @@ fn answered_cards_are_archived_with_their_note() {
 }
 
 #[test]
+fn text_lists_show_a_page_and_json_lists_all() {
+    let e = Env::new();
+    let notes: Vec<(String, String, String)> = (0..101)
+        .map(|i| (format!("n{i:03}"), format!("P{i}"), format!("A{i}")))
+        .collect();
+    let refs: Vec<(&str, &str, &str)> = notes
+        .iter()
+        .map(|(a, b, c)| (a.as_str(), b.as_str(), c.as_str()))
+        .collect();
+    write_package(&e, "pkg", "P", &refs);
+    e.ok(&["deck", "import", "pkg", "--yes"]);
+    for (list, noun) in [
+        (&["card", "list"][..], "cards"),
+        (&["note", "list", "me/p"], "notes"),
+    ] {
+        assert_eq!(e.ok(list).as_array().unwrap().len(), 101, "{list:?}");
+        let t = stdout(&e.run(list));
+        // A header, 100 rows, and how to see the last one.
+        assert_eq!(t.lines().count(), 102, "{t}");
+        assert!(
+            t.contains(&format!("1–100 of 101 {noun}. 1 more: --offset 100")),
+            "{t}"
+        );
+        let mut next = list.to_vec();
+        next.extend(["--offset", "100"]);
+        assert_eq!(stdout(&e.run(&next)).lines().count(), 3);
+    }
+    e.err(&["card", "list", "--deck", "me/none"], "not_found");
+}
+
+#[test]
 fn card_filters_and_schedule_changes() {
     let e = Env::new();
     abc(&e);
@@ -948,7 +979,7 @@ fn account_commands_without_a_server() {
     e.err(&["--server", "notaurl", "status"], "usage");
     e.err(&["--server", "notaurl", "login"], "usage");
     assert_eq!(e.ok(&["logout"])["signed_out"], true);
-    e.err(&["conflicts", "resolve", "abc"], "usage");
+    e.err(&["conflicts", "resolve", "abc"], "not_found");
     assert_eq!(
         e.ok(&["conflicts"]),
         serde_json::json!({"conflicts": [], "rejected": []})

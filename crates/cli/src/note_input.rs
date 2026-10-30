@@ -1,4 +1,5 @@
-//! One note given on the command line (`inza note add`, `inza note edit`).
+//! One note given on the command line (`inza note add`, `inza note edit`),
+//! whole or as `--set FIELD=VALUE` changes.
 //!
 //! The text is one note in the deck format (YAML or JSON, which is YAML), or
 //! a note file (`notes: [...]`) with one note. It goes through the package
@@ -10,6 +11,7 @@ use std::path::{Path, PathBuf};
 
 use inza_core::deck::{self, ErrorCode, Problem, Report};
 use inza_core::{Assets, Store};
+use serde_json::{Value, json};
 
 use crate::error::{Error, Result};
 
@@ -290,6 +292,52 @@ impl Wrapped {
     }
 }
 
+/// Replaces top-level fields (`--set FIELD=VALUE`; an empty value removes
+/// the field). VALUE is JSON when it parses as JSON, except a number, which
+/// is text. The result goes through the deck parser like a note given as
+/// text, so short forms work and problems read the same.
+pub fn set_fields(note: &deck::Note, set: &[String]) -> Result<deck::Note> {
+    let mut v = serde_json::to_value(note).expect("a note serializes");
+    let obj = v.as_object_mut().expect("a note is an object");
+    for kv in set {
+        let (k, val) = kv
+            .split_once('=')
+            .filter(|(k, _)| !k.trim().is_empty())
+            .ok_or_else(|| Error::usage(format!("--set {kv}: use FIELD=VALUE")))?;
+        if k == "id" || k == "type" {
+            return Err(Error::usage(format!(
+                "--set cannot change `{k}`; give the whole note instead"
+            )));
+        }
+        // No top-level note field is a number, so `answer=42` is text.
+        let val = match serde_json::from_str(val) {
+            Ok(Value::Number(_)) | Err(_) => Value::String(val.to_string()),
+            Ok(v) => v,
+        };
+        if val.is_null() || val == json!("") {
+            obj.remove(k);
+        } else {
+            obj.insert(k.to_string(), val);
+        }
+    }
+    let mut n = Source {
+        text: v.to_string(),
+        name: "--set".into(),
+        dir: ".".into(),
+    }
+    .parse()
+    .map_err(|mut e| {
+        // Positions would point into JSON the user never wrote.
+        for p in &mut e.problems {
+            p.line = None;
+            p.column = None;
+        }
+        e
+    })?;
+    n.id.clone_from(&note.id);
+    Ok(n)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -401,12 +449,70 @@ mod tests {
             e.message
         );
     }
+
+    #[test]
+    fn set_replaces_and_removes_fields() {
+        let note = Source {
+            text: "{id: ox, type: prompt_response, prompt: P, answer: A, hint: H}".into(),
+            name: "test".into(),
+            dir: ".".into(),
+        }
+        .parse()
+        .unwrap();
+        let n = set_fields(
+            &note,
+            &[
+                "answer=O (8)".into(),
+                "hint=".into(),
+                "tags=[\"a\", \"b\"]".into(),
+            ],
+        )
+        .unwrap();
+        let v = serde_json::to_value(&n).unwrap();
+        assert_eq!(v["answer"], json!([{"html": "O (8)"}]));
+        assert!(v.get("hint").is_none());
+        assert_eq!(v["tags"], json!(["a", "b"]));
+        assert_eq!(n.id, "ox");
+        assert!(set_fields(&note, &["id=x".into()]).is_err());
+        // A number is text: no top-level field is a number.
+        let n = set_fields(&note, &["answer=-2".into(), "prompt=42".into()]).unwrap();
+        let v = serde_json::to_value(&n).unwrap();
+        assert_eq!(
+            (&v["answer"][0]["html"], &v["prompt"][0]["html"]),
+            (&json!("-2"), &json!("42"))
+        );
+        for k in ["=x", " \t=x"] {
+            assert_eq!(set_fields(&note, &[k.into()]).unwrap_err().kind, "usage");
+        }
+        // The result is validated like any note.
+        let e = set_fields(&note, &["answer=<div class=\"x\">A</div>".into()]).unwrap_err();
+        assert_eq!(e.kind, "deck");
+    }
 }
 
 #[cfg(test)]
 mod props {
     use super::*;
     use proptest::prelude::*;
+
+    proptest! {
+        /// Any FIELD=VALUE gives a valid note or an error; the note's ID
+        /// and type never change.
+        #[test]
+        fn set_never_changes_the_id_or_type(kvs in proptest::collection::vec(".{0,30}", 1..4)) {
+            let n = Source {
+                text: "{id: ox, type: prompt_response, prompt: P, answer: A}".into(),
+                name: "test".into(),
+                dir: ".".into(),
+            }
+            .parse()
+            .unwrap();
+            if let Ok(m) = set_fields(&n, &kvs) {
+                prop_assert_eq!(&m.id, &n.id);
+                prop_assert_eq!(m.note_type(), n.note_type());
+            }
+        }
+    }
 
     fn unknown_at(text: &str) -> (Option<u32>, Option<u32>) {
         let e = Source {

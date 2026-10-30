@@ -278,7 +278,7 @@ fn conflicts_are_listed_and_resolved() {
         let msg = e.err_in("b", &["conflicts", "resolve", &common], "usage");
         assert!(msg.contains("2 conflicts"), "{msg}");
     }
-    e.err_in("b", &["conflicts", "resolve", "ffff"], "usage");
+    e.err_in("b", &["conflicts", "resolve", "ffff"], "not_found");
     let msg = e.err_in("b", &["conflicts", "resolve", nid, "--value", "X"], "usage");
     assert!(msg.contains("--field"), "{msg}");
     let msg = e.err_in(

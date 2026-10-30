@@ -1,7 +1,8 @@
-//! Text forms that several commands print: due dates, time spans, tables.
+//! Text forms that several commands print: counts, due dates, time spans,
+//! names, and tables.
 
-use inza_core::CardChanges;
-use inza_core::sched::Due;
+use inza_core::sched::{Due, Grade, Phase};
+use inza_core::{CardChanges, RecordStatus};
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
 use crate::output::Ansi;
@@ -59,6 +60,35 @@ pub fn ago(ms: i64, now: i64) -> String {
     }
 }
 
+/// The line under one page of a list: `3 cards`, or the rows shown, the
+/// total, and how to see the rest.
+pub fn page_footer(offset: u32, shown: usize, total: usize, noun: &str) -> String {
+    let offset = offset as usize;
+    if offset == 0 && shown == total {
+        return count(total, noun);
+    }
+    if shown == 0 {
+        return format!(
+            "No {noun}s from --offset {offset} ({} in all).",
+            count(total, noun)
+        );
+    }
+    let end = offset + shown;
+    let rows = if shown == 1 {
+        end.to_string()
+    } else {
+        format!("{}–{end}", offset + 1)
+    };
+    let mut t = format!("{rows} of {}.", count(total, noun));
+    if end < total {
+        t.push_str(&format!(
+            " {} more: --offset {end}, or --limit 0 for all.",
+            total - end
+        ));
+    }
+    t
+}
+
 /// ` 2 new cards. 1 card archived.` after an edit or delete.
 pub fn card_changes(c: &CardChanges) -> String {
     let mut parts = Vec::new();
@@ -79,23 +109,40 @@ pub fn card_changes(c: &CardChanges) -> String {
     }
 }
 
-/// The SYNC_DESIGN §5.2 name of an event kind.
-pub fn event_kind(kind: u16) -> &'static str {
-    match kind {
-        1 => "review",
-        2 => "review_undo",
-        3 => "schedule_set",
-        4 => "card_remap",
-        5 => "review_history_delete",
-        10 => "record_create",
-        11 => "record_edit",
-        12 => "record_delete",
-        13 => "record_archive",
-        14 => "record_restore",
-        15 => "tags_change",
-        16 => "conflict_resolve",
-        20 => "fsrs_params_set",
-        _ => "unknown",
+/// A JSON value in a few words, for a conflict or a preview: text in
+/// quotes, a missing value as `(none)`.
+pub fn short_value(v: &serde_json::Value, width: usize) -> String {
+    let s = match v {
+        serde_json::Value::String(s) => format!("\"{s}\""),
+        serde_json::Value::Null => "(none)".into(),
+        other => other.to_string(),
+    };
+    truncate(&s, width)
+}
+
+pub fn grade_name(g: Grade) -> &'static str {
+    match g {
+        Grade::Again => "Again",
+        Grade::Hard => "Hard",
+        Grade::Good => "Good",
+        Grade::Easy => "Easy",
+    }
+}
+
+pub fn phase_name(p: Phase) -> &'static str {
+    match p {
+        Phase::New => "new",
+        Phase::Learning => "learning",
+        Phase::Review => "review",
+        Phase::Relearning => "relearning",
+    }
+}
+
+pub fn status_name(s: RecordStatus) -> &'static str {
+    match s {
+        RecordStatus::Live => "live",
+        RecordStatus::Archived => "archived",
+        RecordStatus::Deleted => "deleted",
     }
 }
 
@@ -199,6 +246,21 @@ mod tests {
         assert_eq!(span(3 * 24 * 60 * min), "3d");
         assert_eq!(span(45 * 24 * 60 * min), "1.5mo");
         assert_eq!(span(400 * 24 * 60 * min), "1.1y");
+    }
+
+    #[test]
+    fn page_footers_say_how_to_see_the_rest() {
+        assert_eq!(page_footer(0, 3, 3, "card"), "3 cards");
+        assert_eq!(
+            page_footer(0, 100, 250, "card"),
+            "1–100 of 250 cards. 150 more: --offset 100, or --limit 0 for all."
+        );
+        assert_eq!(page_footer(200, 50, 250, "card"), "201–250 of 250 cards.");
+        assert_eq!(page_footer(249, 1, 250, "card"), "250 of 250 cards.");
+        assert_eq!(
+            page_footer(300, 0, 250, "card"),
+            "No cards from --offset 300 (250 cards in all)."
+        );
     }
 
     #[test]

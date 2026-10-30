@@ -26,6 +26,15 @@ pub struct Paint<'a> {
 }
 
 impl Paint<'_> {
+    /// With the hint open.
+    pub fn open(ansi: Ansi) -> Self {
+        Paint {
+            ansi,
+            open_hint: true,
+            typed: None,
+        }
+    }
+
     /// The card as lines of text: the front area, note media, then (on the
     /// back) a rule, the answer area, and `personal` (DECK_DESIGN §8).
     pub fn card(&self, card: &Card) -> String {

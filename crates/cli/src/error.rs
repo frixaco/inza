@@ -71,31 +71,26 @@ impl From<Report> for Error {
 impl From<inza_core::Error> for Error {
     fn from(e: inza_core::Error) -> Error {
         use inza_core::Error as E;
-        if let E::Deck(r) = e {
-            return r.into();
-        }
-        if let E::Sqlite(sq) | E::Sync(inza_core::sync::Error::Sqlite(sq)) = &e {
-            return storage(sq);
-        }
-        let kind = match &e {
-            E::Deck(_) => "deck",
-            E::NotFound(_) => "not_found",
-            E::Invalid(_) => "invalid",
+        let kind = match e {
+            E::Deck(r) => return r.into(),
+            E::Sqlite(sq) | E::Sync(inza_core::sync::Error::Sqlite(sq)) => return storage(&sq),
+            // The core prefixes these for logs; the CLI shows the plain
+            // sentence.
+            E::NotFound(s) => return Error::new("not_found", format!("not found: {s}")),
+            E::Invalid(s) => return Error::new("invalid", s),
             E::Decode(_) => "decode",
             E::Sync(_) => "sync",
             E::Sched(_) => "scheduler",
             E::Render(_) => "render",
-            E::Sqlite(_) => "storage",
             E::NothingToUndo => "nothing_to_undo",
         };
-        let message = match &e {
-            // The core prefixes these for logs; the CLI shows the plain
-            // sentence.
-            E::NotFound(s) => format!("not found: {s}"),
-            E::Invalid(s) => s.clone(),
-            other => other.to_string(),
-        };
-        Error::new(kind, message)
+        Error::new(kind, e.to_string())
+    }
+}
+
+impl From<inza_core::sync::Error> for Error {
+    fn from(e: inza_core::sync::Error) -> Error {
+        inza_core::Error::from(e).into()
     }
 }
 

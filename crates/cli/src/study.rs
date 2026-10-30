@@ -2,39 +2,20 @@
 //! agents use (`--json --show-back`, then `--card ID --grade N`).
 
 use std::collections::BTreeMap;
-use std::io::{BufRead, IsTerminal, Write};
+use std::io::{BufRead, IsTerminal, Lines, StdinLock, Write};
 use std::time::Instant;
 
-use inza_core::render::{Field, Section, Side, TypedComparison, compare_typed};
-use inza_core::sched::{self, AllAnswers, DueCounts, Grade, QueueEntry, Schedule};
+use inza_core::render::{Card, Field, Section, Side, TypedComparison, compare_typed};
+use inza_core::sched::{self, AllAnswers, Due, DueCounts, Grade, QueueEntry, Schedule};
 use inza_core::{Store, StudyFilter};
 use serde::Serialize;
 
 use crate::Ctx;
-use crate::card::grade_name;
 use crate::cli::{GradeArg, StudyArgs};
 use crate::error::{Error, Result};
 use crate::output::{Ansi, stdout_line};
 use crate::paint::Paint;
-use crate::text::{due, now_ms, span};
-
-fn grade(g: GradeArg) -> Grade {
-    match g {
-        GradeArg::Again => Grade::Again,
-        GradeArg::Hard => Grade::Hard,
-        GradeArg::Good => Grade::Good,
-        GradeArg::Easy => Grade::Easy,
-    }
-}
-
-/// How long until a schedule is due, as on a grade button.
-fn next_in(s: &Schedule, today: i32, now: i64) -> String {
-    match s.due {
-        inza_core::sched::Due::At { ms } => span(ms - now),
-        inza_core::sched::Due::Day { day } => span(i64::from(day - today).max(0) * 86_400_000),
-        inza_core::sched::Due::New { .. } => "new".into(),
-    }
-}
+use crate::text::{count, due, grade_name, now_ms, one_line, span};
 
 pub fn run(cx: &mut Ctx, args: StudyArgs) -> Result {
     let filter = StudyFilter {
@@ -43,12 +24,26 @@ pub fn run(cx: &mut Ctx, args: StudyArgs) -> Result {
     };
     let mut s = cx.store()?;
     if let Some(g) = args.grade {
-        return answer_one(cx, &mut s, &filter, args.card, grade(g));
+        let g = match g {
+            GradeArg::Again => Grade::Again,
+            GradeArg::Hard => Grade::Hard,
+            GradeArg::Good => Grade::Good,
+            GradeArg::Easy => Grade::Easy,
+        };
+        return answer_one(cx, &mut s, &filter, args.card, g);
     }
     if cx.out.json || args.card.is_some() || !std::io::stdin().is_terminal() {
         return show_one(cx, &mut s, &filter, args.card, args.show_back);
     }
-    interactive(cx, &mut s, &filter)
+    Session {
+        s: &mut s,
+        filter: &filter,
+        a: cx.out.ansi,
+        lines: std::io::stdin().lock().lines(),
+        studied: 0,
+        undoable: Vec::new(),
+    }
+    .run()
 }
 
 fn answer_one(
@@ -75,30 +70,19 @@ fn answer_one(
             due(&r.schedule.due, today, now_ms())
         );
         if r.leeched {
-            t.push_str(&a.yellow(&leech_note(r.suspended)));
+            t.push_str(&a.yellow(leech_note(r.suspended)));
         }
         t
     });
     Ok(())
 }
 
-fn leech_note(suspended: bool) -> String {
+fn leech_note(suspended: bool) -> &'static str {
     if suspended {
-        " The card is a leech and is suspended.".into()
+        " The card is a leech and is suspended."
     } else {
-        " The card is a leech (tagged `leech`).".into()
+        " The card is a leech (tagged `leech`)."
     }
-}
-
-#[derive(Serialize)]
-struct OneCard {
-    card_id: String,
-    note_key: String,
-    deck_id: String,
-    counts: DueCounts,
-    front: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    back: Option<String>,
 }
 
 fn show_one(
@@ -129,11 +113,18 @@ fn show_one(
     } else {
         None
     };
+    #[derive(Serialize)]
+    struct OneCard {
+        card_id: String,
+        note_key: String,
+        deck_id: String,
+        counts: DueCounts,
+        front: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        back: Option<String>,
+    }
     // The JSON text is plain; the hint is open, since an agent cannot ask.
-    let plain = Paint {
-        open_hint: true,
-        ..Paint::default()
-    };
+    let plain = Paint::open(Ansi::default());
     let one = OneCard {
         card_id: id.clone(),
         note_key: front.note_key.clone(),
@@ -143,11 +134,7 @@ fn show_one(
         back: back.as_ref().map(|b| plain.card(&b.card)),
     };
     cx.out.emit(&one, |a| {
-        let p = Paint {
-            ansi: a,
-            open_hint: true,
-            typed: None,
-        };
+        let p = Paint::open(a);
         let mut t = format!("{}\n\n{}", a.dim(&id), p.card(&front.card));
         if let Some(b) = &back {
             t.push_str(&format!(
@@ -164,55 +151,138 @@ fn show_one(
     Ok(())
 }
 
-/// Reads one line from the terminal after a prompt; `None` at the end of
-/// input (Ctrl-D).
-fn ask(lines: &mut impl Iterator<Item = std::io::Result<String>>, prompt: &str) -> Option<String> {
-    print!("{prompt}");
-    std::io::stdout().flush().ok();
-    match lines.next() {
-        Some(Ok(l)) => Some(l),
-        _ => {
-            println!();
-            None
-        }
+// ---- the interactive session ----
+
+/// The next card and the counts, as an answer returns them: one queue
+/// build per card, not three (it reads every card of the store).
+type Upcoming = (Option<QueueEntry>, DueCounts);
+
+/// Why a card ends without an answer.
+enum Stop {
+    /// `q`, or the end of input (Ctrl-D).
+    Quit,
+    /// A bury, suspend, or undo changed the queue: show the next card.
+    NextCard,
+    Failed(Error),
+}
+
+impl From<Error> for Stop {
+    fn from(e: Error) -> Stop {
+        Stop::Failed(e)
     }
 }
 
-fn interactive(cx: &Ctx, s: &mut Store, filter: &StudyFilter) -> Result {
-    let a = cx.out.ansi;
-    let stdin = std::io::stdin();
-    let mut lines = stdin.lock().lines();
-    let mut studied = 0;
-    // The changes of this session that `u` may undo, newest last: true for
-    // an answer, false for a bury or suspend. Older changes on the device
-    // (edits, imports) are never undone from here.
-    let mut session: Vec<bool> = Vec::new();
-    let bye = |n: usize| stdout_line(format!("\n{} studied.", crate::text::count(n, "card")));
-    // The next card and the counts, when the last answer gave them: one
-    // queue build per card, not three (it reads every card of the store).
-    let mut next: Option<(Option<QueueEntry>, DueCounts)> = None;
-    'cards: loop {
-        let (entry, counts) = match next.take() {
-            Some(n) => n,
-            None => {
-                let q = s.queue(filter)?;
-                (
-                    sched::next_card(&q, s.device_mut().env_mut().now_ms()),
-                    q.counts,
-                )
+impl From<inza_core::Error> for Stop {
+    fn from(e: inza_core::Error) -> Stop {
+        Stop::Failed(e.into())
+    }
+}
+
+/// A change of this session that `u` may undo.
+enum Change {
+    Answer,
+    BuryOrSuspend,
+}
+
+struct Session<'a> {
+    s: &'a mut Store,
+    filter: &'a StudyFilter,
+    a: Ansi,
+    lines: Lines<StdinLock<'static>>,
+    studied: usize,
+    /// The changes of this session, newest last. Older changes on the
+    /// device (edits, imports) are never undone from here.
+    undoable: Vec<Change>,
+}
+
+impl Session<'_> {
+    fn run(mut self) -> Result {
+        let mut upcoming: Option<Upcoming> = None;
+        loop {
+            let (entry, counts) = match upcoming.take() {
+                Some(u) => u,
+                None => {
+                    let q = self.s.queue(self.filter)?;
+                    let now = self.s.device_mut().env_mut().now_ms();
+                    (sched::next_card(&q, now), q.counts)
+                }
+            };
+            let Some(entry) = entry else {
+                stdout_line(format!(
+                    "\nNothing more is due. {} studied.",
+                    count(self.studied, "card")
+                ));
+                return Ok(());
+            };
+            match self.card(&entry.card_id, counts) {
+                Ok(u) => upcoming = Some(u),
+                Err(Stop::NextCard) => {}
+                Err(Stop::Quit) => {
+                    stdout_line(format!("\n{} studied.", count(self.studied, "card")));
+                    return Ok(());
+                }
+                Err(Stop::Failed(e)) => return Err(e),
             }
-        };
-        let Some(entry) = entry else {
-            stdout_line(format!(
-                "\nNothing more is due. {} studied.",
-                crate::text::count(studied, "card")
-            ));
-            return Ok(());
-        };
-        let id = entry.card_id;
-        let front = s.show_card(&id, Side::Front)?;
+        }
+    }
+
+    /// One card: the front, the reveal, the grade.
+    fn card(&mut self, id: &str, counts: DueCounts) -> Result<Upcoming, Stop> {
+        let a = self.a;
+        let front = self.s.show_card(id, Side::Front)?;
         let started = Instant::now();
-        let has_hint = front.card.front.iter().any(|sec| {
+        stdout_line(format!(
+            "\n{}  {}",
+            counts_line(counts, a),
+            a.dim(&one_line(&front.deck_title))
+        ));
+        let closed_hint = Paint {
+            ansi: a,
+            ..Paint::default()
+        };
+        stdout_line(format!("\n{}\n", closed_hint.card(&front.card)));
+        let typed = self.reveal(id, &front.card)?;
+
+        let back = self.s.show_card(id, Side::Back)?;
+        let compared: BTreeMap<u32, TypedComparison> = back
+            .card
+            .typed
+            .iter()
+            .filter_map(|t| {
+                let expected = t.expected.as_deref()?;
+                let given = typed.get(&t.slot).map_or("", String::as_str);
+                Some((t.slot, compare_typed(given, expected)))
+            })
+            .collect();
+        let p = Paint {
+            typed: (!typed.is_empty()).then_some(&compared),
+            ..Paint::open(a)
+        };
+        stdout_line(format!("\n{}\n", p.card(&back.card)));
+
+        let today = self.s.today()?.today;
+        let prompt = grade_line(&self.s.preview_answers(id)?, today, a);
+        let g = self.grade(id, &prompt)?;
+        let ms = started.elapsed().as_millis().min(u128::from(u32::MAX)) as u32;
+        let r = self.s.answer(id, g, ms, self.filter)?;
+        self.studied += 1;
+        self.undoable.push(Change::Answer);
+        let mut t = format!(
+            "{} · due {}",
+            grade_name(g),
+            due(&r.schedule.due, today, now_ms())
+        );
+        if r.leeched {
+            t.push_str(leech_note(r.suspended));
+        }
+        stdout_line(a.dim(&t));
+        Ok((r.next, r.counts))
+    }
+
+    /// Waits for the reveal: Enter, or the typed answers slot by slot.
+    /// Returns the typed answers.
+    fn reveal(&mut self, id: &str, card: &Card) -> Result<BTreeMap<u32, String>, Stop> {
+        let has_hint = card.front.iter().any(|sec| {
             matches!(
                 sec,
                 Section::Content {
@@ -222,192 +292,115 @@ fn interactive(cx: &Ctx, s: &mut Store, filter: &StudyFilter) -> Result {
                 }
             )
         });
-        stdout_line(format!(
-            "\n{}  {}",
-            counts_line(counts, a),
-            a.dim(&crate::text::one_line(&front.deck_title))
-        ));
-        stdout_line(format!(
-            "\n{}\n",
-            Paint {
-                ansi: a,
-                ..Paint::default()
-            }
-            .card(&front.card)
-        ));
-
-        // Typed answers, slot by slot; else Enter to reveal.
-        let mut typed: BTreeMap<u32, String> = BTreeMap::new();
-        if front.card.typed.is_empty() {
+        let mut typed = BTreeMap::new();
+        if card.typed.is_empty() {
             let keys = if has_hint {
                 "[Enter] show the answer · h hint · b bury · s suspend · u undo · q quit "
             } else {
                 "[Enter] show the answer · b bury · s suspend · u undo · q quit "
             };
             loop {
-                let Some(l) = ask(&mut lines, &a.dim(keys)) else {
-                    bye(studied);
-                    return Ok(());
-                };
+                let l = self.ask(&self.a.dim(keys))?;
                 match l.trim() {
-                    "q" => {
-                        bye(studied);
-                        return Ok(());
-                    }
-                    "h" if has_hint => {
-                        let open = Paint {
-                            ansi: a,
-                            open_hint: true,
-                            typed: None,
-                        };
-                        stdout_line(format!("\n{}\n", open.card(&front.card)));
-                    }
-                    k => match session_key(k, s, &id, &mut session, &mut studied, a)? {
-                        Some(true) => continue 'cards,
-                        Some(false) => {}
-                        None => break,
-                    },
+                    "h" if has_hint => self.show_hint(card),
+                    k if self.session_key(k, id)? => {}
+                    _ => return Ok(typed),
                 }
             }
-        } else {
-            // An empty first line opens a hidden hint; after that, an empty
-            // line is an empty answer.
-            let several = front.card.typed.len() > 1;
-            let mut hint_shown = !has_hint;
-            for slot in &front.card.typed {
-                let label = if several {
-                    format!(" {}", slot.slot + 1)
+        }
+        // At a typed answer every key is text, except `q`. An empty first
+        // line opens a hidden hint; after that, an empty line is an empty
+        // answer.
+        let mut hint_shown = !has_hint;
+        for slot in &card.typed {
+            let label = if card.typed.len() > 1 {
+                format!(" {}", slot.slot + 1)
+            } else {
+                String::new()
+            };
+            loop {
+                let extra = if hint_shown {
+                    ""
                 } else {
-                    String::new()
+                    " (Enter alone: hint)"
                 };
-                loop {
-                    let extra = if hint_shown {
-                        ""
-                    } else {
-                        " (Enter alone: hint)"
-                    };
-                    let prompt = format!("Type the answer{label}{}: ", a.dim(extra));
-                    let Some(l) = ask(&mut lines, &prompt) else {
-                        bye(studied);
-                        return Ok(());
-                    };
-                    if l.trim() == "q" {
-                        bye(studied);
-                        return Ok(());
-                    }
-                    if l.trim().is_empty() && !hint_shown {
-                        hint_shown = true;
-                        let open = Paint {
-                            ansi: a,
-                            open_hint: true,
-                            typed: None,
-                        };
-                        stdout_line(format!("\n{}\n", open.card(&front.card)));
-                        continue;
-                    }
-                    typed.insert(slot.slot, l);
-                    break;
+                let l = self.ask(&format!("Type the answer{label}{}: ", self.a.dim(extra)))?;
+                if l.trim().is_empty() && !hint_shown {
+                    hint_shown = true;
+                    self.show_hint(card);
+                    continue;
                 }
+                typed.insert(slot.slot, l);
+                break;
             }
         }
+        Ok(typed)
+    }
 
-        let back = s.show_card(&id, Side::Back)?;
-        let compared: BTreeMap<u32, TypedComparison> = back
-            .card
-            .typed
-            .iter()
-            .filter_map(|t| {
-                let exp = t.expected.as_deref()?;
-                Some((
-                    t.slot,
-                    compare_typed(typed.get(&t.slot).map_or("", String::as_str), exp),
-                ))
-            })
-            .collect();
-        let p = Paint {
-            ansi: a,
-            open_hint: true,
-            typed: (!typed.is_empty()).then_some(&compared),
-        };
-        stdout_line(format!("\n{}\n", p.card(&back.card)));
-
-        let today = s.today()?.today;
-        let previews = s.preview_answers(&id)?;
-        let line = grade_line(&previews, today, a);
-        let g = loop {
-            let Some(l) = ask(&mut lines, &line) else {
-                bye(studied);
-                return Ok(());
-            };
+    fn grade(&mut self, id: &str, prompt: &str) -> Result<Grade, Stop> {
+        loop {
+            let l = self.ask(prompt)?;
             match l.trim() {
-                "1" => break Grade::Again,
-                "2" => break Grade::Hard,
-                "3" | "" => break Grade::Good,
-                "4" => break Grade::Easy,
-                "q" => {
-                    bye(studied);
-                    return Ok(());
-                }
-                k => match session_key(k, s, &id, &mut session, &mut studied, a)? {
-                    Some(true) => continue 'cards,
-                    Some(false) => {}
-                    None => stdout_line(a.dim("Press 1–4, Enter for Good, u, b, s, or q.")),
-                },
+                "1" => return Ok(Grade::Again),
+                "2" => return Ok(Grade::Hard),
+                "3" | "" => return Ok(Grade::Good),
+                "4" => return Ok(Grade::Easy),
+                k if self.session_key(k, id)? => {}
+                _ => stdout_line(self.a.dim("Press 1–4, Enter for Good, u, b, s, or q.")),
             }
-        };
-        let ms = started.elapsed().as_millis().min(u128::from(u32::MAX)) as u32;
-        let r = s.answer(&id, g, ms, filter)?;
-        studied += 1;
-        session.push(true);
-        next = Some((r.next.clone(), r.counts));
-        let mut t = format!(
-            "{} · due {}",
-            grade_name(g),
-            due(&r.schedule.due, today, now_ms())
-        );
-        if r.leeched {
-            t.push_str(&leech_note(r.suspended));
         }
-        stdout_line(a.dim(&t));
     }
-}
 
-/// `u`, `b`, or `s` on the card `id`: `None` for another key; else
-/// whether the queue changed (`false` when there was nothing to undo).
-fn session_key(
-    key: &str,
-    s: &mut Store,
-    id: &str,
-    session: &mut Vec<bool>,
-    studied: &mut usize,
-    a: Ansi,
-) -> Result<Option<bool>> {
-    match key {
-        "u" => {
-            // An undone answer brings its card back to the queue.
-            let Some(was_answer) = session.pop() else {
-                stdout_line(a.dim("Nothing to undo in this session."));
-                return Ok(Some(false));
-            };
-            let label = s.undo()?;
-            if was_answer {
-                *studied -= 1;
+    /// `u`, `b`, or `s` on the card `id`. False for another key; true when
+    /// there was nothing to undo; a change of the queue stops the card.
+    fn session_key(&mut self, key: &str, id: &str) -> Result<bool, Stop> {
+        let a = self.a;
+        match key {
+            "u" => {
+                let Some(change) = self.undoable.pop() else {
+                    stdout_line(a.dim("Nothing to undo in this session."));
+                    return Ok(true);
+                };
+                let label = self.s.undo()?;
+                // An undone answer brings its card back to the queue.
+                if let Change::Answer = change {
+                    self.studied -= 1;
+                }
+                stdout_line(a.dim(&format!("Undone: {label}.")));
             }
-            stdout_line(a.dim(&format!("Undone: {label}.")));
+            "b" => {
+                self.s.bury(&[id.to_string()])?;
+                self.undoable.push(Change::BuryOrSuspend);
+                stdout_line(a.dim("Buried until tomorrow."));
+            }
+            "s" => {
+                self.s.suspend(&[id.to_string()], true)?;
+                self.undoable.push(Change::BuryOrSuspend);
+                stdout_line(a.dim("Suspended."));
+            }
+            _ => return Ok(false),
         }
-        "b" => {
-            s.bury(&[id.to_string()])?;
-            session.push(false);
-            stdout_line(a.dim("Buried until tomorrow."));
-        }
-        "s" => {
-            s.suspend(&[id.to_string()], true)?;
-            session.push(false);
-            stdout_line(a.dim("Suspended."));
-        }
-        _ => return Ok(None),
+        Err(Stop::NextCard)
     }
-    Ok(Some(true))
+
+    /// Reads one line after a prompt. `q` and the end of input end the
+    /// session.
+    fn ask(&mut self, prompt: &str) -> Result<String, Stop> {
+        print!("{prompt}");
+        std::io::stdout().flush().ok();
+        match self.lines.next() {
+            Some(Ok(l)) if l.trim() == "q" => Err(Stop::Quit),
+            Some(Ok(l)) => Ok(l),
+            _ => {
+                println!();
+                Err(Stop::Quit)
+            }
+        }
+    }
+
+    fn show_hint(&self, card: &Card) {
+        stdout_line(format!("\n{}\n", Paint::open(self.a).card(card)));
+    }
 }
 
 fn counts_line(c: DueCounts, a: Ansi) -> String {
@@ -433,4 +426,13 @@ fn grade_line(p: &AllAnswers, today: i32, a: Ansi) -> String {
         g("4", "Easy", &p.easy.schedule),
         a.dim("· u undo · b bury · s suspend · q quit:")
     )
+}
+
+/// How long until a schedule is due, as on a grade button.
+fn next_in(s: &Schedule, today: i32, now: i64) -> String {
+    match s.due {
+        Due::At { ms } => span(ms - now),
+        Due::Day { day } => span(i64::from(day - today).max(0) * 86_400_000),
+        Due::New { .. } => "new".into(),
+    }
 }
