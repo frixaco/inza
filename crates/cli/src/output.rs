@@ -42,7 +42,7 @@ impl Out {
 }
 
 /// The rows of a list that text shows by default.
-pub const TEXT_PAGE: u32 = 100;
+const TEXT_PAGE: u32 = 100;
 
 pub fn print_json<T: Serialize + ?Sized>(value: &T) {
     // Straight into one buffer: no copy of the whole text, and one write

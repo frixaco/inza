@@ -177,7 +177,8 @@ Examples:
         /// Only cards of this deck (repeat for several).
         #[arg(long, value_name = "DECK")]
         deck: Vec<String>,
-        /// Only cards of notes with this tag or a child of it (repeat).
+        /// Only cards of notes with this tag or a child of it (repeat: any
+        /// may match).
         #[arg(long)]
         tag: Vec<String>,
         /// Days in the forecast.
@@ -584,9 +585,10 @@ Examples:
     )]
     List {
         deck: String,
-        /// Only notes with this tag or a child of it.
+        /// Only notes with this tag or a child of it (repeat: any may
+        /// match).
         #[arg(long)]
-        tag: Option<String>,
+        tag: Vec<String>,
         /// Also list archived notes.
         #[arg(long)]
         archived: bool,
@@ -636,7 +638,8 @@ Examples:
         /// Only cards of this deck.
         #[arg(long)]
         deck: Option<String>,
-        /// A tag; it includes its children (repeat: all must match).
+        /// Only cards of notes with this tag or a child of it (repeat: any
+        /// may match).
         #[arg(long)]
         tag: Vec<String>,
         /// Text in any content field, without case.
@@ -767,7 +770,8 @@ pub struct StudyArgs {
     /// Only cards of this deck (repeat for several).
     #[arg(long, value_name = "DECK")]
     pub deck: Vec<String>,
-    /// Only cards of notes with this tag or a child of it (repeat).
+    /// Only cards of notes with this tag or a child of it (repeat: any
+    /// may match).
     #[arg(long)]
     pub tag: Vec<String>,
     /// One card: `<deck>:<note>:<variant>`.

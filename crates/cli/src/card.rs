@@ -140,6 +140,9 @@ fn done(cx: &Ctx, cards: &[String], verb: &str, key: &str) {
 /// says how many more match.
 fn list(cx: &mut Ctx, q: &SearchQuery) -> Result {
     let mut s = cx.store()?;
+    if let Some(d) = &q.deck {
+        s.deck(d)?;
+    }
     let page = s.search(q)?;
     let today = s.today()?.today;
     cx.out
@@ -148,7 +151,12 @@ fn list(cx: &mut Ctx, q: &SearchQuery) -> Result {
 }
 
 fn card_table(page: &SearchPage, offset: u32, today: i32, a: Ansi) -> String {
-    let footer = a.dim(&page_footer(offset, page.rows.len(), page.total, "card"));
+    let footer = a.dim(&page_footer(
+        offset,
+        page.rows.len(),
+        page.total as usize,
+        "card",
+    ));
     if page.rows.is_empty() {
         return if page.total == 0 {
             "No cards.".into()

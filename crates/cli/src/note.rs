@@ -2,6 +2,7 @@
 
 use std::collections::BTreeMap;
 
+use inza_core::sched::matches_tag_filter;
 use inza_core::{CardChanges, CardRecordView, NoteView, RecordStatus, deck as format};
 use serde::Serialize;
 use serde_json::json;
@@ -26,31 +27,7 @@ pub fn run(cx: &mut Ctx, c: NoteCmd) -> Result {
             file,
             note,
             assets_dir,
-        } => {
-            let src = Source::read(file.as_deref(), note, assets_dir)?;
-            let n = src.parse()?;
-            let mut s = cx.store()?;
-            s.deck(&deck)?;
-            let assets = src.assets(&mut s, &deck, &n)?;
-            let key = s.create_note(&deck, n, &assets)?;
-            let cards = s.note_cards(&key)?;
-            #[derive(Serialize)]
-            struct Added {
-                key: String,
-                cards: Vec<String>,
-            }
-            let added = Added {
-                key,
-                cards: cards.into_iter().map(|c| c.id).collect(),
-            };
-            cx.out.emit(&added, |_| {
-                format!(
-                    "Added {} ({}).",
-                    added.key,
-                    count(added.cards.len(), "card")
-                )
-            });
-        }
+        } => add(cx, &deck, Source::read(file.as_deref(), note, assets_dir)?),
         NoteCmd::Edit {
             key,
             file,
@@ -58,98 +35,144 @@ pub fn run(cx: &mut Ctx, c: NoteCmd) -> Result {
             set,
             assets_dir,
         } => {
-            let mut s = cx.store()?;
-            let current = s.note(&key)?;
-            let (n, src) = if set.is_empty() {
-                let src = Source::read(file.as_deref(), note, assets_dir)?;
-                let n = src.parse()?;
-                if !n.id.is_empty() && n.id != current.note_id {
-                    return Err(Error::usage(format!(
-                        "the note's ID is `{}`; a note with another ID is a new note (`inza note add`)",
-                        current.note_id
-                    )));
-                }
-                (n, Some(src))
+            let src = if set.is_empty() {
+                Some(Source::read(file.as_deref(), note, assets_dir)?)
             } else {
-                (set_fields(&current.note, &set)?, None)
+                None
             };
-            let assets = match &src {
-                Some(src) => src.assets(&mut s, &current.deck_id, &n)?,
-                None => Default::default(),
-            };
-            let cards = s.edit_note(&key, n, &assets, &BTreeMap::new())?;
-            cx.out.emit(
-                &Changed {
-                    key: &key,
-                    cards: cards.clone(),
-                },
-                |_| format!("Changed {key}.{}", card_changes(&cards)),
-            );
+            edit(cx, &key, src, &set)
         }
-        NoteCmd::Show { key } => {
-            let s = cx.store()?;
-            let n = s.note(&key)?;
-            let cards = s.note_cards(&key)?;
-            #[derive(Serialize)]
-            struct Shown<'a> {
-                #[serde(flatten)]
-                note: &'a NoteView,
-                cards: &'a [CardRecordView],
-            }
-            cx.out.emit(
-                &Shown {
-                    note: &n,
-                    cards: &cards,
-                },
-                |a| {
-                    let yaml = format::write_note_file(
-                        std::slice::from_ref(&n.note),
-                        &format::WriteOptions {
-                            include_personal: true,
-                        },
-                    );
-                    let mut head = format!("# {}", n.key);
-                    if n.status != RecordStatus::Live {
-                        head.push_str(&format!(" ({})", status_name(n.status)));
-                    }
-                    let ids: Vec<&str> = cards.iter().map(|c| c.id.as_str()).collect();
-                    format!(
-                        "{}\n# cards: {}\n{}",
-                        a.dim(&head),
-                        ids.join(" "),
-                        yaml.trim_end()
-                    )
-                },
-            );
-        }
+        NoteCmd::Show { key } => show(cx, &key),
         NoteCmd::List {
             deck,
             tag,
             archived,
             offset,
             limit,
-        } => {
-            let s = cx.store()?;
-            s.deck(&deck)?;
-            let mut notes = s.deck_notes(&deck, archived)?;
-            if let Some(t) = &tag {
-                notes.retain(|n| has_tag(&n.note.tags, t));
-            }
-            let total = notes.len();
-            let page: Vec<NoteView> = notes
-                .into_iter()
-                .skip(offset as usize)
-                .take(match cx.out.limit(limit) {
-                    0 => usize::MAX,
-                    n => n as usize,
-                })
-                .collect();
-            cx.out.emit(&page, |a| note_table(&page, offset, total, a));
-        }
-        NoteCmd::Delete { keys } => each_note(cx, &keys, "Deleted", |s, k| s.delete_note(k))?,
-        NoteCmd::Archive { keys } => each_note(cx, &keys, "Archived", |s, k| s.archive_note(k))?,
-        NoteCmd::Restore { keys } => each_note(cx, &keys, "Restored", |s, k| s.restore_note(k))?,
+        } => list(cx, &deck, &tag, archived, offset, limit),
+        NoteCmd::Delete { keys } => each_note(cx, &keys, "Deleted", |s, k| s.delete_note(k)),
+        NoteCmd::Archive { keys } => each_note(cx, &keys, "Archived", |s, k| s.archive_note(k)),
+        NoteCmd::Restore { keys } => each_note(cx, &keys, "Restored", |s, k| s.restore_note(k)),
     }
+}
+
+fn add(cx: &mut Ctx, deck: &str, src: Source) -> Result {
+    let n = src.parse()?;
+    let mut s = cx.store()?;
+    s.deck(deck)?;
+    let assets = src.assets(&mut s, deck, &n)?;
+    let key = s.create_note(deck, n, &assets)?;
+    #[derive(Serialize)]
+    struct Added {
+        key: String,
+        cards: Vec<String>,
+    }
+    let added = Added {
+        cards: s.note_cards(&key)?.into_iter().map(|c| c.id).collect(),
+        key,
+    };
+    cx.out.emit(&added, |_| {
+        format!(
+            "Added {} ({}).",
+            added.key,
+            count(added.cards.len(), "card")
+        )
+    });
+    Ok(())
+}
+
+/// Replaces the whole note with `src`, or the `--set` fields.
+fn edit(cx: &mut Ctx, key: &str, src: Option<Source>, set: &[String]) -> Result {
+    let mut s = cx.store()?;
+    let current = s.note(key)?;
+    let (n, assets) = match &src {
+        Some(src) => {
+            let n = src.parse()?;
+            if !n.id.is_empty() && n.id != current.note_id {
+                return Err(Error::usage(format!(
+                    "the note's ID is `{}`; a note with another ID is a new note (`inza note add`)",
+                    current.note_id
+                )));
+            }
+            let assets = src.assets(&mut s, &current.deck_id, &n)?;
+            (n, assets)
+        }
+        None => (set_fields(&current.note, set)?, Default::default()),
+    };
+    let cards = s.edit_note(key, n, &assets, &BTreeMap::new())?;
+    cx.out.emit(
+        &Changed {
+            key,
+            cards: cards.clone(),
+        },
+        |_| format!("Changed {key}.{}", card_changes(&cards)),
+    );
+    Ok(())
+}
+
+/// The note in the deck format, with its card IDs.
+fn show(cx: &mut Ctx, key: &str) -> Result {
+    let s = cx.store()?;
+    let n = s.note(key)?;
+    let cards = s.note_cards(key)?;
+    #[derive(Serialize)]
+    struct Shown<'a> {
+        #[serde(flatten)]
+        note: &'a NoteView,
+        cards: &'a [CardRecordView],
+    }
+    cx.out.emit(
+        &Shown {
+            note: &n,
+            cards: &cards,
+        },
+        |a| {
+            let yaml = format::write_note_file(
+                std::slice::from_ref(&n.note),
+                &format::WriteOptions {
+                    include_personal: true,
+                },
+            );
+            let mut head = format!("# {}", n.key);
+            if n.status != RecordStatus::Live {
+                head.push_str(&format!(" ({})", status_name(n.status)));
+            }
+            let ids: Vec<&str> = cards.iter().map(|c| c.id.as_str()).collect();
+            format!(
+                "{}\n# cards: {}\n{}",
+                a.dim(&head),
+                ids.join(" "),
+                yaml.trim_end()
+            )
+        },
+    );
+    Ok(())
+}
+
+/// One page of a deck's notes, in new-card order. The core has no note
+/// paging; the page is cut here.
+fn list(
+    cx: &mut Ctx,
+    deck: &str,
+    tags: &[String],
+    archived: bool,
+    offset: u32,
+    limit: Option<u32>,
+) -> Result {
+    let s = cx.store()?;
+    s.deck(deck)?;
+    let mut notes = s.deck_notes(deck, archived)?;
+    notes.retain(|n| matches_tag_filter(&n.note.tags, tags));
+    let total = notes.len();
+    let page: Vec<NoteView> = notes
+        .into_iter()
+        .skip(offset as usize)
+        .take(match cx.out.limit(limit) {
+            0 => usize::MAX,
+            n => n as usize,
+        })
+        .collect();
+    cx.out.emit(&page, |a| note_table(&page, offset, total, a));
     Ok(())
 }
 
@@ -182,13 +205,8 @@ fn each_note(
     Ok(())
 }
 
-fn has_tag(tags: &[String], t: &str) -> bool {
-    tags.iter()
-        .any(|x| x == t || x.strip_prefix(t).is_some_and(|rest| rest.starts_with('/')))
-}
-
 fn note_table(notes: &[NoteView], offset: u32, total: usize, a: Ansi) -> String {
-    let footer = a.dim(&page_footer(offset, notes.len(), total as u32, "note"));
+    let footer = a.dim(&page_footer(offset, notes.len(), total, "note"));
     if notes.is_empty() {
         return if total == 0 {
             "No notes.".into()
@@ -326,15 +344,6 @@ pub fn tags(cx: &mut Ctx, c: Option<TagsCmd>) -> Result {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn tag_filter_includes_children_only() {
-        let tags = vec!["jlpt/n5".to_string(), "verbs".to_string()];
-        assert!(has_tag(&tags, "jlpt"));
-        assert!(has_tag(&tags, "jlpt/n5"));
-        assert!(!has_tag(&tags, "jl"));
-        assert!(!has_tag(&tags, "verb"));
-    }
 
     #[test]
     fn summaries_are_plain_text() {

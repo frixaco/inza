@@ -62,14 +62,14 @@ pub fn ago(ms: i64, now: i64) -> String {
 
 /// The line under one page of a list: `3 cards`, or the rows shown, the
 /// total, and how to see the rest.
-pub fn page_footer(offset: u32, shown: usize, total: u32, noun: &str) -> String {
-    let (offset, total) = (offset as usize, total as usize);
+pub fn page_footer(offset: u32, shown: usize, total: usize, noun: &str) -> String {
+    let offset = offset as usize;
     if offset == 0 && shown == total {
         return count(total, noun);
     }
     if shown == 0 {
         return format!(
-            "No {noun}s from --offset {offset}: {} match.",
+            "No {noun}s from --offset {offset} ({} in all).",
             count(total, noun)
         );
     }
@@ -259,7 +259,7 @@ mod tests {
         assert_eq!(page_footer(249, 1, 250, "card"), "250 of 250 cards.");
         assert_eq!(
             page_footer(300, 0, 250, "card"),
-            "No cards from --offset 300: 250 cards match."
+            "No cards from --offset 300 (250 cards in all)."
         );
     }
 
