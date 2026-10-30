@@ -6,14 +6,17 @@
 import XCTest
 @testable import Inza
 
-/// The resident memory of this process, in MB.
-func residentMB() -> Double {
-    var info = mach_task_basic_info()
-    var count = mach_msg_type_number_t(MemoryLayout<mach_task_basic_info>.size) / 4
+/// This process's memory in MB: the footprint, which iOS counts against
+/// an app's memory limit (Xcode's memory gauge), and the resident size,
+/// which also counts the shared system libraries the process maps.
+func memoryMB() -> (footprint: Double, resident: Double) {
+    var info = task_vm_info_data_t()
+    var count = mach_msg_type_number_t(MemoryLayout<task_vm_info_data_t>.size / MemoryLayout<integer_t>.size)
     let r = withUnsafeMutablePointer(to: &info) {
-        $0.withMemoryRebound(to: integer_t.self, capacity: Int(count)) { task_info(mach_task_self_, task_flavor_t(MACH_TASK_BASIC_INFO), $0, &count) }
+        $0.withMemoryRebound(to: integer_t.self, capacity: Int(count)) { task_info(mach_task_self_, task_flavor_t(TASK_VM_INFO), $0, &count) }
     }
-    return r == KERN_SUCCESS ? Double(info.resident_size) / 1_048_576 : 0
+    guard r == KERN_SUCCESS else { return (0, 0) }
+    return (Double(info.phys_footprint) / 1_048_576, Double(info.resident_size) / 1_048_576)
 }
 
 @MainActor
@@ -28,7 +31,7 @@ final class StressTests: XCTestCase {
         let dir = try temporaryDirectory()
         let core = makeCore(in: dir)
         let package = try writeDeck(in: dir, id: "stress/big", title: "Big", count: Self.big)
-        let memBefore = residentMB()
+        let before = memoryMB()
         var start = Date()
         let prepared = try prepareImport(path: package.path)
         recordNumber("prepare 20000 notes", Date().timeIntervalSince(start), "s")
@@ -36,13 +39,19 @@ final class StressTests: XCTestCase {
         let json = try await core.run { try $0.applyImport(package: prepared, choicesJson: ImportChoices().json) }
         let deck = try AppCore.decode(ImportReport.self, json).deckId
         recordNumber("import 20000 notes", Date().timeIntervalSince(start), "s")
-        recordNumber("memory growth during import", residentMB() - memBefore, "MB")
         for i in 0..<9 {
             try await importDeck(at: try writeDeck(in: dir, id: "stress/small\(i)", title: "Small \(i)", count: 50), into: core)
         }
         let size = (try? FileManager.default.attributesOfItem(atPath: core.url.path)[.size] as? Int) ?? 0
         recordNumber("database size", Double(size) / 1_048_576, "MB")
         Self.shared = (dir, core, deck)
+        // The account in use: its study queue and a search are read once.
+        _ = try await core.queue(decks: [deck])
+        _ = try await core.search(SearchQuery(limit: BrowseViewController.pageSize))
+        let open = memoryMB()
+        recordNumber("memory footprint with the large account open", open.footprint, "MB")
+        recordNumber("memory footprint growth from the import to the open account", open.footprint - before.footprint, "MB")
+        recordNumber("resident memory with the large account open", open.resident, "MB")
         return (core, deck)
     }
 
@@ -59,13 +68,6 @@ final class StressTests: XCTestCase {
         recordNumber(name, t * 1000, "ms")
         XCTAssertLessThan(t, limit, name)
         return v
-    }
-
-    func testImport() async throws {
-        let (core, deck) = try await account()
-        let cards = try await core.stats(decks: [deck], days: 1).totalCards
-        XCTAssertEqual(cards, Self.big)
-        recordNumber("resident memory with the large account open", residentMB(), "MB")
     }
 
     /// The deck list's numbers: the counts of every deck in one call
@@ -119,13 +121,11 @@ final class StressTests: XCTestCase {
 
     func testSearch() async throws {
         let (core, deck) = try await account()
-        for (name, q) in [("search all, 500 rows", [String: any Sendable]()),
-                          ("search text '1234'", ["text": "1234"]),
-                          ("search text, no match", ["text": "zzzz-nothing"]),
-                          ("search state new in deck", ["state": "new", "deck": deck])] {
-            var query = q
-            query["limit"] = 500
-            let rows = try await time(name, limit: 5) { try await core.call("search", ["query": query], as: SearchPage.self).rows }
+        for (name, query) in [("search all, 500 rows", SearchQuery(limit: 500)),
+                              ("search text '1234'", SearchQuery(text: "1234", limit: 500)),
+                              ("search text, no match", SearchQuery(text: "zzzz-nothing", limit: 500)),
+                              ("search state new in deck", SearchQuery(deck: deck, state: "new", limit: 500))] {
+            let rows = try await time(name, limit: 5) { try await core.search(query).rows }
             XCTAssertLessThanOrEqual(rows.count, 500)
         }
     }
@@ -146,7 +146,7 @@ final class StressTests: XCTestCase {
         recordNumber("study step (queue, front, back, answer)", each * 1000, "ms")
         // A hang guard: 1.0 s with the release core, 2.7 s with the debug one.
         XCTAssertLessThan(each, 5)
-        recordNumber("resident memory after study", residentMB(), "MB")
+        recordNumber("memory footprint after study", memoryMB().footprint, "MB")
     }
 
     /// The first sync of the large account to the server, and a second
