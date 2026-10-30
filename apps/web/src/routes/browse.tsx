@@ -1,9 +1,9 @@
 import { createFileRoute, useNavigate } from '@tanstack/react-router'
-import { type ReactNode, useEffect, useState } from 'react'
+import { type ReactNode, useCallback, useEffect, useRef, useState } from 'react'
 import { core } from '../core/client'
-import { errorMessage } from '../core/errors'
+import { coreError, errorMessage } from '../core/errors'
 import { useCore } from '../core/hooks'
-import type { CardRow, DeckView, SearchCounts, SearchPage, StateFilter } from '../core/types'
+import type { CardRow, CoreError, DeckView, SearchCounts, SearchPage, SearchQuery, StateFilter } from '../core/types'
 import { dayDate, fmtInt, fmtSecs } from '../lib/format'
 import { ErrorNotice } from '../components/Notice'
 
@@ -30,8 +30,88 @@ const TABS: { tab: Tab; label: string; cls: string; state: StateFilter | null; c
   { tab: 'archived', label: 'Archived', cls: 'c-ink-3', state: 'archived', count: 'archived' },
 ]
 
-/** Rows read and drawn at once; the search narrows the rest. */
-const SHOWN = 500
+/** Rows read at a time; more load as the list scrolls to its end. */
+const PAGE = 200
+
+/** A search whose rows load page by page. `more()` appends the next page;
+ *  a change in the core reads every loaded row again, so the list stays
+ *  where it is. */
+function useSearch(query: SearchQuery) {
+  const key = JSON.stringify(query)
+  const [page, setPage] = useState<SearchPage>()
+  const [error, setError] = useState<CoreError | null>(null)
+  /** Counts reloads; an answer for an older one is dropped. */
+  const gen = useRef(0)
+  const rowsWanted = useRef(PAGE)
+  const reading = useRef(false)
+
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  const read = useCallback((offset: number, limit: number) => core.call<SearchPage>('search', { query: { ...query, offset, limit } }), [key])
+
+  const reload = useCallback(() => {
+    const g = ++gen.current
+    reading.current = true
+    read(0, rowsWanted.current).then(
+      (p) => {
+        if (g !== gen.current) return
+        reading.current = false
+        setPage(p)
+        setError(null)
+      },
+      (e) => {
+        if (g !== gen.current) return
+        reading.current = false
+        setError(coreError(e))
+      },
+    )
+  }, [read])
+
+  useEffect(() => {
+    rowsWanted.current = PAGE
+    reload()
+  }, [reload])
+  useEffect(() => core.onChanged(reload), [reload])
+
+  const more = useCallback(() => {
+    // After a failure, only a reload (a new search, a change) tries again.
+    if (reading.current || error || !page || page.rows.length >= page.total) return
+    const g = gen.current
+    reading.current = true
+    read(page.rows.length, PAGE).then(
+      (p) => {
+        if (g !== gen.current) return
+        reading.current = false
+        rowsWanted.current = page.rows.length + p.rows.length
+        const seen = new Set(page.rows.map((r) => r.card_id))
+        setPage({ ...p, rows: [...page.rows, ...p.rows.filter((r) => !seen.has(r.card_id))] })
+      },
+      (e) => {
+        if (g !== gen.current) return
+        reading.current = false
+        setError(coreError(e))
+      },
+    )
+  }, [page, read, error])
+
+  return { page, error, more }
+}
+
+/** Calls `onShow` while the returned element is on screen (or nearly), and
+ *  again after each render while it stays there. */
+function useNearEnd(onShow: () => void) {
+  const [near, setNear] = useState(false)
+  const observer = useRef<IntersectionObserver | null>(null)
+  const ref = useCallback((el: HTMLElement | null) => {
+    observer.current?.disconnect()
+    if (!el) return
+    observer.current = new IntersectionObserver(([e]) => setNear(e.isIntersecting), { rootMargin: '800px 0px' })
+    observer.current.observe(el)
+  }, [])
+  useEffect(() => {
+    if (near) onShow()
+  })
+  return ref
+}
 
 function dueText(r: CardRow): string {
   if (r.due.kind === 'new') return `#${r.due.position + 1}`
@@ -58,8 +138,9 @@ function Browse() {
   const decks = useCore(() => core.call<DeckView[]>('decks'), [])
   // One page of the tab's state; the counts of every tab come with it.
   const state = TABS.find((t) => t.tab === tab)!.state
-  const page = useCore(() => core.call<SearchPage>('search', { query: { deck: deck || null, text: q || null, state, limit: SHOWN } }), [q, deck, state])
-  const rows = page.data?.rows
+  const { page, error, more } = useSearch({ deck: deck || null, text: q || null, state })
+  const nearEnd = useNearEnd(more)
+  const rows = page?.rows
   const title = (id: string) => decks.data?.find((d) => d.id === id)?.title ?? id
   // Cards that left the list (another device, an action) are not selected.
   const chosen = rows?.filter((r) => selected.has(r.card_id)) ?? []
@@ -102,13 +183,13 @@ function Browse() {
               ;(e.currentTarget.parentElement?.children[TABS.indexOf(next)] as HTMLElement | undefined)?.focus()
             }}
           >
-            {t.label} <small className={t.cls}>{page.data ? fmtInt(page.data.counts[t.count]) : ''}</small>
+            {t.label} <small className={t.cls}>{page ? fmtInt(page.counts[t.count]) : ''}</small>
           </button>
         ))}
       </div>
       {tab === 'archived' && rows?.length ? <p className="t-small">Archived cards keep their schedule and history. Restore a card's note to study it again.</p> : null}
       {chosen.length && tab !== 'archived' ? <Actions cards={chosen} onDone={() => setSelected(new Set())} /> : null}
-      {page.error ? <ErrorNotice error={page.error} /> : null}
+      {error ? <ErrorNotice error={error} /> : null}
       {rows && rows.length === 0 ? <p className="t-body">No cards match.</p> : null}
       {rows && rows.length > 0 ? (
         <table className="table">
@@ -165,7 +246,7 @@ function Browse() {
           </tbody>
         </table>
       ) : null}
-      {page.data && page.data.total > SHOWN ? <p className="t-meta">The first {fmtInt(SHOWN)} of {fmtInt(page.data.total)} cards. Search to narrow the list.</p> : null}
+      {page && page.total > page.rows.length ? <p className="t-meta" ref={nearEnd}>{fmtInt(page.rows.length)} of {fmtInt(page.total)} cards</p> : null}
     </main>
   )
 }

@@ -150,3 +150,21 @@ test('archived cards are listed apart and come back with their note', async ({ b
   await expect(tab(page, 'Archived')).toHaveText('Archived 0')
   await expect(tab(page, 'All')).toHaveText('All 4')
 })
+
+test('a long list loads more rows as it scrolls, and keeps them after a change', async ({ browser }) => {
+  const { page } = await device(browser)
+  const notes = Array.from({ length: 450 }, (_, i) => `  - {id: n${i}, type: prompt_response, prompt: Long ${i}, answer: a${i}}`).join('\n')
+  await importFolder(page, writeDeck({ 'deck.yaml': manifest('e2e/long', 'Long deck'), 'notes/a.yaml': `notes:\n${notes}\n` }))
+  await page.goto('/browse')
+  await expect(page.getByText('200 of 450 cards')).toBeVisible()
+  await expect(rows(page)).toHaveCount(200)
+  // The next pages load before the end of the list is on screen.
+  await rows(page).last().scrollIntoViewIfNeeded()
+  await expect(rows(page)).toHaveCount(450)
+  await expect(page.getByText(/ of 450 cards/)).toHaveCount(0)
+  // A change (suspend a card) reads the loaded rows again: none go away.
+  await rows(page).last().getByRole('checkbox').check()
+  await page.getByRole('button', { name: 'Suspend' }).click()
+  await expect(rows(page).last()).toContainText('suspended')
+  await expect(rows(page)).toHaveCount(450)
+})
