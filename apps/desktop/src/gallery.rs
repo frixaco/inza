@@ -236,39 +236,21 @@ impl Gallery {
             )
     }
 
-    fn tabs(&self, fixture: &Fixture, p: &Palette, cx: &mut Context<Self>) -> impl IntoElement {
-        let tabs = fixture.variants.iter().enumerate().map(|(i, v)| {
-            let selected = i == self.variant;
-            let label = if v.is_empty() {
-                "default".to_string()
+    fn tabs(&self, fixture: &Fixture, p: &Palette, cx: &mut Context<Self>) -> Div {
+        let tabs = fixture.variants.iter().enumerate().map(|(i, v)| ui::Tab {
+            label: if v.is_empty() {
+                "default".into()
             } else {
-                v.clone()
-            };
-            div()
-                .id(("variant", i))
-                .h(px(44.0))
-                .px(px(7.0))
-                .flex()
-                .items_center()
-                .border_b_2()
-                .border_color(if selected { p.ink } else { transparent_black() })
-                .cursor_pointer()
-                .font_family(FONT_UI)
-                .text_size(px(15.0))
-                .font_weight(FontWeight::MEDIUM)
-                .text_color(if selected { p.ink } else { p.ink3 })
-                .child(label)
-                .on_click(cx.listener(move |this, _, window, cx| {
-                    let s = this.selected;
-                    this.select(s, i, window, cx)
-                }))
+                v.clone().into()
+            },
+            count: None,
+            selected: i == self.variant,
+            on_click: Box::new(cx.listener(move |this, _, window, cx| {
+                let s = this.selected;
+                this.select(s, i, window, cx)
+            })),
         });
-        div()
-            .flex()
-            .flex_row()
-            .border_b_1()
-            .border_color(p.line)
-            .children(tabs)
+        ui::tabs("variant", tabs.collect(), p)
     }
 }
 

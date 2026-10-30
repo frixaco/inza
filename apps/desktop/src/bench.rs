@@ -298,6 +298,13 @@ fn bench(run_dir: &Path, r: &mut Report) -> Result<()> {
         browse.read_with(&cx, |b, _| b.shown_count()).to_string(),
     );
     r.line("rss after browse", format!("{:>9.1} MB", rss_mb()));
+
+    // ---- stats ----
+    let (sync, total) = step(&mut cx, handle, &app, |a, w, cx| {
+        a.navigate(Route::Stats(None), w, cx)
+    })?;
+    r.ms("stats: open (sync)", sync);
+    r.ms("stats: open (total)", total);
     cx.update_window(handle, |_, window, _| window.remove_window())?;
 
     // ---- heavy cards ----
