@@ -755,6 +755,19 @@ fn stored_event_from(r: &PgRow) -> Result<StoredEvent> {
     })
 }
 
+/// `groups(id)`: the distinct group IDs of account `$1`, one index probe
+/// each (a loose index scan of `events_group`), so a query for the open
+/// groups does not read every member of every closed group. The last row
+/// is `NULL`.
+const GROUP_IDS: &str = "WITH RECURSIVE groups(id) AS (
+       (SELECT group_id FROM events WHERE account_id = $1 AND group_id IS NOT NULL
+        ORDER BY group_id LIMIT 1)
+       UNION ALL
+       SELECT (SELECT e.group_id FROM events e
+               WHERE e.account_id = $1 AND e.group_id > groups.id
+               ORDER BY e.group_id LIMIT 1)
+       FROM groups WHERE groups.id IS NOT NULL)";
+
 const CARD_EVENT_COLS: &str =
     "event_id, card, seq, kind, time, grade, duration, state_before, state, live";
 
@@ -2040,11 +2053,13 @@ impl ServerTx for PgTx {
         self.flush()?;
         let rows = self.q_all(
             query::<Postgres>(AssertSqlSafe(format!(
-                "SELECT {EVENT_COLS} FROM events e
-                 WHERE account_id = $1 AND group_id IS NOT NULL AND pending
+                "{GROUP_IDS} SELECT m.* FROM groups g CROSS JOIN LATERAL (
+                   SELECT {EVENT_COLS} FROM events e
+                   WHERE e.account_id = $1 AND e.group_id = g.id AND e.pending) m
+                 WHERE g.id IS NOT NULL
                    AND NOT EXISTS (SELECT 1 FROM events x WHERE x.account_id = $1
-                                   AND x.group_id = e.group_id AND x.group_end)
-                 ORDER BY seq"
+                                   AND x.group_id = g.id AND x.group_end)
+                 ORDER BY m.seq"
             )))
             .bind(self.account.clone()),
         )?;

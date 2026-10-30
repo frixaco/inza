@@ -1991,6 +1991,50 @@ fn maintenance_at(ts: &TestServer, at: i64) {
         .unwrap();
 }
 
+/// A snapshot carries the members of a group that is still open (§5.3,
+/// §11), and no member of a complete group.
+#[test]
+fn snapshot_keeps_the_open_group_pending() {
+    let ts = TestServer::start();
+    let tok = ts.token("groups");
+    let mut a = device(hooks(), 11);
+    let mut ta = ts.transport(&tok);
+    let group = |a: &mut Device, ids: &[&str]| {
+        let bodies = ids
+            .iter()
+            .map(|&id| Body::RecordCreate {
+                key: RecordKey::new(NOTE, id),
+                fields: vec![(1, text(id)), (2, text("back"))],
+                tags: vec![],
+            })
+            .collect();
+        a.commit(bodies, true).unwrap();
+    };
+    group(&mut a, &["c1", "c2"]);
+    sync_done(&mut a, &mut ta);
+    // Only the first member of the second group reaches the server.
+    group(&mut a, &["o1", "o2"]);
+    let mut req = a.build_request().unwrap();
+    req.batch.truncate(1);
+    let r: SyncResponse = ts.call(&tok, "/v1/sync", &req).unwrap();
+    assert!(matches!(r, SyncResponse::Ok(_)));
+
+    let mut b = device(hooks(), 12);
+    b.fetch_snapshot(&mut ts.transport(&tok)).unwrap();
+    let id = |n: &str| RecordKey::new(NOTE, n);
+    assert!(b.record(&id("c1")).unwrap().is_some());
+    assert!(
+        b.record(&id("o1")).unwrap().is_none(),
+        "never a half-applied group"
+    );
+    assert_eq!(b.pending_ids().unwrap().len(), 1);
+
+    sync_done(&mut a, &mut ta);
+    sync_done(&mut b, &mut ts.transport(&tok));
+    assert!(b.record(&id("o1")).unwrap().is_some() && b.record(&id("o2")).unwrap().is_some());
+    assert!(b.pending_ids().unwrap().is_empty());
+}
+
 #[test]
 fn large_backlog_pages_and_snapshots_are_reused_then_replaced() {
     use inza_sync::wire::MAX_BATCH_BYTES;
