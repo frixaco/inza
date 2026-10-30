@@ -21,7 +21,7 @@ final class ServerSyncTests: XCTestCase {
 
     override func tearDown() async throws {
         settings.forEach { $0.destroy() }
-        try? FileManager.default.removeItem(at: dir)
+        if let dir { try? FileManager.default.removeItem(at: dir) }
     }
 
     /// One device of `account`: its own database, settings and controller,

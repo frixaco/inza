@@ -44,7 +44,7 @@ final class LiveServerTests: XCTestCase {
     override func tearDown() async throws {
         devices.forEach { $0.destroy() }
         devices = []
-        try? FileManager.default.removeItem(at: dir)
+        if let dir { try? FileManager.default.removeItem(at: dir) }
     }
 
     private func device(_ name: String, account: String) async throws -> TestDevice {
