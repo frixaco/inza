@@ -179,7 +179,7 @@ class EndToEndTest {
         d.shell("cmd connectivity airplane-mode enable")
         importPicked("media-deck", "Media test")
         compose.waitUntil(20_000) { graph.sync.status.value.outcome is SyncOutcome.WillRetry }
-        d.waitFor("The server could not be reached. Trying again in")
+        d.waitFor("The server cannot be reached. Trying again in")
 
         // The network comes back: a sync runs without a tap, and the server confirms every change.
         d.shell("cmd connectivity airplane-mode disable")

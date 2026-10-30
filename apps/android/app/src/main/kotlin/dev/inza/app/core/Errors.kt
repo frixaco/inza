@@ -1,5 +1,6 @@
 package dev.inza.app.core
 
+import dev.inza.app.account.SignInException
 import dev.inza.ffi.InzaException
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
@@ -39,7 +40,8 @@ fun Throwable.toUserError(): UserError = when (this) {
     // The platform's messages ("Failed to connect to /10.0.2.2:8080") are for developers.
     is java.net.ConnectException, is java.net.UnknownHostException, is java.net.SocketTimeoutException, is java.net.NoRouteToHostException ->
         UserError("network", "The server cannot be reached. Check its address and the network.")
-    is IOException -> UserError("network", message ?: "The network is not available.")
+    is SignInException -> UserError("sign_in", message.orEmpty())
+    is IOException -> UserError("network", "The connection to the server failed. Try again.")
     else -> UserError("internal", message ?: javaClass.simpleName)
 }
 

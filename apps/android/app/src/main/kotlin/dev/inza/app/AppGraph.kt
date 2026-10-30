@@ -13,6 +13,7 @@ import dev.inza.app.core.CoreTypedComparer
 import dev.inza.app.core.NativeMemory
 import dev.inza.app.media.MediaRepository
 import dev.inza.app.media.Playback
+import dev.inza.app.sync.OkHttpTransport
 import dev.inza.app.sync.SharedHttp
 import dev.inza.app.sync.SyncController
 import dev.inza.app.ui.Nav
@@ -58,11 +59,16 @@ class AppGraph(context: Context, val account: Account) {
         database = database,
         signIn = signIn,
         syncStore = lazy { open() },
-        mediaStore = lazy { open() },
         unmetered = { unmetered(context) },
         scope = scope,
     )
-    val media = MediaRepository(core, sync::fetchMedia, context.cacheDir)
+    private val mediaStore by lazy { open() }
+    val media = MediaRepository(
+        core = core,
+        download = { sha256 -> signIn.accessToken()?.let { mediaStore.fetchMedia(OkHttpTransport(account.serverUrl, it), sha256) } },
+        scope = scope,
+        cacheDir = context.cacheDir,
+    )
     val playback = Playback(context, media, scope)
     val math: MathPainter = GlyphMathPainter(CoreMathEngine)
 

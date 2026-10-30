@@ -100,7 +100,9 @@ class SignInTest {
         server.enqueue(json("""{"token_type": "bearer"}"""))
         assertNull(signIn.accessToken())
 
-        // An unreachable provider is not a refusal: the caller retries later.
+        // A busy or unreachable provider is not a refusal: the caller retries later.
+        server.enqueue(json("""{"error": "temporarily_unavailable"}""", 503))
+        assertThrows(IOException::class.java) { runBlocking { signIn.accessToken() } }
         server.shutdown()
         assertThrows(IOException::class.java) { runBlocking { signIn.accessToken() } }
     }

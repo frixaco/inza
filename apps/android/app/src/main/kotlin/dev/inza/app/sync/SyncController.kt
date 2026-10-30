@@ -1,5 +1,6 @@
 package dev.inza.app.sync
 
+import android.util.Log
 import dev.inza.app.account.Account
 import dev.inza.app.account.SignIn
 import dev.inza.app.core.AppJson
@@ -7,17 +8,12 @@ import dev.inza.app.core.Core
 import dev.inza.app.core.MediaSyncReport
 import dev.inza.app.core.userMessage
 import dev.inza.ffi.AccountStoreInterface
-import android.util.Log
 import dev.inza.ffi.InzaException
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.CoroutineStart
-import kotlinx.coroutines.Deferred
-import kotlinx.coroutines.async
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -38,7 +34,7 @@ import kotlin.random.Random
 /** What the last sync did. */
 sealed interface SyncOutcome {
     /** Up to date; [waiting] local changes the server has not confirmed yet. */
-    data class Synced(val waiting: Int, val media: MediaSyncReport?) : SyncOutcome
+    data class Synced(val waiting: Int) : SyncOutcome
 
     /**
      * This version of Inza cannot sync: the server has changes it cannot
@@ -80,11 +76,9 @@ data class SyncStatus(
  * code 4001) opens it again at once. Pings find a half-open socket.
  *
  * The worker has its own connection to the account database ([syncStore]),
- * so a sync that waits on the network never blocks study. On-demand media
- * downloads use a third connection ([mediaStore]), so a shown image does not
- * wait for a sync. Only the worker touches [syncStore] and the socket state.
+ * so a sync that waits on the network never blocks study. Only the worker
+ * touches [syncStore] and the socket state.
  */
-@OptIn(ExperimentalCoroutinesApi::class)
 class SyncController(
     private val core: Core,
     private val account: Account,
@@ -92,7 +86,6 @@ class SyncController(
     private val database: String,
     private val signIn: SignIn,
     private val syncStore: Lazy<AccountStoreInterface>,
-    private val mediaStore: Lazy<AccountStoreInterface>,
     private val unmetered: () -> Boolean,
     private val scope: CoroutineScope,
     private val clock: () -> Long = System::currentTimeMillis,
@@ -117,9 +110,6 @@ class SyncController(
 
     /** True while the live socket is open. */
     val live: StateFlow<Boolean> = liveState.asStateFlow()
-
-    private val fetches = Dispatchers.IO.limitedParallelism(1)
-    private val inFlight = HashMap<String, Deferred<ByteArray?>>()
 
     /** The socket client: pings find a socket whose peer went away without a word. */
     private val liveHttp = http.newBuilder().pingInterval(PING_MS, TimeUnit.MILLISECONDS).readTimeout(0, TimeUnit.MILLISECONDS).build()
@@ -152,11 +142,11 @@ class SyncController(
     }
 
     private suspend fun loop() {
-        var due: Long? = null
+        var due = NOT_DUE
         var periodic = Long.MAX_VALUE
         var retryAt: Long? = null
         while (true) {
-            val wake = minOf(due ?: Long.MAX_VALUE, periodic)
+            val wake = minOf(due, periodic)
             val trigger = if (wake == Long.MAX_VALUE) {
                 triggers.receive()
             } else {
@@ -191,18 +181,18 @@ class SyncController(
                     // 4001: the token ran out; a new one opens the socket at once (§8.1).
                     // Else a POST first, with backoff; it opens the socket again when it succeeds.
                     liveNotBefore = if (trigger.code == CLOSE_TOKEN_EXPIRED) now else now + backoff(liveFailures++)
-                    if (foreground) due = minOf(due ?: Long.MAX_VALUE, maxOf(liveNotBefore, retryAt ?: 0))
+                    if (foreground) due = minOf(due, maxOf(liveNotBefore, retryAt ?: 0))
                 }
                 null -> {}
             }
             val at = clock()
-            if (periodic <= at && socketOpen && (due ?: Long.MAX_VALUE) > at) {
+            if (periodic <= at && socketOpen && due > at) {
                 // The socket keeps the device up to date: no poll.
                 periodic = at + PERIOD_MS
                 continue
             }
-            if (minOf(due ?: Long.MAX_VALUE, periodic) > at) continue
-            due = null
+            if (minOf(due, periodic) > at) continue
+            due = NOT_DUE
             if (foreground) periodic = clock() + PERIOD_MS
             val outcome = syncOnce()
             retryAt = (outcome as? SyncOutcome.WillRetry)?.atMs
@@ -212,7 +202,7 @@ class SyncController(
                 closeSocket()
             } else if (outcome is SyncOutcome.Synced && socket == null && liveNotBefore > clock()) {
                 // The socket opens after its backoff, with one more POST.
-                due = minOf(due ?: Long.MAX_VALUE, liveNotBefore)
+                due = minOf(due, liveNotBefore)
             }
         }
     }
@@ -226,7 +216,7 @@ class SyncController(
             // A token the server refuses: renew it once and try again.
             if (first == SyncOutcome.SignInExpired) attempt(signIn.accessToken(renew = true)) else first
         } catch (e: java.io.IOException) {
-            retry("The server could not be reached.")
+            retry("The server cannot be reached.")
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -240,14 +230,13 @@ class SyncController(
 
     private suspend fun attempt(token: String?): SyncOutcome = when (token) {
         null -> SyncOutcome.SignInExpired
-        else -> overSocket(token) ?: exchange(OkHttpTransport(account.serverUrl, token), token)
+        else -> overSocket(token) ?: exchange(transport(token), token)
     }
 
     private fun report(outcome: SyncOutcome) {
         Log.i(TAG, "sync: $outcome")
-        val reached = outcome is SyncOutcome.Synced
-        if (reached) account.setLastSyncedMs(database, clock())
-        state.update { SyncStatus(running = false, lastSyncedMs = if (reached) account.lastSyncedMs(database) else it.lastSyncedMs, outcome = outcome) }
+        val syncedAt = if (outcome is SyncOutcome.Synced) clock().also { account.setLastSyncedMs(database, it) } else null
+        state.update { SyncStatus(running = false, lastSyncedMs = syncedAt ?: it.lastSyncedMs, outcome = outcome) }
     }
 
     private fun exchange(http: OkHttpTransport, token: String): SyncOutcome = try {
@@ -259,7 +248,8 @@ class SyncController(
             summary.backoff -> retry("The server cannot take these changes yet.")
             else -> {
                 if (summary.done && foreground && socket == null && clock() >= liveNotBefore) openSocket(token)
-                SyncOutcome.Synced(summary.unacked.toInt(), media(http))
+                syncMedia(http)
+                SyncOutcome.Synced(summary.unacked.toInt())
             }
         }
     } catch (e: InzaException) {
@@ -269,7 +259,7 @@ class SyncController(
             429, 500, 502, 503, 504 -> retry("The server is busy.", http.lastRetryAfterMs)
             null -> {
                 Log.i(TAG, "sync failed without an HTTP status: $e")
-                if (http.unreachable) retry("The server could not be reached.") else retry(localProblem(e))
+                if (http.unreachable) retry("The server cannot be reached.") else retry(localProblem(e))
             }
             else -> SyncOutcome.Failed(e.userMessage())
         }
@@ -286,14 +276,18 @@ class SyncController(
         }
     }
 
-    /** Uploads the blobs the server lacks, and on an unmetered network fetches the media of cards due soon (§10). */
-    private fun media(http: OkHttpTransport): MediaSyncReport? {
+    private fun transport(token: String) = OkHttpTransport(account.serverUrl, token)
+
+    /**
+     * Uploads the blobs the server lacks, and on an unmetered network fetches
+     * the media of cards due soon (§10). A failure waits for the next sync.
+     */
+    private fun syncMedia(http: OkHttpTransport) {
         val download = if (unmetered()) "due_soon" else "none"
         val media = runCatching {
             AppJson.decodeFromString(MediaSyncReport.serializer(), syncStore.value.syncMedia(http, """{"download":"$download"}"""))
-        }.getOrNull()
-        if ((media?.downloaded ?: 0) + (media?.uploaded ?: 0) > 0) core.remoteChanged()
-        return media
+        }.getOrNull() ?: return
+        if (media.downloaded + media.uploaded > 0) core.remoteChanged()
     }
 
     /**
@@ -327,7 +321,8 @@ class SyncController(
             when (next) {
                 "done" -> {
                     core.remoteChanged()
-                    return SyncOutcome.Synced(0, media(OkHttpTransport(account.serverUrl, token)))
+                    syncMedia(transport(token))
+                    return SyncOutcome.Synced(0)
                 }
                 "again" -> core.remoteChanged()
                 else -> return null
@@ -336,24 +331,22 @@ class SyncController(
         return null
     }
 
-    /** Applies a push from the server; false when it needs a POST. */
-    private suspend fun applyPush(bytes: ByteArray): Boolean {
-        val next = try {
-            syncStore.value.liveMessage(bytes)
-        } catch (e: InzaException) {
-            return false
+    /** Applies a push from the server; false when it needs a POST, which also covers any failure here. */
+    private suspend fun applyPush(bytes: ByteArray): Boolean = try {
+        if (syncStore.value.liveMessage(bytes) != "done") {
+            false
+        } else {
+            Log.i(TAG, "live push applied")
+            core.remoteChanged()
+            signIn.accessToken()?.let { syncMedia(transport(it)) }
+            report(SyncOutcome.Synced((state.value.outcome as? SyncOutcome.Synced)?.waiting ?: 0))
+            true
         }
-        if (next != "done") return false
-        Log.i(TAG, "live push applied")
-        core.remoteChanged()
-        val media = try {
-            signIn.accessToken()?.let { media(OkHttpTransport(account.serverUrl, it)) }
-        } catch (e: java.io.IOException) {
-            null
-        }
-        val waiting = (state.value.outcome as? SyncOutcome.Synced)?.waiting ?: 0
-        report(SyncOutcome.Synced(waiting, media))
-        return true
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        Log.i(TAG, "live push not applied: $e")
+        false
     }
 
     private fun openSocket(token: String) {
@@ -414,41 +407,20 @@ class SyncController(
         return random.nextLong(cap + 1)
     }
 
-    /**
-     * One media blob for a shown card: this device's copy, or a checked
-     * download. Null while the server has no copy, offline, or signed out.
-     * Concurrent requests for one blob share one download, which runs in
-     * the controller's scope: a caller that goes away (the card changed)
-     * does not cancel it for the others.
-     */
-    suspend fun fetchMedia(sha256: String): ByteArray? {
-        val download = synchronized(inFlight) {
-            inFlight.getOrPut(sha256) {
-                scope.async(fetches, start = CoroutineStart.LAZY) {
-                    try {
-                        val token = signIn.accessToken() ?: return@async null
-                        runCatching { mediaStore.value.fetchMedia(OkHttpTransport(account.serverUrl, token), sha256) }.getOrNull()
-                    } finally {
-                        synchronized(inFlight) { inFlight.remove(sha256) }
-                    }
-                }
-            }
-        }
-        download.start()
-        return download.await()
-    }
-
     companion object {
         const val DEBOUNCE_MS = 2_000L
-        const val PERIOD_MS = 5 * 60_000L
-        const val BASE_BACKOFF_MS = 1_000L
-        const val MAX_BACKOFF_MS = 5 * 60_000L
+        private const val PERIOD_MS = 5 * 60_000L
+        private const val BASE_BACKOFF_MS = 1_000L
+        private const val MAX_BACKOFF_MS = 5 * 60_000L
+
+        /** The worker's "no sync asked for" time. */
+        private const val NOT_DUE = Long.MAX_VALUE
 
         /** A socket request without an answer in this time falls back to POST. */
         const val LIVE_REPLY_MS = 15_000L
 
         /** Socket rounds in a row that do not finish before a POST takes over. */
-        const val MAX_LIVE_ROUNDS = 3
+        private const val MAX_LIVE_ROUNDS = 3
 
         /** A ping every 15 s; no pong by the next one closes the socket. */
         const val PING_MS = 15_000L

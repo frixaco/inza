@@ -47,7 +47,7 @@ class StudySessionTest {
         val core = Core(store)
         val deck = core.applyImport(core.prepareImport(System.getProperty("inza.sampleDeck")!!), ImportChoices()).deckId
         val context = ApplicationProvider.getApplicationContext<Context>()
-        val playback = Playback(context, MediaRepository(core, { null }, context.cacheDir), MainScope())
+        val playback = Playback(context, MediaRepository(core, { null }, MainScope(), context.cacheDir), MainScope())
         return Triple(core, StudySession(core, playback, deck), deck)
     }
 

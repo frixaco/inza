@@ -9,7 +9,6 @@ import dev.inza.ffi.AccountStoreInterface
 import dev.inza.ffi.PreparedPackage
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -34,7 +33,6 @@ import kotlinx.serialization.json.putJsonObject
  * reload on [changes] instead of being told by whoever wrote. The sync worker
  * has its own connection and reports its pulls with [remoteChanged].
  */
-@OptIn(ExperimentalCoroutinesApi::class)
 class Core(
     private val store: AccountStoreInterface,
     private val thread: CoroutineDispatcher = Dispatchers.IO.limitedParallelism(1),

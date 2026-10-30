@@ -139,7 +139,6 @@ class SyncControllerTest {
             database = database ?: account.databaseName(),
             signIn = SignIn(account, OkHttpClient(), ""),
             syncStore = lazyOf(store),
-            mediaStore = lazyOf(store),
             unmetered = { false },
             scope = backgroundScope,
             clock = { EPOCH + testScheduler.currentTime },
@@ -221,7 +220,7 @@ class SyncControllerTest {
         val waits = syncs.zipWithNext { a, b -> b - a }
         assertEquals(bounds.map { it / 2 }.take(waits.size), waits)
         val outcome = sync.status.value.outcome
-        assertTrue("$outcome", outcome is SyncOutcome.WillRetry && outcome.message == "The server could not be reached.")
+        assertTrue("$outcome", outcome is SyncOutcome.WillRetry && outcome.message == "The server cannot be reached.")
         assertNull("an unreachable server is not a sync", sync.status.value.lastSyncedMs)
 
         // A success resets the backoff: the next failure waits at most 1 s again.
