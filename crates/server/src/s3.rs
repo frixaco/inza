@@ -111,23 +111,21 @@ impl S3Store {
         }
     }
 
-    pub async fn get_async(&self, key: &str) -> Result<Option<Vec<u8>>> {
-        match self
+    /// `GetObject`, optionally of the bytes `lo..=hi`. `None`: no such
+    /// object.
+    async fn get_object(
+        &self,
+        key: &str,
+        range: Option<(u64, u64)>,
+    ) -> Result<Option<aws_sdk_s3::operation::get_object::GetObjectOutput>> {
+        let req = self
             .client
             .get_object()
             .bucket(&self.bucket)
             .key(key)
-            .send()
-            .await
-        {
-            Ok(out) => {
-                let b = out
-                    .body
-                    .collect()
-                    .await
-                    .map_err(|e| Error::Storage(format!("s3 body: {e}")))?;
-                Ok(Some(b.into_bytes().to_vec()))
-            }
+            .set_range(range.map(|(lo, hi)| format!("bytes={lo}-{hi}")));
+        match req.send().await {
+            Ok(out) => Ok(Some(out)),
             Err(e)
                 if e.as_service_error().is_some_and(|s| s.is_no_such_key())
                     || status(&e) == Some(404) =>
@@ -138,33 +136,26 @@ impl S3Store {
         }
     }
 
+    /// A whole object, or the bytes `lo..=hi` of it. `None`: no such object.
+    async fn read_object(&self, key: &str, range: Option<(u64, u64)>) -> Result<Option<Vec<u8>>> {
+        let Some(out) = self.get_object(key, range).await? else {
+            return Ok(None);
+        };
+        let b = out
+            .body
+            .collect()
+            .await
+            .map_err(|e| Error::Storage(format!("s3 body: {e}")))?;
+        Ok(Some(b.into_bytes().to_vec()))
+    }
+
+    pub async fn get_async(&self, key: &str) -> Result<Option<Vec<u8>>> {
+        self.read_object(key, None).await
+    }
+
     /// Bytes `lo..=hi` of an object. `None`: no such object.
     pub async fn get_range_async(&self, key: &str, lo: u64, hi: u64) -> Result<Option<Vec<u8>>> {
-        match self
-            .client
-            .get_object()
-            .bucket(&self.bucket)
-            .key(key)
-            .range(format!("bytes={lo}-{hi}"))
-            .send()
-            .await
-        {
-            Ok(out) => {
-                let b = out
-                    .body
-                    .collect()
-                    .await
-                    .map_err(|e| Error::Storage(format!("s3 body: {e}")))?;
-                Ok(Some(b.into_bytes().to_vec()))
-            }
-            Err(e)
-                if e.as_service_error().is_some_and(|s| s.is_no_such_key())
-                    || status(&e) == Some(404) =>
-            {
-                Ok(None)
-            }
-            Err(e) => Err(err(e)),
-        }
+        self.read_object(key, Some((lo, hi))).await
     }
 
     pub async fn exists_async(&self, key: &str) -> Result<bool> {
@@ -191,22 +182,8 @@ impl S3Store {
     /// an object larger than expected never fills memory. `None`: no such
     /// object.
     pub async fn get_limited_async(&self, key: &str, max: u64) -> Result<Option<Vec<u8>>> {
-        let mut out = match self
-            .client
-            .get_object()
-            .bucket(&self.bucket)
-            .key(key)
-            .send()
-            .await
-        {
-            Ok(out) => out,
-            Err(e)
-                if e.as_service_error().is_some_and(|s| s.is_no_such_key())
-                    || status(&e) == Some(404) =>
-            {
-                return Ok(None);
-            }
-            Err(e) => return Err(err(e)),
+        let Some(mut out) = self.get_object(key, None).await? else {
+            return Ok(None);
         };
         let mut bytes = Vec::new();
         while (bytes.len() as u64) < max {

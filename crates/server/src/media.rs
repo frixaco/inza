@@ -27,22 +27,20 @@ use inza_sync::media::{
 use inza_sync::server::ServerError;
 use inza_sync::types::{AccountId, Hash};
 
-use crate::app::{AppState, cbor_response, decode_body, now_ms, parse_hash, srv, tri};
+use crate::app::{AppState, cbor_response, decode_body, parse_hash, srv, too_many, tri};
 use crate::auth::Authed;
 use crate::db::{AccountMediaView, PgMediaIndex};
+use crate::now_ms;
 use crate::s3::S3Store;
 
-/// Items per request.
+/// Items per request (SYNC_DESIGN sets no limit; these bound the work of
+/// one request).
 const MAX_MISSING: usize = 10_000;
 const MAX_COMMIT: usize = 1000;
 const MAX_URLS: usize = 1000;
 
 fn storage<T>(r: inza_sync::Result<T>) -> Result<T, ServerError> {
     r.map_err(ServerError::Internal)
-}
-
-fn too_many() -> Response {
-    (StatusCode::PAYLOAD_TOO_LARGE, "too many items").into_response()
 }
 
 pub async fn missing(

@@ -27,8 +27,6 @@ use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use jsonwebtoken::{Algorithm, EncodingKey, Header};
 use serde::{Deserialize, Serialize};
 
-use crate::auth::DEV_ISSUER_PATH;
-
 #[derive(Clone)]
 pub struct DevIssuer {
     inner: Arc<Inner>,
@@ -163,7 +161,7 @@ impl DevIssuer {
         jsonwebtoken::encode(&h, &c, &self.inner.key).expect("sign token")
     }
 
-    /// The routes, to be nested at [`DEV_ISSUER_PATH`].
+    /// The routes, to be nested at [`crate::auth::DEV_ISSUER_PATH`].
     pub fn router(&self) -> Router {
         Router::new()
             .route("/.well-known/openid-configuration", get(discovery))
@@ -195,6 +193,3 @@ async fn token(State(d): State<DevIssuer>, Json(r): Json<TokenRequest>) -> Json<
     let t = d.mint(&r.sub, ttl, r.aud.as_deref(), r.scope.as_deref());
     Json(serde_json::json!({ "access_token": t, "token_type": "Bearer", "expires_in": ttl }))
 }
-
-/// The path where the routes are nested.
-pub const PATH: &str = DEV_ISSUER_PATH;

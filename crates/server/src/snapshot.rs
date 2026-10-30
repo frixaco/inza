@@ -37,9 +37,10 @@ use sqlx_core::query::query;
 use sqlx_core::row::Row;
 use sqlx_postgres::{PgRow, Postgres};
 
-use crate::app::{AppState, cbor_response, error_response, now_ms, parse_hash, srv};
+use crate::app::{AppState, cbor_response, error_response, parse_hash, srv};
 use crate::auth::Authed;
-use crate::db::{PgStore, PgTx};
+use crate::db::{PgStore, PgTx, pg};
+use crate::now_ms;
 
 /// How long a replaced snapshot stays downloadable.
 pub const KEEP_REPLACED_MS: i64 = 24 * 3600 * 1000;
@@ -117,10 +118,6 @@ fn bytes32(r: &PgRow, i: usize) -> Result<[u8; 32]> {
     let b: Vec<u8> = r.try_get(i).map_err(pg)?;
     b.try_into()
         .map_err(|_| Error::Decode("snapshot column".into()))
-}
-
-fn pg(e: sqlx_core::Error) -> Error {
-    Error::Storage(format!("postgres: {e}"))
 }
 
 fn info_from(r: &PgRow) -> Result<SnapshotInfo> {
