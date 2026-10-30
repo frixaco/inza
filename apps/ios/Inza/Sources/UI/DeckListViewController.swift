@@ -424,9 +424,8 @@ private final class DeckListHeader: UIStackView {
 
 /// `.deck-row`: title, today's progress and card count, the three queue
 /// counts, and a thin meter along the bottom for today's progress.
-private final class DeckCell: UITableViewCell {
+private final class DeckCell: BoxCell {
     static let id = "deck"
-    private let box = UIView()
     private let title = label(nil, .heading)
     private let sub = label(nil, .meta)
     private let counts = CountsView()
@@ -435,13 +434,6 @@ private final class DeckCell: UITableViewCell {
 
     override init(style: UITableViewCell.CellStyle, reuseIdentifier: String?) {
         super.init(style: style, reuseIdentifier: reuseIdentifier)
-        backgroundColor = .clear
-        selectionStyle = .none
-        box.backgroundColor = Palette.surface
-        box.layer.cornerRadius = Metrics.radiusControl
-        box.layer.cornerCurve = .continuous
-        box.layer.borderWidth = 1
-        box.clipsToBounds = true
         title.font = UIFontMetrics(forTextStyle: .headline).scaledFont(for: CardFonts.ui(17, weight: 600))
         title.numberOfLines = 2
         let text = UIStackView(arrangedSubviews: [title, sub])
@@ -456,15 +448,10 @@ private final class DeckCell: UITableViewCell {
         row.addArrangedSubview(text)
         row.addArrangedSubview(countsRow)
         row.spacing = 12
-        for v in [row, box, meter] { v.translatesAutoresizingMaskIntoConstraints = false }
+        for v in [row, meter] { v.translatesAutoresizingMaskIntoConstraints = false }
         box.addSubview(row)
         box.addSubview(meter)
-        contentView.addSubview(box)
         NSLayoutConstraint.activate([
-            box.topAnchor.constraint(equalTo: contentView.topAnchor, constant: 4),
-            box.bottomAnchor.constraint(equalTo: contentView.bottomAnchor, constant: -4),
-            box.leadingAnchor.constraint(equalTo: contentView.readableContentGuide.leadingAnchor),
-            box.trailingAnchor.constraint(equalTo: contentView.readableContentGuide.trailingAnchor),
             row.topAnchor.constraint(equalTo: box.topAnchor, constant: 12),
             row.bottomAnchor.constraint(equalTo: meter.topAnchor, constant: -12),
             row.leadingAnchor.constraint(equalTo: box.leadingAnchor, constant: 16),
@@ -473,11 +460,8 @@ private final class DeckCell: UITableViewCell {
             meter.trailingAnchor.constraint(equalTo: box.trailingAnchor),
             meter.bottomAnchor.constraint(equalTo: box.bottomAnchor),
             meter.heightAnchor.constraint(equalToConstant: 3),
-            box.heightAnchor.constraint(greaterThanOrEqualToConstant: 64),
         ])
-        registerForTraitChanges([UITraitUserInterfaceStyle.self]) { (cell: DeckCell, _: UITraitCollection) in cell.updateBorder() }
         registerForTraitChanges([UITraitPreferredContentSizeCategory.self]) { (cell: DeckCell, _: UITraitCollection) in cell.updateAxis() }
-        updateBorder()
         updateAxis()
         isAccessibilityElement = true
         accessibilityTraits = .button
@@ -493,15 +477,6 @@ private final class DeckCell: UITableViewCell {
         row.alignment = large ? .fill : .center
         title.numberOfLines = large ? 0 : 2
         sub.numberOfLines = large ? 0 : 1
-    }
-
-    private func updateBorder() {
-        box.layer.borderColor = Palette.line.resolvedColor(with: traitCollection).cgColor
-    }
-
-    override func setHighlighted(_ highlighted: Bool, animated: Bool) {
-        super.setHighlighted(highlighted, animated: animated)
-        box.backgroundColor = highlighted ? Palette.hover : Palette.surface
     }
 
     func configure(_ row: DeckListViewController.Row) {

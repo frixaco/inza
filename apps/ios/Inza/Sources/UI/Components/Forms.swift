@@ -1,5 +1,5 @@
-// The form screens' frame: a scrolling column of panels (`.setting`
-// rows) at a readable width.
+// Surfaces that hold content: panels of `.setting` rows, the scrolling
+// column of the form screens, and the `.deck-row` box of a list cell.
 
 import InzaCardView
 import UIKit
@@ -128,5 +128,45 @@ class ScrollingFormViewController: UIViewController {
 
     func clear() {
         column.arrangedSubviews.forEach { $0.removeFromSuperview() }
+    }
+}
+
+/// A list cell drawn as `.deck-row`: a surface box at the readable width,
+/// with a 1pt line border and 10pt corners, on the hover color while
+/// pressed. Subclasses put their content in `box`.
+class BoxCell: UITableViewCell {
+    let box = UIView()
+
+    override init(style: UITableViewCell.CellStyle, reuseIdentifier: String?) {
+        super.init(style: style, reuseIdentifier: reuseIdentifier)
+        backgroundColor = .clear
+        selectionStyle = .none
+        box.backgroundColor = Palette.surface
+        box.layer.cornerRadius = Metrics.radiusControl
+        box.layer.cornerCurve = .continuous
+        box.layer.borderWidth = 1
+        box.clipsToBounds = true
+        box.translatesAutoresizingMaskIntoConstraints = false
+        contentView.addSubview(box)
+        NSLayoutConstraint.activate([
+            box.topAnchor.constraint(equalTo: contentView.topAnchor, constant: 4),
+            box.bottomAnchor.constraint(equalTo: contentView.bottomAnchor, constant: -4),
+            box.leadingAnchor.constraint(equalTo: contentView.readableContentGuide.leadingAnchor),
+            box.trailingAnchor.constraint(equalTo: contentView.readableContentGuide.trailingAnchor),
+            box.heightAnchor.constraint(greaterThanOrEqualToConstant: 64),
+        ])
+        registerForTraitChanges([UITraitUserInterfaceStyle.self]) { (cell: BoxCell, _: UITraitCollection) in cell.updateBorder() }
+        updateBorder()
+    }
+
+    required init?(coder: NSCoder) { fatalError() }
+
+    private func updateBorder() {
+        box.layer.borderColor = Palette.line.resolvedColor(with: traitCollection).cgColor
+    }
+
+    override func setHighlighted(_ highlighted: Bool, animated: Bool) {
+        super.setHighlighted(highlighted, animated: animated)
+        box.backgroundColor = highlighted ? Palette.hover : Palette.surface
     }
 }
