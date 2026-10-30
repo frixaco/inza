@@ -170,9 +170,8 @@ impl InzaApp {
             cx.observe_window_activation(window, |this, window, cx| {
                 // SYNC §8.7, §8.8: sync on return to the foreground, and
                 // send pending changes when the app goes to the background.
-                let state = this.state.read(cx);
-                if window.is_window_active() || state.overview.unacked > 0 {
-                    state.sync_on_focus_change();
+                if window.is_window_active() || this.state.read(cx).overview.unacked > 0 {
+                    this.state.update(cx, |s, cx| s.sync_now(cx));
                 }
             }),
         ];
@@ -214,15 +213,17 @@ impl InzaApp {
     // ---- theme ----
 
     fn apply_theme(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let choice = self.state.read(cx).account().cfg.theme;
-        let dark = match choice {
-            ThemeChoice::Light => false,
-            ThemeChoice::Dark => true,
-            ThemeChoice::System => matches!(
-                window.appearance(),
-                WindowAppearance::Dark | WindowAppearance::VibrantDark
-            ),
-        };
+        let state = self.state.read(cx);
+        let choice = state.account().cfg.theme;
+        let dark = state.dark_for_run
+            || match choice {
+                ThemeChoice::Light => false,
+                ThemeChoice::Dark => true,
+                ThemeChoice::System => matches!(
+                    window.appearance(),
+                    WindowAppearance::Dark | WindowAppearance::VibrantDark
+                ),
+            };
         if cx.try_global::<AppTheme>().is_none_or(|t| t.dark != dark) {
             AppTheme::set(dark, cx);
         }

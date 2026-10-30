@@ -1,11 +1,5 @@
 //! Inza desktop (GPUI Kit): the study app on the shared Rust core, with
-//! the native card painter.
-//!
-//! ```text
-//! inza-desktop [--dark] [--data-dir <dir>] [--import <package>]
-//! inza-desktop --gallery [--fixture <name>] [--revealed]   card fixtures
-//! inza-desktop --screenshot <dir>     (build with --features screenshot)
-//! ```
+//! the native card painter. [`HELP`] lists the command-line flags.
 
 mod account;
 mod app;
@@ -38,7 +32,7 @@ use std::sync::{Mutex, MutexGuard};
 
 use gpui_kit::*;
 
-use crate::account::{Account, ThemeChoice};
+use crate::account::Account;
 use crate::app::{InzaApp, Route};
 use crate::gallery::Gallery;
 use crate::state::AppState;
@@ -122,10 +116,6 @@ fn parse_args() -> Args {
 }
 
 /// Opens the card fixture gallery in its own window.
-pub fn open_gallery(cx: &mut App) {
-    open_gallery_at(None, false, cx);
-}
-
 fn open_gallery_at(fixture: Option<&str>, revealed: bool, cx: &mut App) {
     let fixtures = Rc::new(fixtures::load());
     let selected = fixture
@@ -257,7 +247,7 @@ fn bind_keys(cx: &mut App) {
 fn menus(cx: &mut App) {
     use crate::app::*;
     cx.on_action(|_: &Quit, cx| cx.quit());
-    cx.on_action(|_: &OpenGallery, cx| open_gallery(cx));
+    cx.on_action(|_: &OpenGallery, cx| open_gallery_at(None, false, cx));
     cx.set_menus([
         Menu::new("Inza").items([
             MenuItem::action("Settings…", OpenSettings),
@@ -350,10 +340,7 @@ fn main() {
                 Some(d) => d,
                 None => Account::default_dir()?,
             };
-            let mut acct = Account::open(dir)?;
-            if args.dark {
-                acct.cfg.theme = ThemeChoice::Dark;
-            }
+            let acct = Account::open(dir)?;
             let store = acct.open_store()?;
             Ok((acct, store))
         })();
@@ -383,7 +370,11 @@ fn main() {
         };
         let import = args.import.clone();
         let opened = gpui_kit::open_window(options, cx, move |window, cx| {
-            let state = cx.new(|cx| AppState::new(store, acct, true, cx));
+            let state = cx.new(|cx| {
+                let mut s = AppState::new(store, acct, true, cx);
+                s.dark_for_run = args.dark;
+                s
+            });
             cx.new(|cx| {
                 let mut app = InzaApp::new(state, window, cx);
                 if let Some(path) = import {

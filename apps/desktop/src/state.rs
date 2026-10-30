@@ -32,9 +32,14 @@ pub struct DeckRow {
     pub cards: u32,
 }
 
+/// The cards left to study in `c`.
+pub fn due(c: &DueCounts) -> u32 {
+    c.new + c.learning + c.review
+}
+
 impl DeckRow {
     pub fn left(&self) -> u32 {
-        self.counts.new + self.counts.learning + self.counts.review
+        due(&self.counts)
     }
 }
 
@@ -54,7 +59,7 @@ pub struct Overview {
 
 impl Overview {
     pub fn due(&self) -> u32 {
-        self.all.new + self.all.learning + self.all.review
+        due(&self.all)
     }
 
     pub fn deck_title(&self, id: &str) -> String {
@@ -99,6 +104,9 @@ pub struct AppState {
     pub sync_status: SyncStatus,
     /// An error from reading the overview.
     pub error: Option<String>,
+    /// `--dark`: dark for this run, not saved, until the learner picks a
+    /// theme.
+    pub dark_for_run: bool,
     /// The overview being read off the main thread, and whether a change
     /// came in since it started.
     reading: Option<Task<()>>,
@@ -111,11 +119,11 @@ pub struct AppState {
 impl EventEmitter<StateEvent> for AppState {}
 
 impl AppState {
-    /// `live`: start the sync worker, audio, and the menu bar item. Off for
-    /// offscreen screenshots and tests.
-    pub fn new(store: Store, acct: Account, live: bool, cx: &mut Context<Self>) -> Self {
+    /// `services`: start the sync worker, audio, and the menu bar item.
+    /// Off for offscreen screenshots and tests.
+    pub fn new(store: Store, acct: Account, services: bool, cx: &mut Context<Self>) -> Self {
         let acct = Arc::new(Mutex::new(acct));
-        let (sync, events) = if live {
+        let (sync, events) = if services {
             let (handle, mut events) = crate::sync::start(acct.clone());
             let task = cx.spawn(async move |this, cx| {
                 while let Some(ev) = events.next().await {
@@ -136,11 +144,12 @@ impl AppState {
             acct,
             sync,
             sign_ins: 0,
-            audio: live.then(Audio::start),
+            audio: services.then(Audio::start),
             images: ImageCache::default(),
             overview: Overview::default(),
             sync_status: SyncStatus::default(),
             error: None,
+            dark_for_run: false,
             reading: None,
             read_again: false,
             read_soon: None,
@@ -156,7 +165,7 @@ impl AppState {
         lock(&self.store)
     }
 
-    /// The database for work off the main thread (import).
+    /// The database, for work off the main thread.
     pub fn store_handle(&self) -> Arc<Mutex<Store>> {
         self.store.clone()
     }
@@ -244,19 +253,13 @@ impl AppState {
         }
     }
 
+    /// Syncs at once: the learner asks, or the app goes to the background
+    /// (SYNC §8.7) or comes back to the foreground (§8.8).
     pub fn sync_now(&mut self, cx: &mut Context<Self>) {
         if let Some(s) = &self.sync {
             s.now();
         }
         cx.notify();
-    }
-
-    /// Sync at once: the app goes to the background (SYNC §8.7), or comes
-    /// back to the foreground (§8.8).
-    pub fn sync_on_focus_change(&self) {
-        if let Some(s) = &self.sync {
-            s.now();
-        }
     }
 
     pub fn sign_in(&mut self, user: String, cx: &mut Context<Self>) {
@@ -292,6 +295,7 @@ impl AppState {
 
     /// Saves the theme of this computer; the window follows it.
     pub fn set_theme(&mut self, choice: ThemeChoice, cx: &mut Context<Self>) -> Result<(), String> {
+        self.dark_for_run = false;
         let r = {
             let mut a = self.account();
             a.cfg.theme = choice;

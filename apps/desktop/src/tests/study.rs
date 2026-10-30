@@ -128,10 +128,7 @@ fn bury_and_suspend_from_the_palette_come_back_with_undo(cx: &mut TestAppContext
 
 fn study_counts(h: &mut super::Harness) -> u32 {
     let study = h.study();
-    study.read_with(h.cx, |s, _| {
-        let c = s.counts();
-        c.new + c.learning + c.review
-    })
+    study.read_with(h.cx, |s, _| crate::state::due(&s.counts()))
 }
 
 /// The reveal compares what was typed with the expected answer.

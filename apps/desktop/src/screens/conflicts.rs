@@ -265,12 +265,6 @@ impl Render for ConflictsView {
                 .child(list),
             );
         }
-        div()
-            .track_focus(&self.focus)
-            .flex_1()
-            .min_h(px(0.0))
-            .flex()
-            .flex_col()
-            .child(ui::page("conflicts", false, col))
+        ui::page("conflicts", col).track_focus(&self.focus)
     }
 }

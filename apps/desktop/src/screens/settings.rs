@@ -404,12 +404,6 @@ impl Render for SettingsView {
                 ui::section("Storage", None, &p)
                     .child(ui::small(format!("Database: {}", path.display()), &p)),
             );
-        div()
-            .track_focus(&self.focus)
-            .flex_1()
-            .min_h(px(0.0))
-            .flex()
-            .flex_col()
-            .child(ui::page("settings", false, col))
+        ui::page("settings", col).track_focus(&self.focus)
     }
 }

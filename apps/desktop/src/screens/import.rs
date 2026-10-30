@@ -839,15 +839,10 @@ impl Render for ImportView {
                 )
             }
         };
-        div()
+        ui::page("import", col)
             .key_context("Import")
             .track_focus(&self.focus)
             .on_action(cx.listener(Self::apply))
-            .flex_1()
-            .min_h(px(0.0))
-            .flex()
-            .flex_col()
-            .child(ui::page("import", false, col))
     }
 }
 

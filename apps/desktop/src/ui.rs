@@ -631,8 +631,9 @@ pub fn version(
     d
 }
 
-/// `.main`: a scrolling page with the centered column (760 px; wide 1080).
-pub fn page(id: &'static str, wide: bool, column: Div) -> Stateful<Div> {
+/// `.main`: a scrolling page with the centered 760 px column. A screen
+/// puts its focus and actions on it.
+pub fn page(id: &'static str, column: Div) -> Stateful<Div> {
     div()
         .id(id)
         .flex_1()
@@ -642,7 +643,7 @@ pub fn page(id: &'static str, wide: bool, column: Div) -> Stateful<Div> {
             div().w_full().flex().justify_center().child(
                 column
                     .w_full()
-                    .max_w(px(if wide { 1080.0 } else { 760.0 }))
+                    .max_w(px(760.0))
                     .px(px(24.0))
                     .pt(px(32.0))
                     .pb(px(64.0))

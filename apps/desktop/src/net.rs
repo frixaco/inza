@@ -23,7 +23,8 @@ use inza_core::sync::types::sha256;
 use inza_core::{MediaDownload, MediaSyncOptions, Store};
 use serde_json::{Value, json};
 
-use crate::account::{Account, now_s};
+use crate::account::Account;
+use crate::format::now_ms;
 use crate::lock;
 use crate::sync::{SyncError, SyncErrorKind};
 
@@ -355,7 +356,7 @@ pub fn access_token(acct: &Mutex<Account>) -> Result<String, SyncError> {
                 .access_token
                 .clone()
                 .ok_or_else(|| SyncError::new(SyncErrorKind::NeedsAction, "Not signed in."))?,
-            a.cfg.expires_at.is_some_and(|e| e < now_s() + 60),
+            a.cfg.expires_at.is_some_and(|e| e < now_ms() / 1000 + 60),
             a.cfg.refresh_token.clone(),
             a.cfg.token_endpoint.clone(),
             a.cfg.client_id.clone(),

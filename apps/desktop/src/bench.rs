@@ -27,8 +27,9 @@ use crate::account::Account;
 use crate::app::{InzaApp, Route};
 use crate::card::{self, Ctx};
 use crate::screens::browse::BrowseView;
+use crate::screenshot::{copy_dir, headless, window_options};
 use crate::state::AppState;
-use crate::theme::{self, AppTheme};
+use crate::theme::AppTheme;
 
 const DECKS: usize = 5;
 const HEAVY_DECK: &str = "bench/heavy";
@@ -135,16 +136,8 @@ fn step(
 
 fn bench(run_dir: &Path, r: &mut Report) -> Result<()> {
     r.line("rss at start", format!("{:>9.1} MB", rss_mb()));
-    let mut cx = HeadlessAppContext::with_platform(
-        gpui_headless::current_platform(true).text_system(),
-        Arc::new(gpui_kit::assets::Assets),
-        gpui_headless::current_headless_renderer,
-    );
-    cx.update(|cx| {
-        gpui_kit::init(cx);
-        theme::load_fonts(cx);
-        AppTheme::set(false, cx);
-    });
+    let mut cx = headless();
+    cx.update(|cx| AppTheme::set(false, cx));
 
     // ---- launch ----
     let t0 = Instant::now();
@@ -395,32 +388,6 @@ impl Render for HeavyShot {
                 &p,
             ))
     }
-}
-
-fn window_options(width: f32, height: f32) -> WindowOptions {
-    WindowOptions {
-        window_bounds: Some(WindowBounds::Windowed(Bounds {
-            origin: Default::default(),
-            size: size(px(width), px(height)),
-        })),
-        focus: false,
-        show: false,
-        ..Default::default()
-    }
-}
-
-fn copy_dir(from: &Path, to: &Path) -> Result<()> {
-    std::fs::create_dir_all(to)?;
-    for e in std::fs::read_dir(from)? {
-        let e = e?;
-        let target = to.join(e.file_name());
-        if e.file_type()?.is_dir() {
-            copy_dir(&e.path(), &target)?;
-        } else {
-            std::fs::copy(e.path(), target)?;
-        }
-    }
-    Ok(())
 }
 
 // ---- the collection ----

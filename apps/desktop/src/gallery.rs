@@ -255,7 +255,7 @@ impl Gallery {
 }
 
 impl Render for Gallery {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p = AppTheme::palette(cx);
         let fixtures = self.fixtures.clone();
         let mut main = div()
@@ -446,7 +446,6 @@ impl Render for Gallery {
             main = main.child(footer);
         }
 
-        let _ = window;
         div()
             .id("gallery")
             .track_focus(&self.focus)

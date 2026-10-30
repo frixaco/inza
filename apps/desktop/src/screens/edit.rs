@@ -387,14 +387,9 @@ impl Render for EditView {
         if self.saved {
             row = row.child(ui::meta("Saved", p).text_color(p.good_ink));
         }
-        div()
+        ui::page("edit", col.child(row))
             .key_context("Edit")
             .track_focus(&self.focus)
             .on_action(cx.listener(Self::save))
-            .flex_1()
-            .min_h(px(0.0))
-            .flex()
-            .flex_col()
-            .child(ui::page("edit", false, col.child(row)))
     }
 }

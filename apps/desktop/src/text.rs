@@ -734,7 +734,7 @@ fn paint_piece(
             for shaped in base {
                 if let Some(fill) = shaped.run.background {
                     let top = baseline - shaped.ascent;
-                    window.paint_quad(fill_quad(
+                    window.paint_quad(gpui_kit::fill(
                         rect(
                             bx,
                             top - 1.0,
@@ -830,10 +830,6 @@ fn paint_backgrounds(slice: &[Piece], xs: &[f32], baseline: f32, window: &mut Wi
         ));
         k = end;
     }
-}
-
-fn fill_quad(bounds: Bounds<Pixels>, color: Hsla) -> PaintQuad {
-    fill(bounds, color)
 }
 
 /// Draws an inza-math layout with its top-left corner at `(x, top)`.

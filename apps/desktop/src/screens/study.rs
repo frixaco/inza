@@ -836,7 +836,6 @@ impl StudyView {
         }
         ui::page(
             "study",
-            false,
             div().child(ui::page_head(self.title.clone(), p)).child(
                 div()
                     .flex()
@@ -856,7 +855,7 @@ impl StudyView {
     fn head(&self, kind: QueueEntryKind, p: &Palette) -> Div {
         let answered: u32 = self.tally.iter().sum();
         let c = self.counts;
-        let total = answered + c.new + c.learning + c.review;
+        let total = answered + crate::state::due(&c);
         let count = |n: u32, color: Hsla, current: bool| {
             ui::count(n, color, 64.0, 20.0, current, p)
                 .px(px(8.0))
@@ -970,7 +969,6 @@ impl Render for StudyView {
         if let Some(e) = &self.error {
             return root.child(ui::page(
                 "study",
-                false,
                 div()
                     .child(ui::error_notice(e.clone(), &p))
                     .child(div().child(
@@ -1109,7 +1107,6 @@ impl Render for StudyView {
         root.child(
             ui::page(
                 "study",
-                false,
                 div().child(self.head(card.entry.kind, &p)).child(card_el),
             )
             .pb(px(0.0)),

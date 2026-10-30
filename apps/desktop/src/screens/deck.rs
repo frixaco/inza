@@ -747,13 +747,7 @@ impl Render for DeckView {
                 }
             }
         }
-        div()
-            .track_focus(&self.focus)
-            .flex_1()
-            .min_h(px(0.0))
-            .flex()
-            .flex_col()
-            .child(ui::page("deck", false, col))
+        ui::page("deck", col).track_focus(&self.focus)
     }
 }
 

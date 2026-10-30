@@ -99,18 +99,13 @@ impl Render for DecksView {
             }
             col = col.child(list);
         }
-        div()
+        ui::page("decks", col)
             .key_context("Decks")
             .track_focus(&self.focus)
             .on_action(cx.listener(Self::study_all))
             .on_action(|_: &OpenImport, window, cx| {
                 window.dispatch_action(Box::new(Navigate(Route::Import(None))), cx)
             })
-            .flex_1()
-            .min_h(px(0.0))
-            .flex()
-            .flex_col()
-            .child(ui::page("decks", false, col))
     }
 }
 
