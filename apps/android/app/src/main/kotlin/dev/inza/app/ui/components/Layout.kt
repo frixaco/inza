@@ -26,15 +26,12 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
-import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.layout.boundsInWindow
-import androidx.compose.ui.layout.onGloballyPositioned
-import androidx.compose.runtime.setValue
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -44,6 +41,9 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.rotate
+import androidx.compose.ui.layout.boundsInWindow
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.heading
@@ -54,6 +54,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Dialog
 import dev.inza.cardview.theme.InzaFonts
 import dev.inza.cardview.theme.InzaTokens
 import dev.inza.cardview.theme.LocalInzaColors
@@ -282,6 +283,31 @@ fun Modifier.keepClearOfNotices(): Modifier {
     val space = LocalNoticeSpace.current
     DisposableEffect(space) { onDispose { space.actionTopPx = null } }
     return onGloballyPositioned { space.actionTopPx = it.boundsInWindow().top }
+}
+
+/** A dialog on a surface panel (the card's corners and hairline), at most 420 dp wide; [modifier] goes inside the panel. */
+@Composable
+fun DialogPanel(
+    onDismiss: () -> Unit,
+    modifier: Modifier = Modifier,
+    verticalArrangement: Arrangement.Vertical = Arrangement.Top,
+    content: @Composable ColumnScope.() -> Unit,
+) {
+    Dialog(onDismissRequest = onDismiss) {
+        val c = LocalInzaColors.current
+        val shape = RoundedCornerShape(InzaTokens.r4)
+        Column(
+            Modifier
+                .widthIn(max = 420.dp)
+                .fillMaxWidth()
+                .shadow(12.dp, shape)
+                .background(c.surface, shape)
+                .border(1.dp, c.line, shape)
+                .then(modifier),
+            verticalArrangement = verticalArrangement,
+            content = content,
+        )
+    }
 }
 
 /** A short message at the bottom of the screen, with an optional action such as Undo. */

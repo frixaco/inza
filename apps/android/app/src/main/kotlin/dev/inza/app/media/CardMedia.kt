@@ -42,10 +42,11 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.File
 
-private sealed interface Loaded<out T> {
-    data object Loading : Loaded<Nothing>
-    data object Missing : Loaded<Nothing>
-    data class Ready<T>(val value: T) : Loaded<T>
+/** A blob on its way to the screen: still loading, not on this device (or not decodable), or ready. */
+private sealed interface Fetched<out T> {
+    data object Loading : Fetched<Nothing>
+    data object Missing : Fetched<Nothing>
+    data class Ready<T>(val value: T) : Fetched<T>
 }
 
 /**
@@ -60,23 +61,23 @@ class CardMediaRenderer(
     private val retry: Long,
 ) : MediaRenderer {
     @Composable
-    private fun rememberImage(src: String): Loaded<DecodedImage> {
+    private fun rememberImage(src: String): Fetched<DecodedImage> {
         val info = blobs[src]
         val cached = info?.let { media.images[it.sha256] }
-        val state by produceState<Loaded<DecodedImage>>(
-            if (cached != null) Loaded.Ready(DecodedImage.Still(cached)) else Loaded.Loading,
+        val state by produceState<Fetched<DecodedImage>>(
+            if (cached != null) Fetched.Ready(DecodedImage.Still(cached)) else Fetched.Loading,
             info?.sha256,
             retry,
         ) {
             if (info == null) {
-                value = Loaded.Missing
+                value = Fetched.Missing
                 return@produceState
             }
-            if (value is Loaded.Ready) return@produceState
+            if (value is Fetched.Ready) return@produceState
             val bytes = media.bytes(info)
             val image = bytes?.let { withContext(Dispatchers.Default) { ImageDecoding.decode(it) } }
             if (image is DecodedImage.Still) media.images.put(info.sha256, image.bitmap)
-            value = if (image == null) Loaded.Missing else Loaded.Ready(image)
+            value = if (image == null) Fetched.Missing else Fetched.Ready(image)
         }
         return state
     }
@@ -88,10 +89,10 @@ class CardMediaRenderer(
             when (slot.kind) {
                 MediaKind.Video -> VideoSlot(slot)
                 else -> when (val image = rememberImage(slot.src)) {
-                    Loaded.Loading -> Pending(null)
-                    Loaded.Missing -> Pending(slot.alt)
+                    Fetched.Loading -> Pending(null)
+                    Fetched.Missing -> Pending(slot.alt)
                     // The slot carries the alt text (cardview MediaView); the picture adds no second copy.
-                    is Loaded.Ready -> ImageContent(image.value, ContentScale.Fit)
+                    is Fetched.Ready -> ImageContent(image.value, ContentScale.Fit)
                 }
             }
         }
@@ -101,10 +102,10 @@ class CardMediaRenderer(
     override fun OcclusionImage(node: OcclusionNode, modifier: Modifier) {
         Box(modifier) {
             when (val image = rememberImage(node.src)) {
-                Loaded.Loading -> Pending(null)
-                Loaded.Missing -> Pending(node.alt)
+                Fetched.Loading -> Pending(null)
+                Fetched.Missing -> Pending(node.alt)
                 // The masks are placed in the image's natural pixels, so the picture fills the box exactly.
-                is Loaded.Ready -> ImageContent(image.value, ContentScale.FillBounds)
+                is Fetched.Ready -> ImageContent(image.value, ContentScale.FillBounds)
             }
         }
     }
@@ -112,13 +113,13 @@ class CardMediaRenderer(
     @Composable
     private fun VideoSlot(slot: MediaSlot) {
         val info = blobs[slot.src]
-        val file by produceState<Loaded<File>>(Loaded.Loading, info?.sha256, retry) {
-            value = info?.let { media.file(it, slot.src) }?.let { Loaded.Ready(it) } ?: Loaded.Missing
+        val file by produceState<Fetched<File>>(Fetched.Loading, info?.sha256, retry) {
+            value = info?.let { media.file(it, slot.src) }?.let { Fetched.Ready(it) } ?: Fetched.Missing
         }
         when (val f = file) {
-            Loaded.Loading -> Pending(null)
-            Loaded.Missing -> Pending(slot.label)
-            is Loaded.Ready -> NativeVideo(slot.key, f.value)
+            Fetched.Loading -> Pending(null)
+            Fetched.Missing -> Pending(slot.label)
+            is Fetched.Ready -> NativeVideo(slot.key, f.value)
         }
     }
 

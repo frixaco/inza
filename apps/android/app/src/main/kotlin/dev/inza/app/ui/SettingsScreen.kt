@@ -25,13 +25,15 @@ import androidx.compose.ui.unit.dp
 import dev.inza.app.BuildConfig
 import dev.inza.app.account.SignIn
 import dev.inza.app.account.ThemeChoice
+import dev.inza.app.core.UserError
 import dev.inza.app.core.UserSettingsView
-import dev.inza.app.core.userMessage
+import dev.inza.app.core.toUserError
 import dev.inza.app.ui.components.Btn
 import dev.inza.app.ui.components.BtnKind
 import dev.inza.app.ui.components.BtnSize
 import dev.inza.app.ui.components.Centered
 import dev.inza.app.ui.components.Divider
+import dev.inza.app.ui.components.ErrorText
 import dev.inza.app.ui.components.Field
 import dev.inza.app.ui.components.NumberField
 import dev.inza.app.ui.components.Panel
@@ -55,17 +57,19 @@ fun SettingsScreen(ctx: ScreenContext) {
     val sync by graph.sync.status.collectAsState()
     val theme by graph.account.theme.collectAsState()
     val loaded by graph.core.observe { userSettings() to mediaStatus() }
-    var message by remember { mutableStateOf<String?>(null) }
+    var error by remember { mutableStateOf<UserError?>(null) }
     var busy by remember { mutableStateOf(false) }
 
+    /** Runs a sign-in step alone; its result goes to the notice bar, a failure under the sync panel. */
     fun work(block: suspend () -> String?) {
         if (busy) return
         busy = true
         scope.launch {
-            message = try {
-                block()
+            try {
+                block()?.let(ctx::notify)
+                error = null
             } catch (e: Exception) {
-                e.userMessage()
+                error = e.toUserError()
             } finally {
                 busy = false
             }
@@ -73,7 +77,7 @@ fun SettingsScreen(ctx: ScreenContext) {
     }
 
     fun saveSettings(view: UserSettingsView) {
-        scope.launch { runCatching { graph.core.setUserSettings(view) }.onFailure { message = it.userMessage() } }
+        scope.launch { runCatching { graph.core.setUserSettings(view) }.onFailure { error = it.toUserError() } }
     }
 
     Screen("Settings", ctx.nav::pop, "settings") {
@@ -84,7 +88,7 @@ fun SettingsScreen(ctx: ScreenContext) {
                     val s = session
                     if (s != null) {
                         SettingRow("Signed in as ${s.account}", graph.account.server.collectAsState().value) {
-                            Btn("Sign out", { graph.account.signOut(); message = "Signed out. Your decks stay on this device." }, size = BtnSize.Sm)
+                            Btn("Sign out", { graph.account.signOut(); ctx.notify("Signed out. Your decks stay on this device.") }, size = BtnSize.Sm)
                         }
                         Divider()
                         val line = syncLine(sync, signedIn = true, System.currentTimeMillis())
@@ -95,7 +99,7 @@ fun SettingsScreen(ctx: ScreenContext) {
                         SignInForm(ctx, busy, ::work)
                     }
                 }
-                message?.let { T(it, Type.small, c.ink2, Modifier.padding(top = 8.dp)) }
+                error?.let { ErrorText(it, Modifier.padding(top = 8.dp)) }
 
                 val media = loaded.value?.second
                 if (media != null) {
@@ -191,13 +195,13 @@ private fun SignInForm(ctx: ScreenContext, busy: Boolean, work: (suspend () -> S
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             Field(server, { server = it }, "https://inza.example.com", Modifier.weight(1f), mono = true, keyboardType = KeyboardType.Uri)
             if (server.trim().trimEnd('/') != saved) {
-                Btn("Use", { work { graph.account.setServerUrl(server).fold({ server = it; null }, { it.message }) } }, size = BtnSize.Md)
+                Btn("Use", { work { server = graph.account.setServerUrl(server).getOrThrow(); null } }, size = BtnSize.Md)
             }
         }
         val p = provider
         when {
             p == null -> T("Looking up the server…", Type.small, c.ink3)
-            p.isFailure -> T(p.exceptionOrNull()?.userMessage().orEmpty(), Type.small, c.againInk)
+            p.isFailure -> ErrorText(p.exceptionOrNull()!!.toUserError())
             else -> when (val found = p.getOrThrow()) {
                 is SignIn.Provider.Dev -> {
                     T("This server signs in by account name only. Use it for development, never on a public server.", Type.small, c.ink3)

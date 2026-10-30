@@ -5,6 +5,7 @@ import android.app.Instrumentation
 import android.content.Intent
 import android.graphics.Bitmap
 import android.net.Uri
+import android.util.Log
 import androidx.compose.ui.test.SemanticsNodeInteraction
 import androidx.compose.ui.test.hasClickAction
 import androidx.compose.ui.test.hasTestTag
@@ -23,6 +24,8 @@ import dev.inza.ffi.AccountStore
 import kotlinx.coroutines.runBlocking
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
+import org.junit.rules.TestWatcher
+import org.junit.runner.Description
 import java.io.File
 import java.util.zip.ZipEntry
 import java.util.zip.ZipOutputStream
@@ -102,7 +105,8 @@ class Driver(private val compose: AndroidComposeTestRule<*, *>) {
         }
     }
 
-    private fun zip(name: String, write: (ZipOutputStream) -> Unit): File {
+    /** A zip in the app's files, as a picker would hand it over. */
+    fun zip(name: String, write: (ZipOutputStream) -> Unit): File {
         val out = File(instrumentation.targetContext.filesDir, "test/$name.zip").apply { parentFile!!.mkdirs() }
         ZipOutputStream(out.outputStream()).use(write)
         return out
@@ -126,7 +130,7 @@ class Driver(private val compose: AndroidComposeTestRule<*, *>) {
                 compose.waitUntil(10_000) { compose.onAllNodes(hasTestTag("import")).fetchSemanticsNodes().isNotEmpty() }
             }.isSuccess
             if (opened) break
-            android.util.Log.w("InzaTest", "import tap $attempt opened nothing")
+            Log.w("InzaTest", "import tap $attempt opened nothing")
         }
         compose.waitUntil(120_000) { compose.onAllNodes(preview).fetchSemanticsNodes().isNotEmpty() }
         compose.onNodeWithTag("apply").performScrollTo().performClick()
@@ -187,6 +191,13 @@ class Driver(private val compose: AndroidComposeTestRule<*, *>) {
     }
 
     fun screenshot(name: String) = instrumentation.uiAutomation.takeScreenshot()?.let { save(it, name) }
+
+    /** A rule that keeps a screenshot of each failure, to see what the screen showed. */
+    fun screenshotOnFailure(name: (Description) -> String = { "failed-${it.methodName}" }) = object : TestWatcher() {
+        override fun failed(e: Throwable, description: Description) {
+            screenshot(name(description))
+        }
+    }
 }
 
 /** How many colors a picture has: a decoded photo has many, a placeholder a few. */

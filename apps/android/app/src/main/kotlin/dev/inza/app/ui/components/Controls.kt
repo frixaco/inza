@@ -7,7 +7,6 @@ import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsFocusedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -16,7 +15,6 @@ import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.shape.CircleShape
@@ -46,7 +44,6 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.compose.ui.window.Dialog
 import dev.inza.cardview.theme.InzaFonts
 import dev.inza.cardview.theme.InzaTokens
 import dev.inza.cardview.theme.LocalInzaColors
@@ -233,39 +230,27 @@ fun <T> Picker(options: List<Pair<T, String>>, selected: T, onSelect: (T) -> Uni
     var open by remember { mutableStateOf(false) }
     Btn(options.firstOrNull { it.first == selected }?.second ?: "—", { open = true }, size = BtnSize.Sm)
     if (!open) return
-    Dialog(onDismissRequest = { open = false }) {
-        val shape = RoundedCornerShape(InzaTokens.r4)
-        Column(
-            Modifier
-                .widthIn(max = 420.dp)
-                .fillMaxWidth()
-                .shadow(12.dp, shape)
-                .background(c.surface, shape)
-                .border(1.dp, c.line, shape)
-                .padding(vertical = 12.dp)
-                .verticalScroll(rememberScrollState()),
-        ) {
-            T(title, Type.heading, c.ink, Modifier.padding(horizontal = 20.dp, vertical = 8.dp))
-            for ((value, label) in options) {
-                val on = value == selected
-                Row(
-                    Modifier
-                        .fillMaxWidth()
-                        .heightIn(min = 48.dp)
-                        .selectable(on, role = Role.RadioButton) {
-                            onSelect(value)
-                            open = false
-                        }
-                        .background(if (on) c.hover else Color.Transparent)
-                        .padding(horizontal = 20.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(12.dp),
-                ) {
-                    Box(
-                        Modifier.size(18.dp).border(if (on) 5.dp else 1.5.dp, if (on) c.ink else c.lineStrong, CircleShape),
-                    )
-                    T(label, Type.body, c.ink)
-                }
+    DialogPanel({ open = false }, Modifier.padding(vertical = 12.dp).verticalScroll(rememberScrollState())) {
+        T(title, Type.heading, c.ink, Modifier.padding(horizontal = 20.dp, vertical = 8.dp))
+        for ((value, label) in options) {
+            val on = value == selected
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 48.dp)
+                    .selectable(on, role = Role.RadioButton) {
+                        onSelect(value)
+                        open = false
+                    }
+                    .background(if (on) c.hover else Color.Transparent)
+                    .padding(horizontal = 20.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                Box(
+                    Modifier.size(18.dp).border(if (on) 5.dp else 1.5.dp, if (on) c.ink else c.lineStrong, CircleShape),
+                )
+                T(label, Type.body, c.ink)
             }
         }
     }

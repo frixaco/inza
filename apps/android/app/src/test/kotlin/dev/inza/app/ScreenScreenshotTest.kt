@@ -4,14 +4,21 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.test.junit4.ComposeContentTestRule
 import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.longClick
 import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
 import com.github.takahirom.roborazzi.captureRoboImage
 import dev.inza.app.core.CardRow
@@ -57,13 +64,6 @@ import dev.inza.cardview.theme.InzaTheme
 import dev.inza.cardview.theme.LocalInzaColors
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonPrimitive
-import androidx.compose.runtime.CompositionLocalProvider
-import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.unit.Density
-import androidx.compose.ui.test.longClick
-import androidx.compose.ui.test.onNodeWithText
-import androidx.compose.ui.test.performClick
-import androidx.compose.ui.test.performTouchInput
 import org.junit.Assert.assertEquals
 import org.junit.Rule
 import org.junit.Test
@@ -75,9 +75,7 @@ import java.io.File
 
 /** A shown card from a fixture side, as the core would return it. */
 private fun shown(fixture: String, side: Side): ShownCard {
-    val dir = File(System.getProperty("inza.fixtures")!!)
-    val f = parseFixture(fixture, File(dir, "$fixture.expected.json").readText())
-    val card = f.sides.first { it.side == side }.card
+    val card = fixtures().first { it.name == fixture }.sides.first { it.side == side }.card
     return ShownCard("c1", "example/kaishi:$fixture", "example/kaishi", "Kaishi 1.5k", card, emptyMap(), autoplay = false)
 }
 
@@ -210,7 +208,7 @@ class PhoneScreenScreenshotTest {
         assertEquals("rust/borrow", opened)
     }
 
-    /** The largest system font with four- and five-digit counts: each count stays on one line. */
+    /** The largest system font with four- and five-digit counts (FontScaleTest checks that they stay whole). */
     @Test fun homeLargeFont() = capture(compose, "phone_home_font200") {
         val big = homeState.copy(decks = decks.map { it.copy(counts = DueCounts(it.counts.new, 1_204, 12_345)) })
         CompositionLocalProvider(LocalDensity provides Density(LocalDensity.current.density, fontScale = 2f)) { Home(state = big) }

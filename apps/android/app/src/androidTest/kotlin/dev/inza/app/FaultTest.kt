@@ -1,5 +1,6 @@
 package dev.inza.app
 
+import android.os.Process
 import android.os.StatFs
 import android.util.Log
 import androidx.compose.ui.test.hasText
@@ -8,8 +9,10 @@ import androidx.compose.ui.test.performClick
 import androidx.test.espresso.intent.Intents
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import dev.inza.app.core.AppJson
+import dev.inza.app.core.ImportChoices
 import dev.inza.app.core.SearchQuery
 import dev.inza.app.sync.OkHttpTransport
+import dev.inza.app.sync.SyncController
 import dev.inza.app.sync.SyncOutcome
 import dev.inza.app.ui.syncLine
 import dev.inza.ffi.AccountStore
@@ -51,11 +54,7 @@ class FaultTest {
     private val core get() = graph.core
 
     @get:Rule
-    val onFailure = object : org.junit.rules.TestWatcher() {
-        override fun failed(e: Throwable, description: org.junit.runner.Description) {
-            d.screenshot("failed-${description.methodName}")
-        }
-    }
+    val onFailure = d.screenshotOnFailure()
 
     @Before
     fun setUp() {
@@ -87,7 +86,7 @@ class FaultTest {
     private fun importGenerated(id: String, notes: Int, blobBytes: Int = 0): String = runBlocking {
         changedAt = System.currentTimeMillis()
         val pkg = core.prepareImport(d.generatedPackage(id, id, notes, blobBytes).absolutePath)
-        core.applyImport(pkg, dev.inza.app.core.ImportChoices()).deckId
+        core.applyImport(pkg, ImportChoices()).deckId
     }
 
     private fun localCards(deck: String) = runBlocking { core.search(SearchQuery(deck = deck)).rows.size }
@@ -136,7 +135,7 @@ class FaultTest {
             (now - before > 10_000 && now == last).also { last = now; Thread.sleep(2_000) }
         }
         Log.i("InzaFault", "killed after ${last - before} bytes up")
-        android.os.Process.killProcess(android.os.Process.myPid())
+        Process.killProcess(Process.myPid())
     }
 
     /** Phase 2 of 2: the started-again app sends the change again; the server keeps each note once. */
@@ -234,7 +233,7 @@ class FaultTest {
         d.until("half-open socket found", 60_000) { !graph.sync.live.value }
         val found = System.currentTimeMillis() - start
         Log.i("InzaFault", "half-open socket found after $found ms")
-        assertTrue("found in $found ms", found <= 2 * dev.inza.app.sync.SyncController.PING_MS + 5_000)
+        assertTrue("found in $found ms", found <= 2 * SyncController.PING_MS + 5_000)
         d.fault("mode?name=api&mode=pass")
         d.fault("drop?name=api")
         val deck = importGenerated(deckId("halfopen"), 5)
@@ -273,13 +272,13 @@ class FaultTest {
         val id = deckId("full")
         val file = d.generatedPackage(id, id, 20_000)
         changedAt = System.currentTimeMillis()
-        val failed = runCatching { runBlocking { core.applyImport(core.prepareImport(file.absolutePath), dev.inza.app.core.ImportChoices()) } }
+        val failed = runCatching { runBlocking { core.applyImport(core.prepareImport(file.absolutePath), ImportChoices()) } }
         Log.i("InzaFault", "import on a full disk: $failed")
         assertTrue("a full disk fails the import", failed.isFailure)
         assertTrue("nothing half-imported", runBlocking { core.decks() }.none { it.packageId == id || it.id == id })
         d.shell("rm -f /data/local/tmp/inza-fill")
         d.until("space back", 60_000) { StatFs(d.instrumentation.targetContext.filesDir.path).availableBytes > (100 shl 20) }
-        val deck = runBlocking { core.applyImport(core.prepareImport(file.absolutePath), dev.inza.app.core.ImportChoices()).deckId }
+        val deck = runBlocking { core.applyImport(core.prepareImport(file.absolutePath), ImportChoices()).deckId }
         assertEquals(20_000, localCards(deck))
         d.until("synced", 900_000) { d.settledAfter(changedAt) }
     }

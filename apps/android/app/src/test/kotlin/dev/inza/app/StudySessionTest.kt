@@ -1,6 +1,8 @@
 package dev.inza.app
 
+import android.content.Context
 import androidx.test.core.app.ApplicationProvider
+import dev.inza.app.account.Account
 import dev.inza.app.core.Core
 import dev.inza.app.core.Grade
 import dev.inza.app.core.ImportChoices
@@ -38,19 +40,24 @@ class StudySessionTest {
         dir.deleteRecursively()
     }
 
+    private val real by lazy { AccountStore.open(File(dir, "inza.sqlite").absolutePath) }
+
+    /** A session over [store] (the real store with some calls counted) on the sample deck: the core, the session, the deck. */
+    private suspend fun sessionOn(store: AccountStoreInterface): Triple<Core, StudySession, String> {
+        val core = Core(store)
+        val deck = core.applyImport(core.prepareImport(System.getProperty("inza.sampleDeck")!!), ImportChoices()).deckId
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val playback = Playback(context, MediaRepository(core, { null }, context.cacheDir), MainScope())
+        return Triple(core, StudySession(core, playback, deck), deck)
+    }
+
     @Test
     fun aGradeShowsTheNextCardWithoutReadingTheQueueAgain() = runBlocking<Unit> {
-        val real = AccountStore.open(File(dir, "inza.sqlite").absolutePath)
         var queueReads = 0
-        val counting = object : AccountStoreInterface by real {
+        val (core, session, deck) = sessionOn(object : AccountStoreInterface by real {
             override fun studyQueue(filterJson: String): String = real.studyQueue(filterJson).also { queueReads++ }
             override fun nextCard(filterJson: String): String? = real.nextCard(filterJson).also { queueReads++ }
-        }
-        val core = Core(counting)
-        val deck = core.applyImport(core.prepareImport(System.getProperty("inza.sampleDeck")!!), ImportChoices()).deckId
-        val context = ApplicationProvider.getApplicationContext<android.content.Context>()
-        val playback = Playback(context, MediaRepository(core, { null }, context.cacheDir), MainScope())
-        val session = StudySession(core, playback, deck)
+        })
         session.start()
         val first = (session.view as StudyView.Card).shown.cardId
         val before = session.counts
@@ -68,11 +75,11 @@ class StudySessionTest {
         assertEquals("the counts are the queue's", core.queue(deck).counts, session.counts)
     }
 
-    /** The app's own wiring: the deck list's counts see an answer at once (no connection with a stale study index). */
+    /** The app's own wiring: the deck list's counts see an answer at once. */
     @Test
     fun theDeckListCountsFollowAnAnswer() = runBlocking<Unit> {
-        val context = ApplicationProvider.getApplicationContext<android.content.Context>()
-        val graph = AppGraph(context, dev.inza.app.account.Account(context))
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val graph = AppGraph(context, Account(context))
         try {
             val core = graph.core
             val deck = core.applyImport(core.prepareImport(System.getProperty("inza.sampleDeck")!!), ImportChoices()).deckId
@@ -88,16 +95,10 @@ class StudySessionTest {
 
     @Test
     fun theBackIsReadBeforeTheRevealAndAgainAfterAChange() = runBlocking<Unit> {
-        val real = AccountStore.open(File(dir, "inza.sqlite").absolutePath)
         var backReads = 0
-        val counting = object : AccountStoreInterface by real {
+        val (core, session) = sessionOn(object : AccountStoreInterface by real {
             override fun previewAnswers(cardId: String): String = real.previewAnswers(cardId).also { backReads++ }
-        }
-        val core = Core(counting)
-        val deck = core.applyImport(core.prepareImport(System.getProperty("inza.sampleDeck")!!), ImportChoices()).deckId
-        val context = ApplicationProvider.getApplicationContext<android.content.Context>()
-        val playback = Playback(context, MediaRepository(core, { null }, context.cacheDir), MainScope())
-        val session = StudySession(core, playback, deck)
+        })
 
         session.start()
         session.prepareBack()

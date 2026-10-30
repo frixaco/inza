@@ -2,8 +2,6 @@ package dev.inza.app.ui
 
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.ReportDrawnWhen
-import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -13,10 +11,8 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -27,13 +23,11 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.CustomAccessibilityAction
 import androidx.compose.ui.semantics.customActions
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.window.Dialog
 import dev.inza.app.core.DeckSummary
 import dev.inza.app.core.DeckView
 import dev.inza.app.core.DueCounts
@@ -51,16 +45,16 @@ import dev.inza.app.ui.components.Centered
 import dev.inza.app.ui.components.CountsHead
 import dev.inza.app.ui.components.DangerBtn
 import dev.inza.app.ui.components.DeckRow
+import dev.inza.app.ui.components.DialogPanel
 import dev.inza.app.ui.components.EmptyState
-import dev.inza.app.ui.components.Led
 import dev.inza.app.ui.components.ErrorText
+import dev.inza.app.ui.components.Led
 import dev.inza.app.ui.components.SettingRow
 import dev.inza.app.ui.components.Switch
 import dev.inza.app.ui.components.T
 import dev.inza.app.ui.components.TopBar
 import dev.inza.app.ui.components.TwoPane
 import dev.inza.app.ui.components.Type
-import dev.inza.cardview.theme.InzaTokens
 import dev.inza.cardview.theme.LocalInzaColors
 import kotlinx.coroutines.launch
 
@@ -259,57 +253,45 @@ fun HomeContent(state: HomeState, actions: HomeActions, selected: String?) {
 @Composable
 private fun DeckMenu(ctx: ScreenContext, deck: DeckView, onDismiss: () -> Unit) {
     val c = LocalInzaColors.current
-    // Not the dialog's own scope: the dialog closes before an Undo.
+    // Not the dialog's scope: the dialog closes at once, and the delete goes on.
     val scope = ctx.graph.scope
     var personal by remember { mutableStateOf(false) }
     val go = { route: Route ->
         onDismiss()
         ctx.nav.push(route)
     }
-    Dialog(onDismissRequest = onDismiss) {
-        val shape = RoundedCornerShape(InzaTokens.r4)
-        Column(
-            Modifier
-                .widthIn(max = 420.dp)
-                .fillMaxWidth()
-                .shadow(12.dp, shape)
-                .background(c.surface, shape)
-                .border(1.dp, c.line, shape)
-                .padding(20.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            T(deck.title, Type.heading, c.ink)
-            T(deck.packageId ?: deck.id, Type.mono, c.ink3)
-            Spacer(Modifier.height(4.dp))
-            ButtonRow {
-                Btn("Study", { go(Route.Study(deck.id, deck.title)) }, kind = BtnKind.Solid, size = BtnSize.Sm)
-                Btn("Browse", { go(Route.Browse(deck.id)) }, size = BtnSize.Sm)
-                Btn("Options", { go(Route.DeckOptions(deck.id)) }, size = BtnSize.Sm)
-                Btn("Stats", { go(Route.Stats(deck.id)) }, size = BtnSize.Sm)
-            }
-            SettingRow("Export package", "A .zip with every ID kept.") {
-                Btn("Export", {
-                    onDismiss()
-                    ctx.host.exportPackage(deck.id, deck.title, personal)
-                }, size = BtnSize.Sm)
-            }
-            SettingRow("Include personal notes", "Your own field on each note.") {
-                Switch(personal, { personal = it }, "Include personal notes")
-            }
-            Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.CenterEnd) {
-                DangerBtn("Delete deck", "Delete “${deck.title}”?", {
-                    onDismiss()
-                    scope.launch {
-                        try {
-                            ctx.graph.core.deleteDeck(deck.id)
-                            ctx.notify(Notice("Deleted ${deck.title}.", "Undo" to { scope.launch { runCatching { ctx.graph.core.undo() } } }))
-                        } catch (e: Exception) {
-                            ctx.notify("Could not delete the deck: ${e.userMessage()}")
-                        }
-                    }
-                }, size = BtnSize.Sm)
-            }
-            Badge("Reviewed cards stay archived with their history.", BadgeKind.Neutral)
+    DialogPanel(onDismiss, Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        T(deck.title, Type.heading, c.ink)
+        T(deck.packageId ?: deck.id, Type.mono, c.ink3)
+        Spacer(Modifier.height(4.dp))
+        ButtonRow {
+            Btn("Study", { go(Route.Study(deck.id, deck.title)) }, kind = BtnKind.Solid, size = BtnSize.Sm)
+            Btn("Browse", { go(Route.Browse(deck.id)) }, size = BtnSize.Sm)
+            Btn("Options", { go(Route.DeckOptions(deck.id)) }, size = BtnSize.Sm)
+            Btn("Stats", { go(Route.Stats(deck.id)) }, size = BtnSize.Sm)
         }
+        SettingRow("Export package", "A .zip with every ID kept.") {
+            Btn("Export", {
+                onDismiss()
+                ctx.host.exportPackage(deck.id, deck.title, personal)
+            }, size = BtnSize.Sm)
+        }
+        SettingRow("Include personal notes", "Your own field on each note.") {
+            Switch(personal, { personal = it }, "Include personal notes")
+        }
+        Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.CenterEnd) {
+            DangerBtn("Delete deck", "Delete “${deck.title}”?", {
+                onDismiss()
+                scope.launch {
+                    try {
+                        ctx.graph.core.deleteDeck(deck.id)
+                        ctx.notifyUndoable("Deleted ${deck.title}.")
+                    } catch (e: Exception) {
+                        ctx.notify("Could not delete the deck: ${e.userMessage()}")
+                    }
+                }
+            }, size = BtnSize.Sm)
+        }
+        Badge("Reviewed cards stay archived with their history.", BadgeKind.Neutral)
     }
 }

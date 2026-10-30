@@ -12,11 +12,13 @@ import okhttp3.mockwebserver.MockWebServer
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertThrows
 import org.junit.Assert.fail
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
+import java.io.IOException
 
 /** Sign-in and token refresh against a fake server: what the learner reads when they fail, and what stays signed in. */
 @RunWith(RobolectricTestRunner::class)
@@ -100,10 +102,6 @@ class SignInTest {
 
         // An unreachable provider is not a refusal: the caller retries later.
         server.shutdown()
-        try {
-            signIn.accessToken()
-            fail("expected an IOException")
-        } catch (e: java.io.IOException) {
-        }
+        assertThrows(IOException::class.java) { runBlocking { signIn.accessToken() } }
     }
 }

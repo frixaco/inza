@@ -156,8 +156,7 @@ private fun NoteEditor(ctx: ScreenContext, view: NoteView, draft: Draft) {
         scope.launch {
             try {
                 ctx.graph.core.editNote(view.key, edited)
-                // The editor closes, so Undo runs in the app's scope.
-                ctx.notify(Notice("Saved.", "Undo" to { ctx.graph.scope.launch { runCatching { ctx.graph.core.undo() } } }))
+                ctx.notifyUndoable("Saved.")
                 ctx.nav.pop()
             } catch (e: CancellationException) {
                 throw e
