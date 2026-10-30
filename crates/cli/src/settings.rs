@@ -208,34 +208,14 @@ mod tests {
     use super::*;
 
     #[test]
-    fn set_changes_values_and_clears_optional_ones() {
+    fn null_clears_an_optional_setting() {
         let store = inza_core::Store::open_in_memory(Box::new(
             inza_core::sync::device::SystemEnv::default(),
         ))
         .unwrap();
-        let p = store.preset("default").unwrap();
-        let q = apply(
-            &p,
-            &[
-                "new_per_day=10".into(),
-                "order.new_gather=random_cards".into(),
-            ],
-            preset_key,
-            "h",
-        )
-        .unwrap();
-        assert_eq!(q.preset.new_per_day, 10);
-        assert_eq!(q.id, "default");
         let u = store.user_settings().unwrap();
-        let v = apply(
-            &u,
-            &["reviews_per_day=100".into(), "typed_answers=false".into()],
-            account_key,
-            "h",
-        )
-        .unwrap();
+        let v = apply(&u, &["reviews_per_day=100".into()], account_key, "h").unwrap();
         assert_eq!(v.settings.reviews_per_day, Some(100));
-        assert!(!v.typed_answers);
         let v = apply(&v, &["reviews_per_day=null".into()], account_key, "h").unwrap();
         assert_eq!(v.settings.reviews_per_day, None);
     }

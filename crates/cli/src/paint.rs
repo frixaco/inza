@@ -26,8 +26,7 @@ pub struct Paint<'a> {
 }
 
 impl Paint<'_> {
-    /// With the hint open: for a card printed once, where nobody can ask
-    /// for the hint.
+    /// With the hint open.
     pub fn open(ansi: Ansi) -> Self {
         Paint {
             ansi,

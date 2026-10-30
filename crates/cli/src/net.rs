@@ -1,15 +1,10 @@
-//! HTTP to the server and its issuer: one client setup, errors without
-//! reqwest's noise, answers with a size cap, and the HTTP stack that the
-//! core's sync transport runs on.
+//! HTTP: one client setup, errors without reqwest's noise, and the HTTP
+//! stack that the core's sync transport runs on, with size-capped answers.
 
 use std::io::Read;
 use std::time::Duration;
 
 use inza_core::http::{HttpClient, HttpRequest, HttpResponse};
-use serde::Deserialize;
-use serde::de::DeserializeOwned;
-
-use crate::error::{Error, Result};
 
 /// A whole request to the server: a sync batch or snapshot range is at
 /// most a few MiB, so a server that answers nothing for this long is
@@ -18,8 +13,6 @@ const REQUEST_TIMEOUT: Duration = Duration::from_secs(120);
 /// A whole media transfer (up to 100 MiB, SYNC_DESIGN §10).
 const MEDIA_TIMEOUT: Duration = Duration::from_secs(600);
 
-/// The largest answer to a sign-in request.
-const SIGN_IN_LIMIT: u64 = 1 << 20;
 /// The largest answer to a sync request (§8.6 allows a few MiB).
 const ANSWER_LIMIT: u64 = 64 << 20;
 /// The largest media file, with room for a response's framing.
@@ -48,50 +41,6 @@ pub fn reason(e: &reqwest::Error) -> String {
         Some(root) => root.clone(),
         None => e.to_string(),
     }
-}
-
-/// An OAuth error response (RFC 6749 §5.2), or the server's `{message}`.
-#[derive(Deserialize)]
-pub struct OAuthError {
-    #[serde(default, alias = "message")]
-    pub error: String,
-    #[serde(default)]
-    error_description: Option<String>,
-}
-
-impl std::fmt::Display for OAuthError {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match &self.error_description {
-            Some(d) if !d.is_empty() => write!(f, "{} ({d})", self.error),
-            _ => f.write_str(&self.error),
-        }
-    }
-}
-
-/// Reads the JSON answer to a sign-in request. A non-2xx status is an
-/// error with the server's message when it sent one; 401 is `auth`.
-pub fn read_json<T: DeserializeOwned>(
-    what: &str,
-    r: reqwest::Result<reqwest::blocking::Response>,
-) -> Result<T> {
-    let r = r.map_err(|e| Error::network(format!("{what}: {}", reason(&e))))?;
-    let status = r.status();
-    let mut body = Vec::new();
-    r.take(SIGN_IN_LIMIT)
-        .read_to_end(&mut body)
-        .map_err(|e| Error::network(format!("{what}: {e}")))?;
-    if !status.is_success() {
-        let detail = serde_json::from_slice::<OAuthError>(&body)
-            .map(|e| e.to_string())
-            .unwrap_or_else(|_| format!("HTTP {status}"));
-        return Err(if status.as_u16() == 401 {
-            Error::auth(format!("{what}: {detail}; run `inza login`"))
-        } else {
-            Error::network(format!("{what}: {detail}"))
-        });
-    }
-    serde_json::from_slice(&body)
-        .map_err(|e| Error::network(format!("{what}: unexpected answer: {e}")))
 }
 
 /// The HTTP stack of the sync transport: requests to the server carry the

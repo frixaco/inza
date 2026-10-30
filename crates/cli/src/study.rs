@@ -236,7 +236,11 @@ impl Session<'_> {
             counts_line(counts, a),
             a.dim(&one_line(&front.deck_title))
         ));
-        stdout_line(format!("\n{}\n", self.paint(false).card(&front.card)));
+        let closed_hint = Paint {
+            ansi: a,
+            ..Paint::default()
+        };
+        stdout_line(format!("\n{}\n", closed_hint.card(&front.card)));
         let typed = self.reveal(id, &front.card)?;
 
         let back = self.s.show_card(id, Side::Back)?;
@@ -252,7 +256,7 @@ impl Session<'_> {
             .collect();
         let p = Paint {
             typed: (!typed.is_empty()).then_some(&compared),
-            ..self.paint(true)
+            ..Paint::open(a)
         };
         stdout_line(format!("\n{}\n", p.card(&back.card)));
 
@@ -394,16 +398,8 @@ impl Session<'_> {
         }
     }
 
-    fn paint<'p>(&self, open_hint: bool) -> Paint<'p> {
-        Paint {
-            ansi: self.a,
-            open_hint,
-            typed: None,
-        }
-    }
-
     fn show_hint(&self, card: &Card) {
-        stdout_line(format!("\n{}\n", self.paint(true).card(card)));
+        stdout_line(format!("\n{}\n", Paint::open(self.a).card(card)));
     }
 }
 

@@ -135,52 +135,6 @@ impl Source {
     }
 }
 
-/// Replaces top-level fields (`--set FIELD=VALUE`; an empty value removes
-/// the field). VALUE is JSON when it parses as JSON, except a number, which
-/// is text. The result goes through the deck parser like a note given as
-/// text, so short forms work and problems read the same.
-pub fn set_fields(note: &deck::Note, set: &[String]) -> Result<deck::Note> {
-    let mut v = serde_json::to_value(note).expect("a note serializes");
-    let obj = v.as_object_mut().expect("a note is an object");
-    for kv in set {
-        let (k, val) = kv
-            .split_once('=')
-            .filter(|(k, _)| !k.trim().is_empty())
-            .ok_or_else(|| Error::usage(format!("--set {kv}: use FIELD=VALUE")))?;
-        if k == "id" || k == "type" {
-            return Err(Error::usage(format!(
-                "--set cannot change `{k}`; give the whole note instead"
-            )));
-        }
-        // No top-level note field is a number, so `answer=42` is text.
-        let val = match serde_json::from_str(val) {
-            Ok(Value::Number(_)) | Err(_) => Value::String(val.to_string()),
-            Ok(v) => v,
-        };
-        if val.is_null() || val == json!("") {
-            obj.remove(k);
-        } else {
-            obj.insert(k.to_string(), val);
-        }
-    }
-    let mut n = Source {
-        text: v.to_string(),
-        name: "--set".into(),
-        dir: ".".into(),
-    }
-    .parse()
-    .map_err(|mut e| {
-        // Positions would point into JSON the user never wrote.
-        for p in &mut e.problems {
-            p.line = None;
-            p.column = None;
-        }
-        e
-    })?;
-    n.id.clone_from(&note.id);
-    Ok(n)
-}
-
 /// Stands in for a missing `id` while parsing.
 const PLACEHOLDER_ID: &str = "inza-cli-missing-id";
 
@@ -336,6 +290,52 @@ impl Wrapped {
         }
         p
     }
+}
+
+/// Replaces top-level fields (`--set FIELD=VALUE`; an empty value removes
+/// the field). VALUE is JSON when it parses as JSON, except a number, which
+/// is text. The result goes through the deck parser like a note given as
+/// text, so short forms work and problems read the same.
+pub fn set_fields(note: &deck::Note, set: &[String]) -> Result<deck::Note> {
+    let mut v = serde_json::to_value(note).expect("a note serializes");
+    let obj = v.as_object_mut().expect("a note is an object");
+    for kv in set {
+        let (k, val) = kv
+            .split_once('=')
+            .filter(|(k, _)| !k.trim().is_empty())
+            .ok_or_else(|| Error::usage(format!("--set {kv}: use FIELD=VALUE")))?;
+        if k == "id" || k == "type" {
+            return Err(Error::usage(format!(
+                "--set cannot change `{k}`; give the whole note instead"
+            )));
+        }
+        // No top-level note field is a number, so `answer=42` is text.
+        let val = match serde_json::from_str(val) {
+            Ok(Value::Number(_)) | Err(_) => Value::String(val.to_string()),
+            Ok(v) => v,
+        };
+        if val.is_null() || val == json!("") {
+            obj.remove(k);
+        } else {
+            obj.insert(k.to_string(), val);
+        }
+    }
+    let mut n = Source {
+        text: v.to_string(),
+        name: "--set".into(),
+        dir: ".".into(),
+    }
+    .parse()
+    .map_err(|mut e| {
+        // Positions would point into JSON the user never wrote.
+        for p in &mut e.problems {
+            p.line = None;
+            p.column = None;
+        }
+        e
+    })?;
+    n.id.clone_from(&note.id);
+    Ok(n)
 }
 
 #[cfg(test)]

@@ -6,14 +6,16 @@
 //! refresh token. The server's development issuer (local mode) has none; the
 //! CLI asks it for a token directly. `--token` saves a given JWT.
 
+use std::io::Read;
 use std::time::{Duration, Instant};
 
+use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
 use crate::Ctx;
 use crate::error::{Error, Result};
-use crate::net::{OAuthError, client, read_json, reason};
+use crate::net::{client, reason};
 use crate::profile::{Profile, Token, normalize_server};
 use crate::text::now_ms;
 
@@ -24,6 +26,8 @@ const DEV_ISSUER_PATH: &str = "/dev-issuer";
 const SCOPES: &str = "openid profile offline_access";
 /// A token this close to its expiry is refreshed first.
 const EXPIRY_MARGIN_S: i64 = 60;
+/// The largest answer to a sign-in request.
+const ANSWER_LIMIT: u64 = 1 << 20;
 
 pub fn login(
     cx: &mut Ctx,
@@ -59,6 +63,50 @@ pub fn logout(cx: &mut Ctx) -> Result {
 
 fn now_s() -> i64 {
     now_ms() / 1000
+}
+
+/// An OAuth error response (RFC 6749 §5.2), or the server's `{message}`.
+#[derive(Deserialize)]
+struct OAuthError {
+    #[serde(default, alias = "message")]
+    error: String,
+    #[serde(default)]
+    error_description: Option<String>,
+}
+
+impl std::fmt::Display for OAuthError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match &self.error_description {
+            Some(d) if !d.is_empty() => write!(f, "{} ({d})", self.error),
+            _ => f.write_str(&self.error),
+        }
+    }
+}
+
+/// Reads the JSON answer to a sign-in request. A non-2xx status is an
+/// error with the server's message when it sent one; 401 is `auth`.
+fn read_json<T: DeserializeOwned>(
+    what: &str,
+    r: reqwest::Result<reqwest::blocking::Response>,
+) -> Result<T> {
+    let r = r.map_err(|e| Error::network(format!("{what}: {}", reason(&e))))?;
+    let status = r.status();
+    let mut body = Vec::new();
+    r.take(ANSWER_LIMIT)
+        .read_to_end(&mut body)
+        .map_err(|e| Error::network(format!("{what}: {e}")))?;
+    if !status.is_success() {
+        let detail = serde_json::from_slice::<OAuthError>(&body)
+            .map(|e| e.to_string())
+            .unwrap_or_else(|_| format!("HTTP {status}"));
+        return Err(if status.as_u16() == 401 {
+            Error::auth(format!("{what}: {detail}; run `inza login`"))
+        } else {
+            Error::network(format!("{what}: {detail}"))
+        });
+    }
+    serde_json::from_slice(&body)
+        .map_err(|e| Error::network(format!("{what}: unexpected answer: {e}")))
 }
 
 #[derive(Deserialize)]
