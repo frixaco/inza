@@ -1,9 +1,9 @@
 // Sync with the Inza server: the core does the protocol and encoding
-// (SYNC §8, §12); the app gives it HTTP through URLSession and the JWT.
-// Sign-in is in Auth.swift.
+// (SYNC §8, §12); the app gives it HTTP (HTTPTransport.swift) and the JWT
+// (Auth.swift), and decides when to sync and when to use the live socket
+// (LiveSocket.swift).
 
 import Foundation
-import Network
 
 enum SyncError: LocalizedError, Equatable {
     case notSignedIn
@@ -25,251 +25,6 @@ enum SyncError: LocalizedError, Equatable {
     }
 }
 
-/// The sync settings: the server and account in user defaults, the
-/// credential in the keychain. Also which account the local database
-/// belongs to, so one device never syncs one account's data into another.
-final class SyncSettings: @unchecked Sendable {
-    static let standard = SyncSettings(defaults: .standard, keychain: Keychain(service: "app.inza.ios.sync"))
-
-    let defaults: UserDefaults
-    let keychain: Keychain
-
-    init(defaults: UserDefaults, keychain: Keychain) {
-        self.defaults = defaults
-        self.keychain = keychain
-    }
-
-    var serverURL: String {
-        get { defaults.string(forKey: "sync.server") ?? "http://localhost:8080" }
-        set { defaults.set(newValue, forKey: "sync.server") }
-    }
-
-    /// The account ID: the dev issuer's subject, or the OAuth token's `sub`.
-    var account: String? {
-        get { defaults.string(forKey: "sync.subject") }
-        set { defaults.set(newValue, forKey: "sync.subject") }
-    }
-
-    /// Earlier builds had only the dev issuer.
-    var method: SignInMethod {
-        get { defaults.string(forKey: "sync.method").flatMap(SignInMethod.init(rawValue:)) ?? .dev }
-        set { defaults.set(newValue.rawValue, forKey: "sync.method") }
-    }
-
-    var credential: Credential? {
-        get {
-            dropLegacyToken()
-            return keychain.data("token").flatMap { try? JSONDecoder().decode(Credential.self, from: $0) }
-        }
-        set {
-            dropLegacyToken()
-            keychain.set(newValue.flatMap { try? JSONEncoder().encode($0) }, for: "token")
-        }
-    }
-
-    /// Earlier builds kept the token in user defaults: remove it.
-    private func dropLegacyToken() {
-        guard defaults.object(forKey: "sync.token") != nil || defaults.object(forKey: "sync.tokenExpires") != nil else { return }
-        defaults.removeObject(forKey: "sync.token")
-        defaults.removeObject(forKey: "sync.tokenExpires")
-    }
-
-    /// `server account`: one account on one server.
-    static func key(server: String, account: String) -> String { "\(server) \(account)" }
-
-    /// The account the database synced with first.
-    var boundAccount: String? {
-        get { defaults.string(forKey: "sync.boundAccount") }
-        set { defaults.set(newValue, forKey: "sync.boundAccount") }
-    }
-
-    /// "me on localhost:8080", for a bound account key.
-    static func label(_ key: String) -> String {
-        let parts = key.split(separator: " ", maxSplits: 1).map(String.init)
-        guard parts.count == 2, let url = URL(string: parts[0]), let host = url.host else { return key }
-        return "\(parts[1]) on \(host)\(url.port.map { ":\($0)" } ?? "")"
-    }
-
-    var lastMedia: String? {
-        get { defaults.string(forKey: "sync.lastMedia") }
-        set { defaults.set(newValue, forKey: "sync.lastMedia") }
-    }
-
-    var lastSync: Date? {
-        get { defaults.object(forKey: "sync.last") as? Date }
-        set { defaults.set(newValue, forKey: "sync.last") }
-    }
-
-    var lastResult: String? {
-        get { defaults.string(forKey: "sync.lastResult") }
-        set { defaults.set(newValue, forKey: "sync.lastResult") }
-    }
-
-    var isSignedIn: Bool { account != nil }
-
-    /// Signs out. The database still belongs to its account.
-    func signOut() {
-        account = nil
-        credential = nil
-        defaults.removeObject(forKey: "sync.method")
-    }
-
-    /// Signs out and forgets the database's account and the last results
-    /// (the database was deleted).
-    func forgetDevice() {
-        signOut()
-        for key in ["sync.boundAccount", "sync.lastMedia", "sync.last", "sync.lastResult"] { defaults.removeObject(forKey: key) }
-    }
-}
-
-/// The core's `HttpTransport`: one blocking request, never on the main
-/// thread. Server paths (`/v1/...`) get the base URL and the JWT, one at a
-/// time. Absolute URLs are presigned object-store URLs for media (SYNC §10):
-/// sent unchanged, without the JWT, from up to 6 core threads at once.
-/// The last server reply is kept, so the controller can tell a refused
-/// token (401), an old app (426) and a busy server (429, `Retry-After`)
-/// from no network.
-final class URLSessionTransport: HttpTransport, @unchecked Sendable {
-    /// The server's answer to the last server request; `status` 0: no
-    /// answer (no network, server down).
-    struct Reply: Equatable {
-        var status: UInt16
-        var retryAfter: TimeInterval?
-    }
-
-    private let base: URL
-    private let token: String
-    private let session: URLSession
-    private let lock = NSLock()
-    private var last: Reply?
-
-    init(base: URL, token: String, configuration: URLSessionConfiguration = .ephemeral) {
-        self.base = base
-        self.token = token
-        let config = configuration.copy() as! URLSessionConfiguration
-        config.timeoutIntervalForRequest = 60
-        config.waitsForConnectivity = false
-        config.httpMaximumConnectionsPerHost = 6
-        session = URLSession(configuration: config)
-    }
-
-    deinit { session.finishTasksAndInvalidate() }
-
-    var lastReply: Reply? {
-        lock.lock()
-        defer { lock.unlock() }
-        return last
-    }
-
-    func request(method: String, path: String, contentType: String?, range: String?, body: Data) -> HttpReply {
-        let absolute = path.hasPrefix("https://") || path.hasPrefix("http://")
-        guard let url = absolute ? URL(string: path) : URL(string: path, relativeTo: base) else {
-            return HttpReply(status: 0, contentType: "", body: Data(), retryAfterMs: nil, error: "bad path \(path)")
-        }
-        var request = URLRequest(url: url)
-        request.httpMethod = method
-        // The presigned URL carries its own signature: the JWT must not go
-        // to the object store, and S3 refuses a second authorization.
-        if !absolute { request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization") }
-        if let contentType {
-            request.setValue(contentType, forHTTPHeaderField: "Content-Type")
-        } else if method == "PUT" {
-            // Neutral and unsigned; stops the system from adding a form type.
-            request.setValue("application/octet-stream", forHTTPHeaderField: "Content-Type")
-        }
-        if let range { request.setValue(range, forHTTPHeaderField: "Range") }
-        if method != "GET" { request.httpBody = body }
-
-        let done = DispatchSemaphore(value: 0)
-        nonisolated(unsafe) var reply = HttpReply(status: 0, contentType: "", body: Data(), retryAfterMs: nil, error: "no reply")
-        let task = session.dataTask(with: request) { data, response, error in
-            defer { done.signal() }
-            if let error {
-                reply = HttpReply(status: 0, contentType: "", body: Data(), retryAfterMs: nil, error: error.localizedDescription)
-                return
-            }
-            guard let http = response as? HTTPURLResponse else { return }
-            let retry = (http.value(forHTTPHeaderField: "Retry-After")).flatMap(Double.init).map { UInt64($0 * 1000) }
-            reply = HttpReply(
-                status: UInt16(clamping: http.statusCode),
-                contentType: http.value(forHTTPHeaderField: "Content-Type") ?? "",
-                body: data ?? Data(), retryAfterMs: retry, error: nil)
-        }
-        task.resume()
-        done.wait()
-        if !absolute {
-            lock.lock()
-            last = Reply(status: reply.status, retryAfter: reply.retryAfterMs.map { TimeInterval($0) / 1000 })
-            lock.unlock()
-        }
-        return reply
-    }
-}
-
-/// Whether the current network is unmetered (not expensive, not
-/// constrained): media prefetch runs only there (SYNC §10, “on Wi-Fi”).
-final class NetworkStatus: @unchecked Sendable {
-    static let shared = NetworkStatus()
-
-    private let monitor = NWPathMonitor()
-    private let lock = NSLock()
-    private var path: NWPath?
-
-    /// Posted on the main queue when the network becomes available.
-    static let didConnect = Notification.Name("InzaNetworkDidConnect")
-
-    private init() {
-        monitor.pathUpdateHandler = { [weak self] path in
-            guard let self else { return }
-            self.lock.lock()
-            let was = self.path?.status
-            self.path = path
-            self.lock.unlock()
-            if path.status == .satisfied, was != nil, was != .satisfied {
-                DispatchQueue.main.async { NotificationCenter.default.post(name: Self.didConnect, object: nil) }
-            }
-        }
-        monitor.start(queue: DispatchQueue(label: "app.inza.network"))
-    }
-
-    var isUnmetered: Bool {
-        lock.lock()
-        defer { lock.unlock() }
-        let path = self.path ?? monitor.currentPath
-        return path.status == .satisfied && !path.isExpensive && !path.isConstrained
-    }
-}
-
-/// `inza_core::MediaSyncReport`.
-struct MediaSyncReport: Decodable {
-    var uploaded: Int
-    var alreadyOnServer: Int
-    var tooLarge: [String]
-    var uploadFailed: [String]
-    var downloaded: Int
-    var unavailable: [String]
-    var downloadFailed: [String]
-
-    var summary: String {
-        var parts: [String] = []
-        if uploaded > 0 { parts.append("\(uploaded) uploaded") }
-        if downloaded > 0 { parts.append("\(downloaded) downloaded") }
-        if !unavailable.isEmpty { parts.append("\(unavailable.count) not on the server yet") }
-        let failed = uploadFailed.count + downloadFailed.count
-        if failed > 0 { parts.append("\(failed) failed, retried at the next sync") }
-        if !tooLarge.isEmpty { parts.append("\(tooLarge.count) over 100 MB") }
-        return parts.isEmpty ? "Media up to date" : "Media: " + parts.joined(separator: ", ")
-    }
-}
-
-/// `inza_core::MediaStatus`.
-struct MediaStatus: Decodable {
-    var local: Int
-    var pendingUpload: Int
-    var missing: Int
-    var missingDueSoon: Int
-}
-
 /// The steps of a sync, on the core (fakes in tests).
 struct SyncEngine: Sendable {
     var events: @Sendable (URLSessionTransport) async throws -> SyncSummary
@@ -287,16 +42,6 @@ struct SyncEngine: Sendable {
             liveRequest: { try await core.run { try $0.liveRequest() } },
             liveMessage: { bytes in try await core.run { try $0.liveMessage(bytes: bytes) } })
     }
-}
-
-/// A finished sign-in, not saved yet.
-struct SignIn: Sendable {
-    var server: URL
-    var account: String
-    var method: SignInMethod
-    var credential: Credential
-
-    var key: String { SyncSettings.key(server: server.absoluteString, account: account) }
 }
 
 /// When and how often the app syncs (SYNC §8.7, §8.8, §9.7): at start and
@@ -380,9 +125,6 @@ final class SyncController {
     private var socketFailures = 0
     private var reopen: Task<Void, Never>?
     private var heartbeat: Task<Void, Never>?
-    /// Resolves the live request in flight with the core's answer, or
-    /// `timeout` / `closed`.
-    private var reply: ((String) -> Void)?
     private var liveRounds = 0
     /// The core asked for a POST (a snapshot, a repair, a new device ID).
     private var needsPost = false
@@ -891,12 +633,4 @@ final class Pending<T: Sendable> {
         continuation?.resume(returning: v)
         continuation = nil
     }
-}
-
-/// Every request fails with "not connected" (`-simulateOffline YES`).
-private final class NoNetwork: URLProtocol {
-    override class func canInit(with request: URLRequest) -> Bool { true }
-    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
-    override func startLoading() { client?.urlProtocol(self, didFailWithError: URLError(.notConnectedToInternet)) }
-    override func stopLoading() {}
 }

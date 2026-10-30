@@ -445,3 +445,35 @@ struct OptimizeReport: Decodable {
     var logLossBefore: Double
     var logLossAfter: Double
 }
+
+// MARK: Media
+
+/// `inza_core::MediaSyncReport`.
+struct MediaSyncReport: Decodable {
+    var uploaded: Int
+    var alreadyOnServer: Int
+    var tooLarge: [String]
+    var uploadFailed: [String]
+    var downloaded: Int
+    var unavailable: [String]
+    var downloadFailed: [String]
+
+    var summary: String {
+        var parts: [String] = []
+        if uploaded > 0 { parts.append("\(uploaded) uploaded") }
+        if downloaded > 0 { parts.append("\(downloaded) downloaded") }
+        if !unavailable.isEmpty { parts.append("\(unavailable.count) not on the server yet") }
+        let failed = uploadFailed.count + downloadFailed.count
+        if failed > 0 { parts.append("\(failed) failed, retried at the next sync") }
+        if !tooLarge.isEmpty { parts.append("\(tooLarge.count) over 100 MB") }
+        return parts.isEmpty ? "Media up to date" : "Media: " + parts.joined(separator: ", ")
+    }
+}
+
+/// `inza_core::MediaStatus`.
+struct MediaStatus: Decodable {
+    var local: Int
+    var pendingUpload: Int
+    var missing: Int
+    var missingDueSoon: Int
+}

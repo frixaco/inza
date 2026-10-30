@@ -336,3 +336,13 @@ struct Auth: Sendable {
                           refreshToken: (o["refresh_token"] as? String) ?? previous, tokenEndpoint: endpoint, clientID: clientID)
     }
 }
+
+/// A finished sign-in, not saved yet.
+struct SignIn: Sendable {
+    var server: URL
+    var account: String
+    var method: SignInMethod
+    var credential: Credential
+
+    var key: String { SyncSettings.key(server: server.absoluteString, account: account) }
+}
