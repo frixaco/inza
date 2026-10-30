@@ -35,7 +35,6 @@ final class ServerSyncTests: XCTestCase {
         return (core, c)
     }
 
-    private struct Issues: Decodable { var conflicts: [ConflictEntry] }
 
     /// No network: the review stays on the device; with the server back,
     /// it reaches another device of the account.
@@ -91,28 +90,28 @@ final class ServerSyncTests: XCTestCase {
         try await b.sync.sync()
 
         let key = "example/kaishi:oxygen"
-        try await a.core.perform("delete_note", ["key": key])
+        try await a.core.deleteNote(key: key)
         try await a.sync.sync()
-        let view = try await b.core.call("note", ["key": key], as: JSONValue.self)
+        let view = try await b.core.note(key: key)
         var note = try XCTUnwrap(view["note"])
         note["prompt"] = [["html": "Edited on B"]]
-        try await b.core.perform("edit_note", ["key": key, "note": note])
+        try await b.core.editNote(key: key, note: note)
         try await b.sync.sync()
 
-        let conflicts = try await b.core.call("issues", as: Issues.self).conflicts
+        let conflicts = try await b.core.syncIssues().conflicts
         let conflict = try XCTUnwrap(conflicts.first)
         XCTAssertEqual(conflict.kind, "edit_on_deleted")
         var resolution = ConflictResolution()
         for f in conflict.fields { resolution.picks[f.fieldId] = .proposed }
         resolution.restore = true
-        try await b.core.perform("resolve_conflict", resolution.arguments(id: conflict.id))
+        try await b.core.resolve(conflict: conflict.id, resolution)
         try await b.sync.sync()
         try await a.sync.sync()
 
         for store in [a.core, b.core] {
-            let saved = try await store.call("note", ["key": key], as: JSONValue.self)
+            let saved = try await store.note(key: key)
             XCTAssertEqual(saved["note"]?["prompt"]?.editableHTML, "Edited on B")
-            let open = try await store.call("issues", as: Issues.self).conflicts
+            let open = try await store.syncIssues().conflicts
             XCTAssertTrue(open.isEmpty)
             let new = try await store.queue(decks: [deck]).counts.new
             XCTAssertEqual(new, 7, "the restored note is back in study")

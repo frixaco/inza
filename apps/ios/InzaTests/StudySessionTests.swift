@@ -15,7 +15,7 @@ final class StudySessionTests: XCTestCase {
         core = AppCore(url: dir.appendingPathComponent("account.sqlite"))
         let sample = try XCTUnwrap(Bundle.main.resourceURL?.appendingPathComponent("SampleDeck/kaishi"))
         let package = try prepareImport(path: sample.path)
-        _ = try await core.run { try $0.applyImport(package: package, choicesJson: ImportChoices().json) }
+        _ = try await core.applyImport(package)
     }
 
     override func tearDown() async throws {
@@ -69,7 +69,7 @@ final class StudySessionTests: XCTestCase {
     /// leaves out an optional field that was emptied. The core accepts it.
     func testEditedNoteKeepsMediaAndDropsEmptyOptionalFields() async throws {
         let key = "example/kaishi:kaishi-0002-私"
-        let view = try await core.call("note", ["key": key], as: JSONValue.self)
+        let view = try await core.note(key: key)
         let note = try XCTUnwrap(view["note"])
         XCTAssertNotNil(note["reverse"])
         var draft = NoteDraft(note: note)
@@ -81,8 +81,8 @@ final class StudySessionTests: XCTestCase {
         XCTAssertNotNil(edited["prompt"]?.array?.first?["media"])
         XCTAssertNil(edited["reverse"], "an emptied optional field is left out")
         XCTAssertEqual(edited["answer"], note["answer"], "untouched fields go back unchanged")
-        try await core.perform("edit_note", ["key": key, "note": edited])
-        let saved = try await core.call("note", ["key": key], as: JSONValue.self)
+        try await core.editNote(key: key, note: edited)
+        let saved = try await core.note(key: key)
         XCTAssertEqual(saved["note"]?["prompt"]?.array?.first?["html"], "watashi")
         XCTAssertNil(saved["note"]?["reverse"])
     }

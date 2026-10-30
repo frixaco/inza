@@ -59,7 +59,7 @@ final class NoteEditorViewController: ScrollingFormViewController {
         errorLabel.textColor = Palette.againInk
         Task {
             do {
-                let view = try await AppCore.shared.call("note", ["key": key], as: JSONValue.self)
+                let view = try await AppCore.shared.note(key: key)
                 note = view["note"] ?? .null
                 noteType = note["type"]?.string ?? ""
                 render(deck: view["deck_id"]?.string ?? "", id: view["note_id"]?.string ?? "")
@@ -141,7 +141,7 @@ final class NoteEditorViewController: ScrollingFormViewController {
         Task {
             defer { saveItem.isEnabled = true }
             do {
-                try await AppCore.shared.perform("edit_note", ["key": key, "note": edited])
+                try await AppCore.shared.editNote(key: key, note: edited)
                 AppCore.localChange()
                 onSaved?()
                 dismiss(animated: true)
@@ -161,7 +161,7 @@ final class NoteEditorViewController: ScrollingFormViewController {
             guard let self else { return }
             Task {
                 do {
-                    try await AppCore.shared.perform("delete_note", ["key": self.key])
+                    try await AppCore.shared.deleteNote(key: self.key)
                     AppCore.localChange()
                     self.onSaved?()
                     self.dismiss(animated: true)

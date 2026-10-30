@@ -32,8 +32,7 @@ final class ArchiveViewController: ScrollingFormViewController {
             .sorted { $0.title.localizedStandardCompare($1.title) == .orderedAscending }
         var notes: [(DeckInfo, [JSONValue])] = []
         for deck in decks {
-            let all = try await core.call("deck_notes", ["id": deck.id, "include_archived": true], as: [JSONValue].self)
-            let archived = all.filter { $0["status"]?.string == "archived" }
+            let archived = try await core.archivedNotes(deck: deck.id)
             if !archived.isEmpty { notes.append((deck, archived)) }
         }
         return Content(decks: decks.filter { $0.status == "archived" }, notes: notes)
@@ -66,7 +65,7 @@ final class ArchiveViewController: ScrollingFormViewController {
             addSection("Archived decks · not in study or counts", content.decks.map { deck in
                 settingRow(deck.title, hint: deck.packageId ?? deck.id,
                            control: restoreButton("Restore \(deck.title)") { [core] in
-                               try await core.perform("restore_deck", ["id": deck.id])
+                               try await core.restoreDeck(deck.id)
                            })
             })
         }
@@ -77,7 +76,7 @@ final class ArchiveViewController: ScrollingFormViewController {
                 let text = Self.preview(note["note"] ?? .null)
                 return settingRow(text.isEmpty ? id : text, hint: text.isEmpty ? nil : id,
                                   control: restoreButton("Restore \(id)") { [core] in
-                                      try await core.perform("restore_note", ["key": key])
+                                      try await core.restoreNote(key: key)
                                   })
             })
         }

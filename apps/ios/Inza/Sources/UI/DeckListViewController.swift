@@ -138,9 +138,9 @@ final class DeckListViewController: UITableViewController, UIDocumentPickerDeleg
             do {
                 let rows = try await Self.rows(core)
                 let all = rows.isEmpty ? .zero : try await core.queue(decks: []).counts
-                let conflicts = try await core.call("conflicts", ["open_only": true], as: [ConflictEntry].self)
+                let conflicts = try await core.openConflictCount()
                 self.all = all
-                openConflicts = conflicts.count
+                openConflicts = conflicts
                 show(rows)
                 updateHeader()
                 empty.isHidden = !rows.isEmpty
@@ -248,13 +248,12 @@ final class DeckListViewController: UITableViewController, UIDocumentPickerDeleg
     /// shows the preview. Nothing is written until the learner applies it.
     func prepare(url: URL, scoped: Bool) {
         let accessing = scoped && url.startAccessingSecurityScopedResource()
-        let path = url.path
         let loading = UIAlertController(title: "Reading the package…", message: url.lastPathComponent, preferredStyle: .alert)
         present(loading, animated: true)
         Task { [weak self] in
             defer { if accessing { url.stopAccessingSecurityScopedResource() } }
             do {
-                let package = try await AppCore.shared.detached { try prepareImport(path: path) }
+                let package = try await AppCore.shared.prepareImport(path: url.path)
                 loading.dismiss(animated: true) {
                     let preview = ImportPreviewViewController(package: package) { deckId in
                         self?.reload()
@@ -338,7 +337,7 @@ final class DeckListViewController: UITableViewController, UIDocumentPickerDeleg
     private func archive(_ deck: DeckInfo) {
         Task {
             do {
-                try await AppCore.shared.perform("archive_deck", ["id": deck.id])
+                try await AppCore.shared.archiveDeck(deck.id)
                 AppCore.localChange()
             } catch { showError(error) }
         }
@@ -353,7 +352,7 @@ final class DeckListViewController: UITableViewController, UIDocumentPickerDeleg
         alert.addAction(UIAlertAction(title: "Delete", style: .destructive) { [weak self] _ in
             Task {
                 do {
-                    try await AppCore.shared.perform("delete_deck", ["id": deck.id])
+                    try await AppCore.shared.deleteDeck(deck.id)
                     AppCore.localChange()
                 } catch { self?.showError(error) }
             }

@@ -7,26 +7,24 @@ import UIKit
 @MainActor
 enum CardActions {
     static func setSuspended(_ row: CardRow, _ suspended: Bool) async throws {
-        try await AppCore.shared.perform("suspend", ["cards": [row.cardId], "suspended": suspended])
+        try await AppCore.shared.suspend(cards: [row.cardId], suspended)
         AppCore.localChange()
     }
 
     static func restore(_ row: CardRow) async throws {
-        try await AppCore.shared.perform("restore_note", ["key": row.noteKey])
+        try await AppCore.shared.restoreNote(key: row.noteKey)
         AppCore.localChange()
     }
 
-    /// SYNC §5.2 `schedule_set`: `spec` is days from today, such as `0`,
-    /// `1-7` (a random day in the range) or `5!` (also the interval).
+    /// `spec`: days from today (`AppCore.setDue`).
     static func setDue(_ row: CardRow, _ spec: String) async throws {
-        try await AppCore.shared.perform("set_due", ["cards": [row.cardId], "spec": spec])
+        try await AppCore.shared.setDue(cards: [row.cardId], spec: spec)
         AppCore.localChange()
     }
 
-    /// SYNC §5.2 `review_history_delete`: permanent, after the learner
-    /// confirmed (ABOUT, DECK §11). The card is new again (SYNC §7).
+    /// Permanent; only after the learner confirmed.
     static func deleteHistory(_ row: CardRow) async throws {
-        try await AppCore.shared.perform("delete_review_history", ["cards": [row.cardId], "confirm": true])
+        try await AppCore.shared.deleteReviewHistory(cards: [row.cardId])
         AppCore.localChange()
     }
 

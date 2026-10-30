@@ -24,13 +24,11 @@ final class CoreFlowTests: XCTestCase {
         let sample = try XCTUnwrap(Bundle.main.resourceURL?.appendingPathComponent("SampleDeck/kaishi"))
         let package = try prepareImport(path: sample.path)
         XCTAssertEqual(package.deckId(), "example/kaishi")
-        let previewJSON = try await core.run { try $0.previewImport(package: package, choicesJson: ImportChoices().json) }
-        let preview = try AppCore.decode(ImportPreview.self, previewJSON)
+        let preview = try await core.previewImport(package, choices: ImportChoices())
         XCTAssertEqual(preview.target.mode, "new")
         XCTAssertEqual(preview.added.count, 6)
         XCTAssertTrue(preview.missing.isEmpty)
-        let reportJSON = try await core.run { try $0.applyImport(package: package, choicesJson: ImportChoices().json) }
-        return try AppCore.decode(ImportReport.self, reportJSON).deckId
+        return try await core.applyImport(package)
     }
 
     func testImportStudyAnswerUndo() async throws {
@@ -78,9 +76,7 @@ final class CoreFlowTests: XCTestCase {
         try without.write(to: notes, atomically: true, encoding: .utf8)
 
         let package = try prepareImport(path: copy.path)
-        let defaults = try AppCore.decode(ImportPreview.self, try await core.run {
-            try $0.previewImport(package: package, choicesJson: ImportChoices().json)
-        })
+        let defaults = try await core.previewImport(package, choices: ImportChoices())
         XCTAssertEqual(defaults.target.mode, "update")
         XCTAssertEqual(defaults.missing.map(\.noteId), ["oxygen"])
         XCTAssertEqual(defaults.missing.first?.choice, "keep")
@@ -88,11 +84,9 @@ final class CoreFlowTests: XCTestCase {
         var choices = ImportChoices()
         choices.target = .update(deck)
         choices.missing["oxygen"] = "remove"
-        let removing = try AppCore.decode(ImportPreview.self, try await core.run { [json = choices.json] in
-            try $0.previewImport(package: package, choicesJson: json)
-        })
+        let removing = try await core.previewImport(package, choices: choices)
         XCTAssertEqual(removing.missing.first?.choice, "remove")
-        _ = try await core.run { [json = choices.json] in try $0.applyImport(package: package, choicesJson: json) }
+        _ = try await core.applyImport(package, choices: choices)
         let queue = try await core.queue(decks: [deck])
         XCTAssertEqual(queue.counts.new, 6)
     }
@@ -117,16 +111,14 @@ final class CoreFlowTests: XCTestCase {
     func testReimportConflictTakesPackageWhenChosen() async throws {
         let deck = try await importSample()
         let key = "example/kaishi:oxygen"
-        let view = try await core.call("note", ["key": key], as: JSONValue.self)
+        let view = try await core.note(key: key)
         var note = try XCTUnwrap(view["note"])
         note["prompt"] = [["html": "Mine?"]]
-        try await core.perform("edit_note", ["key": key, "note": note])
+        try await core.editNote(key: key, note: note)
         let package = try samplePackage(replacing: Self.oxygen, with: Self.oxygen.replacingOccurrences(of: "Symbol for oxygen?", with: "Theirs?"))
 
         func preview(_ choices: ImportChoices) async throws -> ImportPreview {
-            try AppCore.decode(ImportPreview.self, try await core.run { [json = choices.json] in
-                try $0.previewImport(package: package, choicesJson: json)
-            })
+            try await core.previewImport(package, choices: choices)
         }
         let defaults = try await preview(ImportChoices())
         let update = try XCTUnwrap(defaults.conflictNotes.first)
@@ -141,8 +133,8 @@ final class CoreFlowTests: XCTestCase {
         choices.conflicts["oxygen", default: [:]]["prompt"] = "package"
         let picked = try await preview(choices)
         XCTAssertEqual(picked.conflictNotes.first?.conflicts.first?.chosen, "package")
-        _ = try await core.run { [json = choices.json] in try $0.applyImport(package: package, choicesJson: json) }
-        let saved = try await core.call("note", ["key": key], as: JSONValue.self)
+        _ = try await core.applyImport(package, choices: choices)
+        let saved = try await core.note(key: key)
         XCTAssertEqual(saved["note"]?["prompt"]?.editableHTML, "Theirs?")
     }
 
@@ -151,9 +143,7 @@ final class CoreFlowTests: XCTestCase {
     func testReimportRejectedRenameKeepsNotesSeparate() async throws {
         let deck = try await importSample()
         let package = try samplePackage(replacing: Self.oxygen, with: Self.oxygen.replacingOccurrences(of: "id: oxygen,", with: "id: element-o,"))
-        let defaults = try AppCore.decode(ImportPreview.self, try await core.run {
-            try $0.previewImport(package: package, choicesJson: ImportChoices().json)
-        })
+        let defaults = try await core.previewImport(package, choices: ImportChoices())
         let rename = try XCTUnwrap(defaults.renames.first)
         XCTAssertEqual([rename.oldNote, rename.newNote], ["oxygen", "element-o"])
         XCTAssertTrue(rename.accepted)
@@ -161,9 +151,7 @@ final class CoreFlowTests: XCTestCase {
         var choices = ImportChoices()
         choices.target = .update(deck)
         choices.rejectedRenames.insert("element-o")
-        let rejected = try AppCore.decode(ImportPreview.self, try await core.run { [json = choices.json] in
-            try $0.previewImport(package: package, choicesJson: json)
-        })
+        let rejected = try await core.previewImport(package, choices: choices)
         XCTAssertEqual(rejected.renames.first?.accepted, false)
         XCTAssertEqual(rejected.missing.map(\.noteId), ["oxygen"], "without the rename the old note is missing")
     }
@@ -206,7 +194,7 @@ final class CoreFlowTests: XCTestCase {
         let token = try await devToken(server, "ios-media-\(UUID().uuidString)")
         let transport = URLSessionTransport(base: server, token: token)
         func status(_ store: AppCore) async throws -> MediaStatus {
-            try AppCore.decode(MediaStatus.self, try await store.run { try $0.mediaStatus() })
+            try await store.mediaStatus()
         }
 
         // Device A: import, sync events, upload media.
@@ -269,15 +257,14 @@ final class CoreFlowTests: XCTestCase {
         let transport = URLSessionTransport(base: server, token: token)
         let key = "example/kaishi:oxygen"
         func edit(_ store: AppCore, prompt: String) async throws {
-            let view = try await store.call("note", ["key": key], as: JSONValue.self)
+            let view = try await store.note(key: key)
             var note = try XCTUnwrap(view["note"])
             note["prompt"] = [["html": .string(prompt)]]
-            try await store.perform("edit_note", ["key": key, "note": note])
+            try await store.editNote(key: key, note: note)
         }
         func prompt(_ store: AppCore) async throws -> String? {
-            try await store.call("note", ["key": key], as: JSONValue.self)["note"]?["prompt"]?.editableHTML
+            try await store.note(key: key)["note"]?["prompt"]?.editableHTML
         }
-        struct Issues: Decodable { var conflicts: [ConflictEntry] }
 
         _ = try await importSample()
         _ = try await core.run { try $0.sync(http: transport) }
@@ -289,7 +276,7 @@ final class CoreFlowTests: XCTestCase {
         _ = try await core.run { try $0.sync(http: transport) }
         _ = try await b.run { try $0.sync(http: transport) }
 
-        let open = try await b.call("issues", as: Issues.self).conflicts
+        let open = try await b.syncIssues().conflicts
         let conflict = try XCTUnwrap(open.first, "the second edit made a conflict")
         XCTAssertEqual(open.count, 1)
         XCTAssertEqual(conflict.kind, "field")
@@ -302,14 +289,14 @@ final class CoreFlowTests: XCTestCase {
         for f in conflict.fields { resolution.picks[f.fieldId] = .current }
         resolution.picks[field.fieldId] = .html(" Symbol of oxygen?\n")
         XCTAssertTrue(resolution.isComplete(conflict))
-        try await b.perform("resolve_conflict", resolution.arguments(id: conflict.id))
+        try await b.resolve(conflict: conflict.id, resolution)
         _ = try await b.run { try $0.sync(http: transport) }
         _ = try await core.run { try $0.sync(http: transport) }
 
         for store in [core!, b] {
             let text = try await prompt(store)
             XCTAssertEqual(text, "Symbol of oxygen?")
-            let left = try await store.call("issues", as: Issues.self).conflicts
+            let left = try await store.syncIssues().conflicts
             XCTAssertTrue(left.isEmpty, "\(left)")
         }
     }

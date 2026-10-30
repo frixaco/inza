@@ -222,7 +222,7 @@ final class DeckOptionsViewController: ScrollingFormViewController {
         Task {
             do {
                 if !newTitle.isEmpty, newTitle != deck.title {
-                    try await AppCore.shared.perform("edit_deck", ["id": deck.id, "edit": ["title": newTitle]])
+                    try await AppCore.shared.renameDeck(deck.id, to: newTitle)
                     deck.title = newTitle
                 }
                 try await AppCore.shared.setPreset(p)
@@ -275,7 +275,7 @@ final class DeckOptionsViewController: ScrollingFormViewController {
         let deck = deck
         Task {
             do {
-                let data = try await AppCore.shared.run { try $0.exportZip(deckId: deck.id, includePersonal: personal) }
+                let data = try await AppCore.shared.exportZip(deck: deck.id, includePersonal: personal)
                 let name = (deck.packageId ?? deck.id).replacingOccurrences(of: "/", with: "-")
                 let url = FileManager.default.temporaryDirectory.appendingPathComponent("\(name).zip")
                 try data.write(to: url, options: .atomic)

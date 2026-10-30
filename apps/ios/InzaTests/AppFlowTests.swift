@@ -112,7 +112,7 @@ final class AppFlowTests: XCTestCase {
         let package = try samplePackage(in: dir, replacing: oxygenLine, with: "")
         var choices = ImportChoices()
         choices.allMissing = "remove"
-        _ = try await core.run { [json = choices.json] in try $0.applyImport(package: package, choicesJson: json) }
+        _ = try await core.applyImport(package, choices: choices)
         let newBefore = try await core.queue(decks: ["example/kaishi"]).counts.new
         XCTAssertEqual(newBefore, 6)
 
@@ -123,7 +123,7 @@ final class AppFlowTests: XCTestCase {
         XCTAssertEqual(note["note_id"], "oxygen")
         XCTAssertEqual(ArchiveViewController.preview(note["note"] ?? .null), "Symbol for oxygen?")
 
-        try await core.perform("restore_note", ["key": note["key"]?.string ?? ""])
+        try await core.restoreNote(key: note["key"]?.string ?? "")
         let newAfter = try await core.queue(decks: ["example/kaishi"]).counts.new
         XCTAssertEqual(newAfter, 7)
         let left = try await ArchiveViewController.load(core)
@@ -133,7 +133,7 @@ final class AppFlowTests: XCTestCase {
     /// An archived deck leaves study and counts and is in the archive;
     /// Restore brings it back with its cards.
     func testArchivedDeckRestores() async throws {
-        try await core.perform("archive_deck", ["id": "example/kaishi"])
+        try await core.archiveDeck("example/kaishi")
         let archived = try await deck("example/kaishi")
         XCTAssertEqual(archived.status, "archived")
         let all = try await core.queue(decks: []).counts.total
@@ -141,7 +141,7 @@ final class AppFlowTests: XCTestCase {
         let archive = try await ArchiveViewController.load(core)
         XCTAssertEqual(archive.decks.map(\.id), ["example/kaishi"])
 
-        try await core.perform("restore_deck", ["id": "example/kaishi"])
+        try await core.restoreDeck("example/kaishi")
         let back = try await core.queue(decks: []).counts.new
         XCTAssertEqual(back, 7)
     }
@@ -157,19 +157,17 @@ final class AppFlowTests: XCTestCase {
     /// A note the learner deleted is not added back by default; the
     /// preview's Restore choice brings it back.
     func testDeletedNoteComesBackOnlyWhenRestored() async throws {
-        try await core.perform("delete_note", ["key": "example/kaishi:oxygen"])
+        try await core.deleteNote(key: "example/kaishi:oxygen")
         let package = try prepareImport(path: try sampleDeckURL.path)
-        let preview = try AppCore.decode(ImportPreview.self, try await core.run {
-            try $0.previewImport(package: package, choicesJson: ImportChoices().json)
-        })
+        let preview = try await core.previewImport(package, choices: ImportChoices())
         XCTAssertEqual(preview.deleted, ["oxygen"])
-        _ = try await core.run { try $0.applyImport(package: package, choicesJson: ImportChoices().json) }
+        _ = try await core.applyImport(package)
         let skipped = try await core.queue(decks: ["example/kaishi"]).counts.new
         XCTAssertEqual(skipped, 6)
 
         var choices = ImportChoices()
         choices.restoreDeleted.insert("oxygen")
-        _ = try await core.run { [json = choices.json] in try $0.applyImport(package: package, choicesJson: json) }
+        _ = try await core.applyImport(package, choices: choices)
         let restored = try await core.queue(decks: ["example/kaishi"]).counts.new
         XCTAssertEqual(restored, 7)
     }
@@ -177,19 +175,15 @@ final class AppFlowTests: XCTestCase {
     /// A deck with the same ID but another title: the preview warns and
     /// defaults to a separate deck.
     func testSameIDOtherTitleDefaultsToSeparate() async throws {
-        try await core.perform("edit_deck", ["id": "example/kaishi", "edit": ["title": "My Japanese"]])
+        try await core.renameDeck("example/kaishi", to: "My Japanese")
         let package = try prepareImport(path: try sampleDeckURL.path)
-        let preview = try AppCore.decode(ImportPreview.self, try await core.run {
-            try $0.previewImport(package: package, choicesJson: ImportChoices().json)
-        })
+        let preview = try await core.previewImport(package, choices: ImportChoices())
         XCTAssertTrue(preview.target.titleDiffers)
         XCTAssertEqual(preview.target.mode, "separate")
         XCTAssertEqual(preview.target.candidates.map(\.id), ["example/kaishi"])
         var choices = ImportChoices()
         choices.target = .update("example/kaishi")
-        let update = try AppCore.decode(ImportPreview.self, try await core.run { [json = choices.json] in
-            try $0.previewImport(package: package, choicesJson: json)
-        })
+        let update = try await core.previewImport(package, choices: choices)
         XCTAssertEqual(update.target.mode, "update")
     }
 
@@ -197,19 +191,17 @@ final class AppFlowTests: XCTestCase {
     /// package version.
     func testAllPackageChoiceTakesThePackageVersions() async throws {
         let key = "example/kaishi:oxygen"
-        let view = try await core.call("note", ["key": key], as: JSONValue.self)
+        let view = try await core.note(key: key)
         var note = try XCTUnwrap(view["note"])
         note["prompt"] = [["html": "Mine?"]]
-        try await core.perform("edit_note", ["key": key, "note": note])
+        try await core.editNote(key: key, note: note)
         let package = try samplePackage(in: dir, replacing: oxygenLine, with: oxygenLine.replacingOccurrences(of: "Symbol for oxygen?", with: "Theirs?"))
         var choices = ImportChoices()
         choices.allConflicts = "package"
-        let preview = try AppCore.decode(ImportPreview.self, try await core.run { [json = choices.json] in
-            try $0.previewImport(package: package, choicesJson: json)
-        })
+        let preview = try await core.previewImport(package, choices: choices)
         XCTAssertEqual(preview.conflictNotes.first?.conflicts.first?.chosen, "package")
-        _ = try await core.run { [json = choices.json] in try $0.applyImport(package: package, choicesJson: json) }
-        let saved = try await core.call("note", ["key": key], as: JSONValue.self)
+        _ = try await core.applyImport(package, choices: choices)
+        let saved = try await core.note(key: key)
         XCTAssertEqual(saved["note"]?["prompt"]?.editableHTML, "Theirs?")
     }
 
@@ -219,36 +211,36 @@ final class AppFlowTests: XCTestCase {
     /// stays as it was.
     func testInvalidEditShowsTheFix() async throws {
         let key = "example/kaishi:oxygen"
-        let view = try await core.call("note", ["key": key], as: JSONValue.self)
+        let view = try await core.note(key: key)
         let note = try XCTUnwrap(view["note"])
         var draft = NoteDraft(note: note)
         draft.html[.init(field: "prompt", part: 0)] = #"<span class="big">Symbol?</span>"#
         do {
-            try await core.perform("edit_note", ["key": key, "note": draft.result()])
+            try await core.editNote(key: key, note: draft.result())
             XCTFail("the core took a class attribute")
         } catch {
             let text = describe(error)
             XCTAssertTrue(text.contains("class"), text)
             XCTAssertTrue(text.contains("Fix:"), text)
         }
-        let saved = try await core.call("note", ["key": key], as: JSONValue.self)
+        let saved = try await core.note(key: key)
         XCTAssertEqual(saved["note"]?["prompt"]?.editableHTML, "Symbol for oxygen?")
     }
 
     /// Tags as typed: spaces or commas; an empty field removes them all.
     func testEditorTags() async throws {
         let key = "example/kaishi:kaishi-0002-私"
-        let view = try await core.call("note", ["key": key], as: JSONValue.self)
+        let view = try await core.note(key: key)
         let note = try XCTUnwrap(view["note"])
         var draft = NoteDraft(note: note)
         draft.tags = "jlpt/n5, pronoun  core"
-        try await core.perform("edit_note", ["key": key, "note": draft.result()])
-        let tagged = try await core.call("note", ["key": key], as: JSONValue.self)
+        try await core.editNote(key: key, note: draft.result())
+        let tagged = try await core.note(key: key)
         XCTAssertEqual(Set(tagged["note"]?["tags"]?.array?.compactMap(\.string) ?? []), ["jlpt/n5", "pronoun", "core"])
         draft = NoteDraft(note: tagged["note"] ?? .null)
         draft.tags = " "
-        try await core.perform("edit_note", ["key": key, "note": draft.result()])
-        let cleared = try await core.call("note", ["key": key], as: JSONValue.self)
+        try await core.editNote(key: key, note: draft.result())
+        let cleared = try await core.note(key: key)
         XCTAssertEqual(cleared["note"]?["tags"]?.array ?? [], [])
     }
 

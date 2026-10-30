@@ -23,8 +23,8 @@ final class AppDelegate: UIResponder, UIApplicationDelegate {
         // at launch, with no preview (the fault tests kill the app during it).
         if let path = UserDefaults.standard.string(forKey: "importPath") {
             Task { @MainActor in
-                let package = try await AppCore.shared.detached { try prepareImport(path: path) }
-                _ = try await AppCore.shared.run { try $0.applyImport(package: package, choicesJson: ImportChoices().json) }
+                let package = try await AppCore.shared.prepareImport(path: path)
+                _ = try await AppCore.shared.applyImport(package)
                 AppCore.localChange()
             }
         }

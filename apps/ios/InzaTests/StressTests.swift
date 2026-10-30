@@ -36,8 +36,7 @@ final class StressTests: XCTestCase {
         let prepared = try prepareImport(path: package.path)
         recordNumber("prepare 20000 notes", Date().timeIntervalSince(start), "s")
         start = Date()
-        let json = try await core.run { try $0.applyImport(package: prepared, choicesJson: ImportChoices().json) }
-        let deck = try AppCore.decode(ImportReport.self, json).deckId
+        let deck = try await core.applyImport(prepared)
         recordNumber("import 20000 notes", Date().timeIntervalSince(start), "s")
         for i in 0..<9 {
             try await importDeck(at: try writeDeck(in: dir, id: "stress/small\(i)", title: "Small \(i)", count: 50), into: core)

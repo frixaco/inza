@@ -350,6 +350,68 @@ struct ConflictEntry: Decodable {
     var open: Bool
 }
 
+/// The `issues` operation: open conflicts and the events the server
+/// rejected (SYNC §9.5).
+struct SyncIssues: Decodable {
+    struct Rejected: Decodable { var reason: String; var seq: Int64? }
+    var rejected: [Rejected]
+    var conflicts: [ConflictEntry]
+}
+
+/// The learner's choice for one conflict: per field, the kept value, the
+/// other value, or a new value (`FieldChoice` in the core), and for a
+/// deleted record, whether to restore it.
+struct ConflictResolution: Equatable {
+    enum Pick: Equatable {
+        case current, proposed
+        case value(JSONValue)
+
+        /// A new value for a text field, in the field's own shape: one
+        /// part with only HTML. Empty text clears the field.
+        static func html(_ text: String) -> Pick {
+            let t = text.trimmingCharacters(in: .whitespacesAndNewlines)
+            return .value(t.isEmpty ? .null : [["html": .string(t)]])
+        }
+    }
+
+    var picks: [UInt32: Pick] = [:]
+    var restore = false
+
+    /// True when every field has a pick. A field without a pick would keep
+    /// the server value silently, so the app asks for each one.
+    func isComplete(_ conflict: ConflictEntry) -> Bool {
+        conflict.fields.allSatisfy { picks[$0.fieldId] != nil }
+    }
+
+    func arguments(id: String) -> [String: any Sendable] {
+        var choices: [String: JSONValue] = [:]
+        for (field, pick) in picks {
+            choices[String(field)] = switch pick {
+            case .current: ["choice": "current"]
+            case .proposed: ["choice": "proposed"]
+            case let .value(v): ["choice": "value", "value": v]
+            }
+        }
+        return ["id": id, "choices": JSONValue.object(choices), "restore": restore]
+    }
+}
+
+extension JSONValue {
+    /// The HTML of a content field with at most one part that holds only
+    /// HTML (DECK §1 short form), so it can be edited as text. nil when the
+    /// value has media, labels or more parts.
+    var editableHTML: String? {
+        switch self {
+        case .null: ""
+        case let .string(s): s
+        case let .array(parts) where parts.isEmpty: ""
+        case let .array(parts) where parts.count == 1:
+            if case let .object(o) = parts[0], o.count == 1 { o["html"]?.string } else { nil }
+        default: nil
+        }
+    }
+}
+
 /// `inza_core::UserSettingsView`, kept as JSON so a write sends back every
 /// field the app does not edit.
 struct UserSettings: Sendable {

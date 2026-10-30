@@ -37,13 +37,12 @@ final class ImportPreviewViewController: ScrollingFormViewController {
     private func refresh() {
         generation += 1
         let mine = generation
-        let json = choices.json
-        let package = package
+        let choices = choices
         Task {
             do {
-                let out = try await AppCore.shared.run { try $0.previewImport(package: package, choicesJson: json) }
+                let preview = try await AppCore.shared.previewImport(package, choices: choices)
                 guard mine == generation else { return }
-                preview = try AppCore.decode(ImportPreview.self, out)
+                self.preview = preview
                 render()
             } catch {
                 showError(error, title: "Could not preview the import")
@@ -236,14 +235,12 @@ final class ImportPreviewViewController: ScrollingFormViewController {
 
     private func apply() {
         applyButton.isEnabled = false
-        let json = choices.json
-        let package = package
+        let choices = choices
         Task {
             do {
-                let out = try await AppCore.shared.run { try $0.applyImport(package: package, choicesJson: json) }
-                let report = try AppCore.decode(ImportReport.self, out)
+                let deckId = try await AppCore.shared.applyImport(package, choices: choices)
                 AppCore.localChange()
-                dismiss(animated: true) { self.onApplied(report.deckId) }
+                dismiss(animated: true) { self.onApplied(deckId) }
             } catch {
                 applyButton.isEnabled = true
                 showError(error, title: "Could not import")

@@ -31,8 +31,7 @@ final class SettingsViewController: ScrollingFormViewController, UITextFieldDele
     }
 
     private static func loadMediaStatus() async -> MediaStatus? {
-        guard let json = try? await AppCore.shared.run({ try $0.mediaStatus() }) else { return nil }
-        return try? AppCore.decode(MediaStatus.self, json)
+        try? await AppCore.shared.mediaStatus()
     }
 
     @objc private func reloadMedia() {
