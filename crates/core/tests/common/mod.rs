@@ -169,6 +169,7 @@ pub fn row(s: &mut Store, card: &str) -> CardRow {
         ..Default::default()
     })
     .unwrap()
+    .rows
     .into_iter()
     .find(|r| r.card_id == card)
     .unwrap_or_else(|| panic!("no card {card}"))

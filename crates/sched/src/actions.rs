@@ -121,9 +121,6 @@ pub fn set_due_date(
     }
     .max(1);
     let mut s = schedule.clone();
-    if let (Phase::New, Due::New { position }) = (s.phase, s.due) {
-        s.new_position = position;
-    }
     s.phase = Phase::Review;
     s.due = Due::Day {
         day: day.today + pick as i32,
@@ -203,7 +200,6 @@ pub fn with_position(schedule: &Schedule, position: u32) -> Schedule {
     let mut s = schedule.clone();
     if s.phase == Phase::New {
         s.due = Due::New { position };
-        s.new_position = position;
     }
     s
 }

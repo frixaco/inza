@@ -90,13 +90,6 @@ fn each_rule_rejects_its_invalid_combination() {
             },
         ),
         (
-            "new position mismatch",
-            Schedule {
-                new_position: 5,
-                ..new.clone()
-            },
-        ),
-        (
             "new with interval",
             Schedule {
                 interval_days: 1,
@@ -507,14 +500,13 @@ fn queue_and_forecast_keep_invalid_schedules() {
     let d = ctx(T0);
     let today = d.today;
     let cards = vec![
-        // A new card due on a day: a new card at its new position.
+        // A new card due on a day: a new card at the end of the order.
         qcard(
             "new-day",
             "a",
             "d",
             Schedule {
                 due: Due::Day { day: today + 5 },
-                new_position: 2,
                 ..Schedule::new(2)
             },
         ),
@@ -563,7 +555,7 @@ fn queue_and_forecast_keep_invalid_schedules() {
     for c in &cards {
         assert!(invalid(&c.schedule), "{}", c.card_id);
     }
-    let q = build_queue(&request(
+    let q = queue(&request(
         cards.clone(),
         vec![deck("d", DeckPreset::default())],
         d,

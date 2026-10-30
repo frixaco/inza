@@ -54,7 +54,7 @@ fn new_limits_per_deck_in_deck_order() {
         vec![deck("b", preset(3, 200)), deck("a", preset(2, 200))],
         d,
     );
-    assert_eq!(main_ids(&build_queue(&req)), ["b0", "b1", "b2", "a0", "a1"]);
+    assert_eq!(main_ids(&queue(&req)), ["b0", "b1", "b2", "a0", "a1"]);
 
     // A deck at its limit does not stop the next deck.
     let mut req = request(
@@ -62,10 +62,10 @@ fn new_limits_per_deck_in_deck_order() {
         vec![deck("a", preset(0, 200)), deck("b", preset(3, 200))],
         d,
     );
-    assert_eq!(main_ids(&build_queue(&req)), ["b0", "b1", "b2"]);
+    assert_eq!(main_ids(&queue(&req)), ["b0", "b1", "b2"]);
     // Cards already studied today in a deck count against its limit.
     req.decks[1].new_done_today = 2;
-    assert_eq!(main_ids(&build_queue(&req)), ["b0"]);
+    assert_eq!(main_ids(&queue(&req)), ["b0"]);
 
     // The user limit stops gathering over all decks.
     let mut req = request(
@@ -74,9 +74,9 @@ fn new_limits_per_deck_in_deck_order() {
         d,
     );
     req.user.new_per_day = Some(4);
-    assert_eq!(main_ids(&build_queue(&req)), ["b0", "b1", "b2", "a0"]);
+    assert_eq!(main_ids(&queue(&req)), ["b0", "b1", "b2", "a0"]);
     req.user_new_done_today = 3;
-    assert_eq!(main_ids(&build_queue(&req)), ["b0"]);
+    assert_eq!(main_ids(&queue(&req)), ["b0"]);
 }
 
 #[test]
@@ -92,10 +92,10 @@ fn new_gather_by_position_across_decks() {
         vec![deck("b", first.clone()), deck("a", preset(2, 200))],
         d,
     );
-    assert_eq!(main_ids(&build_queue(&req)), ["b0", "a0", "b1", "a1", "b2"]);
+    assert_eq!(main_ids(&queue(&req)), ["b0", "a0", "b1", "a1", "b2"]);
     first.order.new_gather = NewGatherOrder::PositionDescending;
     let req = request(cards, vec![deck("b", first), deck("a", preset(2, 200))], d);
-    assert_eq!(main_ids(&build_queue(&req)), ["b4", "a4", "b3", "a3", "b2"]);
+    assert_eq!(main_ids(&queue(&req)), ["b4", "a4", "b3", "a3", "b2"]);
 }
 
 #[test]
@@ -115,13 +115,13 @@ fn random_gathers_are_stable_for_the_day_and_keep_notes_together() {
     let order = |gather, now| {
         let mut p = preset(100, 1000);
         p.order.new_gather = gather;
-        let q = build_queue(&request(cards.clone(), vec![deck("d", p)], ctx(now)));
+        let q = queue(&request(cards.clone(), vec![deck("d", p)], ctx(now)));
         main_ids(&q)
             .into_iter()
             .map(String::from)
             .collect::<Vec<_>>()
     };
-    let sorted: Vec<String> = cards.iter().map(|c| c.card_id.clone()).collect();
+    let sorted: Vec<String> = cards.iter().map(|c| c.card_id.to_string()).collect();
     for gather in [NewGatherOrder::RandomNotes, NewGatherOrder::RandomCards] {
         let today = order(gather, T0);
         assert_eq!(
@@ -171,7 +171,7 @@ fn review_limit_counts_interday_learning_first() {
         qcard("new", "n7", "d", Schedule::new(0)),
     ];
     let req = request(cards.clone(), vec![deck("d", preset(20, 3))], d);
-    let q = build_queue(&req);
+    let q = queue(&req);
     let k = kinds(&q);
     assert!(k.contains(&("i1", QueueEntryKind::InterdayLearning)));
     assert!(k.contains(&("i2", QueueEntryKind::InterdayLearning)));
@@ -185,13 +185,13 @@ fn review_limit_counts_interday_learning_first() {
             review: 1
         }
     );
-    assert_eq!(due_counts(&req), q.counts);
+    assert_eq!(counts(&req), q.counts);
 
     // Reviews done today in the deck reduce the limit.
     let mut req = request(cards.clone(), vec![deck("d", preset(20, 3))], d);
     req.decks[0].reviews_done_today = 2;
     assert_eq!(
-        due_counts(&req),
+        counts(&req),
         DueCounts {
             new: 0,
             learning: 1,
@@ -204,7 +204,7 @@ fn review_limit_counts_interday_learning_first() {
     req.user.reviews_per_day = Some(200);
     req.user_reviews_done_today = 194;
     assert_eq!(
-        due_counts(&req),
+        counts(&req),
         DueCounts {
             new: 1,
             learning: 2,
@@ -214,7 +214,7 @@ fn review_limit_counts_interday_learning_first() {
     req.user.new_cards_ignore_review_limit = true;
     req.user_reviews_done_today = 199;
     assert_eq!(
-        due_counts(&req),
+        counts(&req),
         DueCounts {
             new: 1,
             learning: 1,
@@ -239,7 +239,7 @@ fn user_review_limit_spans_decks() {
         d,
     );
     req.user.reviews_per_day = Some(7);
-    let q = build_queue(&req);
+    let q = queue(&req);
     let from = |p: &str| q.main.iter().filter(|e| e.card_id.starts_with(p)).count();
     assert_eq!(q.counts.review, 7);
     assert!(from("a") <= 4);
@@ -267,7 +267,7 @@ fn interday_learning_mix() {
     let run = |mix| {
         let mut p = DeckPreset::default();
         p.order.interday_learning_mix = mix;
-        let q = build_queue(&request(cards.clone(), vec![deck("d", p)], d));
+        let q = queue(&request(cards.clone(), vec![deck("d", p)], d));
         main_ids(&q)
             .into_iter()
             .map(String::from)
@@ -298,7 +298,7 @@ fn review_orders() {
     let run = |order, now| {
         let mut p = DeckPreset::default();
         p.order.review_order = order;
-        let q = build_queue(&request(cards.clone(), vec![deck("d", p)], ctx(now)));
+        let q = queue(&request(cards.clone(), vec![deck("d", p)], ctx(now)));
         main_ids(&q)
             .into_iter()
             .map(String::from)
@@ -340,7 +340,7 @@ fn answered_siblings_bury_even_when_hidden_from_the_queue() {
             d,
         );
         req.tag_filter = tag_filter;
-        build_queue(&req).counts.new
+        queue(&req).counts.new
     };
     // Answered today, not due again today: still buries its sibling.
     assert_eq!(shown(qcard("ans", "n", "d", answered.clone()), vec![]), 0);
@@ -386,10 +386,10 @@ fn intraday_learning_buries_due_siblings_but_is_never_buried() {
         bury_interday_learning: true,
         ..DeckPreset::default()
     };
-    let q = build_queue(&request(cards.clone(), vec![deck("d", all)], d));
+    let q = queue(&request(cards.clone(), vec![deck("d", all)], d));
     assert_eq!(q.learning.len(), 1);
     assert!(q.main.is_empty());
-    let q = build_queue(&request(cards, vec![deck("d", DeckPreset::default())], d));
+    let q = queue(&request(cards, vec![deck("d", DeckPreset::default())], d));
     assert_eq!((q.learning.len(), q.main.len()), (1, 2));
 }
 
@@ -419,13 +419,13 @@ fn hierarchical_tag_filter() {
     // In the queue, filtered-out cards do not use up limits.
     let d = ctx(T0);
     let mut cards = new_cards("d", 4);
-    cards[0].tags = tags(&["other"]);
-    cards[1].tags = tags(&["jlpt/n5"]);
-    cards[2].tags = tags(&["jlpt"]);
-    cards[3].tags = tags(&["jlpt/n4"]);
+    cards[0].tags = tags(&["other"]).into();
+    cards[1].tags = tags(&["jlpt/n5"]).into();
+    cards[2].tags = tags(&["jlpt"]).into();
+    cards[3].tags = tags(&["jlpt/n4"]).into();
     let mut req = request(cards, vec![deck("d", preset(2, 200))], d);
     req.tag_filter = tags(&["jlpt"]);
-    assert_eq!(main_ids(&build_queue(&req)), ["d1", "d2"]);
+    assert_eq!(main_ids(&queue(&req)), ["d1", "d2"]);
 }
 
 #[test]
@@ -447,7 +447,7 @@ fn learn_ahead_counts_and_next_card() {
         qcard("rev", "c", "d", review(d.today, 3, 3.0, 3)),
     ];
     let req = request(cards, vec![deck("d", DeckPreset::default())], d);
-    let q = build_queue(&req);
+    let q = queue(&req);
     // Both are today's learning cards; only the one within the
     // learn-ahead limit (20 minutes) counts.
     assert_eq!(q.learning.len(), 2);
@@ -459,7 +459,7 @@ fn learn_ahead_counts_and_next_card() {
             review: 1
         }
     );
-    assert_eq!(due_counts(&req), q.counts);
+    assert_eq!(counts(&req), q.counts);
     // A learning card not yet due waits behind the main queue.
     assert_eq!(next_card(&q, T0).unwrap().card_id, "rev");
     // Once due, it comes first.

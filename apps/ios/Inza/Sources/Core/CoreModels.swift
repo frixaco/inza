@@ -313,6 +313,14 @@ struct CardRow: Decodable, Hashable {
     func hash(into h: inout Hasher) { h.combine(cardId) }
 }
 
+/// `inza_core::SearchPage`: one page of rows (after `offset`, at most
+/// `limit`), the number of matches, and the matches per state.
+struct SearchPage: Decodable {
+    var total: Int
+    var counts: [String: Int]
+    var rows: [CardRow]
+}
+
 /// `inza_core::ConflictEntry`.
 struct ConflictEntry: Decodable {
     struct Field: Decodable {

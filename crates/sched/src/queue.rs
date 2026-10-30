@@ -6,6 +6,7 @@
 
 use std::cmp::Reverse;
 use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
 
@@ -16,15 +17,17 @@ use crate::memory::current_retrievability;
 use crate::settings::{DeckPreset, NewGatherOrder, ReviewMix, ReviewOrder, UserSettings};
 use crate::types::{CardFlags, EffectiveDue, Schedule};
 
-/// One card of the selected decks.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+/// One card of the selected decks. Siblings share their note ID and tags,
+/// and the cards of a deck share its ID, so a caller that keeps every card
+/// in memory stores each string once.
+#[derive(Debug, Clone, PartialEq)]
 pub struct QueueCard {
-    pub card_id: String,
+    pub card_id: Arc<str>,
     /// Cards with the same note ID are siblings.
-    pub note_id: String,
-    pub deck_id: String,
+    pub note_id: Arc<str>,
+    pub deck_id: Arc<str>,
     /// The note's tags.
-    pub tags: Vec<String>,
+    pub tags: Arc<[String]>,
     pub schedule: Schedule,
     pub flags: CardFlags,
 }
@@ -42,8 +45,6 @@ pub struct DeckToday {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct QueueRequest {
-    /// The cards of the decks in `decks`. Archived cards must be left out.
-    pub cards: Vec<QueueCard>,
     /// The decks being studied. With several decks, the first deck's
     /// ordering options apply, as Anki uses the selected deck's options.
     pub decks: Vec<DeckToday>,
@@ -213,24 +214,25 @@ impl<'a> Burying<'a> {
     fn sibling_seen(&mut self, card: &'a QueueCard) -> bool {
         let answered = self
             .answered
-            .get(card.note_id.as_str())
-            .is_some_and(|ids| ids.iter().any(|id| *id != card.card_id));
-        let seen = !self.seen.insert(card.note_id.as_str());
+            .get(&*card.note_id)
+            .is_some_and(|ids| ids.iter().any(|id| *id != &*card.card_id));
+        let seen = !self.seen.insert(&*card.note_id);
         answered || seen
     }
 }
 
 fn entry(card: &QueueCard, kind: QueueEntryKind, due_ms: Option<i64>) -> QueueEntry {
     QueueEntry {
-        card_id: card.card_id.clone(),
-        note_id: card.note_id.clone(),
-        deck_id: card.deck_id.clone(),
+        card_id: card.card_id.to_string(),
+        note_id: card.note_id.to_string(),
+        deck_id: card.deck_id.to_string(),
         kind,
         due_ms,
     }
 }
 
-/// Build the study queue.
+/// Build the study queue of `cards`: the cards of the decks in
+/// `req.decks`, without archived cards.
 ///
 /// - Intraday learning cards due before the next day starts are always
 ///   included and never buried.
@@ -244,18 +246,14 @@ fn entry(card: &QueueCard, kind: QueueEntryKind, due_ms: Option<i64>) -> QueueEn
 /// - Suspended, manually buried, and filtered-out cards are left out.
 /// - A card whose schedule is invalid ([`Schedule::validate`]) is not
 ///   dropped. `phase` decides its kind: a new card that is not due as new
-///   is a new card at its `new_position`; a learning, relearning, or review
-///   card due as new is due today; a review card due at a time is due on
-///   the day of that time.
-pub fn build_queue(req: &QueueRequest) -> StudyQueue {
-    let cards: Vec<&QueueCard> = req.cards.iter().collect();
-    build_queue_of(req, &cards)
-}
-
-/// [`build_queue`] over borrowed cards: `cards` takes the place of
-/// `req.cards`, which is ignored. A caller that keeps its cards in memory
-/// builds a queue with no copy of them.
-pub fn build_queue_of(req: &QueueRequest, cards: &[&QueueCard]) -> StudyQueue {
+///   is a new card at the end of the new-card order; a learning,
+///   relearning, or review card due as new is due today; a review card due
+///   at a time is due on the day of that time.
+pub fn build_queue<'a>(
+    req: &QueueRequest,
+    cards: impl IntoIterator<Item = &'a QueueCard>,
+) -> StudyQueue {
+    let cards: Vec<&QueueCard> = cards.into_iter().collect();
     let day = &req.day;
     let today = day.today;
     let deck_index: HashMap<&str, usize> = req
@@ -274,13 +272,13 @@ pub fn build_queue_of(req: &QueueRequest, cards: &[&QueueCard]) -> StudyQueue {
         seen: HashSet::new(),
         answered: HashMap::new(),
     };
-    for &c in cards {
+    for &c in &cards {
         if c.schedule.last_review_day == Some(today) {
             burying
                 .answered
-                .entry(c.note_id.as_str())
+                .entry(&*c.note_id)
                 .or_default()
-                .push(c.card_id.as_str());
+                .push(&*c.card_id);
         }
     }
 
@@ -288,8 +286,8 @@ pub fn build_queue_of(req: &QueueRequest, cards: &[&QueueCard]) -> StudyQueue {
     let mut interday = Vec::new();
     let mut reviews = Vec::new();
     let mut new = Vec::new();
-    for &c in cards {
-        let Some(&deck) = deck_index.get(c.deck_id.as_str()) else {
+    for &c in &cards {
+        let Some(&deck) = deck_index.get(&*c.deck_id) else {
             continue;
         };
         if c.flags.suspended
@@ -314,7 +312,7 @@ pub fn build_queue_of(req: &QueueRequest, cards: &[&QueueCard]) -> StudyQueue {
 
     intraday.sort_by(|a, b| (a.1, &a.0.card_id).cmp(&(b.1, &b.0.card_id)));
     for (c, _) in &intraday {
-        burying.seen.insert(c.note_id.as_str());
+        burying.seen.insert(&*c.note_id);
     }
 
     let retrievability = |c: &QueueCard, deck: usize| -> f32 {
@@ -333,7 +331,7 @@ pub fn build_queue_of(req: &QueueRequest, cards: &[&QueueCard]) -> StudyQueue {
     // One key per card (the comparison would hash and compute
     // retrievability again for each pair): the order, then a hash of the
     // card and day, then the card ID.
-    let review_key = |&(c, deck, due): &(&QueueCard, usize, i32)| -> (i64, u64, String) {
+    let review_key = |&(c, deck, due): &(&QueueCard, usize, i32)| -> (i64, u64, Arc<str>) {
         let first = match order.review_order {
             ReviewOrder::DueThenRandom => i64::from(due),
             ReviewOrder::IntervalsAscending => i64::from(c.schedule.interval_days),
@@ -473,8 +471,11 @@ pub fn next_card(queue: &StudyQueue, now_ms: i64) -> Option<QueueEntry> {
         .cloned()
 }
 
-/// New, learning, and review counts for the request, with limits and
-/// burying applied.
-pub fn due_counts(req: &QueueRequest) -> DueCounts {
-    build_queue(req).counts
+/// New, learning, and review counts of the queue, with limits and burying
+/// applied.
+pub fn due_counts<'a>(
+    req: &QueueRequest,
+    cards: impl IntoIterator<Item = &'a QueueCard>,
+) -> DueCounts {
+    build_queue(req, cards).counts
 }

@@ -2,7 +2,7 @@ import { createFileRoute, useNavigate } from '@tanstack/react-router'
 import { type ReactNode, useEffect, useState } from 'react'
 import { core, errorMessage } from '../core/client'
 import { useCore } from '../core/hooks'
-import type { CardRow, DeckView } from '../core/types'
+import type { CardRow, DeckView, SearchCounts, SearchPage, StateFilter } from '../core/types'
 import { dayDate, fmtInt, fmtSecs } from '../lib/format'
 
 export const Route = createFileRoute('/browse')({
@@ -17,17 +17,18 @@ type Tab = 'all' | 'new' | 'learning' | 'review' | 'suspended' | 'archived'
 
 const live = (r: CardRow) => r.status !== 'archived'
 
-const TABS: { tab: Tab; label: string; cls: string; has: (r: CardRow) => boolean }[] = [
-  { tab: 'all', label: 'All', cls: 'c-ink-2', has: live },
-  { tab: 'new', label: 'New', cls: 'c-easy', has: (r) => live(r) && r.phase === 'new' },
-  { tab: 'learning', label: 'Learning', cls: 'c-again', has: (r) => live(r) && (r.phase === 'learning' || r.phase === 'relearning') },
-  { tab: 'review', label: 'Review', cls: 'c-good', has: (r) => live(r) && r.phase === 'review' },
-  { tab: 'suspended', label: 'Suspended', cls: 'c-ink-3', has: (r) => live(r) && r.suspended },
-  // DECK_DESIGN §11: archived cards keep their history and are not studied.
-  { tab: 'archived', label: 'Archived', cls: 'c-ink-3', has: (r) => !live(r) },
+// Each tab is a core state filter; archived cards show only in their tab
+// (DECK_DESIGN §11: archived cards keep their history and are not studied).
+const TABS: { tab: Tab; label: string; cls: string; state: StateFilter | null; count: keyof SearchCounts }[] = [
+  { tab: 'all', label: 'All', cls: 'c-ink-2', state: null, count: 'all' },
+  { tab: 'new', label: 'New', cls: 'c-easy', state: 'new', count: 'new' },
+  { tab: 'learning', label: 'Learning', cls: 'c-again', state: 'learning', count: 'learning' },
+  { tab: 'review', label: 'Review', cls: 'c-good', state: 'review', count: 'review' },
+  { tab: 'suspended', label: 'Suspended', cls: 'c-ink-3', state: 'suspended', count: 'suspended' },
+  { tab: 'archived', label: 'Archived', cls: 'c-ink-3', state: 'archived', count: 'archived' },
 ]
 
-/** Rows drawn at once; the search narrows the rest. */
+/** Rows read and drawn at once; the search narrows the rest. */
 const SHOWN = 500
 
 function dueText(r: CardRow): string {
@@ -53,14 +54,13 @@ function Browse() {
   useEffect(() => setSelected(new Set()), [q, deck, tab])
 
   const decks = useCore(() => core.call<DeckView[]>('decks'), [])
-  // One search; the tabs count and filter its rows.
-  const all = useCore(() => core.call<CardRow[]>('search', { query: { deck: deck || null, text: q || null, include_archived: true } }), [q, deck])
-  const counts = Object.fromEntries(TABS.map((t) => [t.tab, all.data?.filter(t.has).length ?? 0])) as Record<Tab, number>
-  const matching = all.data?.filter(TABS.find((t) => t.tab === tab)!.has)
-  const rows = matching?.slice(0, SHOWN)
+  // One page of the tab's state; the counts of every tab come with it.
+  const state = TABS.find((t) => t.tab === tab)!.state
+  const page = useCore(() => core.call<SearchPage>('search', { query: { deck: deck || null, text: q || null, state, limit: SHOWN } }), [q, deck, state])
+  const rows = page.data?.rows
   const title = (id: string) => decks.data?.find((d) => d.id === id)?.title ?? id
   // Cards that left the list (another device, an action) are not selected.
-  const chosen = matching?.filter((r) => selected.has(r.card_id)) ?? []
+  const chosen = rows?.filter((r) => selected.has(r.card_id)) ?? []
   const toggle = (id: string) => setSelected((s) => {
     const n = new Set(s)
     if (n.has(id)) n.delete(id)
@@ -100,13 +100,13 @@ function Browse() {
               ;(e.currentTarget.parentElement?.children[TABS.indexOf(next)] as HTMLElement | undefined)?.focus()
             }}
           >
-            {t.label} <small className={t.cls}>{all.data ? fmtInt(counts[t.tab]) : ''}</small>
+            {t.label} <small className={t.cls}>{page.data ? fmtInt(page.data.counts[t.count]) : ''}</small>
           </button>
         ))}
       </div>
       {tab === 'archived' && rows?.length ? <p className="t-small">Archived cards keep their schedule and history. Restore a card's note to study it again.</p> : null}
       {chosen.length && tab !== 'archived' ? <Actions cards={chosen} onDone={() => setSelected(new Set())} /> : null}
-      {all.error ? <p className="error-text">{all.error.message}</p> : null}
+      {page.error ? <p className="error-text">{page.error.message}</p> : null}
       {rows && rows.length === 0 ? <p className="t-body">No cards match.</p> : null}
       {rows && rows.length > 0 ? (
         <table className="table">
@@ -163,7 +163,7 @@ function Browse() {
           </tbody>
         </table>
       ) : null}
-      {matching && matching.length > SHOWN ? <p className="t-meta">The first {fmtInt(SHOWN)} of {fmtInt(matching.length)} cards. Search to narrow the list.</p> : null}
+      {page.data && page.data.total > SHOWN ? <p className="t-meta">The first {fmtInt(SHOWN)} of {fmtInt(page.data.total)} cards. Search to narrow the list.</p> : null}
     </main>
   )
 }

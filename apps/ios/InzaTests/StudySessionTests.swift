@@ -117,7 +117,7 @@ final class StudySessionTests: XCTestCase {
         XCTAssertFalse(due.contains(buried))
         XCTAssertFalse(due.contains(suspended))
         XCTAssertNotEqual(session.current?.entry.cardId, suspended)
-        let rows = try await core.call("search", ["query": ["state": "suspended"]], as: [CardRow].self)
+        let rows = try await core.call("search", ["query": ["state": "suspended"]], as: SearchPage.self).rows
         XCTAssertEqual(rows.map(\.cardId), [suspended])
     }
 

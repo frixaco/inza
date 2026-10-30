@@ -38,7 +38,9 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import dev.inza.app.core.CardRow
 import dev.inza.app.core.Phase
+import dev.inza.app.core.SearchCounts
 import dev.inza.app.core.SearchQuery
+import dev.inza.app.core.StateFilter
 import dev.inza.app.core.userMessage
 import dev.inza.app.media.CardMediaRenderer
 import dev.inza.app.ui.components.Badge
@@ -66,14 +68,17 @@ import dev.inza.cardview.theme.LocalInzaColors
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
-/** The browser's tabs. Each filters the one search result, so their counts agree with it. */
-enum class BrowseTab(val label: String, val matches: (CardRow) -> Boolean) {
-    All("All", { true }),
-    New("New", { !it.suspended && it.phase == Phase.New }),
-    Learning("Learning", { !it.suspended && (it.phase == Phase.Learning || it.phase == Phase.Relearning) }),
-    Review("Review", { !it.suspended && it.phase == Phase.Review }),
-    Suspended("Suspended", { it.suspended }),
+/** The browser's tabs: the core's state filters. One search reads the tab's first page and every tab's count. */
+enum class BrowseTab(val label: String, val state: StateFilter?, val count: (SearchCounts) -> Int) {
+    All("All", null, { it.all }),
+    New("New", StateFilter.New, { it.new }),
+    Learning("Learning", StateFilter.Learning, { it.learning }),
+    Review("Review", StateFilter.Review, { it.review }),
+    Suspended("Suspended", StateFilter.Suspended, { it.suspended }),
 }
+
+/** Rows read and shown at once; the search narrows the rest. */
+private const val SHOWN = 500
 
 /** Cards with a text search and state tabs. A card opens its preview and actions (beside the list on tablets). */
 @Composable
@@ -87,12 +92,13 @@ fun BrowseScreen(ctx: ScreenContext, deckId: String?) {
         delay(200) // Let typing settle before searching.
         query = text.trim()
     }
-    val rows by core.observe(deckId, query) { search(SearchQuery(deck = deckId, text = query.ifEmpty { null })) }
+    val page by core.observe(deckId, query, tab) {
+        search(SearchQuery(deck = deckId, text = query.ifEmpty { null }, state = BrowseTab.entries[tab].state, limit = SHOWN))
+    }
     val deckTitle by core.observe(deckId) { deckId?.let { deck(it).title } }
-    val all = rows.value
-    val shown = all?.filter(BrowseTab.entries[tab].matches)
+    val shown = page.value?.rows
     // A card that left the result (deleted, or another search) leaves the preview.
-    val current = selected?.let { id -> all?.firstOrNull { it.cardId == id } }
+    val current = selected?.let { id -> shown?.firstOrNull { it.cardId == id } }
 
     val list = @Composable {
         BrowseList(
@@ -100,9 +106,9 @@ fun BrowseScreen(ctx: ScreenContext, deckId: String?) {
             onText = { text = it },
             tab = tab,
             onTab = { tab = it },
-            counts = BrowseTab.entries.map { t -> all?.count(t.matches) },
+            counts = BrowseTab.entries.map { t -> page.value?.counts?.let(t.count) },
             rows = shown,
-            error = rows.error?.message,
+            error = page.error?.message,
             selected = current?.cardId,
             onSelect = { selected = it.cardId },
         )

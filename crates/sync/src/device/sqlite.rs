@@ -9,7 +9,7 @@ use crate::error::{Result, decode_err};
 use crate::record::{
     BucketContents, CardEvent, CardEventKind, CardState, Field, Record, Rejection, Remap,
 };
-use crate::state::{StateRead, StateStore};
+use crate::state::{StateDump, StateRead, StateStore};
 use crate::types::{EventId, RecordId, RecordKey, RecordType, Status, Version};
 
 /// Creates the state tables with a prefix.
@@ -242,6 +242,89 @@ impl SqliteState<'_> {
             }
         }
         Ok(out)
+    }
+}
+
+impl SqliteState<'_> {
+    /// [`crate::state::dump`] in one ordered scan of each table. The local
+    /// view has no bucket indexes, so 256 reads by bucket scanned each table
+    /// 256 times.
+    pub fn dump(&self) -> Result<StateDump> {
+        let mut buckets: Vec<BucketContents> = (0..=255u8)
+            .map(|bucket| BucketContents {
+                bucket,
+                records: Vec::new(),
+                card_events: Vec::new(),
+                remaps: Vec::new(),
+                rejections: Vec::new(),
+            })
+            .collect();
+        let rtypes: Vec<RecordType> = self
+            .conn
+            .prepare(&self.sql("SELECT DISTINCT rtype FROM {p}records ORDER BY rtype"))?
+            .query_map([], |r| r.get(0))?
+            .collect::<rusqlite::Result<_>>()?;
+        for rtype in rtypes {
+            for (id, rec) in self.records(rtype)? {
+                let key = RecordKey { rtype, id };
+                buckets[usize::from(key.bucket())].records.push((key, rec));
+            }
+        }
+        let mut st = self.conn.prepare(&self.sql(&format!(
+            "SELECT {CARD_EVENT_COLS}, bucket FROM {{p}}card_events ORDER BY event_id"
+        )))?;
+        let mut rows = st.query([])?;
+        while let Some(r) = rows.next()? {
+            let b: u8 = r.get(10)?;
+            buckets[usize::from(b)]
+                .card_events
+                .push(card_event_from(card_event_row(r)?)?);
+        }
+        let mut st = self
+            .conn
+            .prepare(&self.sql("SELECT old, new, seq, bucket FROM {p}remaps ORDER BY old"))?;
+        let mut rows = st.query([])?;
+        while let Some(r) = rows.next()? {
+            let b: u8 = r.get(3)?;
+            buckets[usize::from(b)].remaps.push(Remap {
+                old: RecordId(r.get(0)?),
+                new: RecordId(r.get(1)?),
+                seq: r.get::<_, i64>(2)? as u64,
+            });
+        }
+        let mut st = self.conn.prepare(&self.sql(
+            "SELECT event_id, seq, kind, reason, bucket FROM {p}rejections ORDER BY event_id",
+        ))?;
+        let mut rows = st.query([])?;
+        while let Some(r) = rows.next()? {
+            let b: u8 = r.get(4)?;
+            let event: Vec<u8> = r.get(0)?;
+            buckets[usize::from(b)].rejections.push(Rejection {
+                event: EventId::from_bytes(&event).ok_or_else(|| decode_err("event id"))?,
+                seq: r.get::<_, i64>(1)? as u64,
+                kind: r.get(2)?,
+                reason: r.get(3)?,
+            });
+        }
+        let mut st = self.conn.prepare(
+            &self.sql("SELECT card, schedule, memory, answered FROM {p}card_state ORDER BY card"),
+        )?;
+        let card_states = st
+            .query_map([], |r| {
+                Ok((
+                    RecordId(r.get(0)?),
+                    CardState {
+                        schedule: r.get(1)?,
+                        memory: r.get(2)?,
+                        answered: r.get(3)?,
+                    },
+                ))
+            })?
+            .collect::<rusqlite::Result<_>>()?;
+        Ok(StateDump {
+            buckets,
+            card_states,
+        })
     }
 }
 

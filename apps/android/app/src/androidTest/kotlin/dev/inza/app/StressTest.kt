@@ -100,9 +100,9 @@ class StressTest {
         }
         d.screenshot("stress-home")
 
-        val all = timed("search all cards") { runBlocking { core.search(SearchQuery(deck = deck)) } }
+        val all = timed("search all cards") { runBlocking { core.search(SearchQuery(deck = deck)).rows } }
         assertEquals(notes, all.size)
-        val hit = timed("search one text") { runBlocking { core.search(SearchQuery(deck = deck, text = "Question ${notes - 7} of")) } }
+        val hit = timed("search one text") { runBlocking { core.search(SearchQuery(deck = deck, text = "Question ${notes - 7} of")).rows } }
         assertTrue(hit.isNotEmpty())
 
         // Browse: open, scroll to the end, search.
@@ -158,7 +158,7 @@ class StressTest {
         val deck = timed("import hard cards") {
             runBlocking { core.applyImport(core.prepareImport(file.absolutePath), ImportChoices()).deckId }
         }
-        val rows = runBlocking { core.search(SearchQuery(deck = deck)) }
+        val rows = runBlocking { core.search(SearchQuery(deck = deck)).rows }
         assertEquals(HARD.size, rows.size)
         compose.waitUntil(20_000) { compose.onAllNodes(hasText("Hard cards")).fetchSemanticsNodes().isNotEmpty() }
         compose.onNodeWithText("Hard cards").performClick()

@@ -61,7 +61,7 @@ final class HeavyCardTests: XCTestCase {
             return XCTFail("the heavy deck did not import: \(describe(error).replacingOccurrences(of: "\n", with: " "))")
         }
         let query: [String: any Sendable] = ["deck": deck, "limit": 100]
-        let rows = try await core.call("search", ["query": query], as: [CardRow].self)
+        let rows = try await core.call("search", ["query": query], as: SearchPage.self).rows
         XCTAssertEqual(rows.count, Self.notes.count)
         let window = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.flatMap(\.windows).first)
         if let outputDir { try FileManager.default.createDirectory(at: outputDir, withIntermediateDirectories: true) }
@@ -105,7 +105,7 @@ final class HeavyCardTests: XCTestCase {
         }
         let deck = try await importDeck(at: package, into: core)
         let query: [String: any Sendable] = ["deck": deck, "limit": 10]
-        for row in try await core.call("search", ["query": query], as: [CardRow].self) {
+        for row in try await core.call("search", ["query": query], as: SearchPage.self).rows {
             let shown = try await core.show(card: row.cardId, back: false)
             let view = CardView(frame: .zero)
             view.show(shown.card)

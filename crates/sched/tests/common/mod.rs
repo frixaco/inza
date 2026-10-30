@@ -39,7 +39,6 @@ pub fn input(
         grade,
         day,
         preset: p.clone(),
-        duration_ms: 1_000,
         load_balance: None,
     }
 }
@@ -111,7 +110,7 @@ pub fn qcard(id: &str, note: &str, deck: &str, s: Schedule) -> QueueCard {
         card_id: id.into(),
         note_id: note.into(),
         deck_id: deck.into(),
-        tags: vec![],
+        tags: Vec::new().into(),
         schedule: s,
         flags: CardFlags::default(),
     }
@@ -126,16 +125,45 @@ pub fn deck(id: &str, preset: DeckPreset) -> DeckToday {
     }
 }
 
-pub fn request(cards: Vec<QueueCard>, decks: Vec<DeckToday>, day: DayContext) -> QueueRequest {
-    QueueRequest {
-        cards,
-        decks,
-        tag_filter: vec![],
-        user: UserSettings::default(),
-        user_new_done_today: 0,
-        user_reviews_done_today: 0,
-        day,
+/// A queue request with its cards.
+pub struct Req {
+    pub req: QueueRequest,
+    pub cards: Vec<QueueCard>,
+}
+
+impl std::ops::Deref for Req {
+    type Target = QueueRequest;
+    fn deref(&self) -> &QueueRequest {
+        &self.req
     }
+}
+
+impl std::ops::DerefMut for Req {
+    fn deref_mut(&mut self) -> &mut QueueRequest {
+        &mut self.req
+    }
+}
+
+pub fn request(cards: Vec<QueueCard>, decks: Vec<DeckToday>, day: DayContext) -> Req {
+    Req {
+        req: QueueRequest {
+            decks,
+            tag_filter: vec![],
+            user: UserSettings::default(),
+            user_new_done_today: 0,
+            user_reviews_done_today: 0,
+            day,
+        },
+        cards,
+    }
+}
+
+pub fn queue(r: &Req) -> StudyQueue {
+    build_queue(&r.req, &r.cards)
+}
+
+pub fn counts(r: &Req) -> DueCounts {
+    due_counts(&r.req, &r.cards)
 }
 
 pub fn main_ids(q: &StudyQueue) -> Vec<&str> {

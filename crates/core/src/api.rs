@@ -32,7 +32,7 @@
 //! | `set_due` | `cards`, `spec: DueDateSpec` or a string such as `"0"`, `"1-7"`, `"5!"` | |
 //! | `reposition` | `cards`, `spec: RepositionSpec` | |
 //! | `delete_review_history` | `cards`, `confirm: true` (required) | |
-//! | `search` | `query: SearchQuery` | `[CardRow]` |
+//! | `search` | `query: SearchQuery` (`offset?`, `limit?`: a page) | `SearchPage`: `total`, `counts` per state, `rows: [CardRow]` |
 //! | `stats` | `filter?`, `days?` | `Stats` |
 //! | `card_history` | `card` | `[[time, grade, schedule, live]]` |
 //! | `conflicts` | `open_only?` | `[ConflictEntry]` |

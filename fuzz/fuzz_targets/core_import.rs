@@ -226,7 +226,7 @@ fn all_cards(s: &mut Store) -> Vec<inza_core::CardRow> {
         include_archived: true,
         ..Default::default()
     })
-    .unwrap()
+    .unwrap().rows
 }
 
 fuzz_target!(|input: Input| {

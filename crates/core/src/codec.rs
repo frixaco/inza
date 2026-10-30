@@ -70,8 +70,8 @@ fn as_opt_f(v: &Value) -> Result<Option<f32>> {
 
 /// The compact schedule state of a `review` or `schedule_set` event: a CBOR
 /// array `[phase, due kind, due value, interval days, step secs, remaining
-/// steps, reps, lapses, stability, difficulty, last review day, new
-/// position]`. About 30 bytes.
+/// steps, reps, lapses, stability, difficulty, last review day]`. About
+/// 30 bytes.
 pub fn encode_schedule(s: &Schedule) -> Vec<u8> {
     let phase = match s.phase {
         Phase::New => 0,
@@ -96,7 +96,6 @@ pub fn encode_schedule(s: &Schedule) -> Vec<u8> {
         opt_f(s.memory.map(|m| m.stability)),
         opt_f(s.memory.map(|m| m.difficulty)),
         s.last_review_day.map_or(Value::Null, |d| int(d as i64)),
-        int(s.new_position as i64),
     ]);
     val_bytes(&v)
 }
@@ -106,8 +105,8 @@ pub fn decode_schedule(b: &[u8]) -> Result<Schedule> {
     let Value::Array(a) = v else {
         return Err(Error::Decode("schedule: expected array".into()));
     };
-    if a.len() != 12 {
-        return Err(Error::Decode("schedule: expected 12 items".into()));
+    if a.len() != 11 {
+        return Err(Error::Decode("schedule: expected 11 items".into()));
     }
     let u = |i: usize| -> Result<u32> {
         u32::try_from(as_i64(&a[i])?).map_err(|_| Error::Decode("schedule: range".into()))
@@ -151,7 +150,6 @@ pub fn decode_schedule(b: &[u8]) -> Result<Schedule> {
         lapses: u(7)?,
         memory,
         last_review_day,
-        new_position: u(11)?,
     })
 }
 

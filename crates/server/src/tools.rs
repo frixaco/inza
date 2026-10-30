@@ -94,14 +94,15 @@ pub fn tools() -> Vec<ToolDef> {
         ToolDef {
             name: "search_cards",
             title: "Search cards",
-            description: "Cards that match every given criterion, with their state, due date, interval, and lapses. `state`: new, learning, review, due, suspended, buried, archived.\n\nExample: {\"deck\": \"example/kaishi\", \"state\": \"due\", \"limit\": 50}",
+            description: "Cards that match every given criterion, with their state, due date, interval, and lapses, one page at a time: `rows` after `offset`, at most `limit` (0: all), with `total` matches and `counts` of matches per state. `state`: new, learning, review, due, suspended, buried, archived.\n\nExample: {\"deck\": \"example/kaishi\", \"state\": \"due\", \"limit\": 50}",
             write: false,
             destructive: false,
             schema: obj(
                 json!({"deck": deck, "tags": strs("Tags; a tag includes its children."), "text": {"type": "string"},
                        "state": {"type": "string", "enum": ["new", "learning", "review", "due", "suspended", "buried", "archived"]},
                        "note_type": {"type": "string", "enum": ["prompt_response", "cloze", "occlusion"]},
-                       "include_archived": {"type": "boolean"}, "limit": {"type": "integer", "minimum": 0}}),
+                       "include_archived": {"type": "boolean"}, "offset": {"type": "integer", "minimum": 0},
+                       "limit": {"type": "integer", "minimum": 0}}),
                 &[],
             ),
         },

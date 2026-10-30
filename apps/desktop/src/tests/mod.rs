@@ -219,7 +219,7 @@ impl Harness<'_> {
             state: Some(state),
             ..SearchQuery::default()
         };
-        self.store(|s| s.search(&q).unwrap().len())
+        self.store(|s| s.search(&q).unwrap().rows.len())
     }
 
     pub fn suspended(&mut self) -> usize {

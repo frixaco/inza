@@ -59,7 +59,6 @@ struct Step {
     /// Clock jump before the answer, in seconds (negative: back in time).
     jump: i32,
     grade: u8,
-    duration_ms: u32,
 }
 
 #[derive(Arbitrary, Debug)]
@@ -147,7 +146,6 @@ fuzz_target!(|input: Input| {
             grade,
             day,
             preset: preset.clone(),
-            duration_ms: st.duration_ms,
             load_balance: None,
         };
         let _ = sched::preview_answers(&ai);
@@ -175,15 +173,15 @@ fuzz_target!(|input: Input| {
         schedule = out.schedule;
 
         // The queue with this card never panics.
+        let cards = [QueueCard {
+            card_id: "d:n:".into(),
+            note_id: "n".into(),
+            deck_id: "d".into(),
+            tags: Vec::new().into(),
+            schedule: schedule.clone(),
+            flags: CardFlags::default(),
+        }];
         let req = QueueRequest {
-            cards: vec![QueueCard {
-                card_id: "d:n:".into(),
-                note_id: "n".into(),
-                deck_id: "d".into(),
-                tags: vec![],
-                schedule: schedule.clone(),
-                flags: CardFlags::default(),
-            }],
             decks: vec![DeckToday {
                 deck_id: "d".into(),
                 preset: preset.clone(),
@@ -196,8 +194,8 @@ fuzz_target!(|input: Input| {
             user_reviews_done_today: 0,
             day,
         };
-        let _ = sched::build_queue(&req);
-        let _ = sched::forecast(&req.cards, &day, 30);
+        let _ = sched::build_queue(&req, &cards);
+        let _ = sched::forecast(&cards, &day, 30);
     }
 
     // Set due date text and the action itself.

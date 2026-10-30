@@ -1,6 +1,6 @@
 //! Browse and search, stats, conflicts, and the FSRS optimizer.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 
 use inza_sched::{
     self as sched, CardHistory, Due, ForecastDay, Grade, OptimizeInput, OptimizeResult, Phase,
@@ -13,6 +13,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::codec;
 use crate::error::{Result, invalid, not_found};
+use crate::index::IndexedCard;
 use crate::model::{self, CardRecordView, DeckView, NoteView, RecordStatus};
 use crate::render_map::{note_text, sort_field};
 use crate::schema::{self, CARD, DECK, NOTE};
@@ -51,10 +52,64 @@ pub struct SearchQuery {
     /// Include archived cards (always with `state: archived`).
     #[serde(default)]
     pub include_archived: bool,
-    /// 0: no limit.
+    /// Rows to skip, for paging.
+    #[serde(default)]
+    pub offset: u32,
+    /// Rows to return at most. 0: no limit.
     #[serde(default)]
     pub limit: u32,
 }
+
+/// One page of a search, in card ID order.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct SearchPage {
+    /// Cards that match, before `offset` and `limit`.
+    pub total: u32,
+    /// Cards that match with each `state` in place of the query's, so a
+    /// browser shows a count on each state tab from one search.
+    pub counts: SearchCounts,
+    pub rows: Vec<CardRow>,
+}
+
+/// [`SearchPage::total`] for each value of [`SearchQuery::state`].
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SearchCounts {
+    /// No state filter.
+    pub all: u32,
+    pub new: u32,
+    pub learning: u32,
+    pub review: u32,
+    pub due: u32,
+    pub suspended: u32,
+    pub buried: u32,
+    pub archived: u32,
+}
+
+impl SearchCounts {
+    fn get_mut(&mut self, state: Option<StateFilter>) -> &mut u32 {
+        match state {
+            None => &mut self.all,
+            Some(StateFilter::New) => &mut self.new,
+            Some(StateFilter::Learning) => &mut self.learning,
+            Some(StateFilter::Review) => &mut self.review,
+            Some(StateFilter::Due) => &mut self.due,
+            Some(StateFilter::Suspended) => &mut self.suspended,
+            Some(StateFilter::Buried) => &mut self.buried,
+            Some(StateFilter::Archived) => &mut self.archived,
+        }
+    }
+}
+
+const STATES: [Option<StateFilter>; 8] = [
+    None,
+    Some(StateFilter::New),
+    Some(StateFilter::Learning),
+    Some(StateFilter::Review),
+    Some(StateFilter::Due),
+    Some(StateFilter::Suspended),
+    Some(StateFilter::Buried),
+    Some(StateFilter::Archived),
+];
 
 /// One card in the browser.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -152,6 +207,54 @@ fn type_name(t: u16) -> String {
     .to_string()
 }
 
+/// What a search's state filter looks at of one card.
+struct CardSearchState {
+    phase: Phase,
+    archived: bool,
+    suspended: bool,
+    buried: bool,
+    /// Due today or earlier (learning or review).
+    due: bool,
+}
+
+impl CardSearchState {
+    fn of(c: &IndexedCard, day: &sched::DayContext) -> CardSearchState {
+        let s = &c.queue.schedule;
+        CardSearchState {
+            phase: s.phase,
+            archived: c.status == Status::Archived,
+            suspended: c.queue.flags.suspended,
+            buried: sched::is_buried(c.queue.flags, day.today),
+            due: match (s.phase, s.due) {
+                (Phase::New, _) => false,
+                (_, Due::Day { day: d }) => d <= day.today,
+                (_, Due::At { ms }) => ms < day.next_day_start_ms,
+                _ => false,
+            },
+        }
+    }
+
+    /// True when a search with this state filter shows the card. Archived
+    /// cards show only with `include_archived` or the archived filter.
+    fn shown(&self, state: Option<StateFilter>, include_archived: bool) -> bool {
+        if self.archived && !include_archived && state != Some(StateFilter::Archived) {
+            return false;
+        }
+        match state {
+            None => true,
+            Some(StateFilter::New) => self.phase == Phase::New,
+            Some(StateFilter::Learning) => {
+                matches!(self.phase, Phase::Learning | Phase::Relearning)
+            }
+            Some(StateFilter::Review) => self.phase == Phase::Review,
+            Some(StateFilter::Due) => self.due && !self.suspended && !self.archived,
+            Some(StateFilter::Suspended) => self.suspended,
+            Some(StateFilter::Buried) => self.buried,
+            Some(StateFilter::Archived) => self.archived,
+        }
+    }
+}
+
 /// Encodes a learner-written JSON value with the field's own type, so the
 /// bytes equal what the editor writes for the same value.
 fn typed_value(rtype: u16, f: u32, j: &serde_json::Value) -> Result<Vec<u8>> {
@@ -182,97 +285,94 @@ fn typed_value(rtype: u16, f: u32, j: &serde_json::Value) -> Result<Vec<u8>> {
 }
 
 impl Store {
-    /// Searches cards.
-    pub fn search(&mut self, q: &SearchQuery) -> Result<Vec<CardRow>> {
+    /// Searches cards: one page of rows, the number of matches, and the
+    /// number of matches per state. Cards come from the study index; a
+    /// note is read only for a text or note type criterion and for the
+    /// rows of the page.
+    pub fn search(&mut self, q: &SearchQuery) -> Result<SearchPage> {
         let day = self.today()?;
-        let notes = self.records(NOTE)?;
-        let states = self.card_states()?;
-        let text = q.text.as_ref().map(|t| t.to_lowercase());
-        let mut note_cache: BTreeMap<RecordId, Option<(NoteView, String)>> = BTreeMap::new();
-        let mut out = Vec::new();
-        for (id, rec) in self.records(CARD)? {
-            if rec.status == Status::Deleted {
-                continue;
-            }
-            let archived = rec.status == Status::Archived;
-            if archived && !q.include_archived && q.state != Some(StateFilter::Archived) {
-                continue;
-            }
-            let c = CardRecordView::from_record(&id, &rec);
-            if q.deck.as_ref().is_some_and(|d| *d != c.deck_id) {
-                continue;
-            }
-            let nkey = schema::note_key(&c.deck_id, &c.note_id);
-            let entry = note_cache.entry(nkey.id.clone()).or_insert_with(|| {
-                let r = notes.get(&nkey.id)?;
-                if r.status == Status::Deleted {
-                    return None;
-                }
-                let v = NoteView::from_record(&nkey.id, r).ok()?;
-                let t = note_text(&v.note).to_lowercase();
-                Some((v, t))
-            });
-            let Some((note, ntext)) = entry else { continue };
-            if !sched::matches_tag_filter(&note.note.tags, &q.tags) {
-                continue;
-            }
-            if q.note_type
-                .as_ref()
-                .is_some_and(|t| t != note.note.note_type().as_str())
-            {
-                continue;
-            }
-            if let Some(t) = &text
-                && !ntext.contains(t.as_str())
-            {
-                continue;
-            }
-            let s = self.schedule_of(&c, states.get(&id));
-            let buried = sched::is_buried(c.flags(), day.today);
-            let is_due = match (s.phase, s.due) {
-                (Phase::New, _) => false,
-                (_, Due::Day { day: d }) => d <= day.today,
-                (_, Due::At { ms }) => ms < day.next_day_start_ms,
-                _ => false,
+        let ix = self.index()?;
+        self.reading(|| {
+            let text = q.text.as_ref().map(|t| t.to_lowercase());
+            let cards: Box<dyn Iterator<Item = &IndexedCard>> = match &q.deck {
+                Some(d) => Box::new(ix.deck_cards(d)),
+                None => Box::new(ix.cards()),
             };
-            let ok = match q.state {
-                None => true,
-                Some(StateFilter::New) => s.phase == Phase::New,
-                Some(StateFilter::Learning) => {
-                    matches!(s.phase, Phase::Learning | Phase::Relearning)
-                }
-                Some(StateFilter::Review) => s.phase == Phase::Review,
-                Some(StateFilter::Due) => is_due && !c.suspended && !archived,
-                Some(StateFilter::Suspended) => c.suspended,
-                Some(StateFilter::Buried) => buried,
-                Some(StateFilter::Archived) => archived,
+            // Whether each note matches the text and note type.
+            let mut note_matches: HashMap<&str, bool> = HashMap::new();
+            let mut page = SearchPage {
+                total: 0,
+                counts: SearchCounts::default(),
+                rows: Vec::new(),
             };
-            if !ok {
-                continue;
+            let limit = if q.limit == 0 {
+                usize::MAX
+            } else {
+                q.limit as usize
+            };
+            let mut last_note: Option<(&str, Option<NoteView>)> = None;
+            for c in cards {
+                let card = &c.queue;
+                if ix
+                    .note_status(&card.note_id)
+                    .is_none_or(|s| s == Status::Deleted)
+                    || !sched::matches_tag_filter(&card.tags, &q.tags)
+                {
+                    continue;
+                }
+                if (text.is_some() || q.note_type.is_some())
+                    && !*note_matches.entry(&card.note_id).or_insert_with(|| {
+                        self.note(&card.note_id).is_ok_and(|n| {
+                            q.note_type
+                                .as_ref()
+                                .is_none_or(|t| t == n.note.note_type().as_str())
+                                && text.as_ref().is_none_or(|t| {
+                                    note_text(&n.note).to_lowercase().contains(t.as_str())
+                                })
+                        })
+                    })
+                {
+                    continue;
+                }
+                let state = CardSearchState::of(c, &day);
+                for f in STATES {
+                    if state.shown(f, q.include_archived) {
+                        *page.counts.get_mut(f) += 1;
+                    }
+                }
+                if !state.shown(q.state, q.include_archived) {
+                    continue;
+                }
+                page.total += 1;
+                if page.total <= q.offset || page.rows.len() >= limit {
+                    continue;
+                }
+                if last_note.as_ref().is_none_or(|(k, _)| *k != &*card.note_id) {
+                    last_note = Some((&card.note_id, self.note(&card.note_id).ok()));
+                }
+                let note = last_note.as_ref().and_then(|(_, n)| n.as_ref());
+                let s = &card.schedule;
+                page.rows.push(CardRow {
+                    card_id: card.card_id.to_string(),
+                    deck_id: card.deck_id.to_string(),
+                    note_key: card.note_id.to_string(),
+                    variant: card.card_id[card.note_id.len() + 1..].to_string(),
+                    note_type: note.map_or("", |n| n.note.note_type().as_str()).to_string(),
+                    sort_field: note.map(|n| sort_field(&n.note)).unwrap_or_default(),
+                    tags: card.tags.to_vec(),
+                    phase: s.phase,
+                    due: s.due,
+                    interval_days: s.interval_days,
+                    reps: s.reps,
+                    lapses: s.lapses,
+                    suspended: card.flags.suspended,
+                    buried: state.buried,
+                    status: c.status.into(),
+                    position: c.position,
+                });
             }
-            out.push(CardRow {
-                card_id: c.id.clone(),
-                deck_id: c.deck_id.clone(),
-                note_key: note.key.clone(),
-                variant: c.variant.clone(),
-                note_type: note.note.note_type().as_str().to_string(),
-                sort_field: sort_field(&note.note),
-                tags: note.note.tags.clone(),
-                phase: s.phase,
-                due: s.due,
-                interval_days: s.interval_days,
-                reps: s.reps,
-                lapses: s.lapses,
-                suspended: c.suspended,
-                buried,
-                status: c.status,
-                position: c.position,
-            });
-            if q.limit > 0 && out.len() >= q.limit as usize {
-                break;
-            }
-        }
-        Ok(out)
+            Ok(page)
+        })
     }
 
     /// Stats for some decks (empty filter: all live decks).
@@ -284,7 +384,7 @@ impl Store {
             let ix = self.index()?;
             let cards = crate::study::queue_cards(&ix, &req);
             let mut s = Stats {
-                due: sched::build_queue_of(&req, &cards).counts,
+                due: sched::build_queue(&req, cards.iter().copied()).counts,
                 total_cards: 0,
                 new_cards: 0,
                 learning_cards: 0,
@@ -346,11 +446,6 @@ impl Store {
             ) else {
                 continue;
             };
-            let kind = match b.phase {
-                Phase::New | Phase::Learning => sched::ReviewKind::Learning,
-                Phase::Review => sched::ReviewKind::Review,
-                Phase::Relearning => sched::ReviewKind::Relearning,
-            };
             let last = match b.interval() {
                 sched::Interval::Days { days } => days,
                 sched::Interval::Seconds { .. } => 0,
@@ -358,7 +453,7 @@ impl Store {
             rr.push(sched::RetentionReview {
                 time_ms: time,
                 grade: g,
-                kind,
+                kind: sched::ReviewKind::from_phase(b.phase),
                 last_interval_days: last,
             });
         }

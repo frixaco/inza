@@ -121,6 +121,7 @@ fn collection() -> Collection {
     let cards: Vec<String> = store
         .search(&SearchQuery::default())
         .unwrap()
+        .rows
         .into_iter()
         .map(|r| r.card_id)
         .collect();
@@ -214,6 +215,9 @@ fn study(c: &mut Criterion) {
             s.undo().unwrap();
         })
     });
+    // The clock does not move, so the queue holds a fixed number of
+    // answers. Undo each answer outside the timed part so the queue never
+    // runs out.
     g.bench_function("answer", |b| {
         b.iter_custom(|iters| {
             let mut total = std::time::Duration::ZERO;
@@ -222,12 +226,13 @@ fn study(c: &mut Criterion) {
                 let t = Instant::now();
                 black_box(s.answer(&id, Grade::Good, 3_000, &all).unwrap());
                 total += t.elapsed();
+                s.undo().unwrap();
             }
             total
         })
     });
     g.bench_function("search_all", |b| {
-        b.iter(|| black_box(s.search(&SearchQuery::default()).unwrap()))
+        b.iter(|| black_box(s.search(&SearchQuery::default()).unwrap().rows))
     });
     g.bench_function("stats_all", |b| {
         b.iter(|| black_box(s.stats(&all, 30).unwrap()))

@@ -200,7 +200,8 @@ fn import_study_reimport() {
             text: Some("oxygen".into()),
             ..Default::default()
         })
-        .unwrap();
+        .unwrap()
+        .rows;
     assert_eq!(oxygen.len(), 1);
     let oxygen_before = oxygen[0].clone();
     assert_ne!(oxygen_before.phase, Phase::New);
@@ -365,7 +366,8 @@ fn import_study_reimport() {
             text: Some("oxygen".into()),
             ..Default::default()
         })
-        .unwrap();
+        .unwrap()
+        .rows;
     assert_eq!(
         (ox_after[0].phase, ox_after[0].due, ox_after[0].reps),
         (oxygen_before.phase, oxygen_before.due, oxygen_before.reps)
@@ -558,7 +560,8 @@ fn notes_cards_and_actions() {
             tags: vec!["chem".into()],
             ..Default::default()
         })
-        .unwrap();
+        .unwrap()
+        .rows;
     assert_eq!(rows.len(), 2);
     assert!(
         rows.iter()

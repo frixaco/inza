@@ -122,9 +122,6 @@ pub struct Schedule {
     pub memory: Option<MemoryState>,
     /// Day of the last answer. FSRS uses it for elapsed days.
     pub last_review_day: Option<i32>,
-    /// The new-card position the card had before it was first answered.
-    /// Used to restore the position on forget.
-    pub new_position: u32,
 }
 
 impl Schedule {
@@ -140,7 +137,6 @@ impl Schedule {
             lapses: 0,
             memory: None,
             last_review_day: None,
-            new_position: position,
         }
     }
 
@@ -151,7 +147,7 @@ impl Schedule {
     ///
     /// | `phase` | `due` | `interval_days` | `step_secs` | `remaining_steps` | `memory`, `last_review_day` |
     /// |---|---|---|---|---|---|
-    /// | New | `New`, `position == new_position` | 0 | 0 | 0 | both `None` |
+    /// | New | `New` | 0 | 0 | 0 | both `None` |
     /// | Learning | `At` or `Day` | 0 | ≥ 1 | any | both `Some` |
     /// | Relearning | `At` or `Day` | ≥ 1 | ≥ 1 | any | both `Some` |
     /// | Review | `Day` | ≥ 1 | 0 | 0 | any (`None` after set due date on a new card) |
@@ -175,11 +171,7 @@ impl Schedule {
         };
         let answered = self.memory.is_some() && self.last_review_day.is_some();
         match (self.phase, self.due) {
-            (Phase::New, Due::New { position }) => {
-                check(
-                    position == self.new_position,
-                    "due position is not new_position",
-                )?;
+            (Phase::New, Due::New { .. }) => {
                 check(
                     self.interval_days == 0 && self.step_secs == 0 && self.remaining_steps == 0,
                     "has an interval or steps",
@@ -226,15 +218,14 @@ impl Schedule {
     /// and `due`, also for invalid combinations that storage or sync may
     /// still hold, so no card is lost:
     ///
-    /// - a new card not due as new: a new card at `new_position`;
+    /// - a new card not due as new: a new card at the end of the new-card
+    ///   order;
     /// - a learning, relearning, or review card due as new: due today;
     /// - a review card due at a time: due on the day of that time.
     pub(crate) fn effective_due(&self, day: &DayContext) -> EffectiveDue {
         match (self.phase, self.due) {
             (Phase::New, Due::New { position }) => EffectiveDue::New { position },
-            (Phase::New, _) => EffectiveDue::New {
-                position: self.new_position,
-            },
+            (Phase::New, _) => EffectiveDue::New { position: u32::MAX },
             (Phase::Learning | Phase::Relearning, Due::At { ms }) => EffectiveDue::Intraday { ms },
             (Phase::Learning | Phase::Relearning, Due::Day { day }) => {
                 EffectiveDue::Interday { day }
@@ -323,37 +314,11 @@ pub enum ReviewKind {
 }
 
 impl ReviewKind {
-    pub(crate) fn from_phase(phase: Phase) -> Self {
+    pub fn from_phase(phase: Phase) -> Self {
         match phase {
             Phase::New | Phase::Learning => ReviewKind::Learning,
             Phase::Review => ReviewKind::Review,
             Phase::Relearning => ReviewKind::Relearning,
         }
     }
-}
-
-/// Everything a `review` event stores. The device writes it in the same
-/// transaction as the new schedule (DECK_DESIGN §11, Review history).
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct ReviewEventData {
-    pub card_id: String,
-    /// The device time of the answer, in Unix milliseconds.
-    pub time_ms: i64,
-    pub grade: Grade,
-    /// Passed through from the caller.
-    pub duration_ms: u32,
-    pub kind: ReviewKind,
-    pub before: Schedule,
-    pub after: Schedule,
-    /// The new interval.
-    pub interval: Interval,
-    /// The interval before the answer.
-    pub last_interval: Interval,
-    /// Days since the previous answer.
-    pub elapsed_days: u32,
-    /// Retrievability at the time of the answer, when the card had a memory state.
-    pub retrievability: Option<f32>,
-    pub memory_after: Option<MemoryState>,
-    /// True when this answer made the card a leech.
-    pub leeched: bool,
 }

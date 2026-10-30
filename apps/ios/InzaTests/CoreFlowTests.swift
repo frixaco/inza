@@ -238,7 +238,7 @@ final class CoreFlowTests: XCTestCase {
         XCTAssertEqual(missingAfter, 0)
 
         // The sentence audio and the image show as available on B.
-        let rows = try await b.call("search", ["query": ["deck": deck]], as: [CardRow].self)
+        let rows = try await b.call("search", ["query": ["deck": deck]], as: SearchPage.self).rows
         var shown: [String: MediaInfo] = [:]
         for row in rows {
             for (src, info) in try await b.show(card: row.cardId, back: true).media { shown[src] = info }
@@ -316,7 +316,7 @@ final class CoreFlowTests: XCTestCase {
 
     func testSampleMediaIsStored() async throws {
         let deck = try await importSample()
-        let rows = try await core.call("search", ["query": ["deck": deck]], as: [CardRow].self)
+        let rows = try await core.call("search", ["query": ["deck": deck]], as: SearchPage.self).rows
         var found = false
         for row in rows {
             let shown = try await core.show(card: row.cardId, back: true)

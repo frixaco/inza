@@ -47,7 +47,9 @@ pub mod store;
 pub mod study;
 mod validate;
 
-pub use browse::{CardRow, ConflictEntry, FieldChoice, SearchQuery, StateFilter, Stats};
+pub use browse::{
+    CardRow, ConflictEntry, FieldChoice, SearchCounts, SearchPage, SearchQuery, StateFilter, Stats,
+};
 pub use error::{Error, Result};
 pub use export::ExportOptions;
 pub use hooks::core_hooks;

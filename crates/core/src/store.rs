@@ -127,6 +127,22 @@ CREATE TABLE IF NOT EXISTS core_undo(
         result
     }
 
+    /// Runs the reads of `f` in one read transaction, so that they see one
+    /// state and SQLite takes its file locks once, not for each query
+    /// (with many queries, the locks took most of the time). Inside a
+    /// transaction it only runs `f`.
+    pub(crate) fn reading<T>(&self, f: impl FnOnce() -> Result<T>) -> Result<T> {
+        let c = self.device.connection();
+        if !c.is_autocommit() {
+            return f();
+        }
+        c.execute_batch("BEGIN")?;
+        let result = f();
+        // A read transaction has nothing to keep: end it either way.
+        c.execute_batch("COMMIT")?;
+        result
+    }
+
     /// Commits local changes in one SQLite transaction (§5.4). With `group`,
     /// they form one sync group (§5.3).
     pub(crate) fn commit(&mut self, bodies: Vec<Body>, group: bool) -> Result<Vec<EventId>> {
@@ -177,35 +193,6 @@ CREATE TABLE IF NOT EXISTS core_undo(
     /// All records of one type from the local view, with real versions.
     pub(crate) fn records(&self, rtype: RecordType) -> Result<Records> {
         Ok(self.device.records(rtype)?)
-    }
-
-    /// Derived card states of the local view, by card ID.
-    pub(crate) fn card_states(&self) -> Result<BTreeMap<RecordId, CardState>> {
-        let mut st = self
-            .device
-            .connection()
-            .prepare_cached("SELECT card, schedule, memory, answered FROM l_card_state")?;
-        let rows = st.query_map([], |r| {
-            Ok((
-                r.get::<_, Vec<u8>>(0)?,
-                r.get::<_, Option<Vec<u8>>>(1)?,
-                r.get::<_, Option<Vec<u8>>>(2)?,
-                r.get::<_, bool>(3)?,
-            ))
-        })?;
-        let mut out = BTreeMap::new();
-        for r in rows {
-            let (c, schedule, memory, answered) = r?;
-            out.insert(
-                RecordId(c),
-                CardState {
-                    schedule,
-                    memory,
-                    answered,
-                },
-            );
-        }
-        Ok(out)
     }
 
     /// Live reviews at or after `from_ms`: `(card, time, grade, state before,

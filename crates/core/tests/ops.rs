@@ -314,7 +314,8 @@ fn tags_change_and_rename_with_children() {
             tags: vec!["jlpt/n5".into()],
             ..Default::default()
         })
-        .unwrap();
+        .unwrap()
+        .rows;
     assert_eq!(found.len(), 1);
 
     // change_tags: add and remove on several notes; a tag in both stays.

@@ -26,12 +26,13 @@ import kotlinx.serialization.json.put
 import kotlinx.serialization.json.putJsonArray
 import kotlinx.serialization.json.putJsonObject
 
-/** A browser search (`SearchQuery`). A [limit] of 0 means no limit. */
+/** A browser search (`SearchQuery`): the rows after [offset], at most [limit] (0: all). */
 @Serializable
 data class SearchQuery(
     val deck: String? = null,
     val text: String? = null,
     val state: StateFilter? = null,
+    val offset: Int = 0,
     val limit: Int = 0,
 )
 
@@ -191,9 +192,9 @@ class Core(
 
     // ── Notes and browsing ─────────────────────────────────────────────
 
-    suspend fun search(query: SearchQuery): List<CardRow> = read("search") {
+    suspend fun search(query: SearchQuery): SearchPage = read("search") {
         val args = buildJsonObject { put("query", AppJson.encodeToJsonElement(SearchQuery.serializer(), query)) }
-        decode(ListSerializer(CardRow.serializer()), op("search", args))
+        decode(SearchPage.serializer(), op("search", args))
     }
 
     suspend fun note(key: String): NoteView = read("note") { decode(NoteView.serializer(), op("note", buildJsonObject { put("key", key) })) }

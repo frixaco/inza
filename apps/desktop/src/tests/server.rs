@@ -493,6 +493,7 @@ impl Device {
         self.store()
             .search(&inza_core::SearchQuery::default())
             .unwrap()
+            .rows
             .len()
     }
 }

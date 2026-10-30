@@ -622,6 +622,7 @@ pub enum CardCmd {
 Examples:
   inza card list --deck me/kana
   inza card list --tag jlpt/n5 --state review --limit 20
+  inza card list --deck me/kana --offset 100 --limit 100
   inza card list --text oxygen --json")]
     List {
         #[arg(long)]
@@ -640,6 +641,9 @@ Examples:
         /// Include archived cards.
         #[arg(long)]
         archived: bool,
+        /// Skip this many cards (a page: with --limit).
+        #[arg(long, default_value_t = 0)]
+        offset: u32,
         /// At most this many cards (0: all).
         #[arg(long, default_value_t = 0)]
         limit: u32,
