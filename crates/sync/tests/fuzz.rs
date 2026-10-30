@@ -309,7 +309,13 @@ fn request_item_check_accepts_valid_requests() {
     ] {
         assert!(check_items(b, 100).is_err(), "{b:?}");
     }
-    assert!(check_items(&[0x81; 200].iter().copied().chain([0]).collect::<Vec<_>>(), 1000).is_err());
+    assert!(
+        check_items(
+            &[0x81; 200].iter().copied().chain([0]).collect::<Vec<_>>(),
+            1000
+        )
+        .is_err()
+    );
     assert!(check_items(&[0x83, 0, 0, 0], 3).is_err());
     check_items(&[0x83, 0, 0, 0], 4).unwrap();
 }
