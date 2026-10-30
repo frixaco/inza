@@ -682,43 +682,37 @@ impl CoreOps {
     /// Stores blobs under `blobs/{sha256}` (the server checked the hash
     /// itself, so no staging is needed), before the events that reference
     /// them. The account has the bytes, so it may read the blobs (§10).
+    ///
+    /// As in a media commit, the delete delay of a stored blob restarts
+    /// first ([`crate::db::PgMediaIndex::touch`]): else the media GC could
+    /// delete a blob without references between this check and the
+    /// events that reference it.
     pub async fn put_blobs(&self, account: &AccountId, blobs: Vec<Vec<u8>>) -> OpResult<()> {
         for bytes in blobs {
             let sha = inza_sync::types::sha256(&bytes);
             let mut idx = self.st.store().media();
-            let present = blocking(move || {
+            let stored = blocking(move || {
                 use inza_sync::media::MediaIndex;
+                idx.touch(&sha, now_ms())?;
                 Ok(idx.blob(&sha)?.is_some_and(|b| b.size.is_some()))
             })
             .await?;
-            if !present {
-                let size = bytes.len() as u64;
+            let size = bytes.len() as u64;
+            if !stored {
                 self.st
                     .objects()
                     .put_async(&inza_sync::media::blob_key(&sha), bytes)
                     .await?;
-                let mut idx = self.st.store().media();
-                blocking(move || {
-                    use inza_sync::media::{BlobRow, MediaIndex};
-                    let now = now_ms();
-                    let mut row = idx.blob(&sha)?.unwrap_or(BlobRow {
-                        sha256: sha,
-                        size: None,
-                        ref_count: 0,
-                        zero_since: Some(now),
-                    });
-                    row.size = Some(size);
-                    if row.ref_count == 0 && row.zero_since.is_none() {
-                        row.zero_since = Some(now);
-                    }
-                    idx.put_blob(&row)?;
-                    Ok(())
-                })
-                .await?;
             }
             let idx = self.st.store().media();
             let a = account.clone();
-            blocking(move || Ok(idx.mark_uploaded(&a, &sha)?)).await?;
+            blocking(move || {
+                if !stored {
+                    idx.set_stored(&sha, size, now_ms())?;
+                }
+                Ok(idx.mark_uploaded(&a, &sha)?)
+            })
+            .await?;
         }
         Ok(())
     }
