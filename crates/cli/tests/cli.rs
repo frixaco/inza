@@ -285,24 +285,30 @@ fn export_keeps_ids_and_never_overwrites() {
         (v["zip"].as_bool(), v["files"].as_u64()),
         (Some(false), Some(2))
     );
-    let notes = std::fs::read_to_string(e.dir().join("out/notes/notes.yaml"))
-        .or_else(|_| {
-            let d = std::fs::read_dir(e.dir().join("out/notes")).unwrap();
-            let f = d.into_iter().next().unwrap().unwrap().path();
-            std::fs::read_to_string(f)
-        })
-        .unwrap();
-    assert!(
-        notes.contains("id: a") && !notes.contains("mnemonic"),
-        "{notes}"
-    );
+    // The note files of an exported folder, as one text.
+    let notes = |dir: &str| -> String {
+        let mut files: Vec<_> = std::fs::read_dir(e.dir().join(dir).join("notes"))
+            .unwrap()
+            .map(|f| f.unwrap().path())
+            .collect();
+        files.sort();
+        files
+            .iter()
+            .map(|f| std::fs::read_to_string(f).unwrap())
+            .collect()
+    };
+    let t = notes("out");
+    assert!(t.contains("id: a") && !t.contains("mnemonic"), "{t}");
     e.err(&["deck", "export", "me/p", "out"], "usage");
+    e.ok(&["deck", "export", "me/p", "mine", "--include-personal"]);
+    let t = notes("mine");
+    assert!(t.contains("my mnemonic"), "{t}");
 
     e.ok(&["deck", "export", "me/p", "p.zip", "--include-personal"]);
     e.err(&["deck", "export", "me/p", "p.zip"], "usage");
-    e.ok(&["deck", "export", "me/p", "p.zip", "--force"]);
     let zip = std::fs::read(e.dir().join("p.zip")).unwrap();
     assert!(zip.starts_with(b"PK"));
+    e.ok(&["deck", "export", "me/p", "p.zip", "--force"]);
 
     // The export imports again as an update with nothing changed.
     let p = &e.ok(&["deck", "import", "p.zip", "--preview"])["preview"];
@@ -603,6 +609,7 @@ fn text_lists_show_a_page_and_json_lists_all() {
         assert_eq!(stdout(&e.run(&next)).lines().count(), 3);
     }
     e.err(&["card", "list", "--deck", "me/none"], "not_found");
+    e.err(&["note", "list", "me/none"], "not_found");
 }
 
 #[test]
@@ -675,6 +682,16 @@ fn card_filters_and_schedule_changes() {
     e.ok(&["card", "set-due", "me/p:b:", "--days", "5!"]);
     let rows = e.ok(&["card", "list", "--state", "review"]);
     assert_eq!(card(&rows, "me/p:b:")["interval_days"], 5, "{rows}");
+    e.ok(&[
+        "card",
+        "set-due",
+        "me/p:b:",
+        "--days",
+        "4",
+        "--reset-interval",
+    ]);
+    let rows = e.ok(&["card", "list", "--state", "review"]);
+    assert_eq!(card(&rows, "me/p:b:")["interval_days"], 4, "{rows}");
     let today = day("me/p:a:");
     e.ok(&["card", "set-due", "me/p:b:", "--days", "9-8"]);
     let rows = e.ok(&["card", "list", "--state", "review"]);
@@ -702,7 +719,12 @@ fn card_filters_and_schedule_changes() {
     e.ok(&["card", "forget", "me/p:a:"]);
     let rows = e.ok(&["card", "list", "--state", "new"]);
     assert_eq!(card(&rows, "me/p:a:")["due"]["kind"], "new");
+    assert_eq!(card(&rows, "me/p:a:")["reps"], 1, "{rows}");
     assert_eq!(e.ok(&["card", "history", "me/p:a:"])[0]["grade"], "again");
+    // --reset-counts also sets the answer count to 0.
+    e.ok(&["card", "forget", "me/p:a:", "--reset-counts"]);
+    let rows = e.ok(&["card", "list", "--state", "new"]);
+    assert_eq!(card(&rows, "me/p:a:")["reps"], 0, "{rows}");
 
     // reposition: the given positions, in the cards' current order (as
     // in Anki), not the order of the arguments.
@@ -756,6 +778,17 @@ fn study_one_card_at_a_time() {
         "--note",
         "{id: b, type: prompt_response, prompt: Pb, answer: Ab, hint: Hb}",
     ]);
+    // An unknown deck is an error, as in `card list --deck`; nothing is
+    // answered.
+    for args in [
+        &["study", "--deck", "me/none"][..],
+        &[
+            "study", "--deck", "me/d", "--deck", "me/none", "--grade", "good",
+        ],
+    ] {
+        let msg = e.err(args, "not_found");
+        assert!(msg.contains("me/none"), "{msg}");
+    }
     let v = e.ok(&["study"]);
     assert_eq!(v["card_id"], "me/d:a:");
     assert_eq!(v["counts"]["new"], 2);
@@ -810,9 +843,12 @@ fn tags_change_on_notes_and_rename_with_children() {
     );
 
     for bad in ["a b", "a//b", "a/"] {
-        let o = e.run(&["tags", "add", "--note", "me/p:a", bad, "--json"]);
-        assert_eq!(o.status.code(), Some(1), "{bad}");
+        e.err(&["tags", "add", "--note", "me/p:b", bad], "invalid");
     }
+    assert_eq!(
+        e.ok(&["note", "show", "me/p:b"])["note"]["tags"],
+        serde_json::json!(["jp/jlpt/n5"])
+    );
     e.err(&["tags", "add", "--note", "me/p:none", "x"], "not_found");
 }
 
@@ -840,6 +876,12 @@ fn stats_count_cards_and_todays_answers() {
         (Some(1), Some(0))
     );
     assert_eq!(s["forecast"].as_array().unwrap().len(), 7);
+    // An unknown deck is an error, as in `card list --deck`, not zeros.
+    let msg = e.err(
+        &["stats", "--deck", "me/o", "--deck", "me/none"],
+        "not_found",
+    );
+    assert!(msg.contains("me/none"), "{msg}");
 }
 
 #[test]

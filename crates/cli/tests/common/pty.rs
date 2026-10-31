@@ -32,9 +32,11 @@ impl Pty {
         let slave = unsafe { OwnedFd::from_raw_fd(s) };
         cmd.stdin(Stdio::from(slave.try_clone().unwrap()))
             .stdout(Stdio::from(slave.try_clone().unwrap()))
-            .stderr(Stdio::from(slave))
-            .env_remove("NO_COLOR")
-            .env("TERM", "dumb");
+            .stderr(Stdio::from(slave));
+        // Plain text, so the tests can expect it, unless a test sets TERM.
+        if !cmd.get_envs().any(|(k, _)| k == "TERM") {
+            cmd.env("TERM", "dumb");
+        }
         let child = cmd.spawn().expect("inza runs");
         // `cmd` still holds the slave ends; drop it, so the master reads
         // EOF when the child exits.

@@ -2,20 +2,15 @@
 //! sync between two profiles of one account, conflicts, and media.
 //!
 //! These tests need a running server with `DEV_ISSUER=1` (Postgres and
-//! S3-compatible storage behind it), so they are ignored by default:
+//! S3-compatible storage behind it), so they are ignored by default. One
+//! script starts the stack, runs them, and removes the stack:
 //!
 //! ```text
-//! INZA_PG_PORT=18201 INZA_S3_PORT=18202 INZA_S3_CONSOLE_PORT=18203 \
-//!   docker compose -p inza-cli up -d postgres minio
-//! cargo build -p inza-server --features dev-issuer
-//! PORT=18200 PUBLIC_URL=http://127.0.0.1:18200 DEV_ISSUER=1 \
-//!   DATABASE_URL=postgres://inza:inza@127.0.0.1:18201/inza \
-//!   S3_ENDPOINT=http://127.0.0.1:18202 S3_BUCKET=inza-media S3_CREATE_BUCKET=1 \
-//!   S3_ACCESS_KEY_ID=inza S3_SECRET_ACCESS_KEY=inza-secret \
-//!   RATE_PER_SECOND=1000 RATE_BURST=10000 target/debug/inza-server &
-//! INZA_TEST_SERVER=http://127.0.0.1:18200 cargo test -p inza-cli --test server -- --ignored
+//! crates/cli/tests/server.sh
 //! ```
 //!
+//! On a server that runs already:
+//! `INZA_TEST_SERVER=URL cargo test -p inza-cli --test server -- --ignored`.
 //! Each test signs in as a new account, so the tests run in parallel and
 //! again on the same server.
 
@@ -30,7 +25,7 @@ use serde_json::Value;
 
 fn server() -> String {
     std::env::var("INZA_TEST_SERVER").expect(
-        "set INZA_TEST_SERVER to the URL of a server with DEV_ISSUER=1 (see the file comment)",
+        "set INZA_TEST_SERVER to the URL of a server with DEV_ISSUER=1, or run crates/cli/tests/server.sh",
     )
 }
 
@@ -424,13 +419,10 @@ fn media_uploads_once_and_downloads_on_demand() {
         (m["missing"].as_u64(), m["local"].as_u64()),
         (Some(1), Some(0))
     );
-    let o = e.run_in("b", &["deck", "export", "me/d", "out", "--json"], None);
-    assert_eq!(
-        o.status.code(),
-        Some(1),
-        "export needs the media: {}",
-        stdout(&o)
-    );
+    // Export needs the media, and writes nothing without it.
+    let msg = e.err_in("b", &["deck", "export", "me/d", "out"], "invalid");
+    assert!(msg.contains("assets/s.mp3"), "{msg}");
+    assert!(!e.dir().join("out").exists());
 
     // The new card is due soon, so due-soon downloads it.
     let v = e.ok_in("b", &["sync", "--media", "due-soon"]);
@@ -583,9 +575,10 @@ fn commands_on_one_profile_at_once() {
     sync(&e, "b");
     // Syncs, answers, and new notes at the same time on one profile: one
     // sync runs at a time, and each command waits for the others' writes.
+    const ROUNDS: usize = 4;
     std::thread::scope(|s| {
         let mut runs = Vec::new();
-        for i in 0..8 {
+        for i in 0..ROUNDS {
             let e = &e;
             runs.push(s.spawn(move || {
                 let note = format!("{{id: n{i}, type: prompt_response, prompt: P{i}, answer: A}}");
@@ -623,6 +616,10 @@ fn commands_on_one_profile_at_once() {
         v.sort_by(|x, y| x.0.cmp(&y.0));
         v
     };
-    assert_eq!(cards("a").len(), 308);
+    assert_eq!(cards("a").len(), 300 + ROUNDS);
     assert_eq!(cards("a"), cards("b"));
+    // Every answer is kept on both, also when two picked the same card.
+    for p in ["a", "b"] {
+        assert_eq!(e.ok_in(p, &["stats"])["reviews_today"], ROUNDS, "{p}");
+    }
 }

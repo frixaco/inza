@@ -9,6 +9,10 @@ use crate::text::count;
 
 pub fn run(cx: &mut Ctx, decks: Vec<String>, tags: Vec<String>, days: u32) -> Result {
     let mut s = cx.store()?;
+    // An unknown deck is an error, as in `card list --deck`, not zeros.
+    for d in &decks {
+        s.deck(d)?;
+    }
     let st = s.stats(&StudyFilter { decks, tags }, days)?;
     cx.out.emit(&st, |a| stats_text(&st, a));
     Ok(())

@@ -71,6 +71,7 @@ fn pipes_and_devices_never_block_a_package_read() {
     e.err(&["deck", "import", "deck.zip", "--yes"], "deck");
     let o = e.run(&["deck", "check", "/dev/zero", "--json"]);
     assert_eq!(o.status.code(), Some(1));
+    assert_eq!(json(&o)["problems"][0]["code"], "package.unreadable");
 
     // A note's media file.
     let e = Env::new();
@@ -178,4 +179,27 @@ fn a_broken_config_says_how_to_fix_it() {
     e.ok(&["deck", "list"]);
     let m = e.err(&["sync"], "usage");
     assert!(m.contains("config.json"), "{m}");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_closed_pipe_ends_the_output_quietly() {
+    use std::os::fd::{FromRawFd, OwnedFd};
+    // `inza card list | head -1`, where head is gone before inza writes.
+    let e = Env::new();
+    package(&e, "pkg");
+    e.ok(&["deck", "import", "pkg", "--yes"]);
+    let mut fds = [0; 2];
+    assert_eq!(unsafe { libc::pipe(fds.as_mut_ptr()) }, 0);
+    let (read, write) = unsafe { (OwnedFd::from_raw_fd(fds[0]), OwnedFd::from_raw_fd(fds[1])) };
+    drop(read);
+    for args in [&["card", "list"][..], &["card", "list", "--json"]] {
+        let o = e
+            .command("profile", args)
+            .stdout(write.try_clone().unwrap())
+            .output()
+            .unwrap();
+        let err = String::from_utf8_lossy(&o.stderr);
+        assert_eq!((o.status.code(), err.as_ref()), (Some(0), ""), "{args:?}");
+    }
 }
