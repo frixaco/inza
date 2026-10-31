@@ -1,21 +1,16 @@
-//! Interactive `inza study` on a pseudo-terminal: reveal, grade, and the
-//! session keys (b, s, u) at the front and after the reveal.
+//! `inza` on a pseudo-terminal: the interactive study session (reveal,
+//! grade, and the session keys b, s, u at the front and after the
+//! reveal), the import question, and text styles.
 
 #![cfg(unix)]
 
 mod common;
 
-use std::process::Command;
-
-use common::Env;
 use common::pty::Pty;
+use common::{Env, strings};
 
 fn study(e: &Env) -> Pty {
-    let mut c = Command::new(common::bin());
-    c.arg("study")
-        .current_dir(e.dir())
-        .env("INZA_DATA_DIR", e.profile_dir("profile"));
-    Pty::spawn(c)
+    Pty::spawn(e.command("profile", &["study"]))
 }
 
 fn deck(e: &Env, notes: &[&str]) {
@@ -140,7 +135,10 @@ fn hints_and_typed_answers() {
     t.expect("Type the answer");
     t.line("b");
     let back = t.expect("q quit:");
-    assert!(back.contains("Tisch"), "{back}");
+    assert!(
+        back.contains("Typed: b  (wrong)") && back.contains("Expected: Tisch"),
+        "{back}"
+    );
     t.line("q");
     t.expect("1 card studied.");
     assert_eq!(t.wait(), Some(0));
@@ -196,4 +194,54 @@ fn ctrl_c_ends_the_session_and_keeps_the_answers() {
     assert_eq!(e.ok(&["stats"])["reviews_today"], 1);
     assert_eq!(e.ok(&["card", "history", "me/d:b:"]), serde_json::json!([]));
     assert_eq!(e.ok(&["study"])["card_id"], "me/d:b:");
+}
+
+#[test]
+fn import_asks_at_a_terminal() {
+    let e = Env::new();
+    e.ok(&["deck", "new", "d", "--id", "me/d"]);
+    // No is the default.
+    let mut t = Pty::spawn(e.command("profile", &["deck", "import", "d"]));
+    let preview = t.expect("Apply this import? [y/N]");
+    assert!(preview.contains("as a new deck me/d"), "{preview}");
+    t.line("");
+    t.expect("Nothing changed.");
+    assert_eq!(t.wait(), Some(0));
+    assert_eq!(e.ok(&["deck", "list"]), serde_json::json!([]));
+
+    let mut t = Pty::spawn(e.command("profile", &["deck", "import", "d"]));
+    t.expect("[y/N]");
+    t.line("y");
+    t.expect("Imported me/d");
+    assert_eq!(t.wait(), Some(0));
+    assert_eq!(strings(&e.ok(&["deck", "list"]), "id"), ["me/d"]);
+}
+
+#[test]
+fn styles_only_on_a_terminal_without_no_color() {
+    let e = Env::new();
+    e.ok(&["deck", "create", "me/d", "D"]);
+    let text = |env: &[(&str, &str)]| {
+        let mut c = e.command("profile", &["deck", "list"]);
+        c.envs(env.iter().copied());
+        let mut t = Pty::spawn(c);
+        let out = t.expect("0 / 0 / 0");
+        assert_eq!(t.wait(), Some(0));
+        out
+    };
+    let styled = text(&[("TERM", "xterm")]);
+    assert!(styled.contains("\x1b[2mDECK"), "{styled:?}");
+    for env in [
+        &[("TERM", "xterm"), ("NO_COLOR", "1")][..],
+        &[("TERM", "dumb")],
+    ] {
+        let plain = text(env);
+        assert!(
+            plain.contains("DECK") && !plain.contains('\x1b'),
+            "{env:?}: {plain:?}"
+        );
+    }
+    // Not a terminal: plain.
+    let o = e.run(&["deck", "list"]);
+    assert!(!o.stdout.is_empty() && !o.stdout.contains(&0x1b));
 }

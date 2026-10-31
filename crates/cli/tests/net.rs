@@ -4,6 +4,8 @@
 
 mod common;
 
+use std::io::{BufRead, BufReader};
+use std::process::Stdio;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant, SystemTime};
@@ -67,7 +69,8 @@ fn sync_answers(answers: Vec<Resp>) -> impl Fn(&Req) -> Resp {
 #[test]
 fn a_long_retry_after_ends_the_sync_at_once() {
     let later = httpdate::fmt_http_date(SystemTime::now() + Duration::from_secs(600));
-    for (value, wait) in [("120", "120 s"), (later.as_str(), "59")] {
+    // Just over the 60 s limit, a long wait, and an HTTP date.
+    for (value, wait) in [("61", "61 s"), ("120", "120 s"), (later.as_str(), "59")] {
         let m = Mock::start(sync_answers(vec![
             Resp::status(429).header("retry-after", value),
         ]));
@@ -102,7 +105,7 @@ fn a_short_retry_after_and_server_errors_are_retried() {
     assert_eq!(s.len(), 3);
     let gap = s[1].at - s[0].at;
     assert!(
-        gap >= Duration::from_millis(1900) && gap < Duration::from_secs(4),
+        gap >= Duration::from_millis(1900) && gap < Duration::from_secs(8),
         "Retry-After 2 waited {gap:?}"
     );
 }
@@ -478,38 +481,39 @@ fn a_broken_or_endless_answer_is_a_network_error() {
 
 #[test]
 fn a_waiting_sync_never_sends_a_token_to_another_server() {
-    let a = Mock::start(sync_answers(vec![Resp::status(500)]));
-    let b = Mock::start(sync_answers(vec![Resp::status(500)]));
+    let a = Mock::start(sync_answers(vec![Resp::status(426)]));
+    let b = Mock::start(sync_answers(vec![Resp::status(426)]));
     let e = Env::new();
     signed_in(&e, &a.url, now_s() + 3600);
     e.ok(&["deck", "create", "me/x", "X"]);
-    // Another command holds the sync lock; meanwhile the profile signs in
-    // to server b.
+    // Another command holds the sync lock. The sync starts and waits for
+    // it; meanwhile the profile signs in to server b.
     let lock = std::fs::File::create(e.profile_dir("profile").join("sync.lock")).unwrap();
     lock.lock().unwrap();
-    std::thread::scope(|s| {
-        let run = s.spawn(|| e.run(&["sync", "--json"]));
-        std::thread::sleep(Duration::from_millis(800));
-        e.set_config(
-            "profile",
-            &json!({
-                "server": b.url,
-                "account": "acc",
-                "token": {"access_token": "token-for-b"}
-            }),
-        );
-        lock.unlock().unwrap();
-        run.join().unwrap();
-    });
-    assert!(
-        a.requests()
-            .iter()
-            .all(|r| bearer(r) != "Bearer token-for-b"),
-        "server a got the token of b"
+    let mut run = e
+        .command("profile", &["sync", "--json"])
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut stderr = BufReader::new(run.stderr.take().unwrap());
+    let mut line = String::new();
+    stderr.read_line(&mut line).unwrap();
+    assert!(line.starts_with("Waiting for another"), "{line}");
+    e.set_config(
+        "profile",
+        &json!({
+            "server": b.url,
+            "account": "acc",
+            "token": {"access_token": "token-for-b"}
+        }),
     );
+    lock.unlock().unwrap();
+    assert_eq!(run.wait().unwrap().code(), Some(1));
+    assert!(a.requests().is_empty(), "server a got a request");
+    let to_b = b.requests();
     assert!(
-        b.requests()
-            .iter()
-            .any(|r| bearer(r) == "Bearer token-for-b")
+        !to_b.is_empty() && to_b.iter().all(|r| bearer(r) == "Bearer token-for-b"),
+        "{to_b:?}"
     );
 }

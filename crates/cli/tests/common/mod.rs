@@ -43,8 +43,8 @@ impl Env {
         self.run_in("profile", args, None)
     }
 
-    /// `inza ARGS` on the profile directory `profile`, with `stdin`.
-    pub fn run_in(&self, profile: &str, args: &[&str], stdin: Option<&str>) -> Output {
+    /// `inza ARGS` on the profile directory `profile`, not started yet.
+    pub fn command(&self, profile: &str, args: &[&str]) -> Command {
         let mut c = Command::new(bin());
         c.args(args)
             .current_dir(self.dir())
@@ -52,7 +52,14 @@ impl Env {
             .env_remove("INZA_SERVER")
             .env_remove("INZA_PROFILE")
             .env_remove("INZA_CLIENT_ID")
-            .stdin(Stdio::piped())
+            .env_remove("NO_COLOR");
+        c
+    }
+
+    /// `inza ARGS` on the profile directory `profile`, with `stdin`.
+    pub fn run_in(&self, profile: &str, args: &[&str], stdin: Option<&str>) -> Output {
+        let mut c = self.command(profile, args);
+        c.stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
         let mut child = c.spawn().expect("inza runs");

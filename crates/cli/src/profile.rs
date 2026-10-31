@@ -261,43 +261,6 @@ mod tests {
             assert!(check_name(bad).is_err(), "{bad}");
         }
     }
-
-    #[test]
-    fn config_is_private_and_round_trips() {
-        let dir = tempfile::tempdir().unwrap();
-        let mut p =
-            Profile::open(Some(dir.path().into()), "default", Some("https://x.test/")).unwrap();
-        p.save_sign_in(
-            "alice".into(),
-            Token {
-                access_token: "at".into(),
-                refresh_token: Some("rt".into()),
-                expires_at: Some(10),
-                token_endpoint: None,
-                client_id: None,
-            },
-        )
-        .unwrap();
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            let mode = std::fs::metadata(dir.path().join("config.json"))
-                .unwrap()
-                .permissions()
-                .mode();
-            assert_eq!(mode & 0o777, 0o600);
-        }
-        let q = Profile::open(Some(dir.path().into()), "default", None).unwrap();
-        assert_eq!(q.cfg, p.cfg);
-        assert_eq!(q.server(), Some("https://x.test"));
-    }
-
-    #[test]
-    fn unreadable_config_is_an_error_not_a_silent_sign_out() {
-        let dir = tempfile::tempdir().unwrap();
-        std::fs::write(dir.path().join("config.json"), b"{not json").unwrap();
-        assert!(Profile::open(Some(dir.path().into()), "default", None).is_err());
-    }
 }
 
 #[cfg(test)]

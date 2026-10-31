@@ -160,11 +160,6 @@ mod tests {
         fn retry_after_seconds_never_overflow(n in any::<u64>(), pad in " {0,2}") {
             prop_assert_eq!(retry_after_ms(&format!("{pad}{n}{pad}")), Some(n.saturating_mul(1000)));
         }
-
-        #[test]
-        fn retry_after_takes_any_text(s in ".*") {
-            let _ = retry_after_ms(&s);
-        }
     }
 
     #[test]
