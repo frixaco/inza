@@ -112,8 +112,14 @@ impl Server {
             })
     }
 
+    /// Starts the server and waits until it listens. One server starts at
+    /// a time: two first starts on a new database race in the server's
+    /// own setup (the dev issuer's `CREATE TABLE IF NOT EXISTS`, the
+    /// bucket's create), and the loser exits.
     fn spawn(&mut self) {
-        let child = Command::new(Self::bin())
+        static STARTING: Mutex<()> = Mutex::new(());
+        let _one = STARTING.lock().unwrap_or_else(|e| e.into_inner());
+        let mut child = Command::new(Self::bin())
             .envs(self.env.iter().map(|(k, v)| (k, v)))
             .stdout(Stdio::null())
             .stderr(Stdio::inherit())
@@ -124,14 +130,19 @@ impl Server {
                     Self::bin().display()
                 )
             });
-        self.child = Some(child);
         let end = Instant::now() + Duration::from_secs(30);
         while Instant::now() < end {
             if TcpStream::connect(("127.0.0.1", self.port)).is_ok() {
+                self.child = Some(child);
                 return;
             }
-            std::thread::sleep(Duration::from_millis(50));
+            if let Ok(Some(status)) = child.try_wait() {
+                panic!("the server on {} exited: {status}", self.port);
+            }
+            std::thread::sleep(Duration::from_millis(20));
         }
+        let _ = child.kill();
+        let _ = child.wait();
         panic!("the server did not start on {}", self.port);
     }
 

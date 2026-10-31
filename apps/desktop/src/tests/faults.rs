@@ -181,21 +181,13 @@ fn server_errors_upgrade_required_and_rate_limit() {
         );
     }
 
+    // NeedsAction waits for the learner (sync.rs tests the timer).
     srv.proxy.set(Mode::Respond(426));
     a.sync.now();
     assert!(a.wait_event(5.0, |e| matches!(
         e,
         Event::Finished(Err(e)) if e.kind == SyncErrorKind::NeedsAction && e.message.contains("Update Inza")
     )));
-    a.drain();
-    let from = a.log.len();
-    std::thread::sleep(Duration::from_secs(3));
-    a.drain();
-    assert!(
-        !a.log[from..].iter().any(|e| matches!(e, Event::Started)),
-        "426 waits for the learner: {:?}",
-        &a.log[from..]
-    );
 
     // The real server's rate limit: requests at once until it refuses.
     srv.proxy.set(Mode::Pass);
@@ -243,9 +235,11 @@ fn child() {
         }
         "import" => {
             let pkg = std::env::var("INZA_CHILD_PKG").unwrap();
-            let acct = Account::open(dir).unwrap();
+            let acct = Account::open(dir.clone()).unwrap();
             let prepared = inza_core::import::prepare_path(pkg).unwrap();
             let mut s = acct.open_store().unwrap();
+            // The parent kills from this point on.
+            std::fs::write(dir.join(APPLYING), b"").unwrap();
             s.apply_import(&prepared, &Default::default()).unwrap();
         }
         _ => panic!("unknown child mode {mode}"),
@@ -300,7 +294,7 @@ fn the_app_quits_in_the_middle_of_a_sync() {
     let dir = a.dir.0.clone();
     // The app was running and imported; now it quits for good.
     let prepared_dir = TempDir::new();
-    let path = big_deck(3000).write(&prepared_dir.0);
+    let path = big_deck(8000).write(&prepared_dir.0);
     let prepared = inza_core::import::prepare_path(path).unwrap();
     a.store()
         .apply_import(&prepared, &Default::default())
@@ -314,86 +308,110 @@ fn the_app_quits_in_the_middle_of_a_sync() {
     } = a;
     drop((sync, events));
     srv.proxy.delay(5);
-    let mut before = unacked(&Account::open(dir.clone()).unwrap().open_store().unwrap());
+    let open = || Account::open(dir.clone()).unwrap().open_store().unwrap();
+    let mut before = unacked(&open());
     assert!(before > 0);
-    for wait_ms in [500u64, 2000, 6000, 15000] {
+    // About 9 batches of 1 MiB. Each start resumes: it gets a batch
+    // acked, and the kill comes right after, in the middle of the next
+    // batch.
+    for kill in 0..3 {
         let mut c = spawn_child("sync", &dir, None);
-        std::thread::sleep(Duration::from_millis(wait_ms));
+        let s = open();
+        let end = Instant::now() + Duration::from_secs(120);
+        while unacked(&s) == before {
+            assert!(Instant::now() < end, "no batch acked after kill {kill}");
+            std::thread::sleep(Duration::from_millis(5));
+        }
         c.kill();
-        let s = Account::open(dir.clone()).unwrap().open_store().unwrap();
-        assert!(integrity_ok(&s), "after a kill at {wait_ms} ms");
+        let s = open();
+        assert!(integrity_ok(&s), "after kill {kill}");
         let now = unacked(&s);
+        eprintln!("kill {kill}: {now} unacked of {before}");
         assert!(now <= before, "the outbox grew: {before} → {now}");
-        eprintln!("killed at {wait_ms} ms: {now} unacked of {before}");
+        assert!(
+            now > 0,
+            "the push ended before kill {kill}: too few batches"
+        );
         before = now;
     }
     srv.proxy.delay(0);
     let mut c = spawn_child("sync", &dir, None);
     let end = Instant::now() + Duration::from_secs(240);
-    while unacked(&Account::open(dir.clone()).unwrap().open_store().unwrap()) > 0 {
+    let s = open();
+    while unacked(&s) > 0 {
         assert!(Instant::now() < end, "the last start did not finish");
-        std::thread::sleep(Duration::from_millis(100));
+        std::thread::sleep(Duration::from_millis(20));
     }
     c.kill();
     let mut b = Device::new(&srv.proxy.url, &srv.token(&u));
     assert!(
         b.wait(120.0, |s| s.search(&Default::default()).unwrap().rows.len()
-            == 3000)
+            == 8000)
     );
     drop(keep);
 }
 
-/// The app is killed in the middle of applying an import: the deck is
-/// either not there or complete, never half imported (DECK §11), and the
-/// next import works.
+/// The file an import child writes just before it applies.
+const APPLYING: &str = "applying";
+
+/// Starts an import child on a new account and waits until it applies.
+fn import_child(pkg: &std::path::Path) -> (TempDir, Kid, Instant) {
+    let dir = TempDir::new();
+    Account::open(dir.0.clone()).unwrap().open_store().unwrap();
+    let c = spawn_child("import", &dir.0, Some(pkg));
+    let end = Instant::now() + Duration::from_secs(60);
+    while !dir.0.join(APPLYING).exists() {
+        assert!(Instant::now() < end, "the import child did not start");
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    (dir, c, Instant::now())
+}
+
+/// The app is killed while it applies an import: the deck is either not
+/// there or complete, never half imported (DECK §11), and the next import
+/// works.
 #[test]
 fn the_app_quits_in_the_middle_of_an_import() {
-    // No server needed, but the kill timing needs the slow path of a big
-    // deck, so it runs with the server tests.
+    // No server needed; it runs with the fault tests so the window tests
+    // stay quick.
     if super::server::stack().is_none() {
         return;
     }
+    const N: usize = 5000;
     let tmp = TempDir::new();
-    let path = big_deck(20000).write(&tmp.0);
-    for frac in [0.3f64, 0.6, 0.9] {
-        let acct_dir = TempDir::new();
-        Account::open(acct_dir.0.clone())
-            .unwrap()
-            .open_store()
-            .unwrap();
-        // Time a full import first, to kill at a fraction of it.
-        let t0 = Instant::now();
-        let mut c = spawn_child("import", &acct_dir.0, Some(&path));
-        c.0.wait().unwrap();
-        let full = t0.elapsed();
-        let mut s = Account::open(acct_dir.0.clone())
-            .unwrap()
-            .open_store()
-            .unwrap();
-        assert_eq!(s.search(&Default::default()).unwrap().rows.len(), 20000);
-        drop(s);
-        let acct_dir = TempDir::new();
-        Account::open(acct_dir.0.clone())
-            .unwrap()
-            .open_store()
-            .unwrap();
-        let mut c = spawn_child("import", &acct_dir.0, Some(&path));
-        std::thread::sleep(full.mul_f64(frac));
+    let path = big_deck(N).write(&tmp.0);
+    let counts = |s: &mut Store| {
+        (
+            s.decks().unwrap().len(),
+            s.search(&Default::default()).unwrap().rows.len(),
+        )
+    };
+    // How long the apply takes, to kill at fractions of it.
+    let (dir, mut c, t0) = import_child(&path);
+    c.0.wait().unwrap();
+    let apply = t0.elapsed();
+    let mut s = Account::open(dir.0.clone()).unwrap().open_store().unwrap();
+    assert_eq!(counts(&mut s), (1, N));
+    // The import plans first, outside the transaction (about half of the
+    // apply here), then writes: most kills come in the write.
+    let mut cut = None;
+    for frac in [0.25f64, 0.6, 0.7, 0.8, 0.9, 0.95] {
+        let (dir, mut c, t0) = import_child(&path);
+        std::thread::sleep(apply.mul_f64(frac).saturating_sub(t0.elapsed()));
         c.kill();
-        let mut s = Account::open(acct_dir.0.clone())
-            .unwrap()
-            .open_store()
-            .unwrap();
+        let mut s = Account::open(dir.0.clone()).unwrap().open_store().unwrap();
         assert!(integrity_ok(&s));
-        let cards = s.search(&Default::default()).unwrap().rows.len();
-        let decks = s.decks().unwrap().len();
-        eprintln!("import of {full:?} killed at {frac}: {decks} decks, {cards} cards");
-        assert!(
-            (decks, cards) == (0, 0) || (decks, cards) == (1, 20000),
-            "half imported: {decks} decks, {cards} cards"
-        );
-        let prepared = inza_core::import::prepare_path(&path).unwrap();
-        s.apply_import(&prepared, &Default::default()).unwrap();
-        assert_eq!(s.search(&Default::default()).unwrap().rows.len(), 20000);
+        let got = counts(&mut s);
+        eprintln!("apply of {apply:?} killed at {frac}: {got:?}");
+        assert!(got == (0, 0) || got == (1, N), "half imported: {got:?}");
+        if got == (0, 0) && cut.is_none() {
+            cut = Some((dir, s));
+        }
     }
+    // A quarter of the apply is inside it unless the timed run was 4
+    // times slower than this one.
+    let (_dir, mut s) = cut.expect("every kill came after the apply");
+    let prepared = inza_core::import::prepare_path(&path).unwrap();
+    s.apply_import(&prepared, &Default::default()).unwrap();
+    assert_eq!(counts(&mut s), (1, N));
 }
