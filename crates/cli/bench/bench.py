@@ -16,9 +16,15 @@ wall time, and the highest peak memory. With several `--bin`, the binaries
 take turns for each run of each command, so machine load affects them the
 same way; the load average is in the results.
 
-With `--server` (a server with DEV_ISSUER=1, see crates/cli/tests/server.rs),
-it also times a full push with media, a full pull into an empty profile,
-and a sync with nothing to do, each on a new account.
+With `--server` (a server with DEV_ISSUER=1; default $INZA_TEST_SERVER), it
+also times a full push with media, a full pull into an empty profile, and a
+sync with nothing to do, each on a new account. crates/cli/tests/server.sh
+starts one:
+
+    crates/cli/tests/server.sh --run python3 crates/cli/bench/bench.py --bin ...
+
+A row times only a command that did its work: the collection and the
+results of the timed reads are checked once per binary.
 """
 
 import argparse
@@ -252,6 +258,25 @@ def interactive_study(r, profile, deck, cards):
     return dt / cards
 
 
+def check_collection(r, profile, decks, args):
+    """Fails unless the profile has the whole collection and the filtered
+    reads find something, so no row times a command that did nothing."""
+    rows = r.json(profile, ["deck", "list"])
+    notes = sum(d["notes"] for d in rows)
+    want = args.big + args.small * (len(decks) - 1)
+    if len(rows) != len(decks) or notes != want:
+        raise SystemExit(f"{r.bin}: {len(rows)} decks, {notes} notes; want {len(decks)}, {want}")
+    for cmd in (
+        ["card", "list", "--text", "castle tower", "--limit", "1"],
+        ["card", "list", "--tag", "marker", "--limit", "1"],
+        ["note", "list", "bench/d00", "--tag", "marker", "--limit", "1"],
+    ):
+        if not r.json(profile, cmd):
+            raise SystemExit(f"{r.bin}: inza {' '.join(cmd)} found nothing")
+    if r.json(profile, ["study", "--show-back"]).get("card_id") is None:
+        raise SystemExit(f"{r.bin}: nothing is due")
+
+
 def bench(args):
     work = os.path.abspath(args.work)
     os.makedirs(work, exist_ok=True)
@@ -338,6 +363,7 @@ def bench(args):
     t("study --card ID --grade", "full", ["study", "--card", card, "--grade", "good", "--json"])
     for r in runners:
         copy_profile(r, "full", "read")
+        check_collection(r, "read", decks, args)
 
     note = card.rsplit(":", 1)[0]
     reads = [
@@ -427,6 +453,9 @@ def sync_bench(runners, args, t):
             samples["push"][i].append(r.run("push", ["sync", "--media", "none", "--json"]))
             samples["pull"][i].append(r.run("pull", ["sync", "--media", "all", "--json"]))
             samples["noop"][i].append(r.run("pull", ["sync", "--media", "none", "--json"]))
+            v = json.loads(samples["push"][i][-1][2])
+            if not v["up_to_date"] or v["unsent_changes"] or v["media"]["uploaded"] == 0:
+                raise SystemExit(f"the push did not finish: {v}")
             v = json.loads(samples["pull"][i][-1][2])
             if not v["up_to_date"] or v["media"]["downloaded"] == 0:
                 raise SystemExit(f"the pull did not finish: {v}")
@@ -479,7 +508,8 @@ def main():
     ap.add_argument("--media", type=int, default=2_000)
     ap.add_argument("--answers", type=int, default=30, help="`study --grade` runs")
     ap.add_argument("--tty-cards", type=int, default=15)
-    ap.add_argument("--server", help="a server with DEV_ISSUER=1, for the sync rows")
+    ap.add_argument("--server", default=os.environ.get("INZA_TEST_SERVER"),
+                    help="a server with DEV_ISSUER=1, for the sync rows (default: $INZA_TEST_SERVER)")
     ap.add_argument("--compare", nargs="+", metavar="RESULTS",
                     help="print a before/after table from result files")
     args = ap.parse_args()
