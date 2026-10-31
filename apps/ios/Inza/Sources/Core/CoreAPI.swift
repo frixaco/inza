@@ -53,8 +53,15 @@ extension AppCore {
         try await perform("delete_deck", ["id": id])
     }
 
-    /// The archived notes of a deck (`deck_notes` entries as JSON).
+    /// The archived notes of a deck (`deck_notes` entries as JSON). The
+    /// totals of `note_page` with and without archived notes come from the
+    /// study index, so a deck with no archived note reads no note.
     func archivedNotes(deck: String) async throws -> [JSONValue] {
+        func total(archived: Bool) async throws -> Int? {
+            let query: [String: any Sendable] = ["deck": deck, "include_archived": archived, "limit": 1]
+            return try await call("note_page", ["query": query], as: JSONValue.self)["total"]?.int
+        }
+        guard try await total(archived: true) != total(archived: false) else { return [] }
         let all = try await call("deck_notes", ["id": deck, "include_archived": true], as: [JSONValue].self)
         return all.filter { $0["status"]?.string == "archived" }
     }
