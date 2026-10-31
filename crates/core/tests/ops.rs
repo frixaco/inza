@@ -8,7 +8,9 @@ use common::*;
 use inza_core::sched::{Grade, Phase};
 use inza_core::sync::event::Body;
 use inza_core::sync::types::{RecordId, RecordKey};
-use inza_core::{DeckEdit, Error, RecordStatus, SearchQuery, StudyFilter, model, schema};
+use inza_core::{
+    DeckEdit, Error, NoteQuery, RecordStatus, SearchQuery, Store, StudyFilter, model, schema,
+};
 
 #[test]
 fn decks_create_edit_archive_restore_delete() {
@@ -410,4 +412,53 @@ fn a_full_disk_names_the_cause_and_changes_nothing() {
         .unwrap();
     s.apply_import(&p, &Default::default()).unwrap();
     assert_eq!(s.deck_notes("me/full", false).unwrap().len(), 400);
+}
+
+/// `note_page`: a deck's notes in new-card order (not note ID order), the
+/// hierarchical tag filter, archived notes only on request, and a total
+/// of all matches before the page is cut.
+#[test]
+fn note_pages_follow_new_card_order() {
+    let (mut s, _clock) = new_store();
+    // Package order b, a, c, d: IDs sort differently.
+    let notes = "  - {id: b, type: prompt_response, tags: [jlpt/n5], prompt: P, answer: A}
+  - {id: a, type: prompt_response, tags: [jlptx], prompt: P, answer: A}
+  - {id: c, type: prompt_response, tags: [jlpt], prompt: P, answer: A}
+  - {id: d, type: prompt_response, tags: [jlpt/n4], prompt: P, answer: A}
+";
+    import(&mut s, &package("me/p", "P", notes), &Default::default());
+    s.create_deck(Some("me/q"), "Q").unwrap();
+    s.create_note("me/q", basic("a", "x", "y"), &Default::default())
+        .unwrap();
+    s.archive_note("me/p:d").unwrap();
+    let page = |s: &Store, tags: &[&str], archived: bool, offset: u32, limit: u32| {
+        let p = s
+            .note_page(&NoteQuery {
+                deck: "me/p".into(),
+                tags: tags.iter().map(|t| t.to_string()).collect(),
+                include_archived: archived,
+                offset,
+                limit,
+            })
+            .unwrap();
+        let ids: Vec<String> = p.notes.iter().map(|n| n.note_id.clone()).collect();
+        (p.total, ids)
+    };
+    assert_eq!(page(&s, &[], false, 0, 0), (3, ids(&["b", "a", "c"])));
+    assert_eq!(page(&s, &[], true, 0, 0), (4, ids(&["b", "a", "c", "d"])));
+    assert_eq!(page(&s, &["jlpt"], true, 0, 0), (3, ids(&["b", "c", "d"])));
+    assert_eq!(page(&s, &[], true, 1, 2), (4, ids(&["a", "c"])));
+    assert_eq!(page(&s, &[], true, 4, 2), (4, ids(&[])));
+    assert_eq!(
+        s.deck_notes("me/p", true)
+            .unwrap()
+            .iter()
+            .map(|n| n.note_id.clone())
+            .collect::<Vec<_>>(),
+        ids(&["b", "a", "c", "d"])
+    );
+}
+
+fn ids(v: &[&str]) -> Vec<String> {
+    v.iter().map(|s| s.to_string()).collect()
 }

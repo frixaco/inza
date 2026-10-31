@@ -2,8 +2,7 @@
 
 use std::collections::BTreeMap;
 
-use inza_core::sched::matches_tag_filter;
-use inza_core::{CardChanges, CardRecordView, NoteView, RecordStatus, deck as format};
+use inza_core::{CardChanges, CardRecordView, NoteQuery, NoteView, RecordStatus, deck as format};
 use serde::Serialize;
 use serde_json::json;
 
@@ -149,8 +148,7 @@ fn show(cx: &mut Ctx, key: &str) -> Result {
     Ok(())
 }
 
-/// One page of a deck's notes, in new-card order. The core has no note
-/// paging; the page is cut here.
+/// One page of a deck's notes, in new-card order.
 fn list(
     cx: &mut Ctx,
     deck: &str,
@@ -161,18 +159,16 @@ fn list(
 ) -> Result {
     let s = cx.store()?;
     s.deck(deck)?;
-    let mut notes = s.deck_notes(deck, archived)?;
-    notes.retain(|n| matches_tag_filter(&n.note.tags, tags));
-    let total = notes.len();
-    let page: Vec<NoteView> = notes
-        .into_iter()
-        .skip(offset as usize)
-        .take(match cx.out.limit(limit) {
-            0 => usize::MAX,
-            n => n as usize,
-        })
-        .collect();
-    cx.out.emit(&page, |a| note_table(&page, offset, total, a));
+    let page = s.note_page(&NoteQuery {
+        deck: deck.to_string(),
+        tags: tags.to_vec(),
+        include_archived: archived,
+        offset,
+        limit: cx.out.limit(limit),
+    })?;
+    cx.out.emit(&page.notes, |a| {
+        note_table(&page.notes, offset, page.total as usize, a)
+    });
     Ok(())
 }
 

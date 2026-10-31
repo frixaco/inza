@@ -127,6 +127,18 @@ impl StudyIndex {
             .map(|(_, c)| c)
     }
 
+    /// The notes of a deck (deleted ones too): key, status, and tags.
+    pub fn deck_notes<'a>(
+        &'a self,
+        deck: &str,
+    ) -> impl Iterator<Item = (&'a str, Status, &'a [String])> + 'a {
+        let prefix = format!("{deck}:");
+        self.notes
+            .iter()
+            .filter(move |(k, _)| k.starts_with(&prefix))
+            .map(|(k, n)| (&**k, n.status, &*n.tags))
+    }
+
     /// The status of a note, if it exists.
     pub fn note_status(&self, key: &str) -> Option<Status> {
         self.notes.get(key).map(|n| n.status)

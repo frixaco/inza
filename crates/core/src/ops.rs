@@ -33,6 +33,31 @@ pub struct DeckEdit {
     pub preset: Option<String>,
 }
 
+/// A page of a deck's notes ([`Store::note_page`]).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NoteQuery {
+    pub deck: String,
+    /// Hierarchical: `jlpt` matches `jlpt/n5`. A note matches one of them.
+    #[serde(default)]
+    pub tags: Vec<String>,
+    #[serde(default)]
+    pub include_archived: bool,
+    /// Notes to skip, for paging.
+    #[serde(default)]
+    pub offset: u32,
+    /// Notes to return at most. 0: no limit.
+    #[serde(default)]
+    pub limit: u32,
+}
+
+/// One page of a deck's notes.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct NotePage {
+    /// Notes that match, before `offset` and `limit`.
+    pub total: u32,
+    pub notes: Vec<model::NoteView>,
+}
+
 /// Every asset path a note's media names, including the occlusion image.
 pub fn note_media_srcs(n: &deck::Note) -> BTreeSet<String> {
     let mut out = BTreeSet::new();
@@ -900,40 +925,75 @@ impl Store {
         Ok(())
     }
 
-    /// Notes of a deck, live and archived, in new-card order.
+    /// Notes of a deck, live (and archived), in new-card order.
     pub fn deck_notes(
         &self,
         deck_id: &str,
         include_archived: bool,
     ) -> Result<Vec<model::NoteView>> {
-        let prefix = format!("{deck_id}:");
-        let cards = self.records(CARD)?;
-        let mut first_pos: BTreeMap<String, u32> = BTreeMap::new();
-        for (id, r) in cards
-            .range(RecordId(prefix.clone().into_bytes())..)
-            .take_while(|(id, _)| id.0.starts_with(prefix.as_bytes()))
-        {
-            let c = CardRecordView::from_record(id, r);
-            let e = first_pos.entry(c.note_id.clone()).or_insert(u32::MAX);
-            *e = (*e).min(c.position);
-        }
-        let mut out = Vec::new();
-        for (id, r) in self.records(NOTE)? {
-            if !id.0.starts_with(prefix.as_bytes()) {
-                continue;
+        Ok(self
+            .note_page(&NoteQuery {
+                deck: deck_id.to_string(),
+                include_archived,
+                ..NoteQuery::default()
+            })?
+            .notes)
+    }
+
+    /// One page of a deck's notes, in new-card order: by the first
+    /// position of a note's cards, then by note ID. The order and the tags
+    /// come from the study index; only the notes of the page are read.
+    pub fn note_page(&self, q: &NoteQuery) -> Result<NotePage> {
+        let keys: Vec<String> = {
+            let ix = self.index()?;
+            let mut first: BTreeMap<&str, u32> = BTreeMap::new();
+            for c in ix.deck_cards(&q.deck) {
+                let e = first.entry(&c.queue.note_id).or_insert(u32::MAX);
+                *e = (*e).min(c.position);
             }
-            if r.status == Status::Deleted || (!include_archived && r.status == Status::Archived) {
-                continue;
-            }
-            out.push(model::NoteView::from_record(&id, &r)?);
-        }
-        out.sort_by_key(|n| {
-            (
-                first_pos.get(&n.note_id).copied().unwrap_or(u32::MAX),
-                n.note_id.clone(),
-            )
-        });
-        Ok(out)
+            let mut notes: Vec<(u32, &str)> = ix
+                .deck_notes(&q.deck)
+                .filter(|&(_, status, tags)| {
+                    let shown = match status {
+                        Status::Live => true,
+                        Status::Archived => q.include_archived,
+                        Status::Deleted => false,
+                    };
+                    shown && inza_sched::matches_tag_filter(tags, &q.tags)
+                })
+                .map(|(key, _, _)| (first.get(key).copied(), key))
+                .map(|(pos, key)| match pos {
+                    Some(p) => Ok((p, key)),
+                    // All its cards are deleted (an archived note's
+                    // unanswered cards): their records keep the position.
+                    None => Ok((
+                        self.note_cards(key)?
+                            .iter()
+                            .map(|c| c.position)
+                            .min()
+                            .unwrap_or(u32::MAX),
+                        key,
+                    )),
+                })
+                .collect::<Result<_>>()?;
+            notes.sort_unstable();
+            notes.into_iter().map(|(_, k)| k.to_string()).collect()
+        };
+        let limit = match q.limit {
+            0 => usize::MAX,
+            n => n as usize,
+        };
+        let notes = self.reading(|| {
+            keys.iter()
+                .skip(q.offset as usize)
+                .take(limit)
+                .map(|k| self.note(k))
+                .collect()
+        })?;
+        Ok(NotePage {
+            total: keys.len() as u32,
+            notes,
+        })
     }
 
     pub(crate) fn deck_records_exist(&self, id: &str) -> Result<Option<Record>> {
