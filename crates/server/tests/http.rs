@@ -886,6 +886,124 @@ fn web_app_static_files_and_health() {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
+/// The headers of a real client build of `apps/web` (`bun run build`):
+/// every file it has is served with the type the browser needs
+/// (`WebAssembly.instantiateStreaming` refuses WASM of another type) and
+/// the right cache rule, and client routes get the app shell. The build
+/// is in `INZA_TEST_WEB_DIR`, else in `apps/web/dist/client`; without one,
+/// the test says so and passes.
+#[test]
+fn web_app_headers_on_a_real_build() {
+    let dir = std::env::var_os("INZA_TEST_WEB_DIR")
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|| {
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../apps/web/dist/client")
+        });
+    if !dir.join("index.html").exists() {
+        eprintln!("no web build in {}: skipped", dir.display());
+        return;
+    }
+    let ts = TestServer::start_with(Options {
+        web_dir: Some(dir.clone()),
+        ..Options::default()
+    });
+    let get = |p: &str| {
+        let r = ts
+            .http
+            .get(format!("{}{p}", ts.url))
+            .header("accept-encoding", "br")
+            .send()
+            .unwrap();
+        let h = |n: &str| {
+            r.headers()
+                .get(n)
+                .map(|v| v.to_str().unwrap().to_string())
+                .unwrap_or_default()
+        };
+        (
+            r.status().as_u16(),
+            h("content-type"),
+            h("cache-control"),
+            h("content-encoding"),
+        )
+    };
+    let shell = std::fs::read(dir.join("index.html")).unwrap();
+    for p in ["/", "/study", "/deck/example%2Fkaishi", "/settings"] {
+        let (status, ct, cache, _) = get(p);
+        assert_eq!(status, 200, "{p}");
+        assert!(ct.starts_with("text/html"), "{p}: {ct}");
+        assert_eq!(cache, "no-cache", "{p}");
+    }
+    assert_eq!(
+        ts.http
+            .get(format!("{}/study", ts.url))
+            .send()
+            .unwrap()
+            .bytes()
+            .unwrap(),
+        shell
+    );
+    let types = [
+        ("js", "text/javascript"),
+        ("css", "text/css"),
+        ("wasm", "application/wasm"),
+        ("woff2", "font/woff2"),
+        // Browsers load fonts of either type.
+        ("woff", "application/font-woff"),
+        ("svg", "image/svg+xml"),
+        ("html", "text/html"),
+    ];
+    let mut seen = std::collections::BTreeMap::<String, usize>::new();
+    let mut files = vec![dir.clone()];
+    while let Some(d) = files.pop() {
+        for e in std::fs::read_dir(&d).unwrap() {
+            let p = e.unwrap().path();
+            if p.is_dir() {
+                files.push(p);
+                continue;
+            }
+            let rel = p
+                .strip_prefix(&dir)
+                .unwrap()
+                .to_string_lossy()
+                .replace('\\', "/");
+            let ext = p
+                .extension()
+                .unwrap_or_default()
+                .to_string_lossy()
+                .to_string();
+            let (status, ct, cache, enc) = get(&format!("/{rel}"));
+            let len = std::fs::metadata(&p).unwrap().len();
+            assert_eq!(status, 200, "{rel}");
+            let want = types
+                .iter()
+                .find(|(e, _)| *e == ext)
+                .unwrap_or_else(|| panic!("{rel}: a file type the test does not know"))
+                .1;
+            assert!(ct.starts_with(want), "{rel}: {ct}, not {want}");
+            let hashed = rel.starts_with("assets/");
+            let want_cache = if hashed {
+                "public, max-age=31536000, immutable"
+            } else {
+                "no-cache"
+            };
+            assert_eq!(cache, want_cache, "{rel}");
+            // Text and WASM are compressed; fonts are compressed already.
+            if ["js", "css", "wasm", "html", "svg"].contains(&ext.as_str()) && len > 1024 {
+                assert_eq!(enc, "br", "{rel}");
+            }
+            *seen.entry(ext).or_default() += 1;
+        }
+    }
+    eprintln!("checked the headers of {seen:?}");
+    for ext in ["js", "css", "wasm", "html"] {
+        assert!(seen.contains_key(ext), "the build has no .{ext} file");
+    }
+    // A file the build does not have is 404 under /assets/, the shell
+    // elsewhere.
+    assert_eq!(get("/assets/no-such-file-0000.js").0, 404);
+}
+
 // ---- restore: new epoch ----
 
 #[test]
@@ -2416,3 +2534,91 @@ fn a_staged_object_changed_during_commit_never_becomes_a_blob() {
     }
 }
 
+/// The server starts on an empty database, also with two instances at
+/// once, and on a database of each older schema (the migrations up to k,
+/// with an account in it): every one ends with the same schema, the
+/// account is kept, and the server syncs on it.
+#[test]
+fn migrations_from_an_empty_database_and_every_older_schema() {
+    use sqlx_core::migrate::Migrator;
+    let rt = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .enable_all()
+        .build()
+        .unwrap();
+    let all = inza_server::db::migrator();
+    let n = all.migrations.len();
+    let schema = |db: &str| {
+        psql(
+            db,
+            "SELECT string_agg(x, E'\\n' ORDER BY x) FROM (
+               SELECT table_name || '.' || column_name || ' ' || data_type || ' '
+                      || is_nullable || ' ' || coalesce(column_default, '') AS x
+                 FROM information_schema.columns WHERE table_schema = 'public'
+               UNION ALL SELECT indexdef FROM pg_indexes WHERE schemaname = 'public'
+               UNION ALL SELECT conrelid::regclass || ' ' || pg_get_constraintdef(oid)
+                 FROM pg_constraint WHERE connamespace = 'public'::regnamespace) s",
+        )
+    };
+    let versions = |db: &str| {
+        psql(
+            db,
+            "SELECT string_agg(version || ':' || success, ',' ORDER BY version) FROM _sqlx_migrations",
+        )
+    };
+    let (empty, url) = new_database();
+    rt.block_on(async {
+        let (a, b) = tokio::join!(
+            inza_server::db::connect(&url, 2),
+            inza_server::db::connect(&url, 2)
+        );
+        a.unwrap();
+        b.unwrap();
+    });
+    // (The dev issuer adds a table of its own when the server starts.)
+    drop(TestServer::start_with(Options {
+        db: Some((empty.clone(), url)),
+        ..Options::default()
+    }));
+    let want = schema(&empty);
+    assert!(want.contains("idempotency_created"), "{want}");
+    let all_done = (1..=n)
+        .map(|v| format!("{v}:true"))
+        .collect::<Vec<_>>()
+        .join(",");
+    assert_eq!(versions(&empty), all_done);
+
+    for k in 1..n {
+        let (db, url) = new_database();
+        rt.block_on(async {
+            let pool = sqlx_postgres::PgPool::connect(&url).await.unwrap();
+            Migrator {
+                migrations: all.migrations[..k].to_vec().into(),
+                ..Migrator::DEFAULT
+            }
+            .run(&pool)
+            .await
+            .unwrap();
+            pool.close().await;
+        });
+        psql(
+            &db,
+            "INSERT INTO accounts (account_id, jumps, created_at) VALUES ('old', '\\x80', 0)",
+        );
+        let ts = TestServer::start_with(Options {
+            db: Some((db.clone(), url)),
+            ..Options::default()
+        });
+        assert_eq!(schema(&db), want, "from schema {k}");
+        assert_eq!(versions(&db), all_done, "from schema {k}");
+        let tok = ts.token("old");
+        let mut d = device(hooks(), 60 + k as u64);
+        create(&mut d, "n", "after the migration");
+        sync_done(&mut d, &mut ts.transport(&tok));
+        assert_eq!(
+            ts.psql("SELECT head_seq FROM accounts WHERE account_id = 'old'"),
+            "1",
+            "from schema {k}"
+        );
+    }
+}
