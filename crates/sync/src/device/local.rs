@@ -47,6 +47,13 @@ pub(super) fn rebuild_local(
     keys: Option<BTreeSet<RecordKey>>,
 ) -> Result<()> {
     let ct = hooks.schema.card_type;
+    // Nothing in the confirmed state changed: the local view, the
+    // confirmed state plus the outbox, is still right. (A pull of the
+    // pending events of a large group touches nothing, and decoding the
+    // whole outbox for each such round made a push quadratic.)
+    if keys.as_ref().is_some_and(|k| k.is_empty()) {
+        return Ok(());
+    }
     let events = unconfirmed_events(c)?;
     let full = keys.is_none() || events.iter().any(|e| e.kind() == Kind::CardRemap);
     if full {
@@ -62,9 +69,6 @@ pub(super) fn rebuild_local(
         return Ok(());
     }
     let mut keys = keys.unwrap_or_default();
-    if keys.is_empty() {
-        return Ok(());
-    }
     // Close the key set over the outbox events.
     let mut touched = Vec::with_capacity(events.len());
     {

@@ -6,7 +6,7 @@ use std::collections::BTreeSet;
 use rusqlite::{Connection, params};
 
 use super::local::rebuild_local;
-use super::outbox::{OutboxRow, mark_acked, outbox_row, outbox_rows, set_confirmed};
+use super::outbox::{OUTBOX_COLS, mark_acked, outbox_from, outbox_row, outbox_rows, set_confirmed};
 use super::sqlite::SqliteState;
 use super::{Device, MAX_ROUNDS, Next, SyncReport, SyncState, Transport, load_state, save_state};
 use crate::check::touched_keys;
@@ -50,27 +50,34 @@ impl Device {
     pub fn build_request(&mut self) -> Result<SyncRequest> {
         let st = self.state()?;
         let retired = self.retired_ids(&st)?;
-        let rows: Vec<OutboxRow> = outbox_rows(&self.conn, "acked_at IS NULL", &[])?
-            .into_iter()
-            .filter(|r| r.id.device == st.device_id || retired.contains(&r.id.device))
-            .collect();
-        let mut batch = Vec::new();
+        // The rows are read only up to the first that does not fit: the
+        // outbox of a large import holds far more than one batch.
+        let mut q = self.conn.prepare_cached(&format!(
+            "SELECT {OUTBOX_COLS} FROM outbox WHERE acked_at IS NULL ORDER BY ord"
+        ))?;
+        let mut rows = q.query_map([], outbox_from)?;
+        let mut batch: Vec<Vec<u8>> = Vec::new();
         let mut ids = Vec::new();
         let mut size = 0;
-        for r in &rows {
+        let mut complete = true;
+        for r in &mut rows {
+            let r = r?.into_row()?;
+            if r.id.device != st.device_id && !retired.contains(&r.id.device) {
+                continue;
+            }
             if !batch.is_empty()
                 && (size + r.bytes.len() > MAX_BATCH_BYTES || batch.len() >= MAX_BATCH_EVENTS)
             {
+                complete = false;
                 break;
             }
             size += r.bytes.len();
-            batch.push(r.bytes.clone());
+            batch.push(r.bytes);
             ids.push(r.id);
         }
-        self.in_flight = Some(InFlight {
-            complete: ids.len() == rows.len(),
-            ids,
-        });
+        drop(rows);
+        drop(q);
+        self.in_flight = Some(InFlight { complete, ids });
         Ok(SyncRequest {
             protocol: PROTOCOL_VERSION,
             client_version: self.cfg.client_version.clone(),
@@ -346,10 +353,11 @@ impl Device {
                     })?
                     .collect::<rusqlite::Result<_>>()?
                 };
+                let outs = pe.outcome.members(env.id.device);
                 for (dev, dseq, _, b) in &members {
                     let dev = DeviceId::from_slice(dev).ok_or_else(|| decode_err("device id"))?;
                     let id = EventId::new(dev, *dseq as u64);
-                    let o = pe.outcome.member(env.id.device, &id).cloned();
+                    let o = outs.get(&id).map(|o| (*o).clone());
                     applied.push((id, b.clone(), o));
                 }
                 applied.push((env.id, bytes.clone(), Some(pe.outcome.clone())));
@@ -420,16 +428,41 @@ impl Device {
         cursor: Seq,
         pr: &mut PullResult,
     ) -> Result<()> {
-        let rows = outbox_rows(
-            tx,
-            "in_confirmed=0 AND seq IS NOT NULL AND seq <= ?1",
-            &[&(cursor as i64)],
-        )?;
-        let mut evs = Vec::new();
-        for r in rows {
-            if r.outcome.as_ref().is_some_and(|o| o.is_pending()) {
-                continue;
+        // The pending events of an incomplete group stay here round after
+        // round: read only their outcomes, and the bytes of the rows that
+        // are confirmed now.
+        let ready: Vec<EventId> = {
+            let mut q = tx.prepare_cached(
+                "SELECT device_id, device_seq, outcome FROM outbox
+                 WHERE in_confirmed=0 AND seq IS NOT NULL AND seq <= ?1 ORDER BY ord",
+            )?;
+            let rows = q.query_map(params![cursor as i64], |r| {
+                Ok((
+                    r.get::<_, Vec<u8>>(0)?,
+                    r.get::<_, i64>(1)?,
+                    r.get::<_, Option<Vec<u8>>>(2)?,
+                ))
+            })?;
+            let mut ready = Vec::new();
+            for r in rows {
+                let (device, seq, outcome) = r?;
+                if let Some(o) = outcome
+                    && Outcome::from_bytes(&o)?.is_pending()
+                {
+                    continue;
+                }
+                let device =
+                    DeviceId::from_slice(&device).ok_or_else(|| decode_err("device id"))?;
+                ready.push(EventId::new(device, seq as u64));
             }
+            ready
+        };
+        let mut evs = Vec::new();
+        for id in ready {
+            // An earlier group end of this response confirmed it.
+            let Some(r) = outbox_row(tx, &id)?.filter(|r| !r.in_confirmed) else {
+                continue;
+            };
             if let (Some(g), true) = (r.group_id, r.group_end) {
                 for m in outbox_rows(tx, "group_id=?1 AND in_confirmed=0", &[&g.to_vec()])? {
                     set_confirmed(tx, &m.id)?;

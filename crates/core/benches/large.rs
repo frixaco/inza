@@ -18,8 +18,9 @@ use inza_core::import;
 use inza_core::render::Side;
 use inza_core::sched::{Due, Grade, Phase, Schedule};
 use inza_core::sync::event::Body;
-use inza_core::sync::sim::TestEnv;
-use inza_core::sync::types::RecordId;
+use inza_core::sync::server::{MemServerStore, Server, ServerConfig};
+use inza_core::sync::sim::{DirectTransport, TestEnv};
+use inza_core::sync::types::{AccountId, Epoch, RecordId};
 use inza_core::{ImportChoices, SearchQuery, Store, StudyFilter};
 
 const DECKS: usize = 5;
@@ -276,5 +277,42 @@ fn importing(c: &mut Criterion) {
     g.finish();
 }
 
-criterion_group!(benches, study, importing);
+/// A first push of a whole collection: one import group of `notes()`
+/// notes, sent in 1 MiB batches to the in-memory server. A round that read
+/// or decoded the whole outbox, or a group outcome looked up per member,
+/// made it quadratic.
+fn pushing(c: &mut Criterion) {
+    let prepared = import::prepare(&package("bench/push", notes(), 0)).unwrap();
+    let mut g = c.benchmark_group("sync");
+    g.sample_size(10);
+    g.bench_function("push_import", |b| {
+        b.iter_batched(
+            || {
+                let d = temp_dir("push");
+                let (mut s, _) = open(&d);
+                s.apply_import(&prepared, &ImportChoices::default())
+                    .unwrap();
+                (s, d)
+            },
+            |(mut s, d)| {
+                let mut server = Server::new(
+                    MemServerStore::new(inza_core::schema::CARD, Epoch([1; 16])),
+                    inza_core::core_hooks(),
+                    ServerConfig::default(),
+                );
+                let mut t = DirectTransport {
+                    server: &mut server,
+                    account: AccountId("bench".into()),
+                    now: 0,
+                };
+                assert!(s.sync(&mut t).unwrap().done);
+                (s, d)
+            },
+            BatchSize::PerIteration,
+        )
+    });
+    g.finish();
+}
+
+criterion_group!(benches, study, importing, pushing);
 criterion_main!(benches);
