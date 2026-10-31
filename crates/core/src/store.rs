@@ -1,7 +1,7 @@
 //! The account store: a sync [`Device`] with the core hooks, plus the core's
 //! own tables (media blobs, undo log) in the same SQLite database.
 
-use std::cell::{Ref, RefCell};
+use std::cell::{Cell, Ref, RefCell};
 use std::collections::{BTreeMap, BTreeSet};
 
 use inza_sync::device::{Device, DeviceConfig, Env, SyncReport, Transport};
@@ -34,6 +34,8 @@ pub struct Store {
     pub(crate) device: Device,
     /// The study index, read on first use ([`crate::index`]).
     index: RefCell<Option<StudyIndex>>,
+    /// Full loads of the study index (tests).
+    index_loads: Cell<u32>,
 }
 
 /// All live (and archived, and deleted) records of one type, read in bulk.
@@ -70,6 +72,7 @@ CREATE TABLE IF NOT EXISTS core_undo(
         Ok(Store {
             device,
             index: RefCell::new(None),
+            index_loads: Cell::new(0),
         })
     }
 
@@ -172,11 +175,19 @@ CREATE TABLE IF NOT EXISTS core_undo(
             if !fresh {
                 *ix = None;
                 *ix = Some(StudyIndex::load(c)?);
+                self.index_loads.set(self.index_loads.get() + 1);
             }
         }
         Ok(Ref::map(self.index.borrow(), |i| {
             i.as_ref().expect("the index was loaded")
         }))
+    }
+
+    /// How many times the study index was read in full (tests: a change
+    /// reads again only what changed).
+    #[doc(hidden)]
+    pub fn study_index_loads(&self) -> u32 {
+        self.index_loads.get()
     }
 
     /// Checks that the study index agrees with the records (tests).

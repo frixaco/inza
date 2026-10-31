@@ -558,14 +558,17 @@ fn study_index_sees_other_connections() {
     assert_eq!(ui.deck_counts().unwrap(), worker.deck_counts().unwrap());
 
     // An answer on the worker leaves the UI's queue; a suspend on the UI
-    // leaves the worker's.
+    // leaves the worker's. Neither reads the whole index again: each
+    // reads only the cards the other changed.
     clock.store(T0 + 60_000, Ordering::Relaxed);
     let first = ui.next_card(&all).unwrap().unwrap().card_id;
+    let loads = (ui.study_index_loads(), worker.study_index_loads());
     worker.answer(&first, Grade::Good, 1_000, &all).unwrap();
     assert_ne!(ui.next_card(&all).unwrap().unwrap().card_id, first);
     let second = ui.next_card(&all).unwrap().unwrap().card_id;
     ui.suspend(std::slice::from_ref(&second), true).unwrap();
     assert_eq!(ui.queue(&all).unwrap(), worker.queue(&all).unwrap());
+    assert_eq!((ui.study_index_loads(), worker.study_index_loads()), loads);
     for s in [&ui, &worker] {
         if let Some(d) = s.check_study_index().unwrap() {
             panic!("{d}");

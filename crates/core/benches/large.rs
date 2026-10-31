@@ -198,6 +198,13 @@ fn study(c: &mut Criterion) {
             black_box(s.next_card(&all).unwrap())
         })
     });
+    // An app start: open the database and show the deck list.
+    g.bench_function("deck_counts_cold", |b| {
+        b.iter(|| {
+            let mut s = Store::open_path(&path).unwrap();
+            black_box(s.deck_counts().unwrap())
+        })
+    });
     let s = &mut col.store;
     let card = s.next_card(&all).unwrap().unwrap().card_id;
     g.bench_function("show_card", |b| {
