@@ -424,8 +424,20 @@ impl Transport for Net<'_> {
         let mut resp = self.call(&req)?;
         if self.rng.chance(self.prof.dup) {
             // The request arrives twice; the device sees the second answer.
+            // A retry gets the original results, with the same seqs,
+            // rejections, and conflict IDs (§8.2).
             self.stats.dup_requests += 1;
+            let first = resp;
             resp = self.call(&req)?;
+            if let (SyncResponse::Ok(a), SyncResponse::Ok(b)) = (&first, &resp)
+                && a.results != b.results
+                && self.bug.is_none()
+            {
+                *self.bug = Some(format!(
+                    "a retried request got other results (§8.2): {:?}, then {:?}",
+                    a.results, b.results
+                ));
+            }
         }
         if let SyncResponse::Ok(ok) = &resp
             && self.socket
@@ -684,11 +696,15 @@ impl Sim {
         let sd = &mut self.devices[i];
         let dev = sd.dev.as_ref().expect("alive");
         let log = dev.reid_log().map_err(|e| e.to_string())?;
-        for (old, _new) in &log[sd.reid_seen.min(log.len())..] {
-            sd.known.remove(old);
-        }
+        let rows = dev.outbox().map_err(|e| e.to_string())?;
+        sd.known = reid_known(
+            &sd.name,
+            std::mem::take(&mut sd.known),
+            &log[sd.reid_seen.min(log.len())..],
+            &rows,
+        )?;
         sd.reid_seen = log.len();
-        for r in dev.outbox().map_err(|e| e.to_string())? {
+        for r in rows {
             if r.acked_at.is_none() {
                 sd.known.insert(r.id, r.body_hash);
             } else {
@@ -1159,61 +1175,14 @@ impl Sim {
         Err("no convergence after the faults stopped".into())
     }
 
-    /// The four invariants of §14, and the extra checks.
+    /// The checks that only the simulation's workload allows (media
+    /// reference counts, private records), then the invariants of §14
+    /// ([`check_replicas`]).
     fn check(&mut self) -> SimResult<()> {
         let acct = self.account.clone();
         let store = &self.server.store;
-        // 1. Every committed event is on the server, with an outcome.
-        for d in &self.devices {
-            for (id, h) in &d.known {
-                match store.event_by_id(&acct, id) {
-                    None => {
-                        return Err(format!(
-                            "{}: committed event {id:?} is not on the server",
-                            d.name
-                        ));
-                    }
-                    Some(e) if e.body_hash != *h => {
-                        return Err(format!(
-                            "{}: event {id:?} is on the server with other bytes",
-                            d.name
-                        ));
-                    }
-                    Some(e) if e.outcome.is_pending() => {
-                        // A member's final outcome is carried by its group's
-                        // last event (§5.3, §6.4).
-                        let done = store.events(&acct).iter().any(|x| {
-                            x.group_id == e.group_id
-                                && x.group_end
-                                && x.outcome
-                                    .member(x.id.device, &e.id)
-                                    .is_some_and(|o| !o.is_pending())
-                        });
-                        if !done {
-                            return Err(format!(
-                                "{}: event {id:?} has no final outcome on the server",
-                                d.name
-                            ));
-                        }
-                    }
-                    Some(_) => {}
-                }
-            }
-        }
-        // Server digest consistency.
         let mut ss = store.state(&acct);
         let sdump = dump(&mut ss).map_err(|e| e.to_string())?;
-        let sdig = state_digest(&mut ss).map_err(|e| e.to_string())?;
-        let want: Vec<_> = sdump.digests(CARD);
-        let mut ss2 = store.state(&acct);
-        for b in 0..=255u8 {
-            use crate::state::StateStore;
-            if ss2.bucket_digest(b).map_err(|e| e.to_string())? != want[b as usize] {
-                return Err(format!(
-                    "server: stored digest of bucket {b} does not match its items"
-                ));
-            }
-        }
         // Media references (§10): every blob that the server state or the
         // retained snapshot names is counted. Without a restore the counts
         // are exact. A restore loses the in-memory snapshot cache, so it can
@@ -1251,22 +1220,7 @@ impl Sim {
             ));
         }
         self.stats.media_blobs = want.len();
-        // Pending groups on the server.
         let events = store.events(&acct);
-        let ended: BTreeSet<_> = events
-            .iter()
-            .filter(|e| e.group_end)
-            .map(|e| e.group_id)
-            .collect();
-        let server_pending: Vec<EventId> = {
-            let mut v: Vec<EventId> = events
-                .iter()
-                .filter(|e| e.outcome.is_pending() && !ended.contains(&e.group_id))
-                .map(|e| e.id)
-                .collect();
-            v.sort();
-            v
-        };
         let rejected: BTreeSet<EventId> = events
             .iter()
             .flat_map(|e| {
@@ -1324,79 +1278,16 @@ impl Sim {
                         .sum::<usize>()
             })
             .sum();
-        for d in &self.devices {
-            let dev = d.dev.as_ref().unwrap();
-            let e = |e: Error| format!("{}: {e}", d.name);
-            // 2. Same digest as the server.
-            let dd = dev.confirmed_digest().map_err(e)?;
-            let cdump = dev.confirmed_dump().map_err(e)?;
-            if let Some(diff) = sdump.diff(&cdump) {
-                return Err(format!(
-                    "{}: confirmed state differs from the server (left: server): {diff}",
-                    d.name
-                ));
-            }
-            if dd != sdig {
-                return Err(format!(
-                    "{}: digest {dd:?} differs from the server {sdig:?}",
-                    d.name
-                ));
-            }
-            if let Some(m) = dev.check_digest().map_err(e)? {
-                return Err(format!("{}: {m}", d.name));
-            }
-            // 3. Local view = confirmed + outbox.
-            if let Some(m) = dev.check_local_view().map_err(e)? {
-                return Err(format!("{}: {m}", d.name));
-            }
-            // 4. Every rejection and conflict is visible.
-            let rj: BTreeSet<EventId> = dev
-                .rejections()
-                .map_err(e)?
-                .into_iter()
-                .map(|r| r.event)
-                .collect();
-            if rj != rejected {
-                return Err(format!(
-                    "{}: rejections differ from the server: {:?} vs {:?}",
-                    d.name, rj, rejected
-                ));
-            }
-            for ev in &events {
-                for c in &ev.outcome.conflicts {
-                    let key = RecordKey {
-                        rtype: crate::types::CONFLICT_TYPE,
-                        id: crate::event::conflict_id(&ev.id, c.index),
-                    };
-                    if dev.record(&key).map_err(e)?.is_none() {
-                        return Err(format!("{}: conflict {:?} is not visible", d.name, key.id));
-                    }
-                }
-            }
-            let mut p = dev.pending_ids().map_err(e)?;
-            p.sort();
-            if p != server_pending {
-                return Err(format!(
-                    "{}: pending group members differ: {:?} vs {:?}",
-                    d.name, p, server_pending
-                ));
-            }
-            for r in dev.outbox().map_err(e)? {
-                if r.acked_at.is_none() || !r.in_confirmed {
-                    return Err(format!(
-                        "{}: outbox row {:?} not confirmed after heal",
-                        d.name, r.id
-                    ));
-                }
-            }
-        }
-        if !self.server.repairs.is_empty() {
-            return Err(format!(
-                "digest repairs reported: {:?}",
-                self.server.repairs
-            ));
-        }
-        Ok(())
+        let replicas: Vec<Replica<'_>> = self
+            .devices
+            .iter()
+            .map(|d| Replica {
+                name: &d.name,
+                dev: d.dev.as_ref().expect("alive"),
+                known: &d.known,
+            })
+            .collect();
+        check_replicas(&self.server, &acct, &replicas)
     }
 
     fn check_local_views(&self) -> SimResult<()> {
@@ -1443,6 +1334,244 @@ pub fn run(cfg: &SimConfig) -> std::result::Result<SimStats, SimFailure> {
             Err(sim.fail(format!("panic: {}", m.unwrap_or_default())))
         }
     }
+}
+
+/// The ground truth of one device for [`check_replicas`].
+pub struct Replica<'a> {
+    pub name: &'a str,
+    pub dev: &'a Device,
+    /// Every event that the device committed, by current ID, with its
+    /// `body_hash`.
+    pub known: &'a BTreeMap<EventId, Hash>,
+}
+
+/// Follows new re-ID log rows `(old, new)` (§9.4) in a device's ground
+/// truth: the old ID goes, and the new ID must name an outbox row, else the
+/// event was lost while it was re-identified. Returns the updated map.
+pub fn reid_known(
+    name: &str,
+    mut known: BTreeMap<EventId, Hash>,
+    new_log: &[(EventId, EventId)],
+    rows: &[crate::device::OutboxRow],
+) -> std::result::Result<BTreeMap<EventId, Hash>, String> {
+    let mut renamed = BTreeSet::new();
+    for (old, new) in new_log {
+        known.remove(old);
+        renamed.remove(old);
+        renamed.insert(*new);
+    }
+    for id in renamed {
+        let Some(r) = rows.iter().find(|r| r.id == id) else {
+            return Err(format!(
+                "{name}: re-identified event {id:?} has no outbox row (lost during re-identify)"
+            ));
+        };
+        known.insert(id, r.body_hash);
+    }
+    Ok(known)
+}
+
+/// The invariants of §14 after a heal, for the simulation and the fault
+/// tests:
+///
+/// 1. every committed event is on the server with its bytes and a final
+///    outcome (a pending member needs a non-pending outcome in its group's
+///    last event);
+/// 2. every confirmed state equals the server's, with the same digest, and
+///    every stored digest matches its items;
+/// 3. every local view is the confirmed state plus the outbox;
+/// 4. every rejection and every conflict (also those of group members) is
+///    visible on every device.
+///
+/// Also: the clock guard (§7) holds in every stored outcome, no review is
+/// rejected (§9.5), pending groups agree, every outbox row is confirmed,
+/// and no device reported a digest repair.
+pub fn check_replicas(
+    server: &Server<MemServerStore>,
+    acct: &AccountId,
+    replicas: &[Replica<'_>],
+) -> std::result::Result<(), String> {
+    use crate::check::CLOCK_GUARD_MS;
+    use crate::event::{Body, Event, conflict_id};
+    use crate::outcome::Outcome;
+    use crate::state::StateStore;
+    use crate::types::CONFLICT_TYPE;
+
+    let store = &server.store;
+    let events = store.events(acct);
+    // 1.
+    for d in replicas {
+        for (id, h) in d.known {
+            let Some(e) = store.event_by_id(acct, id) else {
+                return Err(format!(
+                    "{}: committed event {id:?} is not on the server",
+                    d.name
+                ));
+            };
+            if e.body_hash != *h {
+                return Err(format!(
+                    "{}: event {id:?} is on the server with other bytes",
+                    d.name
+                ));
+            }
+            if e.outcome.is_pending() {
+                // A member's final outcome is carried by its group's last
+                // event (§5.3, §6.4).
+                let done = events.iter().any(|x| {
+                    x.group_id == e.group_id
+                        && x.group_end
+                        && x.outcome
+                            .member(x.id.device, &e.id)
+                            .is_some_and(|o| !o.is_pending())
+                });
+                if !done {
+                    return Err(format!(
+                        "{}: event {id:?} has no final outcome on the server",
+                        d.name
+                    ));
+                }
+            }
+        }
+    }
+    // Server digest consistency.
+    let mut ss = store.state(acct);
+    let sdump = dump(&mut ss).map_err(|e| e.to_string())?;
+    let sdig = state_digest(&mut ss).map_err(|e| e.to_string())?;
+    let want = sdump.digests(CARD);
+    for b in 0..=255u8 {
+        if ss.bucket_digest(b).map_err(|e| e.to_string())? != want[b as usize] {
+            return Err(format!(
+                "server: stored digest of bucket {b} does not match its items"
+            ));
+        }
+    }
+    // Every final outcome with its event: (id, bytes, outcome, the server
+    // time of the decision). A member is decided when its group completes,
+    // at the time of the last event.
+    let mut finals: Vec<(EventId, Option<&[u8]>, &Outcome, i64)> = Vec::new();
+    for e in &events {
+        if !e.outcome.is_pending() {
+            finals.push((e.id, e.bytes.as_deref(), &e.outcome, e.server_time));
+        }
+        for g in &e.outcome.group {
+            let id = g.id(e.id.device);
+            let bytes = events
+                .iter()
+                .find(|m| m.id == id)
+                .and_then(|m| m.bytes.as_deref());
+            finals.push((id, bytes, &g.outcome, e.server_time));
+        }
+    }
+    let mut rejected = BTreeSet::new();
+    let mut conflicts = Vec::new();
+    for (id, bytes, o, server_time) in &finals {
+        if o.rejection().is_some() {
+            rejected.insert(*id);
+            // §9.5: a review is never rejected.
+            if let Some(b) = bytes
+                && let Ok(ev) = Event::decode(b)
+                && matches!(ev.body, Body::Review { .. })
+            {
+                return Err(format!(
+                    "review {id:?} was rejected (§9.5): {:?}",
+                    o.rejection()
+                ));
+            }
+            continue;
+        }
+        // §7 clock guard.
+        if let Some(b) = bytes
+            && let Ok(env) = Event::decode_envelope(b)
+            && env.device_time > server_time.saturating_add(CLOCK_GUARD_MS)
+            && o.device_time != Some(*server_time)
+        {
+            return Err(format!(
+                "event {id:?}: device_time {} is more than 5 min after server time {server_time}, outcome device_time {:?}",
+                env.device_time, o.device_time
+            ));
+        }
+        for c in &o.conflicts {
+            conflicts.push(RecordKey {
+                rtype: CONFLICT_TYPE,
+                id: conflict_id(id, c.index),
+            });
+        }
+    }
+    // Pending groups on the server.
+    let ended: BTreeSet<_> = events
+        .iter()
+        .filter(|e| e.group_end)
+        .map(|e| e.group_id)
+        .collect();
+    let mut server_pending: Vec<EventId> = events
+        .iter()
+        .filter(|e| e.outcome.is_pending() && !ended.contains(&e.group_id))
+        .map(|e| e.id)
+        .collect();
+    server_pending.sort();
+    for d in replicas {
+        let dev = d.dev;
+        let e = |e: Error| format!("{}: {e}", d.name);
+        // 2.
+        if let Some(diff) = sdump.diff(&dev.confirmed_dump().map_err(e)?) {
+            return Err(format!(
+                "{}: confirmed state differs from the server (left: server): {diff}",
+                d.name
+            ));
+        }
+        let dd = dev.confirmed_digest().map_err(e)?;
+        if dd != sdig {
+            return Err(format!(
+                "{}: digest {dd:?} differs from the server {sdig:?}",
+                d.name
+            ));
+        }
+        if let Some(m) = dev.check_digest().map_err(e)? {
+            return Err(format!("{}: {m}", d.name));
+        }
+        // 3.
+        if let Some(m) = dev.check_local_view().map_err(e)? {
+            return Err(format!("{}: {m}", d.name));
+        }
+        // 4.
+        let rj: BTreeSet<EventId> = dev
+            .rejections()
+            .map_err(e)?
+            .into_iter()
+            .map(|r| r.event)
+            .collect();
+        if rj != rejected {
+            return Err(format!(
+                "{}: rejections differ from the server: {rj:?} vs {rejected:?}",
+                d.name
+            ));
+        }
+        for key in &conflicts {
+            if dev.record(key).map_err(e)?.is_none() {
+                return Err(format!("{}: conflict {:?} is not visible", d.name, key.id));
+            }
+        }
+        let mut p = dev.pending_ids().map_err(e)?;
+        p.sort();
+        if p != server_pending {
+            return Err(format!(
+                "{}: pending group members differ: {p:?} vs {server_pending:?}",
+                d.name
+            ));
+        }
+        for r in dev.outbox().map_err(e)? {
+            if r.acked_at.is_none() || !r.in_confirmed {
+                return Err(format!(
+                    "{}: outbox row {:?} not confirmed after heal",
+                    d.name, r.id
+                ));
+            }
+        }
+    }
+    if !server.repairs.is_empty() {
+        return Err(format!("digest repairs reported: {:?}", server.repairs));
+    }
+    Ok(())
 }
 
 /// A record of the server state, for tests.

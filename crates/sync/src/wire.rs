@@ -157,6 +157,35 @@ mod tests {
         let big = vec![0u8; MAX_DECOMPRESSED_BYTES + 10];
         let z = zstd::bulk::compress(&big, 3).unwrap();
         assert!(decode_bytes(CONTENT_TYPE_CBOR_ZSTD, &z).is_err());
+        let z = zstd::bulk::compress(&big[..MAX_DECOMPRESSED_BYTES + 1], 3).unwrap();
+        assert!(decode_bytes(CONTENT_TYPE_CBOR_ZSTD, &z).is_err());
+        // Exactly the limit decodes.
+        let z = zstd::bulk::compress(&big[..MAX_DECOMPRESSED_BYTES], 3).unwrap();
+        assert_eq!(
+            decode_bytes(CONTENT_TYPE_CBOR_ZSTD, &z).unwrap().len(),
+            MAX_DECOMPRESSED_BYTES
+        );
+        assert!(decode_bytes(CONTENT_TYPE_CBOR, &big[..MAX_DECOMPRESSED_BYTES]).is_ok());
+        assert!(decode_bytes(CONTENT_TYPE_CBOR, &big[..MAX_DECOMPRESSED_BYTES + 1]).is_err());
+    }
+
+    /// §9.7: the ceiling doubles from 1 s up to 5 minutes; a random number
+    /// equal to the ceiling gives the ceiling (full jitter covers 0..=it).
+    #[test]
+    fn backoff_doubles_to_the_cap_and_resets() {
+        let mut b = Backoff::new();
+        let want = [
+            1_000, 2_000, 4_000, 8_000, 16_000, 32_000, 64_000, 128_000, 256_000, 300_000, 300_000,
+        ];
+        for w in want {
+            assert_eq!(b.next_delay(w, None), w);
+        }
+        // Full jitter: 0 is a possible delay at every attempt.
+        assert_eq!(b.next_delay(0, None), 0);
+        b.reset();
+        assert_eq!(b.attempts(), 0);
+        assert_eq!(b.next_delay(1_000, None), 1_000);
+        assert_eq!(b.next_delay(2_000, None), 2_000);
     }
 
     #[test]

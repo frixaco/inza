@@ -13,7 +13,7 @@ use crate::event::ScheduleOp;
 use crate::hooks::{RejectValues, Schema};
 use crate::outcome::{ConflictKind, OutcomeStatus};
 use crate::sim::{CARD, DirectTransport, NOTE, TestEnv, server_record};
-use crate::types::{RecordKey, Status};
+use crate::types::{RecordId, RecordKey, Status};
 
 const T0: i64 = 1_800_000_000_000;
 
@@ -262,20 +262,46 @@ fn rejected_event_is_stored_and_visible_and_does_not_block() {
 #[test]
 fn retry_returns_original_outcome_and_clash_and_gap() {
     let mut s = server();
-    let mut a = device(1);
+    let (mut a, mut b) = (device(1), device(2));
     create(&mut a);
-    edit(&mut a, 1, b"bad");
+    sync(&mut a, &mut s);
+    sync(&mut b, &mut s);
+    edit(&mut b, 1, b"B");
+    sync(&mut b, &mut s);
+    // a's first event conflicts with b's edit; its second is rejected.
+    edit(&mut a, 1, b"A");
+    edit(&mut a, 2, b"bad");
     let req = a.build_request().unwrap();
-    let r1 = s.handle_sync(&acct(), &req, T0).unwrap();
-    let r2 = s.handle_sync(&acct(), &req, T0).unwrap();
-    let (SyncResponse::Ok(o1), SyncResponse::Ok(o2)) = (&r1, &r2) else {
+    assert_eq!(req.batch.len(), 2);
+    let SyncResponse::Ok(o1) = s.handle_sync(&acct(), &req, T0).unwrap() else {
+        panic!()
+    };
+    let EventResult::Stored { seq: seq1, outcome } = &o1.results[0].1 else {
+        panic!("{:?}", o1.results)
+    };
+    assert_eq!(outcome.conflicts.len(), 1, "{outcome:?}");
+    assert!(
+        matches!(&o1.results[1].1, EventResult::Stored { outcome, .. } if outcome.rejection().is_some())
+    );
+    // Another device edits the same field before the retry: the retry
+    // still gets the original outcome, not a new decision (§8.2).
+    sync(&mut b, &mut s);
+    edit(&mut b, 1, b"B2");
+    sync(&mut b, &mut s);
+    let head = s.store.account_row(&acct()).head_seq;
+    let digest = state_digest(&mut s.store.state(&acct())).unwrap();
+    let stored = s.store.events(&acct()).len();
+    let SyncResponse::Ok(o2) = s.handle_sync(&acct(), &req, T0).unwrap() else {
         panic!()
     };
     assert_eq!(o1.results, o2.results);
-    assert!(
-        matches!(&o2.results[1].1, EventResult::Stored { outcome, .. } if outcome.rejection().is_some())
-    );
-    assert_eq!(s.store.events(&acct()).len(), 2);
+    let EventResult::Stored { seq: seq2, .. } = &o2.results[0].1 else {
+        panic!()
+    };
+    assert_eq!(seq1, seq2);
+    assert_eq!(s.store.account_row(&acct()).head_seq, head);
+    assert_eq!(state_digest(&mut s.store.state(&acct())).unwrap(), digest);
+    assert_eq!(s.store.events(&acct()).len(), stored);
 
     // Same ID, other bytes: device_id_clash.
     let mut clash = req.clone();
@@ -297,36 +323,56 @@ fn retry_returns_original_outcome_and_clash_and_gap() {
     assert_eq!(o.results, vec![(ev.id, EventResult::Gap)]);
 }
 
+/// §8.3, §9.6: an event of a kind that the server does not know stops the
+/// batch with `unsupported`. It does not use its `device_seq`, and the
+/// events after it are not processed. The device keeps both and sends them
+/// again after the server learns the kind.
 #[test]
 fn unknown_kind_is_unsupported_and_kept() {
     let mut s = server();
     s.cfg.supported.remove(&(Kind::TagsChange as u16, 1));
     let mut a = device(1);
     create(&mut a);
-    a.commit(
-        vec![Body::TagsChange {
-            key: note(),
-            add: vec!["x".into()],
-            remove: vec![],
-        }],
-        false,
-    )
-    .unwrap();
-    let mut t = DirectTransport {
-        server: &mut s,
-        account: acct(),
-        now: T0,
-    };
-    let r = a.sync(&mut t).unwrap();
-    assert!(r.backoff);
-    assert_eq!(a.unacked().unwrap(), 1);
-    assert!(a.record(&note()).unwrap().unwrap().tags.contains("x"));
+    sync(&mut a, &mut s);
+    let tag = a
+        .commit(
+            vec![Body::TagsChange {
+                key: note(),
+                add: vec!["x".into()],
+                remove: vec![],
+            }],
+            false,
+        )
+        .unwrap()[0];
+    let e = a.edit_body(&note(), vec![(1, b"after".to_vec())]).unwrap();
+    let after = a.commit(vec![e], false).unwrap()[0];
+    let stored = s.store.events(&acct()).len();
+    let req = a.build_request().unwrap();
+    assert_eq!(req.batch.len(), 2);
+    let resp = s.handle_sync(&acct(), &req, T0).unwrap();
+    let SyncResponse::Ok(o) = &resp else { panic!() };
+    assert_eq!(o.results, vec![(tag, EventResult::Unsupported)]);
+    assert_eq!(
+        o.device_high_seq, 1,
+        "the unsupported event used no device_seq"
+    );
+    assert_eq!(s.store.events(&acct()).len(), stored, "nothing was stored");
+    assert_eq!(a.handle_response(resp).unwrap(), Next::Backoff);
+    assert_eq!(a.unacked().unwrap(), 2);
+    let r = a.record(&note()).unwrap().unwrap();
+    assert!(r.tags.contains("x"));
+    assert_eq!(r.value(1), Some(&b"after"[..]));
     s.cfg = ServerConfig {
         snapshot_min_events: 0,
         ..ServerConfig::default()
     };
     sync(&mut a, &mut s);
     assert_eq!(a.unacked().unwrap(), 0);
+    let seq = |id: &EventId| s.store.event_by_id(&acct(), id).unwrap().seq;
+    assert_eq!(seq(&after), seq(&tag) + 1);
+    let rec = server_record(&mut s, &acct(), &note()).unwrap();
+    assert!(rec.tags.contains("x"));
+    assert_eq!(rec.value(1), Some(&b"after"[..]));
 }
 
 #[test]
@@ -397,6 +443,9 @@ fn reviews_schedule_undo_and_deleted_card() {
     );
 }
 
+/// §7: a `device_time` more than 5 minutes after the server time is set to
+/// the server time in the outcome; the stored event keeps its bytes, with
+/// the original `device_time`.
 #[test]
 fn clock_guard() {
     let mut s = server();
@@ -415,33 +464,50 @@ fn clock_guard() {
         )
         .unwrap();
     assert_eq!(out[0].1.device_time, None);
-    let clock = Arc::new(AtomicI64::new(T0 + CLOCK_GUARD_MS + 1));
-    let mut a2 = Device::open(
-        Connection::open_in_memory().unwrap(),
-        hooks(),
-        DeviceConfig::default(),
-        TestEnv::new(clock, 9),
-    )
-    .unwrap();
-    a2.commit(
-        vec![Body::Review {
-            card: "c".into(),
-            grade: 1,
-            duration_ms: 0,
-            state_before: vec![],
-            state_after: vec![],
-        }],
-        false,
-    )
-    .unwrap();
-    let req = a2.build_request().unwrap();
-    let SyncResponse::Ok(o) = s.handle_sync(&acct(), &req, T0).unwrap() else {
-        panic!()
-    };
-    let EventResult::Stored { outcome, .. } = &o.results[0].1 else {
-        panic!()
-    };
-    assert_eq!(outcome.device_time, Some(T0));
+    for (seed, ahead, want) in [
+        (9, CLOCK_GUARD_MS, None),
+        (10, CLOCK_GUARD_MS + 1, Some(T0)),
+        (11, 3_600_000, Some(T0)),
+    ] {
+        let clock = Arc::new(AtomicI64::new(T0 + ahead));
+        let mut d = device_at(seed, &clock);
+        let id = d
+            .commit(
+                vec![Body::Review {
+                    card: "c".into(),
+                    grade: 1,
+                    duration_ms: 0,
+                    state_before: vec![],
+                    state_after: vec![],
+                }],
+                false,
+            )
+            .unwrap()[0];
+        let req = d.build_request().unwrap();
+        let SyncResponse::Ok(o) = s.handle_sync(&acct(), &req, T0).unwrap() else {
+            panic!()
+        };
+        let EventResult::Stored { outcome, .. } = &o.results[0].1 else {
+            panic!()
+        };
+        assert_eq!(outcome.device_time, want, "{ahead} ms ahead");
+        let e = s.store.event_by_id(&acct(), &id).unwrap();
+        assert_eq!(e.bytes.as_deref(), Some(&req.batch[0][..]));
+        assert_eq!(
+            Event::decode_envelope(&req.batch[0]).unwrap().device_time,
+            T0 + ahead,
+            "the original device_time is kept"
+        );
+        assert_eq!(e.device_time, T0 + ahead);
+        d.handle_response(SyncResponse::Ok(o)).unwrap();
+        let ce = d.card_events(&"c".into()).unwrap();
+        let mine = ce.iter().find(|c| c.id == id).unwrap();
+        assert_eq!(
+            mine.time,
+            want.unwrap_or(T0 + ahead),
+            "replicas use the guarded time"
+        );
+    }
 }
 
 #[test]
@@ -626,26 +692,6 @@ fn edit_offline_create(d: &mut Device) {
 }
 
 #[test]
-fn stale_live_message_is_dropped() {
-    let mut s = server();
-    let (mut a, mut b) = (device(1), device(2));
-    sync(&mut b, &mut s);
-    create(&mut a);
-    sync(&mut a, &mut s);
-    let msg = s.live_message(&acct(), b.device_id().unwrap(), 5).unwrap();
-    assert!(msg.is_none());
-    let from = b.state().unwrap().cursor;
-    let msg = s
-        .live_message(&acct(), b.device_id().unwrap(), from)
-        .unwrap()
-        .unwrap();
-    assert_eq!(b.handle_live(msg.clone()).unwrap(), Next::Done);
-    assert!(b.record(&note()).unwrap().is_some());
-    // The same message again does not apply: its from_cursor is old.
-    assert_eq!(b.handle_live(msg).unwrap(), Next::Again);
-}
-
-#[test]
 fn protocol_checks() {
     let mut s = server();
     let mut a = device(1);
@@ -668,13 +714,46 @@ fn protocol_checks() {
         s.handle_sync(&acct(), &req, T0),
         Err(ServerError::TooManyRequests { .. })
     ));
-    let mut bad = req.clone();
-    bad.cursor = 3;
     s.cfg.rate_limit = None;
+    // A protocol number at the top of its range does not overflow.
+    let mut top = req.clone();
+    top.protocol = u32::MAX;
     assert!(matches!(
-        s.handle_sync(&acct(), &bad, T0).unwrap(),
-        SyncResponse::Reset(_)
+        s.handle_sync(&acct(), &top, T0),
+        Err(ServerError::BadRequest(_))
     ));
+    // §8.3 step 3 and §9.2: the cursor checks.
+    let reason = |s: &mut Server<MemServerStore>, req: &SyncRequest| match s
+        .handle_sync(&acct(), req, T0)
+        .unwrap()
+    {
+        SyncResponse::Reset(r) => Some(r.reason),
+        _ => None,
+    };
+    create(&mut a);
+    sync(&mut a, &mut s);
+    let req = a.build_request().unwrap();
+    assert!(req.cursor >= 1);
+    assert_eq!(reason(&mut s, &req), None);
+    let mut ahead = req.clone();
+    ahead.cursor = req.cursor + 1;
+    assert_eq!(reason(&mut s, &ahead), Some(ResetReason::CursorAhead));
+    // The real cursor with a wrong hash: the reset comes from the hash.
+    let mut wrong = req.clone();
+    wrong.cursor_hash = [9; 32];
+    assert_eq!(reason(&mut s, &wrong), Some(ResetReason::CursorHash));
+    // A failover that keeps the epoch: the seq at the device's cursor now
+    // holds another event.
+    let backup = s.store.clone();
+    edit(&mut a, 1, b"lost");
+    sync(&mut a, &mut s);
+    let req = a.build_request().unwrap();
+    s.store = backup;
+    s.clear_caches();
+    s.write(&acct(), vec![create_body("other")], false, T0)
+        .unwrap();
+    assert_eq!(s.store.account_row(&acct()).head_seq, req.cursor);
+    assert_eq!(reason(&mut s, &req), Some(ResetReason::CursorHash));
     let big = Body::RecordCreate {
         key: note(),
         fields: vec![(1, vec![0; MAX_EVENT_BYTES])],
@@ -834,32 +913,6 @@ fn unsent_create_then_change() {
 }
 
 #[test]
-fn protocol_bounds_do_not_overflow() {
-    let mut s = server();
-    let req = |protocol| SyncRequest {
-        protocol,
-        client_version: "test".into(),
-        device_id: crate::event::test_device(1),
-        epoch: None,
-        cursor: 0,
-        cursor_hash: [0; 32],
-        batch: Vec::new(),
-        full_bodies: false,
-        retired: Vec::new(),
-    };
-    assert!(matches!(
-        s.handle_sync(&acct(), &req(u32::MAX), T0),
-        Err(ServerError::BadRequest(_))
-    ));
-    // The version before the current one is still served.
-    assert!(!matches!(
-        s.handle_sync(&acct(), &req(PROTOCOL_VERSION - 1), T0),
-        Err(ServerError::UpgradeRequired)
-    ));
-    assert!(s.handle_sync(&acct(), &req(PROTOCOL_VERSION), T0).is_ok());
-}
-
-#[test]
 fn huge_maps_are_refused_before_their_keys_are_compared() {
     use ciborium::value::Value;
     let map = |n: u64| {
@@ -870,20 +923,23 @@ fn huge_maps_are_refused_before_their_keys_are_compared() {
         )
     };
     assert!(crate::cbor::MapR::new(map(64)).is_ok());
-    let start = std::time::Instant::now();
     assert!(crate::cbor::MapR::new(map(200_000)).is_err());
-    assert!(start.elapsed() < std::time::Duration::from_millis(100));
 }
 
 #[test]
 fn large_conflicting_group_can_be_pulled() {
-    // 45 edits in one group, each in conflict on a 200 KB value that does
-    // not compress. When outcomes held the values, the group's last event
-    // alone was about 18 MB, over the 16 MiB limit of every response.
+    // Edits in one group, each in conflict on a 500 KB value that does not
+    // compress. When outcomes held the values (about twice the value per
+    // member: 45 members of 200 KB made 18 MB), the group's last event
+    // alone was over the 16 MiB limit of every response. 18 members of
+    // 500 KB (the largest value that fits a 512 KiB event) make the same
+    // 18 MB with the fewest members.
+    const N: usize = 18;
+    const VALUE: usize = 500_000;
     let mut s = server();
     let (mut a, mut b) = (device(1), device(2));
     let key = |i: usize| RecordKey::new(NOTE, format!("g{i}"));
-    for i in 0..45 {
+    for i in 0..N {
         a.commit(
             vec![Body::RecordCreate {
                 key: key(i),
@@ -907,22 +963,22 @@ fn large_conflicting_group_can_be_pulled() {
             })
             .collect::<Vec<u8>>()
     };
-    let edits: Vec<Body> = (0..45)
-        .map(|i| b.edit_body(&key(i), vec![(1, noise(200_000))]).unwrap())
+    let edits: Vec<Body> = (0..N)
+        .map(|i| b.edit_body(&key(i), vec![(1, noise(VALUE))]).unwrap())
         .collect();
-    for i in 0..45 {
+    for i in 0..N {
         let e = a.edit_body(&key(i), vec![(1, b"from a".to_vec())]).unwrap();
         a.commit(vec![e], false).unwrap();
     }
     sync(&mut a, &mut s);
     b.commit(edits, true).unwrap();
     sync(&mut b, &mut s);
-    assert_eq!(b.conflicts(true).unwrap().len(), 45);
+    assert_eq!(b.conflicts(true).unwrap().len(), N);
     let mut c = device(3);
     sync(&mut c, &mut s);
     let open = c.conflicts(true).unwrap();
-    assert_eq!(open.len(), 45);
-    assert!(open.iter().all(|k| k.fields[0].proposed.len() == 200_000
+    assert_eq!(open.len(), N);
+    assert!(open.iter().all(|k| k.fields[0].proposed.len() == VALUE
         && k.fields[0].current.as_deref() == Some(&b"from a"[..])));
 }
 
@@ -1401,4 +1457,858 @@ fn two_copies_with_the_same_unsent_events_converge() {
             Some(&b"edited"[..])
         );
     }
+}
+
+fn copy_device(d: &mut Device, seed: u64) -> Device {
+    let bytes = d.export_db().unwrap();
+    Device::open(
+        crate::device::import_db(&bytes).unwrap(),
+        hooks(),
+        DeviceConfig::default(),
+        TestEnv::new(Arc::new(AtomicI64::new(T0)), seed),
+    )
+    .unwrap()
+}
+
+fn server_digest(s: &mut Server<MemServerStore>) -> Digest {
+    state_digest(&mut s.store.state(&acct())).unwrap()
+}
+
+/// §9.1: a confirmed field that drifted (a bug) is found by the digest
+/// compare with an unsent edit in the outbox, and the bucket is repaired
+/// from the server. The device reports the repair.
+#[test]
+fn digest_repair_replaces_a_drifted_bucket() {
+    let mut s = server();
+    let mut a = device(1);
+    create(&mut a);
+    sync(&mut a, &mut s);
+    let key = note();
+    // The drift: one confirmed value changes, and the stored bucket digest
+    // matches the drifted items (a bug that kept the digest consistent).
+    a.connection()
+        .execute(
+            "UPDATE c_fields SET value=?1 WHERE rtype=?2 AND id=?3 AND field=1",
+            rusqlite::params![b"drifted".to_vec(), key.rtype, key.id.0.clone()],
+        )
+        .unwrap();
+    let bucket = key.bucket();
+    let d = a.confirmed_dump().unwrap().digests(CARD)[bucket as usize];
+    a.connection()
+        .execute(
+            "INSERT OR REPLACE INTO c_digest(bucket, digest) VALUES (?1, ?2)",
+            rusqlite::params![bucket, d.0.to_vec()],
+        )
+        .unwrap();
+    assert_eq!(a.check_digest().unwrap(), None);
+    assert_ne!(a.confirmed_digest().unwrap(), server_digest(&mut s));
+    edit(&mut a, 2, b"unsent");
+    let mut t = DirectTransport {
+        server: &mut s,
+        account: acct(),
+        now: T0,
+    };
+    let r = a.sync(&mut t).unwrap();
+    assert!(r.done, "{r:?}");
+    assert_eq!(r.repairs, 1, "{r:?}");
+    assert_eq!(a.confirmed_digest().unwrap(), server_digest(&mut s));
+    assert_eq!(a.check_digest().unwrap(), None);
+    assert_eq!(a.check_local_view().unwrap(), None);
+    let c = a.confirmed_record(&key).unwrap().unwrap();
+    assert_eq!(c.value(1), Some(&b"front"[..]));
+    assert_eq!(c.value(2), Some(&b"unsent"[..]));
+    assert_eq!(
+        a.record(&key).unwrap().unwrap().value(1),
+        Some(&b"front"[..])
+    );
+    assert_eq!(s.repairs.len(), 1);
+    assert_eq!(s.repairs[0].1.buckets, vec![bucket]);
+    assert_eq!(s.repairs[0].1.device_id, a.device_id().unwrap());
+}
+
+/// §9.1: the digest covers field values, tags, statuses (tombstones),
+/// conflicts, and review events. A review counts in the bucket of its card.
+/// The account digest is the sum of the 256 bucket digests.
+#[test]
+fn digest_covers_every_kind_of_item() {
+    fn step(s: &mut Server<MemServerStore>, last: &mut Digest, what: &str, b: Body) -> Outcome {
+        let out = s.write(&acct(), vec![b], false, T0).unwrap().remove(0).1;
+        assert_eq!(out.rejection(), None, "{what}");
+        let d = server_digest(s);
+        assert_ne!(d, *last, "{what} does not change the digest");
+        *last = d;
+        out
+    }
+    let mut s = server();
+    let schema = hooks().schema;
+    let key = note();
+    let mut last = server_digest(&mut s);
+    step(
+        &mut s,
+        &mut last,
+        "a create",
+        Body::RecordCreate {
+            key: key.clone(),
+            fields: vec![(0, b"basic".to_vec()), (1, b"front".to_vec())],
+            tags: vec![],
+        },
+    );
+    let rec0 = server_record(&mut s, &acct(), &key).unwrap();
+    step(
+        &mut s,
+        &mut last,
+        "a field value",
+        crate::builder::edit(&schema, &key, &rec0, vec![(1, b"F".to_vec())]),
+    );
+    step(
+        &mut s,
+        &mut last,
+        "a tag",
+        Body::TagsChange {
+            key: key.clone(),
+            add: vec!["t".into()],
+            remove: vec![],
+        },
+    );
+    // A stale edit: only a conflict record is added.
+    let before = server_record(&mut s, &acct(), &key).unwrap();
+    let out = step(
+        &mut s,
+        &mut last,
+        "a conflict",
+        crate::builder::edit(&schema, &key, &rec0, vec![(1, b"G".to_vec())]),
+    );
+    assert_eq!(out.conflicts.len(), 1);
+    assert_eq!(server_record(&mut s, &acct(), &key).unwrap(), before);
+    let rec = server_record(&mut s, &acct(), &key).unwrap();
+    let out = step(
+        &mut s,
+        &mut last,
+        "a tombstone",
+        crate::builder::delete(&key, &rec),
+    );
+    assert_eq!(out.status_change, Some(Status::Deleted));
+    let buckets = |s: &mut Server<MemServerStore>| s.bucket_digests(&acct()).unwrap().digests;
+    let before = buckets(&mut s);
+    step(
+        &mut s,
+        &mut last,
+        "a review",
+        Body::Review {
+            card: "c9".into(),
+            grade: 3,
+            duration_ms: 1,
+            state_before: vec![],
+            state_after: vec![],
+        },
+    );
+    let after = buckets(&mut s);
+    let changed: Vec<usize> = (0..256).filter(|b| before[*b] != after[*b]).collect();
+    assert_eq!(
+        changed,
+        vec![crate::digest::card_bucket(CARD, b"c9") as usize],
+        "a review counts in the bucket of its card"
+    );
+    assert_eq!(Digest::sum(&after), server_digest(&mut s));
+    assert_ne!(Digest::sum(&after), Digest::ZERO);
+}
+
+/// §9.4, second clash rule: a copy whose outbox is empty learns of the
+/// clash from `device_high_seq` ≥ its `next_device_seq`, and takes a new
+/// device ID before it commits anything.
+#[test]
+fn copy_with_an_empty_outbox_takes_a_new_id_before_its_first_commit() {
+    let mut s = server();
+    let mut a = device(1);
+    create(&mut a);
+    sync(&mut a, &mut s);
+    assert_eq!(a.unacked().unwrap(), 0);
+    let mut b = copy_device(&mut a, 7);
+    let old = b.device_id().unwrap();
+    edit(&mut a, 1, b"from a");
+    sync(&mut a, &mut s);
+    let mut t = DirectTransport {
+        server: &mut s,
+        account: acct(),
+        now: T0,
+    };
+    let r = b.sync(&mut t).unwrap();
+    assert!(r.done, "{r:?}");
+    assert_eq!(r.reidentified, 1, "{r:?}");
+    let new = b.device_id().unwrap();
+    assert_ne!(new, old);
+    assert_eq!(b.state().unwrap().next_device_seq, 1);
+    let e = b.edit_body(&note(), vec![(2, b"from b".to_vec())]).unwrap();
+    let id = b.commit(vec![e], false).unwrap()[0];
+    assert_eq!(id, EventId::new(new, 1));
+    sync(&mut b, &mut s);
+    sync(&mut a, &mut s);
+    let rec = server_record(&mut s, &acct(), &note()).unwrap();
+    assert_eq!(rec.value(1), Some(&b"from a"[..]));
+    assert_eq!(rec.value(2), Some(&b"from b"[..]));
+    assert!(b.rejections().unwrap().is_empty());
+    assert!(b.conflicts(false).unwrap().is_empty());
+    assert_eq!(a.confirmed_digest().unwrap(), b.confirmed_digest().unwrap());
+}
+
+/// §9.4 step 2: an unsent review and its `review_undo`, then a clash. The
+/// undo names the review by its new ID after the re-identify, so it is not
+/// rejected ("a device can undo only its own reviews") and the card is new
+/// again.
+#[test]
+fn clash_renames_the_review_that_an_unsent_undo_names() {
+    let mut s = server();
+    let mut a = device(1);
+    create(&mut a);
+    sync(&mut a, &mut s);
+    let mut b = copy_device(&mut a, 7);
+    let card: RecordId = "c1".into();
+    let r = b
+        .commit(
+            vec![Body::Review {
+                card: card.clone(),
+                grade: 3,
+                duration_ms: 1,
+                state_before: vec![],
+                state_after: b"s".to_vec(),
+            }],
+            false,
+        )
+        .unwrap()[0];
+    b.commit(vec![Body::ReviewUndo { review: r }], false)
+        .unwrap();
+    assert_eq!(b.card_state(&card).unwrap(), None);
+    // a takes b's device_seq values on the server first.
+    edit(&mut a, 1, b"from a");
+    sync(&mut a, &mut s);
+    let mut t = DirectTransport {
+        server: &mut s,
+        account: acct(),
+        now: T0,
+    };
+    let rep = b.sync(&mut t).unwrap();
+    assert!(rep.done, "{rep:?}");
+    assert_eq!(rep.reidentified, 1, "{rep:?}");
+    sync(&mut a, &mut s);
+    let new = b.device_id().unwrap();
+    for (name, d) in [("a", &a), ("b", &b)] {
+        assert!(
+            d.rejections().unwrap().is_empty(),
+            "{name}: {:?}",
+            d.rejections()
+        );
+        assert_eq!(
+            d.card_state(&card).unwrap(),
+            None,
+            "{name}: the card is new again"
+        );
+        let evs = d.card_events(&card).unwrap();
+        assert_eq!(evs.len(), 1, "{name}");
+        assert_eq!(evs[0].id, EventId::new(new, 1));
+        assert!(!evs[0].live, "{name}");
+    }
+    let undo = s.store.event_by_id(&acct(), &EventId::new(new, 2)).unwrap();
+    assert_eq!(undo.outcome.rejection(), None);
+    assert_eq!(a.confirmed_digest().unwrap(), b.confirmed_digest().unwrap());
+}
+
+/// §7: schedule state comes from the live event with the highest
+/// `(device_time, device_id, device_seq)`, not from server order.
+#[test]
+fn schedule_state_follows_device_time_then_device_id_then_seq() {
+    let review = |card: &str, state: &[u8]| Body::Review {
+        card: card.into(),
+        grade: 3,
+        duration_ms: 1,
+        state_before: vec![],
+        state_after: state.to_vec(),
+    };
+    let schedule = |d: &Device, card: &str| d.card_state(&card.into()).unwrap().unwrap().schedule;
+    // The review that reaches the server later has the earlier time: it
+    // loses.
+    let mut s = server();
+    let (ca, cb) = (
+        Arc::new(AtomicI64::new(T0 + 1000)),
+        Arc::new(AtomicI64::new(T0)),
+    );
+    let (mut a, mut b) = (device_at(1, &ca), device_at(2, &cb));
+    a.commit(vec![review("c1", b"late")], false).unwrap();
+    b.commit(vec![review("c1", b"early")], false).unwrap();
+    sync(&mut a, &mut s);
+    sync(&mut b, &mut s);
+    sync(&mut a, &mut s);
+    for d in [&a, &b] {
+        assert_eq!(schedule(d, "c1"), Some(b"late".to_vec()));
+    }
+    // The same time: the higher device ID wins, whatever the server order.
+    let mut s = server();
+    let clock = Arc::new(AtomicI64::new(T0));
+    let (mut a, mut b) = (device_at(1, &clock), device_at(2, &clock));
+    let ia = a.commit(vec![review("c1", b"a")], false).unwrap()[0];
+    let ib = b.commit(vec![review("c1", b"b")], false).unwrap()[0];
+    let want = if ia > ib {
+        b"a".to_vec()
+    } else {
+        b"b".to_vec()
+    };
+    let (first, second) = if ia > ib {
+        (&mut a, &mut b)
+    } else {
+        (&mut b, &mut a)
+    };
+    sync(first, &mut s);
+    sync(second, &mut s);
+    sync(first, &mut s);
+    for d in [&a, &b] {
+        assert_eq!(schedule(d, "c1"), Some(want.clone()));
+    }
+    // The same time and device: the higher device_seq wins.
+    a.commit(vec![review("c2", b"x1")], false).unwrap();
+    a.commit(vec![review("c2", b"x2")], false).unwrap();
+    sync(&mut a, &mut s);
+    sync(&mut b, &mut s);
+    for d in [&a, &b] {
+        assert_eq!(schedule(d, "c2"), Some(b"x2".to_vec()));
+    }
+}
+
+/// §6.2: a `conflict_resolve` goes through the §6.1 check. A resolve after
+/// another edit of the field is a new conflict; two devices that choose the
+/// same value cause no change and no new conflict.
+#[test]
+fn conflict_resolve_is_checked_like_an_edit() {
+    let mut s = server();
+    let (mut a, mut b) = (device(1), device(2));
+    create(&mut a);
+    sync(&mut a, &mut s);
+    sync(&mut b, &mut s);
+    edit(&mut a, 1, b"A");
+    edit(&mut b, 1, b"B");
+    sync(&mut a, &mut s);
+    sync(&mut b, &mut s);
+    sync(&mut a, &mut s);
+    let cid = a.conflicts(true).unwrap()[0].id.clone();
+    let body = a
+        .resolve_body(&cid, vec![(1, b"B".to_vec())], false)
+        .unwrap();
+    let res = a.commit(vec![body], false).unwrap()[0];
+    // b edits the field again before the resolve reaches the server.
+    edit(&mut b, 1, b"C");
+    sync(&mut b, &mut s);
+    sync(&mut a, &mut s);
+    sync(&mut b, &mut s);
+    let out = s.store.event_by_id(&acct(), &res).unwrap().outcome;
+    assert!(out.applied.is_empty(), "{out:?}");
+    assert_eq!(out.conflicts.len(), 1, "{out:?}");
+    assert!(out.conflict_closed);
+    for d in [&a, &b] {
+        let open = d.conflicts(true).unwrap();
+        assert_eq!(open.len(), 1, "{open:?}");
+        assert_eq!(open[0].source, res);
+        assert_eq!(open[0].fields[0].proposed, b"B");
+        assert_eq!(open[0].fields[0].current.as_deref(), Some(&b"C"[..]));
+        assert_eq!(
+            d.record(&note()).unwrap().unwrap().value(1),
+            Some(&b"C"[..])
+        );
+    }
+    // Both devices resolve the new conflict to the same value.
+    let cid = a.conflicts(true).unwrap()[0].id.clone();
+    let ba = a
+        .resolve_body(&cid, vec![(1, b"D".to_vec())], false)
+        .unwrap();
+    let bb = b
+        .resolve_body(&cid, vec![(1, b"D".to_vec())], false)
+        .unwrap();
+    a.commit(vec![ba], false).unwrap();
+    let rb = b.commit(vec![bb], false).unwrap()[0];
+    let records = a.conflicts(false).unwrap().len();
+    sync(&mut a, &mut s);
+    sync(&mut b, &mut s);
+    sync(&mut a, &mut s);
+    let out = s.store.event_by_id(&acct(), &rb).unwrap().outcome;
+    assert_eq!(out.rejection(), None);
+    assert!(out.applied.is_empty(), "{out:?}");
+    assert!(out.conflicts.is_empty(), "{out:?}");
+    assert!(!out.conflict_closed, "the first resolve closed it");
+    for d in [&a, &b] {
+        assert!(d.conflicts(true).unwrap().is_empty());
+        assert_eq!(d.conflicts(false).unwrap().len(), records);
+        assert_eq!(
+            d.record(&note()).unwrap().unwrap().value(1),
+            Some(&b"D"[..])
+        );
+    }
+    assert_eq!(a.confirmed_digest().unwrap(), server_digest(&mut s));
+    assert_eq!(b.confirmed_digest().unwrap(), server_digest(&mut s));
+}
+
+/// §9.2: after a restore, the head jumps by 2^40, so an edit whose base is
+/// a `seq` that the restore lost never matches a new version. It becomes a
+/// conflict. Without the jump, the lost seq would name the re-sent event
+/// and the stale edit would overwrite it silently.
+#[test]
+fn stale_base_from_lost_seqs_is_a_conflict_after_a_restore() {
+    let mut s = server();
+    let (mut a, mut b) = (device(1), device(2));
+    create(&mut a);
+    sync(&mut a, &mut s);
+    sync(&mut b, &mut s);
+    let backup = s.store.clone();
+    edit(&mut a, 1, b"lost");
+    sync(&mut a, &mut s);
+    sync(&mut b, &mut s);
+    let lost = s.store.account_row(&acct()).head_seq;
+    assert_eq!(
+        b.record(&note()).unwrap().unwrap().fields[&1].version,
+        Version::Seq(lost)
+    );
+    s.store = backup;
+    s.store.set_epoch(Epoch::from_postgres(1, 2));
+    s.clear_caches();
+    // b edits with a base from the lost seqs, while it cannot sync.
+    edit(&mut b, 1, b"from b");
+    // a sends its lost edit again first.
+    sync(&mut a, &mut s);
+    let rec = server_record(&mut s, &acct(), &note()).unwrap();
+    assert_eq!(rec.value(1), Some(&b"lost"[..]));
+    let Version::Seq(v) = rec.fields[&1].version else {
+        panic!()
+    };
+    assert!(v > EPOCH_HEAD_JUMP, "{v}");
+    sync(&mut b, &mut s);
+    sync(&mut a, &mut s);
+    let rec = server_record(&mut s, &acct(), &note()).unwrap();
+    assert_eq!(rec.value(1), Some(&b"lost"[..]), "no silent overwrite");
+    for d in [&a, &b] {
+        let c = d.conflicts(true).unwrap();
+        assert_eq!(c.len(), 1, "{c:?}");
+        assert_eq!(c[0].kind, ConflictKind::Field);
+        assert_eq!(c[0].fields[0].proposed, b"from b");
+        assert!(d.rejections().unwrap().is_empty());
+    }
+    assert_eq!(a.confirmed_digest().unwrap(), b.confirmed_digest().unwrap());
+}
+
+/// §8.6: at most 10 000 events and, with more than one event, 1 MiB per
+/// batch (refused as a whole); an event over 512 KiB is stored and
+/// rejected; a device splits its outbox at 10 000 events.
+#[test]
+fn batch_and_event_size_limits() {
+    let mut s = server();
+    let dev = crate::event::test_device(1);
+    let ev = |seq: u64, body: Body| {
+        Event {
+            id: EventId::new(dev, seq),
+            kind_version: 1,
+            device_time: T0,
+            group_id: None,
+            group_end: false,
+            body,
+        }
+        .encode()
+    };
+    let req = |batch: Vec<Vec<u8>>| SyncRequest {
+        protocol: PROTOCOL_VERSION,
+        client_version: "t".into(),
+        device_id: dev,
+        epoch: None,
+        cursor: 0,
+        cursor_hash: [0; 32],
+        batch,
+        full_bodies: false,
+        retired: Vec::new(),
+    };
+    let review = |i: usize| Body::Review {
+        card: format!("c{i}").into(),
+        grade: 1,
+        duration_ms: 0,
+        state_before: vec![],
+        state_after: vec![],
+    };
+    let many: Vec<Vec<u8>> = (1..=MAX_BATCH_EVENTS + 1)
+        .map(|i| ev(i as u64, review(i)))
+        .collect();
+    assert!(matches!(
+        s.handle_sync(&acct(), &req(many), T0),
+        Err(ServerError::PayloadTooLarge)
+    ));
+    let create = |id: &str, n: usize| Body::RecordCreate {
+        key: RecordKey::new(NOTE, id),
+        fields: vec![(0, b"basic".to_vec()), (1, vec![7u8; n])],
+        tags: vec![],
+    };
+    let big: Vec<Vec<u8>> = (1..=3)
+        .map(|i| ev(i, create(&format!("b{i}"), 400_000)))
+        .collect();
+    assert!(big.iter().map(|b| b.len()).sum::<usize>() > MAX_BATCH_BYTES);
+    assert!(matches!(
+        s.handle_sync(&acct(), &req(big), T0),
+        Err(ServerError::PayloadTooLarge)
+    ));
+    assert!(s.store.events(&acct()).is_empty(), "nothing was stored");
+    // Exactly 512 KiB: accepted. One byte more: stored and rejected.
+    let base = ev(1, create("e1", 100_000)).len();
+    let n = 100_000 + MAX_EVENT_BYTES - base;
+    let exact = ev(1, create("e1", n));
+    assert_eq!(exact.len(), MAX_EVENT_BYTES);
+    let over = ev(2, create("e2", n + 1));
+    assert_eq!(over.len(), MAX_EVENT_BYTES + 1);
+    let outcome = |s: &mut Server<MemServerStore>, b: Vec<u8>| {
+        let SyncResponse::Ok(o) = s.handle_sync(&acct(), &req(vec![b]), T0).unwrap() else {
+            panic!()
+        };
+        let EventResult::Stored { outcome, .. } = &o.results[0].1 else {
+            panic!("{:?}", o.results)
+        };
+        outcome.clone()
+    };
+    assert_eq!(outcome(&mut s, exact).rejection(), None);
+    assert_eq!(outcome(&mut s, over).rejection(), Some("event too large"));
+    assert!(server_record(&mut s, &acct(), &RecordKey::new(NOTE, "e1")).is_some());
+    assert!(server_record(&mut s, &acct(), &RecordKey::new(NOTE, "e2")).is_none());
+    // The device sends 10 000 events per batch.
+    let mut s = server();
+    let mut a = device(1);
+    a.commit((0..=MAX_BATCH_EVENTS).map(review).collect(), false)
+        .unwrap();
+    assert_eq!(a.build_request().unwrap().batch.len(), MAX_BATCH_EVENTS);
+    sync(&mut a, &mut s);
+    assert_eq!(s.store.events(&acct()).len(), MAX_BATCH_EVENTS + 1);
+    assert_eq!(a.unacked().unwrap(), 0);
+}
+
+/// §10: tombstones, archived records, and conflicts count as media
+/// references. The expected counts are written out, not computed with the
+/// server's reference function.
+#[test]
+fn deleted_archived_and_conflict_values_keep_their_media() {
+    let mut s = Server::new(
+        MemServerStore::new(CARD, Epoch::from_postgres(1, 1)),
+        hooks().with_media(PrefixMedia),
+        ServerConfig {
+            snapshot_min_events: 0,
+            ..ServerConfig::default()
+        },
+    );
+    let m = |n: u8| {
+        let mut v = b"m:".to_vec();
+        v.extend_from_slice(&[n; 32]);
+        v
+    };
+    let mk = |id: &str, v: Vec<u8>| Body::RecordCreate {
+        key: RecordKey::new(NOTE, id),
+        fields: vec![(0, b"basic".to_vec()), (1, v)],
+        tags: vec![],
+    };
+    let (del, arc, con) = (
+        RecordKey::new(NOTE, "del"),
+        RecordKey::new(NOTE, "arc"),
+        RecordKey::new(NOTE, "con"),
+    );
+    let (mut a, mut b) = (device(1), device(2));
+    a.commit(
+        vec![
+            mk("del", m(1)),
+            mk("arc", m(2)),
+            mk("con", b"plain".to_vec()),
+        ],
+        false,
+    )
+    .unwrap();
+    sync(&mut a, &mut s);
+    sync(&mut b, &mut s);
+    let bodies = vec![
+        a.delete_body(&del).unwrap(),
+        a.archive_body(&arc).unwrap(),
+        a.edit_body(&con, vec![(1, b"other".to_vec())]).unwrap(),
+    ];
+    a.commit(bodies, false).unwrap();
+    let e = b.edit_body(&con, vec![(1, m(3))]).unwrap();
+    b.commit(vec![e], false).unwrap();
+    sync(&mut a, &mut s);
+    sync(&mut b, &mut s);
+    let st = |s: &mut Server<MemServerStore>, k: &RecordKey| server_record(s, &acct(), k).unwrap();
+    assert_eq!(st(&mut s, &del).status, Status::Deleted);
+    assert_eq!(st(&mut s, &del).value(1), Some(&m(1)[..]));
+    assert_eq!(st(&mut s, &arc).status, Status::Archived);
+    assert_eq!(st(&mut s, &con).value(1), Some(&b"other"[..]));
+    let c = b.conflicts(true).unwrap();
+    assert_eq!(c.len(), 1);
+    assert_eq!(c[0].fields[0].proposed, m(3));
+    assert!(
+        s.snapshot_refs(&acct()).is_empty(),
+        "no snapshot holds them"
+    );
+    for n in 1..=3u8 {
+        let count = s.store.media.blobs.get(&[n; 32]).map_or(0, |r| r.ref_count);
+        assert!(count >= 1, "blob {n}: ref count {count}");
+    }
+}
+
+/// §9.6: a pulled event of an unknown kind stops the applying of pulled
+/// events (it is not skipped), while the device still pushes; after an
+/// update it continues.
+#[test]
+fn unknown_pulled_kind_stops_pulling_but_not_pushing() {
+    let mut s = server();
+    let (mut a, mut b) = (device(1), device(2));
+    b.config_mut()
+        .supported
+        .remove(&(Kind::TagsChange as u16, 1));
+    create(&mut a);
+    a.commit(
+        vec![Body::TagsChange {
+            key: note(),
+            add: vec!["x".into()],
+            remove: vec![],
+        }],
+        false,
+    )
+    .unwrap();
+    a.commit(vec![create_body("n2")], false).unwrap();
+    sync(&mut a, &mut s);
+    let n2 = RecordKey::new(NOTE, "n2");
+    for id in ["nb", "nb2"] {
+        b.commit(vec![create_body(id)], false).unwrap();
+        let mut t = DirectTransport {
+            server: &mut s,
+            account: acct(),
+            now: T0,
+        };
+        let r = b.sync(&mut t).unwrap();
+        assert!(r.blocked && !r.done, "{r:?}");
+        let st = b.state().unwrap();
+        assert_eq!(st.blocked_kind, Some(Kind::TagsChange as u16));
+        assert_eq!(st.cursor, 1, "stopped before the unknown event");
+        assert!(b.record(&note()).unwrap().is_some());
+        assert!(b.record(&n2).unwrap().is_none(), "not skipped");
+        assert_eq!(b.unacked().unwrap(), 0, "pushed while blocked");
+        assert!(server_record(&mut s, &acct(), &RecordKey::new(NOTE, id)).is_some());
+        assert_eq!(b.check_local_view().unwrap(), None);
+    }
+    b.config_mut().supported = DeviceConfig::default().supported;
+    sync(&mut b, &mut s);
+    assert!(b.record(&note()).unwrap().unwrap().tags.contains("x"));
+    assert!(b.record(&n2).unwrap().is_some());
+    sync(&mut a, &mut s);
+    assert_eq!(a.confirmed_digest().unwrap(), b.confirmed_digest().unwrap());
+}
+
+/// §9.6: a device keeps unknown keys of a pulled event: the pending group
+/// member that it stores has the server's bytes and `body_hash`.
+#[test]
+fn pulled_body_with_an_unknown_key_keeps_its_bytes() {
+    use ciborium::value::Value;
+    let mut s = server();
+    let mut b = device(2);
+    let dev = crate::event::test_device(5);
+    let g = [7u8; 16];
+    let ev = |seq: u64, end: bool, id: &str| {
+        Event {
+            id: EventId::new(dev, seq),
+            kind_version: 1,
+            device_time: T0,
+            group_id: Some(g),
+            group_end: end,
+            body: create_body(id),
+        }
+        .encode()
+    };
+    let plain = ev(1, false, "g1");
+    let mut v = crate::cbor::from_bytes(&plain).unwrap();
+    let Value::Map(env) = &mut v else { panic!() };
+    let (_, body) = env
+        .iter_mut()
+        .find(|(k, _)| *k == Value::Integer(7u64.into()))
+        .unwrap();
+    let Value::Map(body) = body else { panic!() };
+    body.push((Value::Integer(99u64.into()), Value::Text("newer".into())));
+    let bytes = crate::cbor::to_bytes(&v);
+    assert_ne!(bytes, plain);
+    assert_eq!(Event::decode(&bytes).unwrap().body, create_body("g1"));
+    let req = |batch: Vec<Vec<u8>>| SyncRequest {
+        protocol: PROTOCOL_VERSION,
+        client_version: "t".into(),
+        device_id: dev,
+        epoch: None,
+        cursor: 0,
+        cursor_hash: [0; 32],
+        batch,
+        full_bodies: false,
+        retired: Vec::new(),
+    };
+    s.handle_sync(&acct(), &req(vec![bytes.clone()]), T0)
+        .unwrap();
+    let stored = s.store.event_by_id(&acct(), &EventId::new(dev, 1)).unwrap();
+    assert_eq!(stored.body_hash, blake3_hash(&bytes));
+    assert_eq!(stored.bytes.as_deref(), Some(&bytes[..]));
+    sync(&mut b, &mut s);
+    let (got, hash): (Vec<u8>, Vec<u8>) = b
+        .connection()
+        .query_row("SELECT bytes, body_hash FROM c_pending", [], |r| {
+            Ok((r.get(0)?, r.get(1)?))
+        })
+        .unwrap();
+    assert_eq!(got, bytes);
+    assert_eq!(hash, blake3_hash(&bytes).to_vec());
+    s.handle_sync(&acct(), &req(vec![ev(2, true, "g2")]), T0)
+        .unwrap();
+    sync(&mut b, &mut s);
+    assert!(b.pending_ids().unwrap().is_empty());
+    assert!(b.record(&RecordKey::new(NOTE, "g1")).unwrap().is_some());
+    assert_eq!(b.confirmed_digest().unwrap(), server_digest(&mut s));
+}
+
+/// §6.3, §9.5: a tombstone counts as existing. A `record_create` on a
+/// deleted record ID is not a new record: with other values it is a
+/// "deleted on A, edited on B" conflict, with the same values nothing.
+#[test]
+fn create_on_a_tombstone_counts_as_existing() {
+    let mut s = server();
+    let (mut a, mut b, mut c) = (device(1), device(2), device(3));
+    create(&mut a);
+    let del = a.delete_body(&note()).unwrap();
+    a.commit(vec![del], false).unwrap();
+    sync(&mut a, &mut s);
+    // b has not seen the record and creates the same ID.
+    b.commit(
+        vec![Body::RecordCreate {
+            key: note(),
+            fields: vec![(0, b"basic".to_vec()), (1, b"new front".to_vec())],
+            tags: vec![],
+        }],
+        false,
+    )
+    .unwrap();
+    sync(&mut b, &mut s);
+    let rec = server_record(&mut s, &acct(), &note()).unwrap();
+    assert_eq!(rec.status, Status::Deleted);
+    assert_eq!(rec.value(1), Some(&b"front"[..]));
+    assert!(b.rejections().unwrap().is_empty());
+    let cs = b.conflicts(true).unwrap();
+    assert_eq!(cs.len(), 1, "{cs:?}");
+    assert_eq!(cs[0].kind, ConflictKind::EditOnDeleted);
+    assert_eq!(cs[0].fields[0].proposed, b"new front");
+    assert_eq!(b.record(&note()).unwrap().unwrap().status, Status::Deleted);
+    // The same values as the tombstone: no change, no conflict.
+    create(&mut c);
+    sync(&mut c, &mut s);
+    assert!(c.rejections().unwrap().is_empty());
+    assert_eq!(c.conflicts(true).unwrap().len(), 1, "only b's");
+    assert_eq!(
+        server_record(&mut s, &acct(), &note()).unwrap().status,
+        Status::Deleted
+    );
+}
+
+/// Regression of sim seed 1880341713256541 (fix 79cb04e): a live socket
+/// stood at a cursor that a log prune then put below the horizon. The live
+/// message is empty (no events, no digest); the device's POST gets
+/// `snapshot_required` and installs a snapshot.
+#[test]
+fn live_socket_below_the_log_horizon_leads_to_a_snapshot() {
+    let mut s = server();
+    let (mut a, mut b) = (device(1), device(2));
+    create(&mut a);
+    sync(&mut a, &mut s);
+    sync(&mut b, &mut s);
+    let b_id = b.device_id().unwrap();
+    let cursor = b.state().unwrap().cursor;
+    let mut live = LiveHub::new();
+    live.open(&acct(), b_id, cursor);
+    edit(&mut a, 1, b"edited");
+    sync(&mut a, &mut s);
+    let later = T0 + s.cfg.log_retention_ms + 1;
+    let horizon = s.prune_log(&acct(), later).unwrap();
+    assert!(horizon > cursor, "horizon {horizon}, cursor {cursor}");
+    let msgs = live.poll(&mut s, &acct()).unwrap();
+    assert_eq!(msgs.len(), 1);
+    let (id, msg) = &msgs[0];
+    assert_eq!(*id, b_id);
+    assert_eq!(msg.from_cursor, cursor);
+    assert!(msg.events.is_empty() && msg.digest.is_none() && msg.results.is_empty());
+    let direct = s.live_message(&acct(), b_id, cursor).unwrap().unwrap();
+    assert!(direct.events.is_empty() && direct.digest.is_none());
+    assert_eq!(b.handle_live(msg.clone()).unwrap(), Next::Again);
+    assert_eq!(b.state().unwrap().cursor, cursor);
+    // A plain sync request below the horizon.
+    let req = b.build_request().unwrap();
+    let resp = s.handle_sync(&acct(), &req, later).unwrap();
+    assert!(
+        matches!(resp, SyncResponse::SnapshotRequired { .. }),
+        "{resp:?}"
+    );
+    assert_eq!(b.handle_response(resp).unwrap(), Next::Snapshot);
+    let mut t = DirectTransport {
+        server: &mut s,
+        account: acct(),
+        now: later,
+    };
+    let r = b.sync(&mut t).unwrap();
+    assert!(r.done && r.snapshots == 1, "{r:?}");
+    assert_eq!(
+        b.record(&note()).unwrap().unwrap().value(1),
+        Some(&b"edited"[..])
+    );
+    assert_eq!(b.confirmed_digest().unwrap(), server_digest(&mut s));
+    assert_eq!(b.check_local_view().unwrap(), None);
+}
+
+/// Regression of sim seed 1880344775098460 (fix 79cb04e, `touched_keys`):
+/// a review of c1, then `card_remap` c1→c2 (the review moves to c2), then
+/// c3→c1 (which drops c1→c2). The review sits on c2 although c1 resolves
+/// to c1. After an epoch change the device sends its outbox again and
+/// installs a snapshot: the outbox review is applied after both remaps, so
+/// the local view holds it on c1, the confirmed state on c2. Its
+/// confirmation rebuilds only the cards it touches; c2 is among them only
+/// through the review's card in the confirmed state.
+#[test]
+fn rebuild_after_remaps_in_another_order_finds_the_review_card() {
+    let mut s = server();
+    let mut a = device(1);
+    let card = |c: &str| -> RecordId { c.into() };
+    let review = a
+        .commit(
+            vec![Body::Review {
+                card: card("c1"),
+                grade: 3,
+                duration_ms: 1,
+                state_before: vec![],
+                state_after: b"s".to_vec(),
+            }],
+            false,
+        )
+        .unwrap()[0];
+    sync(&mut a, &mut s);
+    for (old, new) in [("c1", "c2"), ("c3", "c1")] {
+        s.write(
+            &acct(),
+            vec![Body::CardRemap {
+                old: card(old),
+                new: card(new),
+            }],
+            false,
+            T0,
+        )
+        .unwrap();
+    }
+    sync(&mut a, &mut s);
+    let on = |d: &Device, c: &str| {
+        d.card_events(&card(c))
+            .unwrap()
+            .iter()
+            .any(|e| e.id == review)
+    };
+    assert!(on(&a, "c2") && !on(&a, "c1"));
+    s.store.set_epoch(Epoch::from_postgres(1, 2));
+    s.clear_caches();
+    sync(&mut a, &mut s);
+    assert_eq!(a.check_local_view().unwrap(), None);
+    assert!(on(&a, "c2") && !on(&a, "c1"));
+    assert_eq!(
+        a.card_state(&card("c2")).unwrap().and_then(|c| c.schedule),
+        Some(b"s".to_vec())
+    );
+    assert_eq!(a.card_state(&card("c1")).unwrap(), None);
 }

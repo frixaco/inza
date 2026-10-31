@@ -17,15 +17,17 @@ use proptest::prelude::*;
 use rusqlite::Connection;
 
 use inza_sync::device::{Device, DeviceConfig, Next, Transport, import_db};
-use inza_sync::event::{Body, conflict_id};
+use inza_sync::event::Body;
 use inza_sync::fault::Faults;
 use inza_sync::protocol::{
     BucketDigests, BucketItems, RepairReport, SnapshotInfo, SyncRequest, SyncResponse,
 };
 use inza_sync::server::{MemServerStore, Server, ServerConfig};
-use inza_sync::sim::{CARD, DirectTransport, NOTE, TestEnv, bad_value, sim_hooks};
-use inza_sync::state::{dump, state_digest};
-use inza_sync::types::{AccountId, CONFLICT_TYPE, Epoch, EventId, Hash, RecordKey};
+use inza_sync::sim::{
+    CARD, DirectTransport, NOTE, Replica, TestEnv, bad_value, check_replicas, reid_known,
+    server_record, sim_hooks,
+};
+use inza_sync::types::{AccountId, Epoch, EventId, Hash, RecordKey};
 use inza_sync::{Error, Result};
 
 const T0: i64 = 1_800_000_000_000;
@@ -150,11 +152,16 @@ impl World {
         let n = &mut self.nodes[i];
         let dev = n.dev.as_ref().unwrap();
         let log = dev.reid_log().unwrap();
-        for (old, _) in &log[n.reid_seen.min(log.len())..] {
-            n.known.remove(old);
-        }
+        let rows = dev.outbox().unwrap();
+        n.known = reid_known(
+            "device",
+            std::mem::take(&mut n.known),
+            &log[n.reid_seen.min(log.len())..],
+            &rows,
+        )
+        .unwrap();
         n.reid_seen = log.len();
-        for r in dev.outbox().unwrap() {
+        for r in rows {
             if r.acked_at.is_none() {
                 n.known.insert(r.id, r.body_hash);
             } else {
@@ -253,78 +260,24 @@ impl World {
         panic!("no convergence");
     }
 
-    /// The invariants of §14.
+    /// The invariants of §14, with the simulation's checker.
     fn check(&mut self, what: &str) {
-        let a = acct();
-        let store = &self.server.store;
-        let events = store.events(&a);
-        let mut rejected = BTreeSet::new();
-        for e in &events {
-            if e.outcome.rejection().is_some() {
-                rejected.insert(e.id);
-            }
-            for g in &e.outcome.group {
-                if g.outcome.rejection().is_some() {
-                    rejected.insert(g.id(e.id.device));
-                }
-            }
+        let names: Vec<String> = (0..self.nodes.len())
+            .map(|i| format!("device {i}"))
+            .collect();
+        let replicas: Vec<Replica<'_>> = self
+            .nodes
+            .iter()
+            .zip(&names)
+            .map(|(n, name)| Replica {
+                name,
+                dev: n.dev.as_ref().unwrap(),
+                known: &n.known,
+            })
+            .collect();
+        if let Err(m) = check_replicas(&self.server, &acct(), &replicas) {
+            panic!("{what}: {m}");
         }
-        let mut ss = store.state(&a);
-        let sdump = dump(&mut ss).unwrap();
-        let sdig = state_digest(&mut ss).unwrap();
-        for (i, n) in self.nodes.iter().enumerate() {
-            let dev = n.dev.as_ref().unwrap();
-            // 1. Every committed event is on the server, with a final
-            // outcome.
-            for (id, h) in &n.known {
-                let e = store
-                    .event_by_id(&a, id)
-                    .unwrap_or_else(|| panic!("{what}: device {i}: {id:?} is not on the server"));
-                assert_eq!(
-                    e.body_hash, *h,
-                    "{what}: device {i}: {id:?} has other bytes"
-                );
-                if e.outcome.is_pending() {
-                    assert!(
-                        events.iter().any(|x| x.group_id == e.group_id
-                            && x.group_end
-                            && x.outcome.member(x.id.device, id).is_some()),
-                        "{what}: device {i}: {id:?} has no final outcome"
-                    );
-                }
-            }
-            // 2. The same digest as the server.
-            if let Some(d) = sdump.diff(&dev.confirmed_dump().unwrap()) {
-                panic!("{what}: device {i}: confirmed state differs (left: server): {d}");
-            }
-            assert_eq!(dev.confirmed_digest().unwrap(), sdig, "{what}: device {i}");
-            assert_eq!(dev.check_digest().unwrap(), None, "{what}: device {i}");
-            // 3. Local view = confirmed + outbox.
-            assert_eq!(dev.check_local_view().unwrap(), None, "{what}: device {i}");
-            // 4. Every rejection and conflict is visible.
-            let rj: BTreeSet<EventId> = dev.rejections().unwrap().iter().map(|r| r.event).collect();
-            assert_eq!(rj, rejected, "{what}: device {i}: rejections");
-            for e in &events {
-                for c in &e.outcome.conflicts {
-                    let key = RecordKey {
-                        rtype: CONFLICT_TYPE,
-                        id: conflict_id(&e.id, c.index),
-                    };
-                    assert!(
-                        dev.record(&key).unwrap().is_some(),
-                        "{what}: device {i}: conflict not visible"
-                    );
-                }
-            }
-            for r in dev.outbox().unwrap() {
-                assert!(
-                    r.acked_at.is_some() && r.in_confirmed,
-                    "{what}: device {i}: outbox row {:?} not confirmed",
-                    r.id
-                );
-            }
-        }
-        assert!(self.server.repairs.is_empty(), "{what}: repairs reported");
     }
 }
 
@@ -419,6 +372,12 @@ fn crash_at_every_point() {
             let f = Faults::at(p, skip);
             let mut w = World::new(2, f.clone());
             scenario(&mut w);
+            if f.crashes() == 0 {
+                // The scenario passes this point fewer than `skip + 1`
+                // times: later passes cannot crash either, and a run
+                // without a crash is `scenario_without_faults_converges`.
+                break;
+            }
             fired += f.crashes();
             w.heal();
             w.check(&format!("crash at {p} (pass {skip})"));
@@ -550,22 +509,25 @@ fn duplicated_and_stale_responses_are_dropped() {
 #[test]
 fn live_message_from_another_cursor_is_dropped() {
     let mut w = World::new(2, Faults::none());
-    w.commit(1, vec![create("n1", "a")], false);
+    w.commit(1, vec![create("n0", "z"), create("n1", "a")], false);
     w.sync(1);
     w.sync(0);
     let id = w.d(0).device_id().unwrap();
     let cursor = w.d(0).state().unwrap().cursor;
+    assert!(cursor >= 2, "{cursor}");
     w.commit(1, vec![create("n2", "b")], false);
     w.sync(1);
-    for from in [0, cursor.saturating_sub(1), cursor + 1] {
-        if from == cursor {
-            continue;
-        }
-        if let Some(msg) = w.server.live_message(&acct(), id, from).unwrap() {
-            let before = w.d(0).confirmed_dump().unwrap();
-            assert_eq!(w.d(0).handle_live(msg).unwrap(), Next::Again);
-            assert_eq!(w.d(0).confirmed_dump().unwrap(), before);
-        }
+    // Messages from cursors before the device's: each has events, and
+    // none applies.
+    for from in [0, cursor - 1] {
+        let msg = w
+            .server
+            .live_message(&acct(), id, from)
+            .unwrap()
+            .unwrap_or_else(|| panic!("no live message from {from}"));
+        let before = w.d(0).confirmed_dump().unwrap();
+        assert_eq!(w.d(0).handle_live(msg).unwrap(), Next::Again);
+        assert_eq!(w.d(0).confirmed_dump().unwrap(), before);
     }
     // The message from the device cursor applies.
     let msg = w.server.live_message(&acct(), id, cursor).unwrap().unwrap();
@@ -605,11 +567,34 @@ fn group_split_across_batches_with_the_last_part_lost() {
     w.sync(1);
     assert!(w.d(1).record(&note("big0")).unwrap().is_none());
     assert_eq!(w.d(1).pending_ids().unwrap().len(), 2);
-    // The last part is lost on the way to the server, then its response.
-    let _ = call(&mut w.server, &req2);
+    let on_server = |w: &mut World, i: usize| {
+        server_record(&mut w.server, &acct(), &note(&format!("big{i}"))).is_some()
+    };
+    for i in 0..3 {
+        assert!(
+            !on_server(&mut w, i),
+            "big{i} applied while the group is pending"
+        );
+    }
+    // The last part is lost on the way to the server: nothing changes.
+    let events = w.server.store.events(&acct()).len();
+    assert_eq!(events, 2);
+    let req2b = w.d(0).build_request().unwrap();
+    assert_eq!(req2b.batch, req2.batch);
+    // Then it reaches the server, but the response is lost.
+    let _ = call(&mut w.server, &req2b);
+    assert_eq!(w.server.store.events(&acct()).len(), 3);
+    for i in 0..3 {
+        assert!(on_server(&mut w, i), "big{i}");
+    }
     let req3 = w.d(0).build_request().unwrap();
     assert_eq!(req3.batch, req2.batch);
     let r3 = call(&mut w.server, &req3);
+    assert_eq!(
+        w.server.store.events(&acct()).len(),
+        3,
+        "the retry stores nothing"
+    );
     w.d(0).handle_response(r3).unwrap();
     w.heal();
     w.check("split group");
