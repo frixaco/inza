@@ -45,11 +45,11 @@ pub fn apply_group(
     end_seq: Seq,
 ) -> Result<()> {
     let ver = Version::Seq(end_seq);
+    let outs = end_out.members(Event::decode_envelope(end_bytes)?.id.device);
     for (mseq, bytes) in members {
         let env = Event::decode_envelope(bytes)?;
-        let end_device = Event::decode_envelope(end_bytes)?.id.device;
-        let out = end_out
-            .member(end_device, &env.id)
+        let out = *outs
+            .get(&env.id)
             .ok_or_else(|| decode_err("group outcome lacks a member"))?;
         apply_bytes(t, bytes, out, ver, *mseq)?;
     }

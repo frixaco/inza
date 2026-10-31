@@ -165,9 +165,18 @@ fn start_hour_in_a_midnight_dst_gap() {
 }
 
 /// For every sampled instant, the day context contains it, day numbers
-/// never go back, and each day's start maps back to that day.
+/// never go back, and each day's start maps back to that day. Samples every
+/// 97 minutes within 2 days of a UTC offset change of the zone (from the
+/// tz database through jiff, not from this crate), every 6 hours elsewhere.
 fn check_zone_year(tz: &str, hour: u8, from_ms: i64, to_ms: i64) {
     let b = boundary(tz, hour);
+    let zone = jiff::tz::TimeZone::get(tz).unwrap();
+    let transitions: Vec<i64> = zone
+        .following(jiff::Timestamp::from_millisecond(from_ms - 2 * DAY).unwrap())
+        .map(|t| t.timestamp().as_millisecond())
+        .take_while(|&ms| ms < to_ms + 2 * DAY)
+        .collect();
+    let near_transition = |t: i64| transitions.iter().any(|&x| (t - x).abs() <= 2 * DAY);
     let mut last_day = None;
     let mut t = from_ms;
     while t < to_ms {
@@ -197,7 +206,11 @@ fn check_zone_year(tz: &str, hour: u8, from_ms: i64, to_ms: i64) {
             c.today - 1
         );
         assert_eq!(day_start_ms(&b, c.today + 1).unwrap(), c.next_day_start_ms);
-        t += 97 * MIN;
+        t += if near_transition(t) {
+            97 * MIN
+        } else {
+            6 * HOUR
+        };
     }
 }
 
@@ -280,5 +293,5 @@ fn out_of_range_times_are_errors_not_panics() {
     );
     assert_eq!(day_start_ms(&b, i32::MAX), Err(SchedError::TimeOutOfRange));
     assert_eq!(day_start_ms(&b, i32::MIN), Err(SchedError::TimeOutOfRange));
-    assert!(day_context(&b, i64::MAX).is_err());
+    assert_eq!(day_context(&b, i64::MAX), Err(SchedError::TimeOutOfRange));
 }

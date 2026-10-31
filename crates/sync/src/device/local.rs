@@ -47,6 +47,13 @@ pub(super) fn rebuild_local(
     keys: Option<BTreeSet<RecordKey>>,
 ) -> Result<()> {
     let ct = hooks.schema.card_type;
+    // Nothing in the confirmed state changed: the local view, the
+    // confirmed state plus the outbox, is still right. (A pull of the
+    // pending events of a large group touches nothing, and decoding the
+    // whole outbox for each such round made a push quadratic.)
+    if keys.as_ref().is_some_and(|k| k.is_empty()) {
+        return Ok(());
+    }
     let events = unconfirmed_events(c)?;
     let full = keys.is_none() || events.iter().any(|e| e.kind() == Kind::CardRemap);
     if full {
@@ -62,9 +69,6 @@ pub(super) fn rebuild_local(
         return Ok(());
     }
     let mut keys = keys.unwrap_or_default();
-    if keys.is_empty() {
-        return Ok(());
-    }
     // Close the key set over the outbox events.
     let mut touched = Vec::with_capacity(events.len());
     {
@@ -89,30 +93,23 @@ pub(super) fn rebuild_local(
             break;
         }
     }
+    // Rows equal in both layers stay as they are: a review that the
+    // server confirmed leaves its card's record, fields, and state, so
+    // they are not written again (each write is a page on the web).
     for k in &keys {
         let a = params![k.rtype, k.id.0];
-        for t in ["records", "fields", "tags"] {
-            c.prepare_cached(&format!("DELETE FROM l_{t} WHERE rtype=?1 AND id=?2"))?
-                .execute(a)?;
-            c.prepare_cached(&format!(
-                "INSERT INTO l_{t} SELECT * FROM c_{t} WHERE rtype=?1 AND id=?2"
-            ))?
-            .execute(a)?;
+        for (t, rest) in [
+            ("records", None),
+            ("fields", Some("field")),
+            ("tags", Some("tag")),
+        ] {
+            copy_confirmed(c, t, "rtype=?1 AND id=?2", rest, a)?;
         }
         if k.rtype == ct {
             let a = params![k.id.0];
-            for (t, col) in [
-                ("card_events", "card"),
-                ("remaps", "old"),
-                ("card_state", "card"),
-            ] {
-                c.prepare_cached(&format!("DELETE FROM l_{t} WHERE {col}=?1"))?
-                    .execute(a)?;
-                c.prepare_cached(&format!(
-                    "INSERT OR REPLACE INTO l_{t} SELECT * FROM c_{t} WHERE {col}=?1"
-                ))?
-                .execute(a)?;
-            }
+            copy_confirmed(c, "card_events", "card=?1", Some("event_id"), a)?;
+            copy_confirmed(c, "remaps", "old=?1", None, a)?;
+            copy_confirmed(c, "card_state", "card=?1", None, a)?;
         }
     }
     let mut l = SqliteState::new(c, "l_", ct);
@@ -127,6 +124,32 @@ pub(super) fn rebuild_local(
         .map(|k| k.id.clone())
         .collect();
     recompute_cards(&mut l, hooks, &cards)?;
+    Ok(())
+}
+
+/// Makes the rows of `l_{table}` that match `filter` equal to those of
+/// `c_{table}`, writing only the rows that differ. `rest` is the key
+/// column beyond the filter, if the filter is not the whole key.
+fn copy_confirmed(
+    c: &Connection,
+    table: &str,
+    filter: &str,
+    rest: Option<&str>,
+    args: &[&dyn rusqlite::ToSql],
+) -> Result<()> {
+    let gone = match rest {
+        Some(col) => format!(
+            "DELETE FROM l_{table} WHERE {filter} AND {col} NOT IN (SELECT {col} FROM c_{table} WHERE {filter})"
+        ),
+        None => format!(
+            "DELETE FROM l_{table} WHERE {filter} AND NOT EXISTS (SELECT 1 FROM c_{table} WHERE {filter})"
+        ),
+    };
+    c.prepare_cached(&gone)?.execute(args)?;
+    c.prepare_cached(&format!(
+        "INSERT OR REPLACE INTO l_{table} SELECT * FROM c_{table} WHERE {filter} EXCEPT SELECT * FROM l_{table} WHERE {filter}"
+    ))?
+    .execute(args)?;
     Ok(())
 }
 

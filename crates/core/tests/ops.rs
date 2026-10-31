@@ -8,7 +8,9 @@ use common::*;
 use inza_core::sched::{Grade, Phase};
 use inza_core::sync::event::Body;
 use inza_core::sync::types::{RecordId, RecordKey};
-use inza_core::{DeckEdit, Error, RecordStatus, SearchQuery, StudyFilter, model, schema};
+use inza_core::{
+    DeckEdit, Error, NoteQuery, RecordStatus, SearchQuery, Store, StudyFilter, model, schema,
+};
 
 #[test]
 fn decks_create_edit_archive_restore_delete() {
@@ -285,6 +287,40 @@ fn a_cloze_edited_away_and_back_keeps_its_history() {
     assert_eq!(history(&s, "me/c:w:c1"), h);
 }
 
+/// DECK §11 Cards: a reset card still counts as answered, so removing its
+/// cloze archives it.
+#[test]
+fn a_reset_card_still_counts_as_answered() {
+    let (mut s, _clock) = new_store();
+    s.create_deck(Some("me/r"), "Reset").unwrap();
+    let k = s
+        .create_note(
+            "me/r",
+            cloze(
+                "w",
+                r#"<span data-cloze="c1">H</span> and <span data-cloze="c2">O</span>"#,
+            ),
+            &Default::default(),
+        )
+        .unwrap();
+    answer(&mut s, "me/r:w:c1", Grade::Good);
+    s.forget(&["me/r:w:c1".to_string()], true).unwrap();
+    let r = row(&mut s, "me/r:w:c1");
+    assert_eq!((r.phase, r.reps, r.lapses), (Phase::New, 0, 0));
+    let ch = s
+        .edit_note(
+            &k,
+            cloze("w", r#"<span data-cloze="c2">O</span>"#),
+            &Default::default(),
+            &Default::default(),
+        )
+        .unwrap();
+    assert_eq!(ch.archived, ["me/r:w:c1".to_string()]);
+    assert!(ch.deleted.is_empty(), "{ch:?}");
+    assert_eq!(s.card("me/r:w:c1").unwrap().status, RecordStatus::Archived);
+    assert_eq!(history(&s, "me/r:w:c1").len(), 1);
+}
+
 #[test]
 fn tags_change_and_rename_with_children() {
     let (mut s, _clock) = new_store();
@@ -348,6 +384,10 @@ fn tags_change_and_rename_with_children() {
 
     // rename_tag: the tag and its children, never a tag that only starts
     // with the same letters; renaming onto an existing tag merges.
+    let note_tags = |s: &Store| -> Vec<Vec<String>> {
+        keys.iter().map(|k| s.note(k).unwrap().note.tags).collect()
+    };
+    let tags_before = (note_tags(&s), s.tags().unwrap());
     let changed = s.rename_tag("jlpt", "japanese/jlpt").unwrap();
     assert_eq!(changed, 3);
     assert_eq!(
@@ -370,6 +410,7 @@ fn tags_change_and_rename_with_children() {
         s.note(&keys[3]).unwrap().note.tags,
         ["japanese/jlpt", "jlpt"]
     );
+    assert_eq!((note_tags(&s), s.tags().unwrap()), tags_before);
 
     // Tag counts are over live notes.
     s.archive_note(&keys[2]).unwrap();
@@ -384,30 +425,255 @@ fn tags_change_and_rename_with_children() {
 #[test]
 fn a_full_disk_names_the_cause_and_changes_nothing() {
     let (mut s, _clock) = new_store();
-    let notes: String = (0..400)
-        .map(|i| format!("  - {{id: n{i}, type: prompt_response, prompt: 'Question {i}', answer: 'Answer {i}'}}\n"))
-        .collect();
-    let p = prepare(&package("me/full", "Full", &notes));
-    let pages: i64 = s
-        .device()
-        .connection()
-        .query_row("PRAGMA page_count", [], |r| r.get(0))
-        .unwrap();
-    s.device()
-        .connection()
-        .pragma_update(None, "max_page_count", pages + 2)
-        .unwrap();
+    let notes = |answer: &str| -> String {
+        (0..400)
+            .map(|i| format!("  - {{id: n{i}, type: prompt_response, prompt: 'Question {i}', answer: '{answer} {i}'}}\n"))
+            .collect()
+    };
+    let p = prepare(&package("me/full", "Full", &notes("Answer")));
+    // An undoable change first, so the undo log has something to keep.
+    s.create_deck(Some("me/other"), "Other").unwrap();
+    let fill_disk = |s: &Store| {
+        let pages: i64 = s
+            .device()
+            .connection()
+            .query_row("PRAGMA page_count", [], |r| r.get(0))
+            .unwrap();
+        s.device()
+            .connection()
+            .pragma_update(None, "max_page_count", pages + 2)
+            .unwrap();
+    };
+    let free_disk = |s: &Store| {
+        s.device()
+            .connection()
+            .pragma_update(None, "max_page_count", 1_000_000)
+            .unwrap();
+    };
+    let before = store_state(&mut s);
+    fill_disk(&s);
     let e = s
         .apply_import(&p, &Default::default())
         .unwrap_err()
         .to_string();
     assert!(e.contains("full"), "{e}");
     assert!(!e.contains("rollback"), "{e}");
-    assert!(s.decks().unwrap().is_empty());
-    s.device()
-        .connection()
-        .pragma_update(None, "max_page_count", 1_000_000)
-        .unwrap();
+    assert!(s.decks().unwrap().iter().all(|d| d.id != "me/full"));
+    assert_unchanged(&mut s, &before);
+    free_disk(&s);
     s.apply_import(&p, &Default::default()).unwrap();
     assert_eq!(s.deck_notes("me/full", false).unwrap().len(), 400);
+
+    // An update that fails leaves the deck as it was (DECK §11 Apply).
+    let long = "A much longer answer than before, so the update needs new pages";
+    let p2 = prepare(&package("me/full", "Full", &notes(long)));
+    let notes_before = s.deck_notes("me/full", false).unwrap();
+    let before = store_state(&mut s);
+    fill_disk(&s);
+    let e = s
+        .apply_import(&p2, &Default::default())
+        .unwrap_err()
+        .to_string();
+    assert!(e.contains("full"), "{e}");
+    assert_eq!(s.deck_notes("me/full", false).unwrap(), notes_before);
+    assert_unchanged(&mut s, &before);
+    free_disk(&s);
+    s.apply_import(&p2, &Default::default()).unwrap();
+    assert_eq!(answer_of(&s, "me/full:n7"), format!("{long} 7"));
+}
+
+type StoreState = (
+    usize,
+    Option<String>,
+    Vec<inza_core::DeckView>,
+    Vec<inza_core::CardRow>,
+);
+
+/// What a failed write must not change: the outbox, the undo log, the
+/// decks, and every card.
+fn store_state(s: &mut Store) -> StoreState {
+    (
+        s.device().unacked().unwrap(),
+        s.undo_label().unwrap(),
+        s.decks().unwrap(),
+        s.search(&SearchQuery {
+            include_archived: true,
+            ..Default::default()
+        })
+        .unwrap()
+        .rows,
+    )
+}
+
+fn assert_unchanged(s: &mut Store, before: &StoreState) {
+    assert_eq!(&store_state(s), before);
+    assert_eq!(s.device().check_local_view().unwrap(), None);
+    assert_eq!(s.check_study_index().unwrap(), None);
+}
+
+/// `note_page`: a deck's notes in new-card order (not note ID order), the
+/// hierarchical tag filter, archived notes only on request, and a total
+/// of all matches before the page is cut.
+#[test]
+fn note_pages_follow_new_card_order() {
+    let (mut s, _clock) = new_store();
+    // Package order b, a, c, d: IDs sort differently.
+    let notes = "  - {id: b, type: prompt_response, tags: [jlpt/n5], prompt: P, answer: A}
+  - {id: a, type: prompt_response, tags: [jlptx], prompt: P, answer: A}
+  - {id: c, type: prompt_response, tags: [jlpt], prompt: P, answer: A}
+  - {id: d, type: prompt_response, tags: [jlpt/n4], prompt: P, answer: A}
+";
+    import(&mut s, &package("me/p", "P", notes), &Default::default());
+    s.create_deck(Some("me/q"), "Q").unwrap();
+    s.create_note("me/q", basic("a", "x", "y"), &Default::default())
+        .unwrap();
+    s.archive_note("me/p:d").unwrap();
+    let page = |s: &Store, tags: &[&str], archived: bool, offset: u32, limit: u32| {
+        let p = s
+            .note_page(&NoteQuery {
+                deck: "me/p".into(),
+                tags: tags.iter().map(|t| t.to_string()).collect(),
+                include_archived: archived,
+                offset,
+                limit,
+            })
+            .unwrap();
+        let ids: Vec<String> = p.notes.iter().map(|n| n.note_id.clone()).collect();
+        (p.total, ids)
+    };
+    assert_eq!(page(&s, &[], false, 0, 0), (3, ids(&["b", "a", "c"])));
+    assert_eq!(page(&s, &[], true, 0, 0), (4, ids(&["b", "a", "c", "d"])));
+    assert_eq!(page(&s, &["jlpt"], true, 0, 0), (3, ids(&["b", "c", "d"])));
+    assert_eq!(page(&s, &[], true, 1, 2), (4, ids(&["a", "c"])));
+    assert_eq!(page(&s, &[], true, 4, 2), (4, ids(&[])));
+    assert_eq!(
+        s.deck_notes("me/p", true)
+            .unwrap()
+            .iter()
+            .map(|n| n.note_id.clone())
+            .collect::<Vec<_>>(),
+        ids(&["b", "a", "c", "d"])
+    );
+    // Pages of two, put together, are the whole list.
+    let joined = |s: &Store| {
+        let (_, mut all) = page(s, &[], true, 0, 2);
+        all.extend(page(s, &[], true, 2, 2).1);
+        all
+    };
+    assert_eq!(joined(&s), page(&s, &[], true, 0, 0).1);
+
+    // Repositioning a card moves its note; editing a note's text does not.
+    s.reposition(
+        &["me/p:c:".to_string()],
+        inza_core::sched::RepositionSpec {
+            start: 0,
+            step: 1,
+            randomize: false,
+            seed: 0,
+            shift_existing: true,
+        },
+    )
+    .unwrap();
+    assert_eq!(page(&s, &[], true, 0, 0), (4, ids(&["c", "b", "a", "d"])));
+    set_answer(&mut s, "me/p:b", "edited");
+    assert_eq!(page(&s, &[], true, 0, 0), (4, ids(&["c", "b", "a", "d"])));
+    assert_eq!(joined(&s), ids(&["c", "b", "a", "d"]));
+}
+
+fn ids(v: &[&str]) -> Vec<String> {
+    v.iter().map(|s| s.to_string()).collect()
+}
+
+/// Undo of an operation on many records puts every one of them back: the
+/// cards (schedule, position, flags, status), the notes, and the decks.
+#[test]
+fn undo_puts_back_every_record_of_an_operation() {
+    let (mut s, _clock) = new_store();
+    s.create_deck(Some("me/u"), "Undo").unwrap();
+    let mut keys = Vec::new();
+    for (id, reverse) in [("n1", true), ("n2", false), ("n3", false), ("n4", false)] {
+        let mut n = if reverse {
+            with_reverse(id, "q", "a")
+        } else {
+            basic(id, "q", "a")
+        };
+        n.tags = vec!["t".into()];
+        keys.push(s.create_note("me/u", n, &Default::default()).unwrap());
+    }
+    answer(&mut s, "me/u:n1:", Grade::Good);
+    answer(&mut s, "me/u:n2:", Grade::Easy);
+    let snap = |s: &mut Store| {
+        let rows = s
+            .search(&SearchQuery {
+                include_archived: true,
+                ..Default::default()
+            })
+            .unwrap()
+            .rows;
+        let notes: Vec<_> = keys.iter().map(|k| s.note(k).unwrap()).collect();
+        let histories: Vec<_> = rows.iter().map(|r| history(s, &r.card_id)).collect();
+        (
+            rows,
+            notes,
+            histories,
+            s.decks().unwrap(),
+            s.tags().unwrap(),
+        )
+    };
+    type Op = Box<dyn Fn(&mut Store)>;
+    let ops: Vec<(&str, Op)> = vec![
+        (
+            "Suspend",
+            Box::new(|s: &mut Store| {
+                s.suspend(&["me/u:n1:".into(), "me/u:n3:".into()], true)
+                    .unwrap()
+            }),
+        ),
+        (
+            "Reposition",
+            Box::new(|s: &mut Store| {
+                s.reposition(
+                    &["me/u:n4:".into()],
+                    inza_core::sched::RepositionSpec {
+                        start: 0,
+                        step: 1,
+                        randomize: false,
+                        seed: 0,
+                        shift_existing: true,
+                    },
+                )
+                .unwrap()
+            }),
+        ),
+        (
+            "Change tags",
+            Box::new(|s: &mut Store| {
+                s.change_tags(
+                    &["me/u:n1".into(), "me/u:n2".into(), "me/u:n3".into()],
+                    &["x".into()],
+                    &["t".into()],
+                )
+                .unwrap()
+            }),
+        ),
+        (
+            "Archive note",
+            Box::new(|s: &mut Store| {
+                s.archive_note("me/u:n1").unwrap();
+            }),
+        ),
+        (
+            "Delete deck",
+            Box::new(|s: &mut Store| s.delete_deck("me/u").unwrap()),
+        ),
+    ];
+    for (label, op) in ops {
+        let before = snap(&mut s);
+        op(&mut s);
+        assert_ne!(snap(&mut s), before, "{label} changed nothing");
+        assert_eq!(s.undo().unwrap(), label);
+        assert_eq!(snap(&mut s), before, "undo of {label}");
+        assert_eq!(s.device().check_local_view().unwrap(), None, "{label}");
+        assert_eq!(s.check_study_index().unwrap(), None, "{label}");
+    }
 }

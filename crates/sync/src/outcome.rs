@@ -11,6 +11,8 @@
 //! in `seq` order, so each builds the same conflict record, and an outcome
 //! stays small however large the values are.
 
+use std::collections::HashMap;
+
 use ciborium::value::Value;
 
 use crate::cbor::{self, MapR, MapW, as_array, as_bytes, uint};
@@ -163,6 +165,15 @@ impl Outcome {
             .iter()
             .find(|g| g.id(end_device) == *id)
             .map(|g| &g.outcome)
+    }
+
+    /// [`Outcome::member`] for every member, by event ID: one lookup each,
+    /// for a group of many members.
+    pub fn members(&self, end_device: DeviceId) -> HashMap<EventId, &Outcome> {
+        self.group
+            .iter()
+            .map(|g| (g.id(end_device), &g.outcome))
+            .collect()
     }
 
     pub fn rejection(&self) -> Option<&str> {

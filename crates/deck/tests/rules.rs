@@ -8,14 +8,19 @@ use inza_deck::*;
 const DECK: &str = "format: open-deck\nid: test/deck\ntitle: Test\n";
 
 fn assets() -> Files {
-    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/assets");
-    let mut files = Files::new();
-    for e in std::fs::read_dir(dir).unwrap() {
-        let e = e.unwrap();
-        let name = e.file_name().into_string().unwrap();
-        files.insert(format!("assets/{name}"), std::fs::read(e.path()).unwrap());
-    }
-    files
+    static ASSETS: std::sync::OnceLock<Files> = std::sync::OnceLock::new();
+    ASSETS
+        .get_or_init(|| {
+            let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/assets");
+            let mut files = Files::new();
+            for e in std::fs::read_dir(dir).unwrap() {
+                let e = e.unwrap();
+                let name = e.file_name().into_string().unwrap();
+                files.insert(format!("assets/{name}"), std::fs::read(e.path()).unwrap());
+            }
+            files
+        })
+        .clone()
 }
 
 fn package(deck: &str, notes: &str) -> Files {
@@ -64,6 +69,21 @@ fn assert_one(notes: &str, code: ErrorCode) -> Problem {
     assert_eq!(ps.len(), 1, "expected only {code}:\n{notes}\n---\n{r}");
     assert_eq!(ps[0].code, code, "{notes}\n---\n{r}");
     ps[0].clone()
+}
+
+/// Asserts exactly one problem in `deck.yaml` with `code` at `field`.
+#[track_caller]
+fn assert_deck_one(deck: &str, code: ErrorCode, field: Option<&str>) -> Problem {
+    let ps = deck_problems(deck);
+    let r = Report {
+        problems: ps.clone(),
+    };
+    assert_eq!(ps.len(), 1, "expected only {code}:\n{deck}\n---\n{r}");
+    let p = ps[0].clone();
+    assert_eq!(p.code, code, "{deck}\n---\n{r}");
+    assert_eq!(p.file.as_deref(), Some("deck.yaml"), "{r}");
+    assert_eq!(p.field.as_deref(), field, "{r}");
+    p
 }
 
 #[track_caller]
@@ -133,6 +153,14 @@ fn yaml_null_and_empty() {
         );
         assert_eq!(p.field.as_deref(), Some("hint"));
     }
+    // Optional lists too: omit them or write `[]`.
+    for (field, v) in [("tags", "null"), ("media", "~")] {
+        let p = assert_one(
+            &pr(&format!("prompt: a\nanswer: b\n{field}: {v}")),
+            ErrorCode::FieldNull,
+        );
+        assert_eq!(p.field.as_deref(), Some(field));
+    }
     let p = assert_one(&pr("prompt: a\nanswer: \"\""), ErrorCode::FieldEmptyString);
     assert_eq!(p.field.as_deref(), Some("answer"));
     assert_one(&pr("prompt: a\nanswer: \"   \""), ErrorCode::FieldBlankText);
@@ -146,7 +174,6 @@ fn yaml_null_and_empty() {
 fn yaml_no_coercion() {
     let p = assert_one(&pr("prompt: Year?\nanswer: 19"), ErrorCode::FieldCoerced);
     assert_eq!(p.fix.as_deref(), Some("answer: \"19\""));
-    assert!(p.message.contains("Quote it"));
     assert_one(&pr("prompt: Is it?\nanswer: true"), ErrorCode::FieldCoerced);
     assert_one(&pr("prompt: a\nanswer: 1.5"), ErrorCode::FieldCoerced);
     let p = assert_one(
@@ -178,6 +205,9 @@ fn yaml_syntax_error_has_position() {
     );
     assert_one("", ErrorCode::YamlEmptyDocument);
     assert_one("# only a comment\n", ErrorCode::YamlEmptyDocument);
+    // A key must be a plain field name, not a list or a mapping.
+    let p = assert_one("notes: []\n? [a]\n: 1\n", ErrorCode::YamlComplexKey);
+    assert_eq!(p.line, Some(2));
 }
 
 #[test]
@@ -187,7 +217,7 @@ fn unknown_fields_at_every_depth() {
         ErrorCode::FieldUnknown,
     );
     assert_eq!(p.fix.as_deref(), Some("prompt:"));
-    assert!(p.message.contains("Did you mean `prompt`"));
+    assert_eq!(p.field.as_deref(), Some("promt"));
     let p = assert_one(
         &pr("prompt: a\nanswer:\n  - htm: b\n    html: c"),
         ErrorCode::FieldUnknown,
@@ -219,13 +249,12 @@ fn unknown_fields_at_every_depth() {
         deck_problems(&format!("{DECK}author: me\n"))[0].code,
         ErrorCode::FieldUnknown
     );
-    // A field of another note type gets a specific message.
+    // A field of another note type is unknown too.
     let p = assert_one(
         &note("type: cloze\ntext: <span data-cloze=\"c1\">x</span>\nhint: h"),
         ErrorCode::FieldUnknown,
     );
-    assert!(p.message.contains("prompt_response"), "{}", p.message);
-    assert!(p.message.contains("title"), "{}", p.message);
+    assert_eq!(p.field.as_deref(), Some("hint"));
 }
 
 #[test]
@@ -274,7 +303,7 @@ fn wrong_types() {
         &pr("prompt: a\nanswer: b\ntags: jlpt"),
         ErrorCode::FieldWrongType,
     );
-    assert!(p.message.contains("list"));
+    assert_eq!(p.field.as_deref(), Some("tags"));
     assert_one(
         &pr("prompt: {html: a}\nanswer: b"),
         ErrorCode::FieldWrongType,
@@ -297,36 +326,51 @@ fn manifest_rules() {
         ))
         .is_empty()
     );
-    let ps = deck_problems("format: opendeck\nid: test/deck\ntitle: Test\n");
-    assert_eq!(ps[0].code, ErrorCode::FormatUnknown);
-    assert_eq!(ps[0].fix.as_deref(), Some("format: open-deck"));
-    assert_eq!(
-        deck_problems("id: test/deck\ntitle: Test\n")[0].code,
-        ErrorCode::FieldMissing
+    let p = assert_deck_one(
+        "format: opendeck\nid: test/deck\ntitle: Test\n",
+        ErrorCode::FormatUnknown,
+        Some("format"),
     );
-    let ps = deck_problems(&format!("{DECK}format_version: 2\n"));
-    assert_eq!(ps[0].code, ErrorCode::FormatVersionUnsupported);
-    assert!(ps[0].message.contains("Update the app"));
-    assert_eq!(
-        deck_problems(&format!("{DECK}format_version: \"1\"\n"))[0].code,
-        ErrorCode::FieldWrongType
+    assert_eq!(p.fix.as_deref(), Some("format: open-deck"));
+    assert_deck_one(
+        "id: test/deck\ntitle: Test\n",
+        ErrorCode::FieldMissing,
+        Some("format"),
     );
-    assert_eq!(
-        deck_problems("format: open-deck\nid: test deck\ntitle: Test\n")[0].code,
-        ErrorCode::IdInvalid
+    let p = assert_deck_one(
+        &format!("{DECK}format_version: 2\n"),
+        ErrorCode::FormatVersionUnsupported,
+        Some("format_version"),
     );
-    assert_eq!(
-        deck_problems("format: open-deck\nid: test/deck\ntitle: \" \"\n")[0].code,
-        ErrorCode::FieldBlankText
+    // §2: the reader tells the learner to update the app.
+    assert!(p.message.contains("Update the app"));
+    assert_deck_one(
+        &format!("{DECK}format_version: \"1\"\n"),
+        ErrorCode::FieldWrongType,
+        Some("format_version"),
     );
-    assert_eq!(
-        deck_problems("format: open-deck\nid: test/deck\ntitle: 1984\n")[0].code,
-        ErrorCode::FieldCoerced
+    assert_deck_one(
+        "format: open-deck\nid: test deck\ntitle: Test\n",
+        ErrorCode::IdInvalid,
+        Some("id"),
     );
-    let ps = deck_problems(&format!("{DECK}language: english\n"));
-    assert_eq!(ps[0].code, ErrorCode::LanguageInvalid);
-    assert_eq!(ps[0].fix.as_deref(), Some("language: en"));
-    assert_eq!(deck_problems("")[0].code, ErrorCode::YamlEmptyDocument);
+    assert_deck_one(
+        "format: open-deck\nid: test/deck\ntitle: \" \"\n",
+        ErrorCode::FieldBlankText,
+        Some("title"),
+    );
+    assert_deck_one(
+        "format: open-deck\nid: test/deck\ntitle: 1984\n",
+        ErrorCode::FieldCoerced,
+        Some("title"),
+    );
+    let p = assert_deck_one(
+        &format!("{DECK}language: english\n"),
+        ErrorCode::LanguageInvalid,
+        Some("language"),
+    );
+    assert_eq!(p.fix.as_deref(), Some("language: en"));
+    assert_deck_one("", ErrorCode::YamlEmptyDocument, None);
 }
 
 // ---- IDs, tags, language ----------------------------------------------------
@@ -370,7 +414,7 @@ fn tags() {
         ErrorCode::TagEmptyLevel,
     );
     assert_eq!(p.fix.as_deref(), Some("jlpt"));
-    assert!(p.message.contains("empty level"));
+    assert_eq!(p.field.as_deref(), Some("tags[0]"));
     assert_one(
         &pr("prompt: a\nanswer: b\ntags: [/n5]"),
         ErrorCode::TagEmptyLevel,
@@ -446,7 +490,7 @@ fn unsupported_values() {
     };
     assert_one(&occ("hide: some\n", "rect"), ErrorCode::HideUnknown);
     let p = assert_one(&occ("", "circle"), ErrorCode::ShapeKindUnknown);
-    assert!(p.message.contains("`rect`") && p.message.contains("`ellipse`"));
+    assert_eq!(p.field.as_deref(), Some("masks[0].shapes[0].kind"));
     assert_ok(&occ("hide: one\n", "ellipse"));
     assert_ok(&occ("hide: all\n", "rect"));
 }
@@ -483,6 +527,15 @@ fn html_elements() {
         ErrorCode::HtmlElementNotAllowed,
     );
     html_code("<form>x</form>", ErrorCode::HtmlElementNotAllowed);
+    // Frames, forms, and inert or fallback content (§6).
+    for bad in [
+        "<frameset></frameset>",
+        "<input>",
+        "<template>x</template>",
+        "<noscript>x</noscript>",
+    ] {
+        html_code(bad, ErrorCode::HtmlElementNotAllowed);
+    }
     let p = html_code("<section>x</section>", ErrorCode::HtmlElementNotAllowed);
     assert_eq!(p.fix.as_deref(), Some("<div>…</div>"));
     html_code("<body>x</body>", ErrorCode::HtmlDocument);
@@ -516,13 +569,22 @@ fn html_media_elements_are_media() {
         Some("media:\n  - kind: audio\n    src: assets/audio/word.mp3")
     );
     html_code("<video src=\"v.mp4\"></video>", ErrorCode::HtmlMediaElement);
+    // Embedded objects (§6) are media too (§7: SVG is always an image).
+    html_code("<object data=x>", ErrorCode::HtmlMediaElement);
+    html_code("<embed src=x>", ErrorCode::HtmlMediaElement);
+    let ps = problems(&pr("prompt: a\nanswer: |\n  <svg><circle r=\"1\"/></svg>"));
+    assert_eq!(ps[0].code, ErrorCode::HtmlMediaElement, "{ps:?}");
+    assert!(
+        ps.iter().all(|p| p.field.as_deref() == Some("answer")),
+        "{ps:?}"
+    );
 }
 
 #[test]
 fn html_attributes() {
     let p = html_code("<span class=\"hl\">x</span>", ErrorCode::HtmlClassAttribute);
     assert_eq!(p.fix.as_deref(), Some("<span>"));
-    assert!(p.message.contains("<mark>"));
+    assert_eq!(p.field.as_deref(), Some("answer"));
     let p = html_code(
         "<p id=\"a\" lang=\"en\">x</p>",
         ErrorCode::HtmlAttributeNotAllowed,
@@ -551,6 +613,16 @@ fn html_attributes() {
         ErrorCode::HtmlAttributeValue,
     );
     html_code("<p dir=\"up\">x</p>", ErrorCode::HtmlAttributeValue);
+    // Ranges: colspan 1–1000, rowspan 0–65534, integers only.
+    for bad in [
+        "<td colspan=\"0\">1</td>",
+        "<td rowspan=\"70000\">1</td>",
+        "<th scope=\"all\">1</th>",
+        "<li value=\"1.5\">x</li>",
+        "<ol start=\"x\"><li>y</ol>",
+    ] {
+        html_code(bad, ErrorCode::HtmlAttributeValue);
+    }
     html_ok(
         "<p lang=\"ja\" dir=\"ltr\" title=\"t\">x</p><ol start=\"3\" reversed type=\"a\"><li value=\"7\">x</ol>",
     );
@@ -565,10 +637,6 @@ fn html_style_color() {
         ErrorCode::HtmlStyleColor,
     );
     assert_eq!(p.fix.as_deref(), Some("<span style=\"color: red\">"));
-    assert!(
-        p.message
-            .contains("red, orange, yellow, green, blue, purple, gray")
-    );
     let p = html_code(
         "<span style=\"color: grey\">x</span>",
         ErrorCode::HtmlStyleColor,
@@ -581,6 +649,10 @@ fn html_style_color() {
     assert_eq!(p.fix.as_deref(), Some("<strong>…</strong>"));
     html_code(
         "<span style=\"color: red; color: blue\">x</span>",
+        ErrorCode::HtmlStyleDuplicate,
+    );
+    html_code(
+        "<mark style=\"background-color: red; background-color: blue\">x</mark>",
         ErrorCode::HtmlStyleDuplicate,
     );
     let p = html_code(
@@ -618,8 +690,23 @@ fn html_links() {
         "<a href=\"javascript:alert(1)\">x</a>",
         ErrorCode::HtmlLinkScheme,
     );
-    assert!(p.message.contains("javascript:"));
+    assert_eq!(p.field.as_deref(), Some("answer"));
     html_code("<a href=\"/relative\">x</a>", ErrorCode::HtmlLinkScheme);
+    // Obfuscated schemes: references are decoded and case is ignored, and
+    // a URL needs a host or an address.
+    for bad in [
+        "java&#x0A;script:x",
+        "&#106;avascript:x",
+        "JavaScript:x",
+        "//a.b",
+        "https://",
+        "mailto:",
+    ] {
+        html_code(
+            &format!("<a href=\"{bad}\">x</a>"),
+            ErrorCode::HtmlLinkScheme,
+        );
+    }
     html_code("<a href=\"ftp://a.b\">x</a>", ErrorCode::HtmlLinkScheme);
     html_code(
         "<a href=\"data:text/html,x\">x</a>",
@@ -824,7 +911,6 @@ fn parts() {
         &pr("prompt: a\nanswer:\n  - label: Meaning"),
         ErrorCode::PartEmpty,
     );
-    assert!(p.message.contains("only a `label`"));
     assert_eq!(p.field.as_deref(), Some("answer[0]"));
     assert_one(
         &pr("prompt: a\nanswer:\n  - {media: []}"),
@@ -935,10 +1021,19 @@ fn media_fields() {
     assert_ok(&pr(
         "prompt: a\nanswer: b\nmedia: [{kind: image, src: assets/still.png, alt: x}, {kind: video, src: assets/a.mp3, label: V}, {kind: image, src: assets/still.png, alt: same file twice}]",
     ));
-    // Animated images are fine as ordinary media.
-    assert_ok(&pr(
-        "prompt: a\nanswer: b\nmedia: [{kind: image, src: assets/anim.gif, alt: x}]",
-    ));
+    // Animated images and SVG are fine as ordinary media (§7), also an SVG
+    // without pixel dimensions.
+    for src in [
+        "assets/anim.gif",
+        "assets/anim.webp",
+        "assets/anim.png",
+        "assets/sized.svg",
+        "assets/unsized.svg",
+    ] {
+        assert_ok(&pr(&format!(
+            "prompt: [{{html: a, media: [{{kind: image, src: {src}, alt: x}}]}}]\nanswer: b\nmedia: [{{kind: image, src: {src}, alt: x}}]"
+        )));
+    }
 }
 
 #[test]
@@ -949,7 +1044,7 @@ fn asset_paths() {
         ))
     };
     let p = assert_one(&m("https://example.com/a.mp3"), ErrorCode::AssetPathInvalid);
-    assert!(p.message.contains("Remote"));
+    assert_eq!(p.field.as_deref(), Some("media[0].src"));
     assert_eq!(p.fix.as_deref(), Some("src: assets/a.mp3"));
     assert_one(
         &m("data:audio/mp3;base64,AAAA"),
@@ -988,6 +1083,13 @@ fn occlusion_images() {
         "assets/sized.svg",
     ] {
         assert_ok(&occlusion(still, RECT));
+        // Every fixture is 100×80: width and height are not swapped.
+        assert_ok(&occlusion(still, "{kind: rect, x: 95, y: 0, w: 5, h: 5}"));
+        let p = assert_one(
+            &occlusion(still, "{kind: rect, x: 0, y: 80, w: 5, h: 5}"),
+            ErrorCode::ShapeOutsideImage,
+        );
+        assert_eq!(p.field.as_deref(), Some("masks[0].shapes[0]"), "{still}");
     }
     for animated in ["assets/anim.gif", "assets/anim.webp", "assets/anim.png"] {
         let p = assert_one(
@@ -996,14 +1098,13 @@ fn occlusion_images() {
         );
         assert_eq!(p.field.as_deref(), Some("image.src"));
     }
-    assert_one(
-        &occlusion("assets/a.mp3", RECT),
-        ErrorCode::OcclusionImageUnusable,
-    );
-    assert_one(
-        &occlusion("assets/unsized.svg", RECT),
-        ErrorCode::OcclusionImageUnusable,
-    );
+    for unusable in ["assets/a.mp3", "assets/unsized.svg"] {
+        let p = assert_one(
+            &occlusion(unusable, RECT),
+            ErrorCode::OcclusionImageUnusable,
+        );
+        assert_eq!(p.field.as_deref(), Some("image.src"), "{unusable}");
+    }
     assert_one(&occlusion("assets/nope.png", RECT), ErrorCode::AssetMissing);
     assert_one(
         &occlusion("https://x.y/a.png", RECT),
@@ -1056,10 +1157,13 @@ fn occlusion_geometry() {
         &occlusion(img, "{kind: ellipse, x: 10, y: 10, w: 20, h: -5}"),
         ErrorCode::ShapeSize,
     );
-    assert_one(
-        &occlusion(img, "{kind: rect, x: .inf, y: 10, w: 20, h: 20}"),
-        ErrorCode::ShapeNotFinite,
-    );
+    for x in [".inf", ".nan"] {
+        let p = assert_one(
+            &occlusion(img, &format!("{{kind: rect, x: {x}, y: 10, w: 20, h: 20}}")),
+            ErrorCode::ShapeNotFinite,
+        );
+        assert_eq!(p.field.as_deref(), Some("masks[0].shapes[0]"), "{x}");
+    }
     // Outside the image, and touching only the edge.
     assert_one(
         &occlusion(img, "{kind: rect, x: 100, y: 10, w: 20, h: 20}"),
@@ -1087,7 +1191,7 @@ fn occlusion_geometry() {
         &occlusion(img, "{kind: polygon, points: [[0, 0], [10, 0]]}"),
         ErrorCode::ShapePolygonPoints,
     );
-    assert!(p.message.contains("three"));
+    assert_eq!(p.field.as_deref(), Some("masks[0].shapes[0].points"));
     let p = assert_one(
         &occlusion(
             img,
@@ -1100,6 +1204,18 @@ fn occlusion_geometry() {
         &occlusion(img, "{kind: polygon, points: [[0, 0], [5, 5], [10, 10]]}"),
         ErrorCode::ShapeSelfIntersecting,
     );
+    // A vertex touching an edge that is not its own, and an edge doubling
+    // back over the previous one.
+    for points in [
+        "[[0, 0], [10, 0], [10, 10], [5, 0], [0, 10]]",
+        "[[0, 0], [10, 0], [5, 0], [5, 5]]",
+    ] {
+        let p = assert_one(
+            &occlusion(img, &format!("{{kind: polygon, points: {points}}}")),
+            ErrorCode::ShapeSelfIntersecting,
+        );
+        assert_eq!(p.field.as_deref(), Some("masks[0].shapes[0].points"));
+    }
     assert_one(
         &occlusion(
             img,
@@ -1143,29 +1259,65 @@ fn every_problem_is_reported() {
     files.insert("notes/c.yml".into(), b"notes: []\n".to_vec());
     files.insert("notes/d.yaml".into(), vec![0xFF, 0xFE]);
     let r = check_package(&files);
-    let codes: Vec<ErrorCode> = r.problems.iter().map(|p| p.code).collect();
-    for expected in [
-        ErrorCode::IdInvalid,
-        ErrorCode::HtmlClassAttribute,
-        ErrorCode::FieldCoerced,
-        ErrorCode::TagEmptyLevel,
-        ErrorCode::ClozeMissing,
-        ErrorCode::OcclusionImageAnimated,
-        ErrorCode::ShapeSize,
-        ErrorCode::FieldUnknown,
-        ErrorCode::PackageNoteFileExtension,
-        ErrorCode::PackageNotUtf8,
-    ] {
-        assert!(codes.contains(&expected), "missing {expected}:\n{r}");
-    }
-    assert_eq!(codes.len(), 10, "{r}");
-    // The text form shows file, position, note, field, message, code, and fix.
+    // Each problem names its file, note, and field (§11 Validation).
+    type Located<'a> = (ErrorCode, Option<&'a str>, Option<&'a str>, Option<&'a str>);
+    let mut got: Vec<Located> = r
+        .problems
+        .iter()
+        .map(|p| {
+            (
+                p.code,
+                p.file.as_deref(),
+                p.note_id.as_deref(),
+                p.field.as_deref(),
+            )
+        })
+        .collect();
+    got.sort();
+    let a = Some("notes/a.yaml");
+    let mut want = vec![
+        (ErrorCode::IdInvalid, Some("deck.yaml"), None, Some("id")),
+        (ErrorCode::HtmlClassAttribute, a, Some("a"), Some("prompt")),
+        (ErrorCode::FieldCoerced, a, Some("a"), Some("answer")),
+        (ErrorCode::TagEmptyLevel, a, Some("a"), Some("tags[0]")),
+        (ErrorCode::ClozeMissing, a, Some("b"), Some("text")),
+        (
+            ErrorCode::OcclusionImageAnimated,
+            a,
+            Some("c"),
+            Some("image.src"),
+        ),
+        (
+            ErrorCode::ShapeSize,
+            a,
+            Some("c"),
+            Some("masks[0].shapes[0].w"),
+        ),
+        (
+            ErrorCode::FieldUnknown,
+            Some("notes/b.yaml"),
+            Some("d"),
+            Some("extra"),
+        ),
+        (
+            ErrorCode::PackageNoteFileExtension,
+            Some("notes/c.yml"),
+            None,
+            None,
+        ),
+        (ErrorCode::PackageNotUtf8, Some("notes/d.yaml"), None, None),
+    ];
+    want.sort();
+    assert_eq!(got, want, "{r}");
+    // The text form names the file with the position, the note, the field,
+    // and the code, and shows the fix.
     let text = r.to_string();
-    assert!(text.contains("notes/a.yaml:2:"), "{text}");
-    assert!(
-        text.contains("note a, answer: `answer` must be text"),
-        "{text}"
-    );
+    let line = text
+        .lines()
+        .find(|l| l.contains("[field.unquoted_value]"))
+        .unwrap_or_else(|| panic!("{text}"));
+    assert!(line.starts_with("notes/a.yaml:2:"), "{line}");
+    assert!(line.contains("note a") && line.contains("answer"), "{line}");
     assert!(text.contains("fix:\n    answer: \"19\""), "{text}");
 }
 
@@ -1223,16 +1375,40 @@ fn json_schema_agrees_with_the_validator() {
         serde_json::json!({"notes": [{"id": "a", "type": "occlusion", "image": {"src": "assets/x.png", "alt": "x"}, "masks": [{"id": "m", "answer": "a", "shapes": [{"kind": "polygon", "points": [[1, 1], [2, 2]]}]}]}]}),
         serde_json::json!({"notes": [{"id": "a", "type": "occlusion", "image": {"src": "assets/x.png", "alt": "x"}, "hide": "some", "masks": [{"id": "m", "answer": "a", "shapes": [{"kind": "rect", "x": 1, "y": 1, "w": 1, "h": 1}]}]}]}),
     ];
-    for b in &bad_notes {
-        assert!(!notes.is_valid(b), "schema accepted {b}");
+    // Every note matches one note type's schema (`oneOf`), so the first
+    // error is at the note; an unknown type is also an error at `type`.
+    for (i, b) in bad_notes.iter().enumerate() {
+        let paths: Vec<String> = notes
+            .iter_errors(b)
+            .map(|e| e.instance_path().to_string())
+            .collect();
+        assert!(!paths.is_empty(), "schema accepted {b}");
+        if i == 3 {
+            assert!(paths.iter().any(|p| p == "/notes/0/type"), "{b}: {paths:?}");
+        } else {
+            assert_eq!(paths[0], "/notes/0", "{b}: {paths:?}");
+        }
     }
-    for b in [
-        serde_json::json!({"format": "open-deck", "id": "a/b"}),
-        serde_json::json!({"format": "open-deck", "id": "a/b", "title": "T", "format_version": 2}),
-        serde_json::json!({"format": "open-deck", "id": "a/b", "title": "T", "author": "me"}),
-        serde_json::json!({"format": "open-deck", "id": "a/b", "title": " "}),
+    for (b, path) in [
+        (serde_json::json!({"format": "open-deck", "id": "a/b"}), ""),
+        (
+            serde_json::json!({"format": "open-deck", "id": "a/b", "title": "T", "format_version": 2}),
+            "/format_version",
+        ),
+        (
+            serde_json::json!({"format": "open-deck", "id": "a/b", "title": "T", "author": "me"}),
+            "",
+        ),
+        (
+            serde_json::json!({"format": "open-deck", "id": "a/b", "title": " "}),
+            "/title",
+        ),
     ] {
-        assert!(!deck.is_valid(&b), "schema accepted {b}");
+        let first = deck
+            .iter_errors(&b)
+            .next()
+            .unwrap_or_else(|| panic!("schema accepted {b}"));
+        assert_eq!(first.instance_path().to_string(), path, "{b}");
     }
     // Near misses accepted by the schema.
     for g in [
@@ -1292,40 +1468,83 @@ fn deep_markup_is_reported_where_it_gets_too_deep() {
     );
 }
 
-/// Each input is a few hundred KB; with work quadratic in its size, each
-/// took from several seconds to minutes.
+/// Each input is up to a few hundred KB; with work quadratic in its size,
+/// each took from several seconds to minutes. Four times the input must
+/// take well under sixteen times as long (the fastest of three runs, so a
+/// slow machine or a busy one does not matter).
 #[test]
 fn hostile_input_is_checked_in_linear_time() {
-    let block = |html: String| pr(&format!("prompt: a\nanswer: |\n  {html}"));
-    let masks: String = (0..16_000)
-        .map(|i| format!("  - {{id: m{i}, answer: \"<x>\", shapes: [{{kind: rect, x: 1, y: 1, w: 1, h: 1}}]}}\n"))
-        .collect();
-    let keys: String = (0..60_000).map(|i| format!("k{i}: x\n")).collect();
-    let cases: Vec<(&str, String)> = vec![
-        ("nested unknown elements", block("<x>".repeat(30_000))),
-        ("nested rt", block("<rt>".repeat(30_000))),
-        ("nested div", block("<div>".repeat(30_000))),
-        ("many problems in one block", block("&\n  ".repeat(30_000))),
+    fn block(html: String) -> String {
+        pr(&format!("prompt: a\nanswer: |\n  {html}"))
+    }
+    fn masks(n: usize) -> String {
+        let masks: String = (0..n)
+            .map(|i| format!("  - {{id: m{i}, answer: \"<x>\", shapes: [{{kind: rect, x: 1, y: 1, w: 1, h: 1}}]}}\n"))
+            .collect();
+        note(&format!(
+            "type: occlusion\nimage: {{src: assets/still.png, alt: x}}\nmasks:\n{masks}"
+        ))
+    }
+    fn keys(n: usize) -> String {
+        let keys: String = (0..n).map(|i| format!("k{i}: x\n")).collect();
+        format!("notes: []\n{keys}")
+    }
+    type Make = fn(usize) -> String;
+    let cases: [(&str, Make, usize, ErrorCode); 7] = [
+        (
+            "nested unknown elements",
+            |n| block("<x>".repeat(n)),
+            1_875,
+            ErrorCode::HtmlElementNotAllowed,
+        ),
+        (
+            "nested rt",
+            |n| block("<rt>".repeat(n)),
+            1_875,
+            ErrorCode::HtmlTooDeep,
+        ),
+        (
+            "nested div",
+            |n| block("<div>".repeat(n)),
+            1_875,
+            ErrorCode::HtmlTooDeep,
+        ),
+        (
+            "many problems in one block",
+            |n| block("&\n  ".repeat(n)),
+            1_875,
+            ErrorCode::HtmlUnescapedAmp,
+        ),
         (
             "raw text elements",
-            block("<script></script>".repeat(10_000)),
+            |n| block("<script></script>".repeat(n)),
+            625,
+            ErrorCode::HtmlElementNotAllowed,
         ),
-        (
-            "many masks",
-            note(&format!(
-                "type: occlusion\nimage: {{src: assets/still.png, alt: x}}\nmasks:\n{masks}"
-            )),
-        ),
-        ("many keys", format!("notes: []\n{keys}")),
+        ("many masks", masks, 1_000, ErrorCode::HtmlElementNotAllowed),
+        ("many keys", keys, 3_750, ErrorCode::FieldUnknown),
     ];
+    let fastest = |name: &str, text: &str, code: ErrorCode| {
+        (0..3)
+            .map(|_| {
+                let start = std::time::Instant::now();
+                let ps = problems(text);
+                let took = start.elapsed();
+                assert!(ps.iter().any(|p| p.code == code), "{name}: no {code}");
+                took
+            })
+            .min()
+            .unwrap()
+    };
     let mut slow = Vec::new();
-    for (name, text) in cases {
-        let start = std::time::Instant::now();
-        let ps = problems(&text);
-        let took = start.elapsed();
-        assert!(!ps.is_empty(), "{name}");
-        if took.as_secs_f64() > 3.0 {
-            slow.push(format!("{name} took {took:?}"));
+    for (name, make, n, code) in cases {
+        let small = fastest(name, &make(n), code);
+        let large = fastest(name, &make(4 * n), code);
+        if large > small * 12 {
+            slow.push(format!(
+                "{name}: {small:?} for {n}, {large:?} for {}",
+                4 * n
+            ));
         }
     }
     assert!(slow.is_empty(), "{slow:#?}");

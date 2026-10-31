@@ -11,14 +11,19 @@ const DECK: &str = "format: open-deck\nid: test/deck\ntitle: Test\n";
 const FILE: &str = "notes/a.yaml";
 
 fn assets() -> Files {
-    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/assets");
-    let mut files = Files::new();
-    for e in std::fs::read_dir(dir).unwrap() {
-        let e = e.unwrap();
-        let name = e.file_name().into_string().unwrap();
-        files.insert(format!("assets/{name}"), std::fs::read(e.path()).unwrap());
-    }
-    files
+    static ASSETS: std::sync::OnceLock<Files> = std::sync::OnceLock::new();
+    ASSETS
+        .get_or_init(|| {
+            let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/assets");
+            let mut files = Files::new();
+            for e in std::fs::read_dir(dir).unwrap() {
+                let e = e.unwrap();
+                let name = e.file_name().into_string().unwrap();
+                files.insert(format!("assets/{name}"), std::fs::read(e.path()).unwrap());
+            }
+            files
+        })
+        .clone()
 }
 
 fn package(deck: &str, notes: &str) -> Files {
@@ -110,7 +115,8 @@ fn control_characters_are_rejected_in_every_id_kind() {
             Some("id"),
         );
         assert!(p.fix.is_some(), "{c}: no fix");
-        // Note ID: the note has no usable ID, so it is named by position.
+        // Note ID: the note is named by its position and by the ID as
+        // written.
         let ps = problems(&format!(
             "notes:\n  - {{id: {id}, type: prompt_response, prompt: a, answer: b}}\n"
         ));
@@ -125,7 +131,16 @@ fn control_characters_are_rejected_in_every_id_kind() {
         assert_eq!(ps[0].code, ErrorCode::IdInvalid, "{c}");
         assert_eq!(ps[0].field.as_deref(), Some("id"), "{c}");
         assert_eq!(ps[0].file.as_deref(), Some(FILE));
-        assert!(ps[0].note_id.is_some() || ps[0].note_index == Some(0));
+        assert_eq!(ps[0].note_index, Some(0), "{c}");
+        let written = ps[0]
+            .note_id
+            .as_deref()
+            .unwrap_or_else(|| panic!("{c}: no note_id"));
+        let chars: Vec<char> = written.chars().collect();
+        assert!(
+            chars.len() == 3 && chars[0] == 'a' && chars[1].is_control() && chars[2] == 'b',
+            "{c}: {written:?}"
+        );
         // Mask ID.
         assert_one_at(
             &note(&format!(
@@ -181,18 +196,37 @@ fn ids_keep_their_other_rules_in_every_kind() {
         "type: occlusion\nimage: {src: assets/still.png, alt: x}\nmasks:\n  - {id: m, answer: a, shapes: [{kind: rect, x: 1, y: 1, w: 5, h: 5}]}\n  - {id: M, answer: b, shapes: [{kind: rect, x: 1, y: 1, w: 5, h: 5}]}\n  - {id: 膝-1, answer: c, shapes: [{kind: rect, x: 1, y: 1, w: 5, h: 5}]}",
     ));
     assert!(deck_problems("format: open-deck\nid: 作者/デッキ\ntitle: T\n").is_empty());
-    // An empty ID is not an ID.
-    assert!(
-        !problems("notes:\n  - {id: \"\", type: prompt_response, prompt: a, answer: b}\n")
-            .is_empty()
+    // An empty ID is not an ID: it is an empty string (§1).
+    let ps = problems("notes:\n  - {id: \"\", type: prompt_response, prompt: a, answer: b}\n");
+    let r = Report {
+        problems: ps.clone(),
+    };
+    assert_eq!(ps.len(), 1, "{r}");
+    assert_eq!(ps[0].code, ErrorCode::FieldEmptyString, "{r}");
+    assert_eq!(ps[0].file.as_deref(), Some(FILE), "{r}");
+    assert_eq!(ps[0].field.as_deref(), Some("id"), "{r}");
+    assert_eq!(ps[0].note_index, Some(0), "{r}");
+    assert_eq!(ps[0].note_id, None, "{r}");
+    assert_deck_one(
+        "format: open-deck\nid: \"\"\ntitle: T\n",
+        ErrorCode::FieldEmptyString,
+        Some("id"),
     );
-    assert!(!deck_problems("format: open-deck\nid: \"\"\ntitle: T\n").is_empty());
-    assert!(
-        !problems(&note(
-            "type: occlusion\nimage: {src: assets/still.png, alt: x}\nmasks:\n  - {id: \"\", answer: a, shapes: [{kind: rect, x: 1, y: 1, w: 5, h: 5}]}"
-        ))
-        .is_empty()
+    assert_one_at(
+        &note(
+            "type: occlusion\nimage: {src: assets/still.png, alt: x}\nmasks:\n  - {id: \"\", answer: a, shapes: [{kind: rect, x: 1, y: 1, w: 5, h: 5}]}",
+        ),
+        ErrorCode::FieldEmptyString,
+        "masks[0].id",
     );
+    // Cloze IDs follow the same rules.
+    for id in ["c:1", "{c1", "c\u{3000}1"] {
+        assert_one_at(
+            &cloze(&format!("<span data-cloze=\"{id}\">x</span>")),
+            ErrorCode::ClozeInvalidId,
+            "text",
+        );
+    }
 }
 
 // ---- Text (§2) --------------------------------------------------------------
@@ -275,9 +309,11 @@ fn yaml_rules_apply_to_deck_yaml() {
     );
     // No coercion: `format_version` is the integer 1, not a float or string.
     for v in ["1.0", "true", "\"1\""] {
-        let ps = deck_problems(&format!("{DECK}format_version: {v}\n"));
-        assert!(!ps.is_empty(), "format_version: {v} accepted");
-        assert_eq!(ps[0].field.as_deref(), Some("format_version"));
+        assert_deck_one(
+            &format!("{DECK}format_version: {v}\n"),
+            ErrorCode::FieldWrongType,
+            Some("format_version"),
+        );
     }
     assert_deck_one(
         &format!("{DECK}format_version: 0\n"),
@@ -538,12 +574,11 @@ fn hint_must_be_valid_on_its_own() {
 #[test]
 fn tag_rules() {
     // A tag is non-empty, and every whitespace character counts.
-    let p = assert_one_at(
+    assert_one_at(
         &pr("prompt: a\nanswer: b\ntags: [\"\"]"),
         ErrorCode::FieldEmptyString,
         "tags[0]",
     );
-    assert!(!p.message.is_empty());
     for ws in ["\\t", "\\u3000", "\\u00a0", "\\n", "\\N"] {
         assert_one_at(
             &pr(&format!("prompt: a\nanswer: b\ntags: [\"jlpt{ws}n5\"]")),
@@ -644,6 +679,29 @@ fn cloze_edge_cases() {
     }
 }
 
+#[test]
+fn cloze_text_follows_the_content_rules() {
+    let span = "<span data-cloze=\\\"c1\\\">x</span>";
+    assert_one_at(
+        &note("type: cloze\ntext: []"),
+        ErrorCode::FieldEmptyList,
+        "text",
+    );
+    assert_one_at(
+        &note(&format!(
+            "type: cloze\ntext: [{{html: \"{span}\", lable: L}}]"
+        )),
+        ErrorCode::FieldUnknown,
+        "text[0].lable",
+    );
+    // `text` shows on the front and the back, so every side is valid.
+    for side in ["front", "back", "both"] {
+        assert_ok(&note(&format!(
+            "type: cloze\ntext: [{{html: \"{span}\", media: [{{kind: audio, src: assets/a.mp3, side: {side}}}]}}]"
+        )));
+    }
+}
+
 // ---- Occlusion geometry (§8) ------------------------------------------------
 
 fn occlusion(shapes: &str) -> String {
@@ -719,9 +777,22 @@ fn occlusion_geometry_edges() {
     );
     // A polygon has no x; a rect needs all four numbers.
     assert_one_at(
+        &occlusion("{kind: polygon, points: [[0, 0], [10, 0], [0, 10]], x: 1}"),
+        ErrorCode::FieldUnknown,
+        "masks[0].shapes[0].x",
+    );
+    assert_one_at(
         &occlusion("{kind: rect, x: 1, y: 1, w: 5}"),
         ErrorCode::FieldMissing,
         "masks[0].shapes[0].h",
+    );
+    // A mask needs an answer.
+    assert_one_at(
+        &note(
+            "type: occlusion\nimage: {src: assets/still.png, alt: x}\nmasks: [{id: m, shapes: [{kind: rect, x: 1, y: 1, w: 5, h: 5}]}]",
+        ),
+        ErrorCode::FieldMissing,
+        "masks[0].answer",
     );
 }
 
@@ -799,12 +870,17 @@ fn load_order_compares_code_points_not_bytes_or_case() {
     files.insert("notes/é.yaml".into(), n("b"));
     files.insert("notes/B.yaml".into(), n("a0"));
     files.insert("notes/a.yaml".into(), n("a1"));
+    // `b.` sorts before `b/`: whole paths are compared, not directories
+    // first.
+    files.insert("notes/b/z.yaml".into(), n("a3"));
+    files.insert("notes/b.yaml".into(), n("a2"));
     let p = read_package(&files).unwrap_or_else(|r| panic!("{r}"));
     let ids: Vec<&str> = p.notes().map(|n| n.id.as_str()).collect();
     assert_eq!(
         ids,
         [
-            "a0", "a0-2", "a1", "a1-2", "b", "b-2", "c", "c-2", "d", "d-2", "e", "e-2"
+            "a0", "a0-2", "a1", "a1-2", "a2", "a2-2", "a3", "a3-2", "b", "b-2", "c", "c-2", "d",
+            "d-2", "e", "e-2"
         ]
     );
     // Cards follow the same order.
@@ -997,33 +1073,45 @@ fn validator_rejects_attributes_outside_the_allowlist_on_every_element() {
         }
     }
     // Attributes valid on one element are invalid on another.
-    for bad in [
-        "<ul start=\"2\"><li>x</li></ul>",
-        "<ul reversed><li>x</li></ul>",
-        "<li type=\"a\">x</li>",
-        "<ol value=\"2\"><li>x</li></ol>",
-        "<table><tbody><tr colspan=\"2\"><td>x</td></tr></tbody></table>",
-        "<table scope=\"row\"><tbody><tr><td>x</td></tr></tbody></table>",
-        "<span data-language=\"rust\">x</span>",
-        "<math><mrow display=\"block\"><mi>x</mi></mrow></math>",
-        "<span mathvariant=\"bold\">x</span>",
-        "<math><mi href=\"https://a.b\">x</mi></math>",
-        "<div style=\"color: red\">x</div>",
-        "<a style=\"color: red\">x</a>",
-        "<code style=\"color: red\">x</code>",
-        "<p><img src=\"assets/still.png\" alt=\"x\"></p>",
+    let not_allowed = ErrorCode::HtmlAttributeNotAllowed;
+    for (bad, code) in [
+        ("<ul start=\"2\"><li>x</li></ul>", not_allowed),
+        ("<ul reversed><li>x</li></ul>", not_allowed),
+        ("<li type=\"a\">x</li>", not_allowed),
+        ("<ol value=\"2\"><li>x</li></ol>", not_allowed),
+        (
+            "<table><tbody><tr colspan=\"2\"><td>x</td></tr></tbody></table>",
+            not_allowed,
+        ),
+        (
+            "<table scope=\"row\"><tbody><tr><td>x</td></tr></tbody></table>",
+            not_allowed,
+        ),
+        ("<span data-language=\"rust\">x</span>", not_allowed),
+        (
+            "<math><mrow display=\"block\"><mi>x</mi></mrow></math>",
+            not_allowed,
+        ),
+        ("<span mathvariant=\"bold\">x</span>", not_allowed),
+        ("<math><mi href=\"https://a.b\">x</mi></math>", not_allowed),
+        (
+            "<div style=\"color: red\">x</div>",
+            ErrorCode::HtmlStyleNotAllowed,
+        ),
+        (
+            "<a style=\"color: red\">x</a>",
+            ErrorCode::HtmlStyleNotAllowed,
+        ),
+        (
+            "<code style=\"color: red\">x</code>",
+            ErrorCode::HtmlStyleNotAllowed,
+        ),
+        (
+            "<p><img src=\"assets/still.png\" alt=\"x\"></p>",
+            ErrorCode::HtmlMediaElement,
+        ),
     ] {
-        let ps = problems(&answer_html(bad));
-        assert_eq!(
-            ps.len(),
-            1,
-            "{bad}: {}",
-            Report {
-                problems: ps.clone()
-            }
-        );
-        assert_eq!(ps[0].field.as_deref(), Some("answer"));
-        assert_eq!(ps[0].note_id.as_deref(), Some("n1"));
+        assert_one_at(&answer_html(bad), code, "answer");
     }
 }
 
@@ -1126,4 +1214,86 @@ fn writer_keeps_risky_ids_tags_html_and_numbers() {
         .unwrap_or_else(|ps| panic!("{}\n{text}", Report { problems: ps }))
         .notes;
     assert_eq!(back, notes, "{text}");
+}
+
+// ---- Validator and sanitizer agree (§11 Validation) -------------------------
+
+#[path = "../../html/tests/pieces/mod.rs"]
+mod pieces;
+
+/// The names of the start tags in markup the validator accepted, in
+/// order, skipping quoted attribute values.
+fn start_tags(html: &str) -> Vec<String> {
+    let b = html.as_bytes();
+    let mut names = Vec::new();
+    let mut i = 0;
+    while i < b.len() {
+        if b[i] == b'<' && b.get(i + 1).is_some_and(u8::is_ascii_alphabetic) {
+            let start = i + 1;
+            i = start;
+            while i < b.len() && !b[i].is_ascii_whitespace() && !matches!(b[i], b'/' | b'>') {
+                i += 1;
+            }
+            names.push(html[start..i].to_ascii_lowercase());
+            let mut quote = None;
+            while i < b.len() {
+                match (quote, b[i]) {
+                    (None, b'>') => break,
+                    (None, q @ (b'"' | b'\'')) => quote = Some(q),
+                    (Some(q), c) if c == q => quote = None,
+                    _ => {}
+                }
+                i += 1;
+            }
+        }
+        i += 1;
+    }
+    names
+}
+
+fn element_names(nodes: &[inza_html::Node], out: &mut Vec<String>) {
+    for node in nodes {
+        if let inza_html::Node::Element(el) = node {
+            out.push(el.name.to_string());
+            element_names(&el.children, out);
+        }
+    }
+}
+
+proptest::proptest! {
+    #![proptest_config(proptest::prelude::ProptestConfig::with_cases(64))]
+
+    /// HTML the validator accepts in an answer passes the sanitizer
+    /// unchanged: the browser builds it as written, no element goes, and
+    /// the sanitized HTML parses back to the same tree.
+    #[test]
+    fn html_the_validator_accepts_is_kept_by_the_sanitizer(html in pieces::html_ish()) {
+        let note = Note {
+            id: "n1".into(),
+            tags: vec![],
+            language: None,
+            media: vec![],
+            personal: None,
+            body: NoteBody::PromptResponse(PromptResponse {
+                prompt: vec![Part::html("a")],
+                answer: vec![Part::html(html.clone())],
+                hint: None,
+                typed: None,
+                reverse: None,
+            }),
+        };
+        if validate_note(&note, None).is_empty() {
+            let parsed = inza_html::parse_checked(&html, false);
+            proptest::prop_assert!(!parsed.parse_error && !parsed.too_deep, "{:?}", html);
+            // A browser implies `tbody` in a table; nothing else is added.
+            let mut kept = Vec::new();
+            element_names(&parsed.nodes, &mut kept);
+            kept.retain(|n| n != "tbody");
+            let mut written = start_tags(&html);
+            written.retain(|n| n != "tbody");
+            proptest::prop_assert_eq!(&kept, &written, "{:?}", html);
+            let out = inza_html::to_html(&parsed.nodes);
+            proptest::prop_assert_eq!(inza_html::parse(&out, false), parsed.nodes, "{:?} -> {:?}", html, out);
+        }
+    }
 }

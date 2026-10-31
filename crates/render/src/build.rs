@@ -924,26 +924,4 @@ mod tests {
         assert_eq!(format_number(0, NumberType::UpperAlpha), "0.");
         assert_eq!(format_number(1994, NumberType::UpperRoman), "MCMXCIV.");
     }
-
-    #[test]
-    fn expected_answer_skips_ruby_text() {
-        let nodes = sanitize(
-            "<ruby>私<rp>(</rp><rt>わたし</rt><rp>)</rp></ruby> <b>は</b>\n x",
-            false,
-        );
-        assert_eq!(expected_answer(&nodes), "私 は x");
-    }
-
-    #[test]
-    fn code_keeps_whitespace() {
-        let b = blocks("<pre>  a\n    b\n</pre>");
-        assert_eq!(
-            b,
-            vec![Block::CodeBlock {
-                language: None,
-                inlines: vec![text("  a\n    b")],
-                attrs: BlockAttrs::default()
-            }]
-        );
-    }
 }

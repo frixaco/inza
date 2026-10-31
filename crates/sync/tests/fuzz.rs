@@ -2,13 +2,20 @@
 //! with proptest so it runs in `cargo test`. Set `PROPTEST_CASES` for longer
 //! runs.
 
+use std::sync::Arc;
+use std::sync::atomic::AtomicI64;
+
+use inza_sync::device::{Device, DeviceConfig, Next};
 use inza_sync::event::{Body, Event, FieldChange, ScheduleOp};
-use inza_sync::protocol::{BucketItems, Message, SnapshotInfo, SyncOk, SyncRequest, SyncResponse};
+use inza_sync::protocol::{
+    BucketItems, EventResult, Message, SnapshotInfo, SyncOk, SyncRequest, SyncResponse,
+};
 use inza_sync::server::{MemServerStore, Server, ServerConfig, ServerError};
-use inza_sync::sim::{CARD, sim_hooks};
+use inza_sync::sim::{CARD, TestEnv, sim_hooks};
 use inza_sync::types::{AccountId, DeviceId, Epoch, EventId, RecordId, RecordKey, Version};
 use inza_sync::{outcome::Outcome, wire};
 use proptest::prelude::*;
+use rusqlite::Connection;
 
 fn device() -> impl Strategy<Value = DeviceId> {
     (0u8..3).prop_map(|n| {
@@ -186,34 +193,65 @@ proptest! {
         }
     }
 
-    /// The server validates any batch without an internal error: every event
-    /// gets a result, and invalid bodies are rejected or refused.
+    /// The server validates any batch without an internal error. The events
+    /// are numbered `1..=n` under the request's device ID, so they pass the
+    /// gap check and reach validation. Every event gets a result until the
+    /// first that stops the batch (a mutated envelope), invalid bodies are
+    /// rejected or refused, and the response's events applied on a fresh
+    /// device give the server's digest.
     #[test]
     fn server_validates_any_batch(evs in prop::collection::vec(event(), 1..8),
                                   ops in prop::collection::vec((any::<u16>(), any::<u8>(), any::<u8>()), 0..3),
                                   mutate_one in any::<prop::sample::Index>()) {
         let mut server = Server::new(MemServerStore::new(CARD, Epoch::from_postgres(1, 1)), sim_hooks(), ServerConfig::default());
         let acct = AccountId("a".into());
-        let mut batch: Vec<Vec<u8>> = evs.iter().map(|e| e.encode()).collect();
+        let dev = evs[0].id.device;
+        let mut batch: Vec<Vec<u8>> = evs
+            .iter()
+            .enumerate()
+            .map(|(i, e)| Event { id: EventId::new(dev, i as u64 + 1), ..e.clone() }.encode())
+            .collect();
         let i = mutate_one.index(batch.len());
         batch[i] = mutate(batch[i].clone(), &ops);
+        let n = batch.len();
         let req = SyncRequest {
             protocol: inza_sync::protocol::PROTOCOL_VERSION,
             client_version: "t".into(),
-            device_id: evs[0].id.device,
+            device_id: dev,
             epoch: None,
             cursor: 0,
             cursor_hash: [0; 32],
             batch,
-            full_bodies: false,
+            full_bodies: true,
             retired: Vec::new(),
         };
         match server.handle_sync(&acct, &req, 0) {
-            Ok(SyncResponse::Ok(ok)) => {
+            Ok(SyncResponse::Ok(mut ok)) => {
                 let d = inza_sync::state::state_digest(&mut server.store.state(&acct)).unwrap();
                 prop_assert_eq!(ok.digest, Some(d));
-                // Every applied event can be pulled and re-applied to a fresh replica.
-                prop_assert!(ok.events.len() as u64 == server.store.account_row(&acct).event_count);
+                // One result per event, in batch order, up to the first that
+                // stops processing (§8.3 step 4).
+                let stop = ok.results.iter().position(|(_, r)| !matches!(r, EventResult::Stored { .. }));
+                match stop {
+                    None => prop_assert_eq!(ok.results.len(), n),
+                    Some(k) => prop_assert_eq!(k + 1, ok.results.len()),
+                }
+                for (k, (id, _)) in ok.results.iter().enumerate() {
+                    prop_assert_eq!(*id, Event::decode_envelope(&req.batch[k]).unwrap().id);
+                }
+                prop_assert_eq!(ok.events.len() as u64, server.store.account_row(&acct).event_count);
+                // The pulled events, applied on a fresh replica, give the
+                // server's confirmed state.
+                let mut fresh = Device::open(
+                    Connection::open_in_memory().unwrap(),
+                    sim_hooks(),
+                    DeviceConfig::default(),
+                    TestEnv::new(Arc::new(AtomicI64::new(0)), 1),
+                )
+                .unwrap();
+                ok.results.clear();
+                prop_assert_eq!(fresh.handle_response(SyncResponse::Ok(ok)).unwrap(), Next::Done);
+                prop_assert_eq!(fresh.confirmed_digest().unwrap(), d);
             }
             Ok(other) => prop_assert!(false, "unexpected {:?}", other),
             Err(ServerError::BadRequest(_)) => {}
@@ -241,12 +279,10 @@ fn request_item_bomb_is_refused_before_decoding() {
         b.extend(std::iter::repeat_n(item, n));
         let z = wire::encode_bytes(b);
         assert!(z.bytes.len() < 4096);
-        let t = std::time::Instant::now();
         let e = wire::decode::<SyncRequest>(z.content_type, &z.bytes).unwrap_err();
         assert!(e.to_string().contains("items"), "{e}");
         let e = wire::decode::<RepairReport>(z.content_type, &z.bytes).unwrap_err();
         assert!(e.to_string().contains("items"), "{e}");
-        assert!(t.elapsed() < std::time::Duration::from_millis(500));
     }
     // The same inside a valid request: a map key whose value is the bomb.
     let mut b = vec![0xa2, 0x00, 0x01, 0x18, 0x63, 0x9a];

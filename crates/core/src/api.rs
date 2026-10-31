@@ -10,6 +10,7 @@
 //! | `edit_deck` | `id`, `edit: DeckEdit` | |
 //! | `delete_deck` / `archive_deck` / `restore_deck` | `id` | |
 //! | `deck_notes` | `id`, `include_archived?` | `[NoteView]` |
+//! | `note_page` | `query: NoteQuery` (`deck`, `tags?`, `include_archived?`, `offset?`, `limit?`) | `NotePage`: `total`, `notes: [NoteView]` |
 //! | `note` | `key` | `NoteView` |
 //! | `note_cards` | `key` | `[CardRecordView]` |
 //! | `create_note` | `deck`, `note`, `assets?` | note key |
@@ -86,6 +87,7 @@ pub fn call(s: &mut Store, op: &str, a: &Value) -> Result<Value> {
         "archive_deck" => out(s.archive_deck(&arg::<String>(a, "id")?)?),
         "restore_deck" => out(s.restore_deck(&arg::<String>(a, "id")?)?),
         "deck_notes" => out(s.deck_notes(&arg::<String>(a, "id")?, opt(a, "include_archived")?)?),
+        "note_page" => out(s.note_page(&arg(a, "query")?)?),
         "note" => out(s.note(&arg::<String>(a, "key")?)?),
         "note_cards" => out(s.note_cards(&arg::<String>(a, "key")?)?),
         "create_note" => out(s.create_note(

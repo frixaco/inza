@@ -77,6 +77,28 @@ fn due_date_syntax_invalid() {
     }
 }
 
+#[test]
+fn due_date_spec_validate_refuses_delays_above_the_maximum() {
+    // A delay past the maximum interval is refused, not wrapped around.
+    for far in [
+        spec(3_000_000_000, 3_000_000_000, false),
+        spec(0, MAX_INTERVAL_DAYS + 1, true),
+        spec(MAX_INTERVAL_DAYS + 1, 0, false),
+    ] {
+        assert!(
+            matches!(
+                far.validate(),
+                Err(SchedError::InvalidOption {
+                    option: "due date",
+                    ..
+                })
+            ),
+            "{far:?}"
+        );
+    }
+    assert_eq!(spec(0, MAX_INTERVAL_DAYS, true).validate(), Ok(()));
+}
+
 // ---------- set due date ----------
 
 #[test]

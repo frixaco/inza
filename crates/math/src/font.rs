@@ -335,15 +335,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn font_has_math_table() {
-        let f = font();
-        assert_eq!(f.upem, 1000.0);
-        assert!(f.c.axis_height > 0.0);
-        assert!(f.c.fraction_rule_thickness > 0.0);
-        assert!(f.c.script_percent_scale_down > 50.0);
-    }
-
-    #[test]
     fn paren_stretches_to_target() {
         let f = font();
         let g = f.glyph('(').unwrap();

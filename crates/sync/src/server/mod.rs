@@ -235,7 +235,9 @@ fn apply_tracked(
 }
 
 /// Completes a group: decides and applies every member, then the last
-/// event. If any member is rejected, the whole group is rejected (§5.3).
+/// event. If any member is rejected, the whole group is rejected (§5.3),
+/// except its reviews: a review is never rejected (§9.5) and changes no
+/// deck, so it applies on its own.
 ///
 /// A group is identified by its `group_id` alone (see
 /// [`GroupOutcome`](crate::outcome::GroupOutcome)). Every member must be
@@ -298,21 +300,31 @@ fn complete_group(
         Some(reason) => {
             tx.rollback_to_savepoint()?;
             let mut outs = Vec::new();
-            apply_tracked(hooks, tx, now, |t| {
-                for (mseq, b) in &all {
-                    let env = Event::decode_envelope(b)?;
+            for (mseq, b) in &all {
+                // A review is never rejected (§9.5): it changes no deck,
+                // so it applies on its own.
+                if let Some(ev) = Event::decode(b).ok().filter(|ev| ev.kind() == Kind::Review) {
+                    let out = decide(tx, hooks, &ev, b.len(), now)?;
+                    apply_tracked(hooks, tx, now, |t| {
+                        crate::state::apply_event(t, &ev, &out, Version::Seq(seq), *mseq)
+                    })?;
+                    outs.push((ev.id, out));
+                    continue;
+                }
+                let env = Event::decode_envelope(b)?;
+                apply_tracked(hooks, tx, now, |t| {
                     t.add_rejection(&Rejection {
                         event: env.id,
                         seq: *mseq,
                         kind: env.kind,
                         reason: reason.clone(),
-                    })?;
-                    outs.push((env.id, Outcome::rejected(reason.clone())));
-                }
-                Ok(())
-            })?;
-            outs.pop();
-            let mut end = Outcome::rejected(reason);
+                    })
+                })?;
+                outs.push((env.id, Outcome::rejected(reason.clone())));
+            }
+            let mut end = outs
+                .pop()
+                .map_or_else(|| Outcome::rejected(reason), |(_, o)| o);
             end.group = members_of(outs);
             return Ok(end);
         }
@@ -337,20 +349,26 @@ fn process_one(
     allowed: &BTreeSet<DeviceId>,
     now: i64,
 ) -> SResult<Outcome> {
+    let ended = match env.group_id {
+        Some(g) => tx.group_ended(&g)?,
+        None => false,
+    };
+    let review = env.kind == Kind::Review as u16;
     let outcome = match (env.group_id, env.group_end) {
         // A member of a group that is already complete can only come from a
         // copied database (§9.4). It is stored, so nothing is lost, but it
-        // must not wait for an end that never comes.
-        (Some(g), _) if tx.group_ended(&g)? => {
+        // must not wait for an end that never comes. A review in it applies
+        // on its own: a review is never rejected (§9.5).
+        (Some(_), _) if ended && !review => {
             let out = Outcome::rejected("the group of this event is already complete");
             apply_tracked(hooks, tx, now, |t| {
                 apply_bytes(t, bytes, &out, Version::Seq(seq), seq)
             })?;
             out
         }
-        (Some(_), false) => Outcome::pending(),
-        (Some(g), true) => complete_group(hooks, tx, env, &g, bytes, seq, allowed, now)?,
-        (None, _) => {
+        (Some(_), false) if !ended => Outcome::pending(),
+        (Some(g), true) if !ended => complete_group(hooks, tx, env, &g, bytes, seq, allowed, now)?,
+        _ => {
             let out = match Event::decode(bytes) {
                 Err(e) => Outcome::rejected(format!("malformed event: {e}")),
                 Ok(ev) => decide(tx, hooks, &ev, bytes.len(), now)?,

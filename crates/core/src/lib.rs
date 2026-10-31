@@ -59,7 +59,7 @@ pub use model::{
     AssetRef, Assets, CardRecordView, DeckView, NoteView, PresetView, RecordStatus,
     UserSettingsView,
 };
-pub use ops::{CardChanges, DeckEdit};
+pub use ops::{CardChanges, DeckEdit, NotePage, NoteQuery};
 pub use store::Store;
 pub use study::{AnswerResult, DeckCounts, ShownCard, StudyFilter, compare_typed};
 

@@ -239,16 +239,28 @@ fn empty_unknown_and_malformed_input_falls_back() {
     assert_eq!(lay("<math></math>").width, 0.0);
     // An unknown element and a wrong number of children lay out as a row:
     // the content is still drawn, without the structure.
-    let row = lay("<math><mi>x</mi><mn>2</mn></math>");
-    for src in [
-        "<math><unknown><mi>x</mi><mn>2</mn></unknown></math>",
-        "<math><semantics><mi>x</mi><mn>2</mn></semantics></math>",
-        "<math><mfrac><mi>x</mi><mn>2</mn><mn>3</mn></mfrac></math>",
-        "<math><msup><mi>x</mi><mn>2</mn><mn>3</mn></msup></math>",
+    let two = "<math><mi>x</mi><mn>2</mn></math>";
+    let three = "<math><mi>x</mi><mn>2</mn><mn>3</mn></math>";
+    for (src, row) in [
+        ("<math><unknown><mi>x</mi><mn>2</mn></unknown></math>", two),
+        (
+            "<math><semantics><mi>x</mi><mn>2</mn></semantics></math>",
+            two,
+        ),
+        (
+            "<math><mfrac><mi>x</mi><mn>2</mn><mn>3</mn></mfrac></math>",
+            three,
+        ),
+        (
+            "<math><msup><mi>x</mi><mn>2</mn><mn>3</mn></msup></math>",
+            three,
+        ),
     ] {
         let l = lay(src);
+        let row = lay(row);
         finite(&l);
-        let ids: Vec<u16> = glyphs(&l).iter().map(|g| g.glyph_id).take(2).collect();
+        // Every child is drawn, in order: none is dropped.
+        let ids: Vec<u16> = glyphs(&l).iter().map(|g| g.glyph_id).collect();
         assert_eq!(
             ids,
             glyphs(&row).iter().map(|g| g.glyph_id).collect::<Vec<_>>(),

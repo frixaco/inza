@@ -33,6 +33,34 @@ fn prompt_response(n: &deck::Note) -> &deck::PromptResponse {
     }
 }
 
+/// Phase and due of a card, from the browser (archived cards included).
+fn card_schedule(s: &mut Store, card: &str) -> (inza_core::sched::Phase, inza_core::sched::Due) {
+    let r = s
+        .search(&inza_core::SearchQuery {
+            include_archived: true,
+            ..Default::default()
+        })
+        .unwrap()
+        .rows
+        .into_iter()
+        .find(|r| r.card_id == card)
+        .unwrap_or_else(|| panic!("no card {card}"));
+    (r.phase, r.due)
+}
+
+fn kaishi() -> deck::Files {
+    deck::load_dir(Path::new(env!("CARGO_MANIFEST_DIR")).join("../deck/tests/fixtures/kaishi"))
+        .unwrap()
+}
+
+fn new_server() -> Server<MemServerStore> {
+    Server::new(
+        MemServerStore::new(schema::CARD, Epoch([1; 16])),
+        core_hooks(),
+        ServerConfig::default(),
+    )
+}
+
 fn set_answer(s: &mut Store, key: &str, html: &str) {
     let mut n = s.note(key).unwrap().note;
     if let deck::NoteBody::PromptResponse(p) = &mut n.body {
@@ -80,8 +108,10 @@ fn two_devices_edit_review_and_converge() {
     a.answer("example/kaishi:oxygen:", Grade::Good, 2_000, &all)
         .unwrap();
     clock.store(T0 + 120_000, Ordering::Relaxed);
-    b.answer("example/kaishi:oxygen:", Grade::Again, 2_000, &all)
-        .unwrap();
+    let b_review = b
+        .answer("example/kaishi:oxygen:", Grade::Again, 2_000, &all)
+        .unwrap()
+        .schedule;
     let mut de = a.note("example/kaishi:de-tisch").unwrap().note;
     if let deck::NoteBody::PromptResponse(p) = &mut de.body {
         p.prompt = vec![deck::Part::html("the table")];
@@ -129,6 +159,12 @@ fn two_devices_edit_review_and_converge() {
         let h = s.card_history("example/kaishi:oxygen:").unwrap();
         assert_eq!(h.len(), 2);
         assert!(h.iter().all(|r| r.3));
+    }
+    for s in [&mut a, &mut b] {
+        assert_eq!(
+            card_schedule(s, "example/kaishi:oxygen:"),
+            (b_review.phase, b_review.due)
+        );
     }
     let ca = a.conflicts(true).unwrap();
     let cb = b.conflicts(true).unwrap();
@@ -515,10 +551,35 @@ fn study_index_follows_local_and_pulled_changes() {
     )
     .unwrap();
     a.archive_note("example/kaishi:rust-move").unwrap();
-    a.delete_note("example/kaishi:rust-borrow-scope").unwrap();
+    let borrow = "example/kaishi:rust-borrow-scope";
+    let borrow_cards = |s: &mut Store| -> Vec<(String, _)> {
+        let ids: Vec<String> = s
+            .note_cards(borrow)
+            .unwrap()
+            .into_iter()
+            .map(|c| c.id)
+            .collect();
+        ids.into_iter()
+            .map(|c| {
+                let st = (s.card(&c).unwrap().status, card_schedule(s, &c));
+                (c, st)
+            })
+            .collect()
+    };
+    let borrow_before = (a.note(borrow).unwrap(), borrow_cards(&mut a));
+    a.delete_note(borrow).unwrap();
     check(&a);
-    a.undo().unwrap();
+    assert_eq!(a.undo().unwrap(), "Delete note");
     check(&a);
+    assert_eq!(
+        a.note(borrow).unwrap().status,
+        inza_core::RecordStatus::Live
+    );
+    assert_eq!(
+        (a.note(borrow).unwrap(), borrow_cards(&mut a)),
+        borrow_before
+    );
+    assert!(!borrow_before.1.is_empty());
     sync(&mut a, &mut server, T0 + 60_000);
     sync(&mut b, &mut server, T0 + 60_000);
     check(&b);
@@ -558,14 +619,17 @@ fn study_index_sees_other_connections() {
     assert_eq!(ui.deck_counts().unwrap(), worker.deck_counts().unwrap());
 
     // An answer on the worker leaves the UI's queue; a suspend on the UI
-    // leaves the worker's.
+    // leaves the worker's. Neither reads the whole index again: each
+    // reads only the cards the other changed.
     clock.store(T0 + 60_000, Ordering::Relaxed);
     let first = ui.next_card(&all).unwrap().unwrap().card_id;
+    let loads = (ui.study_index_loads(), worker.study_index_loads());
     worker.answer(&first, Grade::Good, 1_000, &all).unwrap();
     assert_ne!(ui.next_card(&all).unwrap().unwrap().card_id, first);
     let second = ui.next_card(&all).unwrap().unwrap().card_id;
     ui.suspend(std::slice::from_ref(&second), true).unwrap();
     assert_eq!(ui.queue(&all).unwrap(), worker.queue(&all).unwrap());
+    assert_eq!((ui.study_index_loads(), worker.study_index_loads()), loads);
     for s in [&ui, &worker] {
         if let Some(d) = s.check_study_index().unwrap() {
             panic!("{d}");
@@ -573,4 +637,96 @@ fn study_index_sees_other_connections() {
     }
     drop((ui, worker));
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// SYNC §7: both devices review one card offline; the schedule comes from
+/// the review with the highest `(device_time, device_id, device_seq)`,
+/// whichever device syncs first.
+#[test]
+fn the_later_review_sets_the_schedule_whoever_syncs_first() {
+    let card = "example/kaishi:oxygen:";
+    let all = StudyFilter::default();
+    for b_first in [false, true] {
+        let clock = Arc::new(AtomicI64::new(T0));
+        let mut server = new_server();
+        let mut a = Store::open_in_memory(TestEnv::new(clock.clone(), 1)).unwrap();
+        let mut b = Store::open_in_memory(TestEnv::new(clock.clone(), 2)).unwrap();
+        a.apply_import(
+            &import::prepare(&kaishi()).unwrap(),
+            &ImportChoices::default(),
+        )
+        .unwrap();
+        sync(&mut a, &mut server, T0);
+        sync(&mut b, &mut server, T0);
+        clock.store(T0 + 60_000, Ordering::Relaxed);
+        a.answer(card, Grade::Good, 2_000, &all).unwrap();
+        clock.store(T0 + 120_000, Ordering::Relaxed);
+        let later = b.answer(card, Grade::Again, 2_000, &all).unwrap().schedule;
+        let now = T0 + 180_000;
+        if b_first {
+            sync(&mut b, &mut server, now);
+            sync(&mut a, &mut server, now);
+            sync(&mut b, &mut server, now);
+        } else {
+            sync(&mut a, &mut server, now);
+            sync(&mut b, &mut server, now);
+            sync(&mut a, &mut server, now);
+        }
+        for s in [&mut a, &mut b] {
+            assert_eq!(s.card_history(card).unwrap().len(), 2, "b_first={b_first}");
+            assert_eq!(
+                card_schedule(s, card),
+                (later.phase, later.due),
+                "b_first={b_first}"
+            );
+        }
+    }
+}
+
+/// SYNC §7, §6.3: B reviews a never answered card offline while A deletes
+/// its note (the card is deleted). After both sync nothing is rejected,
+/// the card is archived on both devices, and B's review is in its history.
+#[test]
+fn a_review_of_a_card_deleted_elsewhere_archives_it() {
+    let key = "example/kaishi:de-tisch";
+    let card = "example/kaishi:de-tisch:";
+    let all = StudyFilter::default();
+    let clock = Arc::new(AtomicI64::new(T0));
+    let mut server = new_server();
+    let mut a = Store::open_in_memory(TestEnv::new(clock.clone(), 1)).unwrap();
+    let mut b = Store::open_in_memory(TestEnv::new(clock.clone(), 2)).unwrap();
+    a.apply_import(
+        &import::prepare(&kaishi()).unwrap(),
+        &ImportChoices::default(),
+    )
+    .unwrap();
+    sync(&mut a, &mut server, T0);
+    sync(&mut b, &mut server, T0);
+    clock.store(T0 + 60_000, Ordering::Relaxed);
+    a.delete_note(key).unwrap();
+    assert_eq!(
+        a.card(card).unwrap().status,
+        inza_core::RecordStatus::Deleted
+    );
+    let review = b.answer(card, Grade::Good, 2_000, &all).unwrap().schedule;
+    let now = T0 + 120_000;
+    sync(&mut a, &mut server, now);
+    sync(&mut b, &mut server, now);
+    sync(&mut a, &mut server, now);
+    for s in [&mut a, &mut b] {
+        assert!(s.device().rejections().unwrap().is_empty());
+        assert_eq!(
+            s.card(card).unwrap().status,
+            inza_core::RecordStatus::Archived
+        );
+        let h = s.card_history(card).unwrap();
+        assert_eq!(h.len(), 1);
+        assert!(h[0].3);
+        assert_eq!(h[0].2, review);
+        assert_eq!(s.device().check_local_view().unwrap(), None);
+    }
+    assert_eq!(
+        a.device().confirmed_digest().unwrap(),
+        b.device().confirmed_digest().unwrap()
+    );
 }

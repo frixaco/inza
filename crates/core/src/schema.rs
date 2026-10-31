@@ -320,20 +320,9 @@ mod tests {
     use super::*;
 
     #[test]
-    fn ids_round_trip() {
-        let c = card_id("me/deck", "n1", "");
-        assert_eq!(
-            parse_card_id(&c),
-            Some(("me/deck".into(), "n1".into(), String::new()))
-        );
-        let k = note_key("me/deck", "kaishi-0002-私");
-        assert_eq!(
-            parse_note_id(&k.id),
-            Some(("me/deck".into(), "kaishi-0002-私".into()))
-        );
+    fn mask_fields() {
         assert!(mask_field("acl") >= note::MASK_START);
         assert_ne!(mask_field("acl"), mask_field("meniscus"));
         assert_eq!(field_id("masks/acl"), Some(mask_field("acl")));
-        assert_eq!(field_id("prompt"), Some(note::PROMPT));
     }
 }

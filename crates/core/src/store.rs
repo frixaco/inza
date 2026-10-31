@@ -1,7 +1,7 @@
 //! The account store: a sync [`Device`] with the core hooks, plus the core's
 //! own tables (media blobs, undo log) in the same SQLite database.
 
-use std::cell::{Ref, RefCell};
+use std::cell::{Cell, Ref, RefCell};
 use std::collections::{BTreeMap, BTreeSet};
 
 use inza_sync::device::{Device, DeviceConfig, Env, SyncReport, Transport};
@@ -34,6 +34,8 @@ pub struct Store {
     pub(crate) device: Device,
     /// The study index, read on first use ([`crate::index`]).
     index: RefCell<Option<StudyIndex>>,
+    /// Full loads of the study index (tests).
+    index_loads: Cell<u32>,
 }
 
 /// All live (and archived, and deleted) records of one type, read in bulk.
@@ -54,13 +56,25 @@ impl Store {
         // default cache (16) is smaller than the set of queries one study
         // step runs, so each call prepared most of them again.
         conn.set_prepared_statement_cache_capacity(256);
-        conn.execute_batch(
-            "
-CREATE TABLE IF NOT EXISTS core_media(sha256 BLOB PRIMARY KEY NOT NULL, bytes BLOB NOT NULL) WITHOUT ROWID;
-CREATE TABLE IF NOT EXISTS core_undo(
-  id INTEGER PRIMARY KEY AUTOINCREMENT, label TEXT NOT NULL, ops BLOB NOT NULL, time INTEGER NOT NULL);
-",
+        // `core_undo` IDs only order the operations, so they need no
+        // AUTOINCREMENT, which writes `sqlite_sequence` on each operation.
+        // A database from before that gets the table again.
+        let autoincrement: bool = conn.query_row(
+            "SELECT count(*) FROM sqlite_schema WHERE name='core_undo' AND sql LIKE '%AUTOINCREMENT%'",
+            [],
+            |r| r.get(0),
         )?;
+        let undo = "CREATE TABLE IF NOT EXISTS core_undo(
+  id INTEGER PRIMARY KEY, label TEXT NOT NULL, ops BLOB NOT NULL, time INTEGER NOT NULL);";
+        if autoincrement {
+            conn.execute_batch(&format!(
+                "BEGIN IMMEDIATE; ALTER TABLE core_undo RENAME TO core_undo_old; {undo}
+INSERT INTO core_undo SELECT * FROM core_undo_old; DROP TABLE core_undo_old; COMMIT;"
+            ))?;
+        }
+        conn.execute_batch(&format!(
+            "CREATE TABLE IF NOT EXISTS core_media(sha256 BLOB PRIMARY KEY NOT NULL, bytes BLOB NOT NULL) WITHOUT ROWID; {undo}"
+        ))?;
         let cfg = DeviceConfig {
             check_commits: true,
             ..DeviceConfig::default()
@@ -70,6 +84,7 @@ CREATE TABLE IF NOT EXISTS core_undo(
         Ok(Store {
             device,
             index: RefCell::new(None),
+            index_loads: Cell::new(0),
         })
     }
 
@@ -172,11 +187,19 @@ CREATE TABLE IF NOT EXISTS core_undo(
             if !fresh {
                 *ix = None;
                 *ix = Some(StudyIndex::load(c)?);
+                self.index_loads.set(self.index_loads.get() + 1);
             }
         }
         Ok(Ref::map(self.index.borrow(), |i| {
             i.as_ref().expect("the index was loaded")
         }))
+    }
+
+    /// How many times the study index was read in full (tests: a change
+    /// reads again only what changed).
+    #[doc(hidden)]
+    pub fn study_index_loads(&self) -> u32 {
+        self.index_loads.get()
     }
 
     /// Checks that the study index agrees with the records (tests).

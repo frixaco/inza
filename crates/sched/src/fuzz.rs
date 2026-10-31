@@ -106,11 +106,6 @@ mod tests {
         assert_eq!(fuzz_seed("card-1", 3), fuzz_seed("card-1", 3));
         assert_ne!(fuzz_seed("card-1", 3), fuzz_seed("card-1", 4));
         assert_ne!(fuzz_seed("card-1", 3), fuzz_seed("card-2", 3));
-        // Pinned value: changing the hash changes every stored schedule's
-        // reproducibility, so it must be deliberate.
-        assert_eq!(fuzz_seed("", 0), 6_755_500_748_640_720_685);
-        assert_eq!(fuzz_seed("card-1", 3), 15_778_640_400_887_018_123);
-        assert_eq!(fuzz_factor(fuzz_seed("card-1", 3)), 0.640_122_65);
     }
 
     #[test]

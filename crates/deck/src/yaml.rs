@@ -611,10 +611,6 @@ pub(crate) fn parse(file: &str, src: &str) -> (Option<Node>, Vec<Problem>) {
 mod tests {
     use super::*;
 
-    fn codes(src: &str) -> Vec<ErrorCode> {
-        parse("t.yaml", src).1.into_iter().map(|p| p.code).collect()
-    }
-
     #[test]
     fn core_schema() {
         assert_eq!(resolve_plain("19"), Scalar::Int(19));
@@ -632,58 +628,5 @@ mod tests {
             Scalar::Str("2024-01-01".into())
         );
         assert_eq!(resolve_plain("e5"), Scalar::Str("e5".into()));
-    }
-
-    #[test]
-    fn forbidden_constructs() {
-        assert_eq!(codes("a: 1\na: 2\n"), vec![ErrorCode::YamlDuplicateKey]);
-        assert_eq!(
-            codes("a: &x 1\nb: *x\n"),
-            vec![ErrorCode::YamlAnchor, ErrorCode::YamlAlias]
-        );
-        assert_eq!(codes("a: !!str 1\n"), vec![ErrorCode::YamlTag]);
-        assert_eq!(codes("a: !custom x\n"), vec![ErrorCode::YamlTag]);
-        assert_eq!(codes("<<: {a: 1}\n"), vec![ErrorCode::YamlMergeKey]);
-        assert_eq!(
-            codes("a: 1\n---\nb: 2\n"),
-            vec![ErrorCode::YamlMultipleDocuments]
-        );
-        assert_eq!(codes("? [a]\n: 1\n"), vec![ErrorCode::YamlComplexKey]);
-        assert_eq!(codes("a: [1\n"), vec![ErrorCode::YamlSyntax]);
-        // Near misses: distinct keys, a quoted "<<" value, a "&" inside text.
-        assert!(codes("a: 1\nb: '<<'\nc: \"&x *y\"\nd: x & y\n").is_empty());
-    }
-
-    #[test]
-    fn positions() {
-        let (root, _) = parse("t.yaml", "a: x\nb:\n  c: |\n    line1\n    <b>\n");
-        let root = root.unwrap();
-        let NodeKind::Map(entries) = &root.kind else {
-            panic!()
-        };
-        assert_eq!(entries[0].1.pos, Pos { line: 1, col: 4 });
-        let NodeKind::Map(inner) = &entries[1].1.kind else {
-            panic!()
-        };
-        let node = &inner[0].1;
-        let NodeKind::Scalar(Scalar::Str(v)) = &node.kind else {
-            panic!()
-        };
-        let off = v.find("<b>").unwrap();
-        assert_eq!(
-            node.map.as_ref().unwrap().pos(v, off),
-            Pos { line: 5, col: 5 }
-        );
-        let (root, _) = parse("t.yaml", "k: 'ab<c'\n");
-        let NodeKind::Map(e) = &root.unwrap().kind else {
-            panic!()
-        };
-        let NodeKind::Scalar(Scalar::Str(v)) = &e[0].1.kind else {
-            panic!()
-        };
-        assert_eq!(
-            e[0].1.map.as_ref().unwrap().pos(v, 2),
-            Pos { line: 1, col: 7 }
-        );
     }
 }

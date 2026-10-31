@@ -35,23 +35,34 @@ fn sim_many_seeds() {
     assert!(total.lost_responses > 0, "{total:?}");
     assert!(total.media_blobs > 0, "{total:?}");
     assert!(total.failovers > 0, "{total:?}");
+    // A small custom run need not reach every rare fault; the default seed
+    // set must.
+    let default_run =
+        std::env::var("INZA_SIM_SEEDS").is_err() && std::env::var("INZA_SIM_FIRST_SEED").is_err();
+    if default_run {
+        assert!(
+            total.server_restores > total.failovers,
+            "no restore to a new epoch: {total:?}"
+        );
+        assert!(total.server_rollbacks > 0, "{total:?}");
+        assert!(total.reidentified > 0, "{total:?}");
+        assert!(total.late_delivered > 0, "{total:?}");
+        assert!(total.dup_requests > 0, "{total:?}");
+        assert!(total.server_crashes > 0, "{total:?}");
+        assert!(total.snapshots > 0, "{total:?}");
+        assert!(total.prunes > 0, "{total:?}");
+    }
 }
 
 /// Seeds that found bugs in long runs, with the step count the binary used
-/// (`100 + seed % 7 * 100`).
+/// (`100 + seed % 7 * 100`). A seed stays here only while it reproduces its
+/// bug when the fix is reverted; once a code change moves the run past the
+/// bug, a unit test pins the scenario instead and the seed goes.
 #[test]
 fn sim_regressions() {
     const SEEDS: &[u64] = &[
-        // A live socket stood below the log horizon after a prune.
-        1_880_341_713_256_541,
-        // A partial local view rebuild missed the card that a review sat on
-        // in the confirmed state after a remap.
-        1_880_344_775_098_460,
-        // Two copies of one install re-identified the same unsent private
-        // events; the sim took the duplicate create for a bug (c137f49).
-        1_880_366_741_717_988,
         // A log prune dropped the cached snapshot but not its media
-        // references, so a blob stayed referenced for ever (7db8154).
+        // references, so a blob stayed referenced for ever (abd29a1).
         1_880_374_838_821_170,
     ];
     for &seed in SEEDS {

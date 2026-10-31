@@ -7,7 +7,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicI64, Ordering};
 
 use inza_core::deck::{self, Files};
-use inza_core::import::{self, DeckTarget, MissingChoice, Pick, TargetMode};
+use inza_core::import::{self, MissingChoice, Pick, TargetMode};
 use inza_core::render::Side;
 use inza_core::sched::{Grade, Phase};
 use inza_core::sync::sim::TestEnv;
@@ -174,9 +174,6 @@ fn import_study_reimport() {
     let json = serde_json::to_string(&back.card).unwrap();
     assert!(json.contains("\"front_size\":\"word\""), "{json}");
 
-    let previews = s.preview_answers("example/kaishi:oxygen:").unwrap();
-    assert!(previews.easy.schedule.interval_days >= previews.good.schedule.interval_days);
-
     // Answer every card Good (learning steps), then undo the last answer.
     let answered = answer_all(&mut s, &all, Grade::Good, 7);
     assert_eq!(answered.len(), 7);
@@ -191,10 +188,15 @@ fn import_study_reimport() {
     );
     s.answer(&last, Grade::Good, 2_000, &all).unwrap();
 
-    // A day later, the learning cards are due again; Good graduates them.
+    // A day later, the learning cards are due again; Good graduates them
+    // (the default steps are 1 and 10 minutes: Good on a new card goes to
+    // the last step, Good on the last step graduates). Each card once.
     clock.store(T0 + DAY, Ordering::Relaxed);
-    let graduated = answer_all(&mut s, &all, Grade::Good, 20);
-    assert!(!graduated.is_empty());
+    let mut graduated = answer_all(&mut s, &all, Grade::Good, 20);
+    graduated.sort();
+    let mut first_day = answered.clone();
+    first_day.sort();
+    assert_eq!(graduated, first_day);
     let oxygen = s
         .search(&inza_core::SearchQuery {
             text: Some("oxygen".into()),
@@ -237,6 +239,11 @@ fn import_study_reimport() {
         &["pronoun".into()],
     )
     .unwrap();
+    let borrow_card = "example/kaishi:rust-borrow-scope:";
+    let borrow_before = (
+        card_row(&mut s, borrow_card),
+        s.card_history(borrow_card).unwrap(),
+    );
     s.delete_note("example/kaishi:rust-borrow-scope").unwrap();
     // The learner's own note is never affected by imports.
     let own = deck::Note {
@@ -325,7 +332,10 @@ fn import_study_reimport() {
         pr.hint.as_ref().unwrap()[0].html.as_deref(),
         Some("Masculine noun")
     );
-    assert!(de.note.personal.is_some());
+    assert_eq!(
+        de.note.personal,
+        Some(vec![deck::Part::html("der Tisch, die Tische")])
+    );
     assert_eq!(de.note.tags, vec!["german".to_string()]);
     let ka = s.note("example/kaishi:kaishi-0002-私").unwrap();
     assert_eq!(
@@ -374,14 +384,17 @@ fn import_study_reimport() {
     );
     assert_eq!(s.note(&own_key).unwrap().status, RecordStatus::Live);
 
-    // ---- a third import: Keep is remembered; Remove archives ----
+    // ---- a third import: the package became the new base; Remove archives ----
     let pv3 = s.preview_import(&p2, &ImportChoices::default()).unwrap();
-    assert!(pv3.missing[0].remembered);
     assert!(pv3.renames.is_empty());
     // The kept edit is still a learner edit, but the package did not change
-    // the field since: no conflict.
+    // the field since: no conflict, and no update.
     assert!(
         pv3.updated.iter().all(|u| u.conflicts.is_empty()),
+        "{pv3:#?}"
+    );
+    assert!(
+        pv3.updated.iter().all(|u| u.note_id != "oxygen"),
         "{pv3:#?}"
     );
     // A third version changes the answer again: a conflict; take the package.
@@ -435,49 +448,14 @@ fn import_study_reimport() {
         s.note("example/kaishi:rust-borrow-scope").unwrap().status,
         RecordStatus::Live
     );
-
-    // ---- separate deck ----
-    let sep = s
-        .apply_import(
-            &p,
-            &ImportChoices {
-                target: DeckTarget::Separate { deck_id: None },
-                ..Default::default()
-            },
-        )
-        .unwrap();
-    assert_eq!(sep.deck_id, "example/kaishi~2");
+    // The restored note's answered card keeps its schedule and history.
     assert_eq!(
-        s.deck("example/kaishi~2").unwrap().package_id.as_deref(),
-        Some("example/kaishi")
+        (
+            card_row(&mut s, borrow_card),
+            s.card_history(borrow_card).unwrap()
+        ),
+        borrow_before
     );
-    let pv4 = s.preview_import(&p, &ImportChoices::default()).unwrap();
-    assert_eq!(pv4.target.candidates.len(), 2);
-
-    // ---- export keeps IDs; personal only on request ----
-    let files = s.export_files(deck_id, &Default::default()).unwrap();
-    let pkg = deck::read_package(&files).unwrap();
-    assert_eq!(pkg.manifest.id, "example/kaishi");
-    assert!(pkg.notes().any(|n| n.id == "kaishi-0002-私"));
-    assert!(pkg.notes().all(|n| n.personal.is_none()));
-    let files = s
-        .export_files(
-            deck_id,
-            &inza_core::ExportOptions {
-                include_personal: true,
-            },
-        )
-        .unwrap();
-    let pkg = deck::read_package(&files).unwrap();
-    assert!(
-        pkg.notes()
-            .any(|n| n.id == "de-tisch" && n.personal.is_some())
-    );
-    // Exported package imports cleanly back into the same deck.
-    let back = s
-        .preview_import(&import::prepare(&files).unwrap(), &ImportChoices::default())
-        .unwrap();
-    assert!(back.added.is_empty(), "{back:#?}");
 
     // Stats and the local view invariant of sync.
     let st = s
@@ -489,12 +467,33 @@ fn import_study_reimport() {
             7,
         )
         .unwrap();
-    assert!(st.total_cards > 0 && st.archived_cards >= 2);
+    // Live: oxygen, kaishi (forward), wa-topic-v2, de-tisch,
+    // rust-borrow-scope, water, and the learner's own note. Archived: the
+    // kaishi reverse card and rust-move's card.
+    assert_eq!((st.total_cards, st.archived_cards), (7, 2));
     assert_eq!(s.device().check_local_view().unwrap(), None);
 }
 
+/// `(phase, due, reps, interval, lapses)` of a card (archived included).
+fn card_row(s: &mut Store, card: &str) -> (Phase, inza_core::sched::Due, u32, u32, u32) {
+    let r = s
+        .search(&inza_core::SearchQuery {
+            include_archived: true,
+            ..Default::default()
+        })
+        .unwrap()
+        .rows
+        .into_iter()
+        .find(|r| r.card_id == card)
+        .unwrap_or_else(|| panic!("no card {card}"));
+    (r.phase, r.due, r.reps, r.interval_days, r.lapses)
+}
+
+/// Undo of an edit that archived an answered cloze card and added a new
+/// one: the note text, the cards, and the answered card's schedule and
+/// history are as before the edit.
 #[test]
-fn notes_cards_and_actions() {
+fn undo_of_an_edit_restores_text_cards_and_schedule() {
     let clock = Arc::new(AtomicI64::new(T0));
     let mut s = store(&clock);
     let d = s.create_deck(Some("me/chem"), "Chemistry").unwrap();
@@ -515,23 +514,14 @@ fn notes_cards_and_actions() {
     let key = s
         .create_note(&d, cloze.clone(), &Default::default())
         .unwrap();
-    assert_eq!(s.note_cards(&key).unwrap().len(), 2);
-    // Invalid HTML is rejected with the deck format rules.
-    let mut bad = cloze.clone();
-    bad.id = "bad".into();
-    if let deck::NoteBody::Cloze(c) = &mut bad.body {
-        c.text = vec![deck::Part::html(
-            r#"<span class="x" data-cloze="c1">H</span>"#,
-        )];
-    }
-    assert!(matches!(
-        s.create_note(&d, bad, &Default::default()),
-        Err(inza_core::Error::Deck(_))
-    ));
-
     let all = StudyFilter::default();
     s.answer("me/chem:c:c1", Grade::Again, 1_000, &all).unwrap();
-    // Removing a reviewed cloze archives its card; a new cloze adds one.
+    let note_before = s.note(&key).unwrap();
+    let c1_before = (
+        card_row(&mut s, "me/chem:c:c1"),
+        s.card_history("me/chem:c:c1").unwrap(),
+    );
+
     let mut edited = cloze.clone();
     if let deck::NoteBody::Cloze(c) = &mut edited.body {
         c.text = vec![deck::Part::html(
@@ -543,62 +533,27 @@ fn notes_cards_and_actions() {
         .unwrap();
     assert_eq!(ch.archived, vec!["me/chem:c:c1".to_string()]);
     assert_eq!(ch.new, vec!["me/chem:c:c3".to_string()]);
-    assert_eq!(s.undo().unwrap(), "Edit note");
-    assert_eq!(s.card("me/chem:c:c1").unwrap().status, RecordStatus::Live);
 
-    s.suspend(&["me/chem:c:c2".into()], true).unwrap();
-    assert!(s.card("me/chem:c:c2").unwrap().suspended);
-    s.bury(&["me/chem:c:c1".into()]).unwrap();
-    assert_eq!(
-        s.queue(&all).unwrap().counts.new + s.queue(&all).unwrap().counts.learning,
-        0
-    );
-    s.unbury(&["me/chem:c:c1".into()]).unwrap();
-    s.forget(&["me/chem:c:c1".into()], false).unwrap();
-    let rows = s
-        .search(&inza_core::SearchQuery {
-            tags: vec!["chem".into()],
-            ..Default::default()
-        })
+    assert_eq!(s.undo().unwrap(), "Edit note");
+    assert_eq!(s.note(&key).unwrap(), note_before);
+    let cards: Vec<String> = s
+        .note_cards(&key)
         .unwrap()
-        .rows;
-    assert_eq!(rows.len(), 2);
-    assert!(
-        rows.iter()
-            .any(|r| r.card_id == "me/chem:c:c1" && r.phase == Phase::New)
-    );
-    s.set_due(
-        &["me/chem:c:c1".into()],
-        inza_core::sched::DueDateSpec {
-            min_days: 0,
-            max_days: 0,
-            reset_interval: true,
-        },
-    )
-    .unwrap();
-    assert_eq!(s.queue(&all).unwrap().counts.review, 1);
-    s.rename_tag("chem", "science/chem").unwrap();
+        .into_iter()
+        .map(|c| c.id)
+        .collect();
+    assert_eq!(cards, ["me/chem:c:c1", "me/chem:c:c2"]);
     assert_eq!(
-        s.tags().unwrap(),
-        vec![("science/chem/basics".to_string(), 1)]
-    );
-    let shown = s.show_card("me/chem:c:c1", Side::Front).unwrap();
-    assert_eq!(shown.card.variant, "c1");
-    assert_eq!(
-        inza_core::compare_typed("der Tisch", "der Tisch")
-            .segments
-            .len(),
-        1
-    );
-    s.delete_note(&key).unwrap();
-    // Answered cards are archived, the others deleted.
-    assert_eq!(
-        s.card("me/chem:c:c1").unwrap().status,
-        RecordStatus::Archived
-    );
-    assert_eq!(
-        s.card("me/chem:c:c2").unwrap().status,
+        s.card("me/chem:c:c3").unwrap().status,
         RecordStatus::Deleted
+    );
+    assert_eq!(s.card("me/chem:c:c1").unwrap().status, RecordStatus::Live);
+    assert_eq!(
+        (
+            card_row(&mut s, "me/chem:c:c1"),
+            s.card_history("me/chem:c:c1").unwrap()
+        ),
+        c1_before
     );
     assert_eq!(s.device().check_local_view().unwrap(), None);
 }

@@ -72,7 +72,7 @@ pub(super) struct OutboxRaw {
 }
 
 impl OutboxRaw {
-    fn into_row(self) -> Result<OutboxRow> {
+    pub(super) fn into_row(self) -> Result<OutboxRow> {
         Ok(OutboxRow {
             id: EventId::new(
                 DeviceId::from_slice(&self.device).ok_or_else(|| decode_err("device id"))?,

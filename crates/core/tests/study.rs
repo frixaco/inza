@@ -409,7 +409,7 @@ fn deck_counts_equal_the_queue_of_each_deck() {
 fn invalid_schedule_set_is_rejected_but_a_review_is_not() {
     use inza_core::codec;
     use inza_core::sched::Schedule;
-    use inza_core::sync::event::{Body, ScheduleOp};
+    use inza_core::sync::event::{Body, Kind, ScheduleOp};
     use inza_core::sync::types::RecordId;
 
     let (mut s, _clock) = new_store();
@@ -445,7 +445,7 @@ fn invalid_schedule_set_is_rejected_but_a_review_is_not() {
     assert!(s.sync(&mut t).unwrap().done);
     let rejected = s.device().rejections().unwrap();
     assert_eq!(rejected.len(), 1, "{rejected:?}");
-    assert!(rejected[0].reason.contains("new"), "{rejected:?}");
+    assert_eq!(rejected[0].kind, Kind::ScheduleSet as u16, "{rejected:?}");
     assert_eq!(row(&mut s, card).due, before);
 
     s.device_mut()
@@ -470,4 +470,52 @@ fn invalid_schedule_set_is_rejected_but_a_review_is_not() {
         queue_ids(&mut s, &all()).contains(&card.to_string()),
         "the card is still studied"
     );
+}
+
+/// An answer and the sync that confirms it write few pages, in a database
+/// opened as the web opens it (exclusive lock, WAL): each page is a write
+/// to OPFS. 8 and 10 pages when this test was written; a rollback journal,
+/// `AUTOINCREMENT` on the undo log, a change log in the file, or a local
+/// view rebuild that copies unchanged rows each add pages.
+#[test]
+fn an_answer_and_its_sync_write_few_pages() {
+    let dir = std::env::temp_dir().join(format!("inza-pages-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let conn = rusqlite::Connection::open(dir.join("inza.db")).unwrap();
+    conn.pragma_update(None, "locking_mode", "EXCLUSIVE")
+        .unwrap();
+    conn.pragma_update(None, "journal_mode", "WAL").unwrap();
+    // No checkpoint: the WAL grows by one frame per page written.
+    conn.pragma_update(None, "wal_autocheckpoint", 0).unwrap();
+    let clock = std::sync::Arc::new(std::sync::atomic::AtomicI64::new(T0));
+    let mut s = Store::open(conn, inza_core::sync::sim::TestEnv::new(clock.clone(), 7)).unwrap();
+    let notes: String = (0..500)
+        .map(|i| format!("  - {{id: n{i}, type: prompt_response, tags: [t{}], prompt: 'Question {i}', answer: 'Answer {i}'}}\n", i % 7))
+        .collect();
+    import(&mut s, &package("w/d", "D", &notes), &Default::default());
+    let mut server = server();
+    let wal = dir.join("inza.db-wal");
+    let frames = || std::fs::metadata(&wal).unwrap().len() / (4096 + 24);
+    let mut pages = Vec::new();
+    for i in 0..11 {
+        let now = T0 + i * 1_000;
+        clock.store(now, std::sync::atomic::Ordering::Relaxed);
+        sync(&mut s, &mut server, now);
+        let card = s.next_card(&all()).unwrap().unwrap().card_id;
+        let f0 = frames();
+        answer(&mut s, &card, Grade::Good);
+        let f1 = frames();
+        sync(&mut s, &mut server, now);
+        pages.push((f1 - f0, frames() - f1));
+    }
+    // The median: now and then a page splits.
+    let median = |f: fn(&(u64, u64)) -> u64| {
+        let mut v: Vec<u64> = pages.iter().map(f).collect();
+        v.sort();
+        v[v.len() / 2]
+    };
+    assert!(median(|p| p.0) <= 8 && median(|p| p.1) <= 10, "{pages:?}");
+    drop(s);
+    let _ = std::fs::remove_dir_all(&dir);
 }

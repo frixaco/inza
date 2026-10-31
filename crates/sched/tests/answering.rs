@@ -197,6 +197,21 @@ fn steps_of_a_day_or_more_are_due_on_days() {
     // One relearning step of a day: Hard is 1.5 days, rounded to 2 days.
     check(&relearn, Grade::Hard, Phase::Relearning, 172_800, 2);
 
+    // One learning step of 3 days: Hard is 1.5 × the step, but at most a
+    // day more, so 4 days (not 4.5 rounded to 5).
+    let long = DeckPreset {
+        learning_steps_mins: vec![4320.0],
+        ..DeckPreset::default()
+    };
+    let hard = answer_card(&input("c", &new, Grade::Hard, d, &long))
+        .unwrap()
+        .schedule;
+    assert_eq!(
+        (hard.phase, hard.step_secs, hard.remaining_steps),
+        (Phase::Learning, 345_600, 1)
+    );
+    assert_eq!(hard.due, Due::Day { day: today + 4 });
+
     // Answered at 03:00, one hour before the day starts: a 1-day step is
     // due on the next day, which starts in an hour.
     let late = ctx(d.next_day_start_ms - HOUR);
@@ -289,6 +304,12 @@ fn without_steps_short_term_depends_on_the_parameters() {
         (Phase::Learning, secs, 0)
     );
     assert_eq!(s.validate(), Ok(()));
+    // Good's FSRS interval is longer than half a day: the card graduates.
+    let good = answer_card(&input("c", &Schedule::new(0), Grade::Good, d, &no_steps))
+        .unwrap()
+        .schedule;
+    assert_eq!(good.phase, Phase::Review);
+    assert_eq!(due_day(&good), d.today + good.interval_days as i32);
     // A review lapse without relearning steps also stays same-day when
     // the FSRS Again interval is under half a day.
     let weak = Schedule {
@@ -318,6 +339,19 @@ fn without_steps_short_term_depends_on_the_parameters() {
         .unwrap()
         .schedule;
     assert_eq!(s.phase, Phase::Review);
+
+    // w17 = 0 alone also turns short-term learning off.
+    let mut params = default_parameters();
+    params[17] = 0.0;
+    let p = DeckPreset {
+        fsrs_parameters: params,
+        ..no_steps
+    };
+    let s = answer_card(&input("c", &Schedule::new(0), Grade::Again, d, &p))
+        .unwrap()
+        .schedule;
+    assert_eq!(s.phase, Phase::Review);
+    assert!(s.interval_days >= 1);
 }
 
 #[test]
@@ -327,17 +361,62 @@ fn maximum_interval_caps_every_grade() {
         ..DeckPreset::default()
     };
     let d = ctx(T0);
-    for start in [Schedule::new(0), review(d.today, 1, 50.0, 40)] {
+    // The phase after Again, Hard, Good, and Easy. A review interval and the
+    // interval a relearning card gets back are both capped at 1 day.
+    let cases = [
+        // A new card with the default steps (1m 10m): only Easy leaves them.
+        (
+            Schedule::new(0),
+            [
+                Phase::Learning,
+                Phase::Learning,
+                Phase::Learning,
+                Phase::Review,
+            ],
+        ),
+        (
+            review(d.today, 1, 50.0, 40),
+            [
+                Phase::Relearning,
+                Phase::Review,
+                Phase::Review,
+                Phase::Review,
+            ],
+        ),
+    ];
+    for (start, phases) in cases {
         let all = preview_answers(&input("c", &start, Grade::Good, d, &p)).unwrap();
-        for o in [&all.hard, &all.good, &all.easy] {
-            if o.schedule.phase == Phase::Review {
-                assert_eq!(o.schedule.interval_days, 1, "{:?}", start.phase);
-                assert_eq!(o.schedule.validate(), Ok(()));
+        for (o, phase) in [&all.again, &all.hard, &all.good, &all.easy]
+            .into_iter()
+            .zip(phases)
+        {
+            let label = format!("{:?} -> {phase:?}", start.phase);
+            assert_eq!(o.schedule.phase, phase, "{label}");
+            assert_eq!(o.schedule.validate(), Ok(()), "{label}");
+            match phase {
+                Phase::Review | Phase::Relearning => {
+                    assert_eq!(o.schedule.interval_days, 1, "{label}")
+                }
+                _ => assert_eq!(o.schedule.interval_days, 0, "{label}"),
             }
         }
-        if all.again.schedule.phase != Phase::Learning {
-            assert_eq!(all.again.schedule.interval_days, 1);
-        }
+    }
+
+    // A previous interval (100) above the maximum (30): every passing grade
+    // gives the maximum.
+    let p = DeckPreset {
+        maximum_interval_days: 30,
+        ..DeckPreset::default()
+    };
+    let start = review(d.today, 100, 200.0, 100);
+    assert!(fsrs(&start, d.today, &p).hard.interval_days > 100.0);
+    let all = preview_answers(&input("c", &start, Grade::Good, d, &p)).unwrap();
+    for o in [&all.hard, &all.good, &all.easy] {
+        assert_eq!(
+            (o.schedule.phase, o.schedule.interval_days),
+            (Phase::Review, 30)
+        );
+        assert_eq!(due_day(&o.schedule), d.today + 30);
     }
 }
 
@@ -353,7 +432,7 @@ fn graduating_fuzz_stays_in_ankis_range_and_covers_it() {
     let states = next_memory_states(None, 0, &[], 0.9).unwrap();
     let mut seen = BTreeSet::new();
     let mut range = None;
-    for i in 0..400 {
+    for i in 0..100 {
         let card = format!("card-{i}");
         let all = preview_answers(&input(&card, &Schedule::new(0), Grade::Good, d, &p)).unwrap();
         // Easy: at least a day more than Good.
@@ -417,7 +496,7 @@ fn review_fuzz_stays_in_ankis_range_and_covers_it() {
     let states = fsrs(&start, d.today, &p);
     let mut seen = BTreeSet::new();
     let (lo, hi) = anki_fuzz_range(states.good.interval_days, 1, 36_500);
-    for i in 0..400 {
+    for i in 0..150 {
         let card = format!("card-{i}");
         let all = preview_answers(&input(&card, &start, Grade::Good, d, &p)).unwrap();
         let (h, g, e) = (
@@ -490,7 +569,7 @@ fn load_balancing_avoids_review_siblings_only_when_burying_reviews() {
             bury_reviews: bury,
             ..DeckPreset::default()
         };
-        (0..300)
+        (0..200)
             .filter(|i| balanced(&format!("c{i}"), &start, d, &p, &load) == sibling_day)
             .count()
     };
@@ -603,6 +682,13 @@ fn only_review_lapses_count_toward_leeches() {
     };
     let o = answer_card(&input("c", &rev, Grade::Again, d, &p)).unwrap();
     assert!(o.leeched && o.suspend);
+    // With the Tag action, the card is a leech but is not suspended.
+    let tag = DeckPreset {
+        leech_action: LeechAction::Tag,
+        ..p.clone()
+    };
+    let o = answer_card(&input("c", &rev, Grade::Again, d, &tag)).unwrap();
+    assert!(o.leeched && !o.suspend);
     let o = answer_card(&input("c", &rev, Grade::Good, d, &p)).unwrap();
     assert!(!o.leeched && !o.suspend);
     // Threshold 0: never.

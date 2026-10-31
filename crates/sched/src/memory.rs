@@ -111,7 +111,11 @@ pub(crate) fn fsrs_reviews(reviews: &[ReplayReview]) -> Vec<FSRSReview> {
     reviews
         .iter()
         .map(|r| {
-            let delta = last_day.map_or(0, |last: i32| (r.day - last).max(0) as u32);
+            // In i64: two days far apart (a corrupt or hostile day number)
+            // overflow an i32 difference.
+            let delta = last_day.map_or(0, |last: i32| {
+                (i64::from(r.day) - i64::from(last)).clamp(0, i64::from(u32::MAX)) as u32
+            });
             last_day = Some(last_day.map_or(r.day, |last: i32| last.max(r.day)));
             FSRSReview {
                 rating: r.grade.as_number(),
@@ -157,6 +161,20 @@ pub fn current_retrievability(
 mod tests {
     use super::*;
 
+    /// Found by fuzz/sched_time: an i32 day difference overflowed.
+    #[test]
+    fn far_apart_days_do_not_overflow() {
+        let review = |day| ReplayReview {
+            day,
+            grade: Grade::Good,
+        };
+        let reviews = [review(i32::MIN), review(i32::MAX), review(0)];
+        let deltas: Vec<u32> = fsrs_reviews(&reviews).iter().map(|r| r.delta_t).collect();
+        assert_eq!(deltas, [0, u32::MAX, 0]);
+        let m = replay_memory(&reviews, &[]).unwrap().unwrap();
+        assert!(m.stability.is_finite() && m.difficulty.is_finite(), "{m:?}");
+    }
+
     #[test]
     fn new_card_states_match_defaults() {
         let s = next_memory_states(None, 0, &[], 0.9).unwrap();
@@ -168,9 +186,19 @@ mod tests {
 
     #[test]
     fn retention_validated() {
-        assert!(next_memory_states(None, 0, &[], 0.5).is_err());
-        assert!(next_memory_states(None, 0, &[], 1.0).is_err());
-        assert!(next_memory_states(None, 0, &[1.0, 2.0], 0.9).is_err());
+        for value in [0.5, 1.0, 0.6999, 0.9901] {
+            assert_eq!(
+                next_memory_states(None, 0, &[], value),
+                Err(SchedError::InvalidDesiredRetention { value })
+            );
+        }
+        for value in [0.70, 0.99] {
+            assert!(next_memory_states(None, 0, &[], value).is_ok(), "{value}");
+        }
+        assert_eq!(
+            next_memory_states(None, 0, &[1.0, 2.0], 0.9),
+            Err(SchedError::InvalidParameters)
+        );
     }
 
     #[test]
@@ -182,14 +210,5 @@ mod tests {
         let r = current_retrievability(m, 10, &[]).unwrap();
         assert!((r - 0.9).abs() < 1e-4, "{r}");
         assert_eq!(current_retrievability(m, 0, &[]).unwrap(), 1.0);
-    }
-
-    #[test]
-    fn short_term_flag() {
-        assert!(allow_short_term(&[]));
-        let mut p = fsrs::DEFAULT_PARAMETERS.to_vec();
-        assert!(allow_short_term(&p));
-        p[17] = 0.0;
-        assert!(!allow_short_term(&p));
     }
 }

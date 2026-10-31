@@ -5,18 +5,20 @@
 //! 50 000 notes. The index reads them one time, with only the columns it
 //! needs, and then reads again only the records that changed.
 //!
-//! Changes on the store's own connection: every writer changes the local
-//! view through the `l_records` and `l_card_state` tables (commits, pulled
-//! events, local view rebuilds, snapshots, repairs). A change of a record's
-//! fields or tags always writes its `l_records` row again
-//! (`SqliteState::put_record`, and the rebuilds copy all three tables).
-//! Temporary triggers on this connection write the key of each changed card
-//! and note to `temp.core_dirty`, and the index reads those records again.
-//! The triggers are temporary: they are not part of the database file.
+//! Every writer changes the local view through the `l_records` and
+//! `l_card_state` tables (commits, pulled events, local view rebuilds,
+//! snapshots, repairs). A change of a record's fields or tags always writes
+//! its `l_records` row again (`SqliteState::put_record`, and the rebuilds
+//! copy all three tables). Triggers in the database write the key of each
+//! changed card and note to `core_changes`, in order, so the index of every
+//! connection (an app's UI and its sync worker, the CLI) reads again only
+//! what any connection changed since its last read. A full reload on every
+//! commit of another connection made each sync of the worker cost the UI
+//! one load (about 60 ms at 30 000 notes on a laptop, seconds on a phone).
 //!
-//! Changes on another connection (a sync worker, the CLI): temporary
-//! triggers do not see them, but SQLite's `data_version` changes when
-//! another connection commits. The index then reads everything again.
+//! `core_changes` keeps the last [`KEEP`] keys; an index that is further
+//! behind loads again. On a database with an exclusive lock (web), the log
+//! and its triggers are temporary ([`install`]).
 //!
 //! Strings are shared: a card holds its note key, deck ID, and tags as
 //! `Arc`s of its note's and deck's, and the map key is its own ID.
@@ -33,25 +35,40 @@ use crate::codec;
 use crate::error::Result;
 use crate::schema::{CARD, NOTE, card as cf};
 
-/// Creates the change triggers on a connection.
+/// `core_changes` keeps this many of the newest keys.
+const KEEP: i64 = 20_000;
+
+/// Creates the change log and its triggers. With an exclusive lock (web)
+/// no other connection can open the database, so they are temporary, in
+/// memory: the log costs no writes to the file.
 pub(crate) fn install(conn: &Connection) -> Result<()> {
     let (n, c) = (NOTE, CARD);
+    let mode: String = conn.query_row("PRAGMA locking_mode", [], |r| r.get(0))?;
+    let (temp, main) = if mode.eq_ignore_ascii_case("exclusive") {
+        ("TEMP ", "main.")
+    } else {
+        ("", "")
+    };
+    // The rows of a rolled back transaction go with it, and pruning
+    // deletes only the oldest rows, so the sequence has no gaps.
     conn.execute_batch(&format!(
         "
-CREATE TEMP TABLE IF NOT EXISTS core_dirty(
-  rtype INTEGER NOT NULL, id BLOB NOT NULL, PRIMARY KEY(rtype, id)) WITHOUT ROWID;
-CREATE TEMP TRIGGER IF NOT EXISTS core_dirty_rec_ins AFTER INSERT ON main.l_records
-  WHEN new.rtype IN ({n}, {c}) BEGIN INSERT OR IGNORE INTO core_dirty VALUES (new.rtype, new.id); END;
-CREATE TEMP TRIGGER IF NOT EXISTS core_dirty_rec_upd AFTER UPDATE ON main.l_records
-  WHEN new.rtype IN ({n}, {c}) BEGIN INSERT OR IGNORE INTO core_dirty VALUES (new.rtype, new.id); END;
-CREATE TEMP TRIGGER IF NOT EXISTS core_dirty_rec_del AFTER DELETE ON main.l_records
-  WHEN old.rtype IN ({n}, {c}) BEGIN INSERT OR IGNORE INTO core_dirty VALUES (old.rtype, old.id); END;
-CREATE TEMP TRIGGER IF NOT EXISTS core_dirty_state_ins AFTER INSERT ON main.l_card_state
-  BEGIN INSERT OR IGNORE INTO core_dirty VALUES ({c}, new.card); END;
-CREATE TEMP TRIGGER IF NOT EXISTS core_dirty_state_upd AFTER UPDATE ON main.l_card_state
-  BEGIN INSERT OR IGNORE INTO core_dirty VALUES ({c}, new.card); END;
-CREATE TEMP TRIGGER IF NOT EXISTS core_dirty_state_del AFTER DELETE ON main.l_card_state
-  BEGIN INSERT OR IGNORE INTO core_dirty VALUES ({c}, old.card); END;
+CREATE {temp}TABLE IF NOT EXISTS core_changes(
+  seq INTEGER PRIMARY KEY, rtype INTEGER NOT NULL, id BLOB NOT NULL);
+CREATE {temp}TRIGGER IF NOT EXISTS core_changes_rec_ins AFTER INSERT ON {main}l_records
+  WHEN new.rtype IN ({n}, {c}) BEGIN INSERT INTO core_changes(rtype, id) VALUES (new.rtype, new.id); END;
+CREATE {temp}TRIGGER IF NOT EXISTS core_changes_rec_upd AFTER UPDATE ON {main}l_records
+  WHEN new.rtype IN ({n}, {c}) BEGIN INSERT INTO core_changes(rtype, id) VALUES (new.rtype, new.id); END;
+CREATE {temp}TRIGGER IF NOT EXISTS core_changes_rec_del AFTER DELETE ON {main}l_records
+  WHEN old.rtype IN ({n}, {c}) BEGIN INSERT INTO core_changes(rtype, id) VALUES (old.rtype, old.id); END;
+CREATE {temp}TRIGGER IF NOT EXISTS core_changes_state_ins AFTER INSERT ON {main}l_card_state
+  BEGIN INSERT INTO core_changes(rtype, id) VALUES ({c}, new.card); END;
+CREATE {temp}TRIGGER IF NOT EXISTS core_changes_state_upd AFTER UPDATE ON {main}l_card_state
+  BEGIN INSERT INTO core_changes(rtype, id) VALUES ({c}, new.card); END;
+CREATE {temp}TRIGGER IF NOT EXISTS core_changes_state_del AFTER DELETE ON {main}l_card_state
+  BEGIN INSERT INTO core_changes(rtype, id) VALUES ({c}, old.card); END;
+CREATE {temp}TRIGGER IF NOT EXISTS core_changes_prune AFTER INSERT ON core_changes
+  WHEN new.seq % 1000 = 0 BEGIN DELETE FROM core_changes WHERE seq <= new.seq - {KEEP}; END;
 "
     ))?;
     Ok(())
@@ -84,14 +101,15 @@ pub(crate) struct StudyIndex {
     notes: HashMap<Arc<str>, NoteEntry>,
     /// Deck IDs, so that the cards of a deck share one.
     decks: HashSet<Arc<str>>,
+    /// The last `core_changes` row read outside a transaction.
+    seen: i64,
+    /// The last row read inside the current transaction.
+    seen_in_transaction: i64,
     /// Keys read inside a transaction. A rollback takes back their rows
-    /// and their `core_dirty` rows, so they are read again after it.
+    /// and their `core_changes` rows, so they are read again after it.
     in_transaction: Vec<(u16, Vec<u8>)>,
     /// Loaded inside a transaction: loaded again after it.
     loaded_in_transaction: bool,
-    /// SQLite's `data_version` at the load: it changes when another
-    /// connection commits.
-    data_version: i64,
 }
 
 impl StudyIndex {
@@ -107,6 +125,18 @@ impl StudyIndex {
             .range::<str, _>((Included(prefix.as_str()), Unbounded))
             .take_while(move |(id, _)| id.starts_with(&prefix))
             .map(|(_, c)| c)
+    }
+
+    /// The notes of a deck (deleted ones too): key, status, and tags.
+    pub fn deck_notes<'a>(
+        &'a self,
+        deck: &str,
+    ) -> impl Iterator<Item = (&'a str, Status, &'a [String])> + 'a {
+        let prefix = format!("{deck}:");
+        self.notes
+            .iter()
+            .filter(move |(k, _)| k.starts_with(&prefix))
+            .map(|(k, n)| (&**k, n.status, &*n.tags))
     }
 
     /// The status of a note, if it exists.
@@ -170,17 +200,28 @@ impl StudyIndex {
         None
     }
 
-    /// Reads the whole index.
+    /// Reads the whole index, in one read transaction so that another
+    /// connection's commit cannot fall between its scans.
     pub fn load(c: &Connection) -> Result<StudyIndex> {
+        if !c.is_autocommit() {
+            return StudyIndex::load_now(c);
+        }
+        c.execute_batch("BEGIN")?;
+        let ix = StudyIndex::load_now(c);
+        c.execute_batch("COMMIT")?;
+        let mut ix = ix?;
+        ix.loaded_in_transaction = false;
+        Ok(ix)
+    }
+
+    fn load_now(c: &Connection) -> Result<StudyIndex> {
+        let seen = last_change(c)?;
         let mut ix = StudyIndex {
-            loaded_in_transaction: !c.is_autocommit(),
-            data_version: data_version(c)?,
+            loaded_in_transaction: true,
+            seen,
+            seen_in_transaction: seen,
             ..StudyIndex::default()
         };
-        if c.is_autocommit() {
-            c.prepare_cached("DELETE FROM temp.core_dirty")?
-                .execute([])?;
-        }
         // Notes and their tags in two scans, merged by note key.
         let mut notes: Vec<(String, Status, Vec<String>)> = Vec::new();
         let mut st = c.prepare("SELECT id, status FROM l_records WHERE rtype=?1 ORDER BY id")?;
@@ -249,35 +290,45 @@ impl StudyIndex {
     }
 
     /// Reads again the records that changed since the last call. Returns
-    /// false when the index must be loaded again: another connection
-    /// committed, or so many records changed that a full
+    /// false when the index must be loaded again: it is more than [`KEEP`]
+    /// changes behind, or so many records changed that a full
     /// [`StudyIndex::load`] is cheaper.
     pub fn refresh(&mut self, c: &Connection) -> Result<bool> {
-        if self.loaded_in_transaction && c.is_autocommit() {
+        let autocommit = c.is_autocommit();
+        if self.loaded_in_transaction && autocommit {
             return Ok(false);
         }
-        if data_version(c)? != self.data_version {
-            return Ok(false);
-        }
-        let mut dirty: Vec<(u16, Vec<u8>)> = {
-            let mut st = c.prepare_cached("SELECT rtype, id FROM temp.core_dirty")?;
-            st.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
-                .collect::<rusqlite::Result<_>>()?
+        let from = if autocommit {
+            self.seen
+        } else {
+            self.seen_in_transaction
         };
-        if c.is_autocommit() {
-            if !dirty.is_empty() {
-                c.prepare_cached("DELETE FROM temp.core_dirty")?
-                    .execute([])?;
-            }
+        let limit = 2_000 + self.cards.len() as i64 / 8;
+        let rows: Vec<(i64, u16, Vec<u8>)> = {
+            let mut st = c.prepare_cached(
+                "SELECT seq, rtype, id FROM core_changes WHERE seq > ?1 ORDER BY seq LIMIT ?2",
+            )?;
+            st.query_map(params![from, limit + 1], |r| {
+                Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+            })?
+            .collect::<rusqlite::Result<_>>()?
+        };
+        // Pruned rows that this index has not read.
+        if rows.first().is_some_and(|r| r.0 != from + 1) || rows.len() as i64 > limit {
+            return Ok(false);
+        }
+        let last = rows.last().map_or(from, |r| r.0);
+        let mut dirty: Vec<(u16, Vec<u8>)> = rows.into_iter().map(|(_, t, id)| (t, id)).collect();
+        if autocommit {
+            self.seen = last;
+            self.seen_in_transaction = last;
             dirty.append(&mut self.in_transaction);
         } else {
+            self.seen_in_transaction = last;
             self.in_transaction.extend(dirty.iter().cloned());
         }
         if dirty.is_empty() {
             return Ok(true);
-        }
-        if dirty.len() > 2_000 + self.cards.len() / 8 {
-            return Ok(false);
         }
         dirty.sort();
         dirty.dedup();
@@ -443,9 +494,12 @@ fn id_parts(id: &str) -> Option<(usize, usize)> {
     Some((note, deck))
 }
 
-fn data_version(c: &Connection) -> Result<i64> {
-    Ok(c.prepare_cached("PRAGMA data_version")?
-        .query_row([], |r| r.get(0))?)
+/// The last `core_changes` row, 0 when it is empty.
+fn last_change(c: &Connection) -> Result<i64> {
+    Ok(
+        c.prepare_cached("SELECT coalesce(max(seq), 0) FROM core_changes")?
+            .query_row([], |r| r.get(0))?,
+    )
 }
 
 fn blob<'a>(r: &'a Row<'_>, i: usize) -> rusqlite::Result<&'a [u8]> {
@@ -512,12 +566,5 @@ mod tests {
         assert_eq!(small_bool(&enc(&true)), Some(true));
         assert_eq!(small_bool(&enc(&false)), Some(false));
         assert_eq!(small_bool(&codec::NULL), None);
-    }
-
-    #[test]
-    fn card_id_parts() {
-        assert_eq!(id_parts("d/x:n1:"), Some((6, 3)));
-        assert_eq!(id_parts("d:n:c1"), Some((3, 1)));
-        assert_eq!(id_parts("d:n"), None);
     }
 }

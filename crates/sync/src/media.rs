@@ -660,6 +660,39 @@ impl Message for CommitResponse {
 mod tests {
     use super::*;
 
+    /// The object key that a presigned PUT or part URL of
+    /// [`MemObjectStore`] writes.
+    fn url_key(url: &str) -> &str {
+        if let Some(k) = url.strip_prefix("mem://put/") {
+            return k;
+        }
+        let rest = url.strip_prefix("mem://part/").expect("a PUT or part URL");
+        rest.splitn(3, '/').nth(2).expect("part URL key")
+    }
+
+    /// §10: no URL ever writes to `blobs/`. Every URL that `missing`
+    /// returns writes a staging key of the account, and that key is the
+    /// item's staging key.
+    fn assert_upload_urls(r: &MissingResponse, acc: &AccountId) {
+        let prefix = format!("uploads/{}/", acc.0);
+        for (_, it) in &r.items {
+            let MissingItem::Upload { staging_key, plan } = it else {
+                continue;
+            };
+            assert!(staging_key.starts_with(&prefix), "{staging_key}");
+            let urls: Vec<&String> = match plan {
+                UploadPlan::Single { url } => vec![url],
+                UploadPlan::Multipart { part_urls, .. } => part_urls.iter().collect(),
+            };
+            assert!(!urls.is_empty());
+            for u in urls {
+                let k = url_key(u);
+                assert!(k.starts_with(&prefix) && !k.starts_with("blobs/"), "{u}");
+                assert_eq!(k, staging_key, "{u}");
+            }
+        }
+    }
+
     fn uuids() -> impl FnMut() -> [u8; 16] {
         let mut n = 0u8;
         move || {
@@ -695,11 +728,7 @@ mod tests {
             panic!()
         };
         assert!(staging_key.starts_with("uploads/a/"));
-        // A URL can never write to blobs/.
-        assert!(
-            obj.put_url(&format!("mem://put/{}", blob_key(&sha)), b"evil")
-                .is_err()
-        );
+        assert_upload_urls(&r, &acc);
         obj.put_url(url, &data).unwrap();
         let c = commit(
             &mut idx,
@@ -790,6 +819,7 @@ mod tests {
         )
         .unwrap();
         assert_eq!(r.items[1].1, MissingItem::TooLarge);
+        assert_upload_urls(&r, &acc);
         let MissingItem::Upload {
             staging_key,
             plan:

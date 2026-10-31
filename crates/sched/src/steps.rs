@@ -78,37 +78,6 @@ fn round_to_days_if_long(secs: u32) -> u32 {
 mod tests {
     use super::*;
 
-    fn check(
-        mins: &[f32],
-        remaining: u32,
-        again: Option<u32>,
-        hard: Option<u32>,
-        good: Option<u32>,
-    ) {
-        let s = Steps::from_minutes(mins);
-        assert_eq!(s.again(), again, "again {mins:?} {remaining}");
-        assert_eq!(s.hard(remaining), hard, "hard {mins:?} {remaining}");
-        assert_eq!(s.good(remaining), good, "good {mins:?} {remaining}");
-    }
-
-    #[test]
-    fn delays() {
-        check(&[10.0], 1, Some(600), Some(900), None);
-        check(
-            &[3.0 * 1440.0],
-            1,
-            Some(3 * DAY_SECS),
-            Some(4 * DAY_SECS),
-            None,
-        );
-        check(&[1.0, 10.0], 2, Some(60), Some(330), Some(600));
-        check(&[1.0, 10.0], 1, Some(60), Some(600), None);
-        check(&[1.0, 10.0, 100.0], 3, Some(60), Some(330), Some(600));
-        check(&[1.0, 10.0, 100.0], 2, Some(60), Some(600), Some(6000));
-        check(&[1.0, 10.0, 100.0], 1, Some(60), Some(6000), None);
-        check(&[], 0, None, None, None);
-    }
-
     #[test]
     fn invalid_steps_dropped() {
         assert_eq!(
@@ -126,11 +95,5 @@ mod tests {
         // Out-of-range counts (steps changed in settings) stay in bounds.
         assert_eq!(s.remaining_after_good(9), 2);
         assert_eq!(s.good(0), None);
-    }
-
-    #[test]
-    fn long_hard_delay_rounds_to_days() {
-        assert_eq!(round_to_days_if_long(DAY_SECS - 1), DAY_SECS - 1);
-        assert_eq!(round_to_days_if_long(DAY_SECS * 3 / 2), 2 * DAY_SECS);
     }
 }

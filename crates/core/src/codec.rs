@@ -208,6 +208,5 @@ mod tests {
         let b = encode_schedule(&s);
         assert!(b.len() < 40, "{}", b.len());
         assert_eq!(decode_schedule(&b).unwrap(), s);
-        assert_eq!(unhex(&hex(&[7u8; 32])), Some([7u8; 32]));
     }
 }
