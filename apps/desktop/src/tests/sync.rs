@@ -150,7 +150,8 @@ fn server_errors_retry_and_a_refused_sign_in_waits() {
     let (h, mut events, _dir) = worker(&url, true);
     let (e, _) = finished(&mut events, 5.0);
     assert_eq!(e.kind, SyncErrorKind::NeedsAction);
-    assert!(next(&mut events, 2.5).is_none(), "no retry");
+    // A retry of a first failure would come within 1 s.
+    assert!(next(&mut events, 1.5).is_none(), "no retry");
     // Sync now still tries.
     h.now();
     let (e, _) = finished(&mut events, 5.0);
