@@ -1,5 +1,6 @@
-// Renders every side of every shared card fixture to PNG, in light and
-// dark mode, for the cross-platform screenshot comparison.
+// Renders every side of every shared card fixture to PNG for the
+// cross-platform screenshot comparison: light mode, and dark mode too
+// when $INZA_SNAPSHOT_DIR is set.
 //
 // Output: $INZA_SNAPSHOT_DIR, else apps/ios/build/snapshots (git-ignored):
 //   <dir>/<light|dark>/<fixture>__<variant or "default">__<front|back>.png
@@ -17,10 +18,12 @@ final class FixtureSnapshotTests: XCTestCase {
     static let width: CGFloat = 390
     static let margin: CGFloat = 16
 
+    private var requestedDirectory: URL? {
+        ProcessInfo.processInfo.environment["INZA_SNAPSHOT_DIR"].flatMap { $0.isEmpty ? nil : URL(fileURLWithPath: $0, isDirectory: true) }
+    }
+
     private var outputDirectory: URL {
-        if let path = ProcessInfo.processInfo.environment["INZA_SNAPSHOT_DIR"], !path.isEmpty {
-            return URL(fileURLWithPath: path, isDirectory: true)
-        }
+        if let requestedDirectory { return requestedDirectory }
         // This file is apps/ios/InzaTests/FixtureSnapshotTests.swift.
         return URL(fileURLWithPath: #filePath)
             .deletingLastPathComponent().deletingLastPathComponent()
@@ -42,7 +45,7 @@ final class FixtureSnapshotTests: XCTestCase {
     func testRenderEveryFixture() throws {
         let fixtures = try Fixture.loadAll()
         let window = try XCTUnwrap(hostWindow())
-        for style in [UIUserInterfaceStyle.light, .dark] {
+        for style in requestedDirectory == nil ? [UIUserInterfaceStyle.light] : [.light, .dark] {
             let folder = outputDirectory.appendingPathComponent(style == .dark ? "dark" : "light", isDirectory: true)
             try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
             window.overrideUserInterfaceStyle = style

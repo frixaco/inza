@@ -351,6 +351,70 @@ func writeDeck(in dir: URL, id: String, title: String, count: Int,
     return root
 }
 
+/// The large account of the performance and stress tests: 20 000 notes in
+/// one deck plus 9 decks of 50. The import is the slow part, so the test
+/// run imports it once (its times and size go to the log) and removes it at
+/// the end. Tests may study in it (up to 9999 new cards a day); none
+/// depends on which cards were studied.
+@MainActor
+enum LargeAccount {
+    static let notes = 20_000
+    private static var shared: (dir: URL, core: AppCore, deck: String)?
+
+    static func open() async throws -> (core: AppCore, deck: String) {
+        if let s = shared { return (s.core, s.deck) }
+        let dir = try temporaryDirectory()
+        let core = makeCore(in: dir)
+        let package = try writeDeck(in: dir, id: "stress/big", title: "Big", count: notes)
+        let before = memoryMB()
+        var start = Date()
+        let prepared = try prepareImport(path: package.path)
+        recordNumber("prepare 20000 notes", Date().timeIntervalSince(start), "s")
+        start = Date()
+        let deck = try await core.applyImport(prepared)
+        recordNumber("import 20000 notes", Date().timeIntervalSince(start), "s")
+        for i in 0..<9 {
+            try await importDeck(at: try writeDeck(in: dir, id: "stress/small\(i)", title: "Small \(i)", count: 50), into: core)
+        }
+        let size = (try? FileManager.default.attributesOfItem(atPath: core.url.path)[.size] as? Int) ?? 0
+        recordNumber("database size", Double(size) / 1_048_576, "MB")
+        // Several tests study in this deck: the day's new-card limit must
+        // not run out between them.
+        var preset = try await core.preset(deck: deck)
+        preset["new_per_day"] = 9999
+        try await core.setPreset(preset)
+        shared = (dir, core, deck)
+        XCTestObservationCenter.shared.addTestObserver(Cleanup(dir: dir))
+        // The account in use: its study queue and a search are read once.
+        _ = try await core.queue(decks: [deck])
+        _ = try await core.search(SearchQuery(limit: BrowseViewController.pageSize))
+        let open = memoryMB()
+        recordNumber("memory footprint with the large account open", open.footprint, "MB")
+        recordNumber("memory footprint growth from the import to the open account", open.footprint - before.footprint, "MB")
+        recordNumber("resident memory with the large account open", open.resident, "MB")
+        return (core, deck)
+    }
+
+    private final class Cleanup: NSObject, XCTestObservation {
+        let dir: URL
+        init(dir: URL) { self.dir = dir }
+        func testBundleDidFinish(_ testBundle: Bundle) { try? FileManager.default.removeItem(at: dir) }
+    }
+}
+
+/// This process's memory in MB: the footprint, which iOS counts against
+/// an app's memory limit (Xcode's memory gauge), and the resident size,
+/// which also counts the shared system libraries the process maps.
+func memoryMB() -> (footprint: Double, resident: Double) {
+    var info = task_vm_info_data_t()
+    var count = mach_msg_type_number_t(MemoryLayout<task_vm_info_data_t>.size / MemoryLayout<integer_t>.size)
+    let r = withUnsafeMutablePointer(to: &info) {
+        $0.withMemoryRebound(to: integer_t.self, capacity: Int(count)) { task_info(mach_task_self_, task_flavor_t(TASK_VM_INFO), $0, &count) }
+    }
+    guard r == KERN_SUCCESS else { return (0, 0) }
+    return (Double(info.phys_footprint) / 1_048_576, Double(info.resident_size) / 1_048_576)
+}
+
 /// Imports a package folder; returns its deck ID.
 @discardableResult
 func importDeck(at url: URL, into core: AppCore) async throws -> String {

@@ -98,8 +98,9 @@ final class FaultTests: XCTestCase {
         // A third device pulls the log again: still one copy of each note.
         let c = try await device("c", account: account, proxied: false)
         try await c.sync.sync()
-        let rows = try await c.core.call("deck_notes", ["id": deck], as: [JSONValue].self)
-        XCTAssertEqual(rows.count, 3000)
+        let query: [String: any Sendable] = ["deck": deck, "limit": 1]
+        let page = try await c.core.call("note_page", ["query": query], as: JSONValue.self)
+        XCTAssertEqual(page["total"], 3000)
     }
 
     /// A new device pulls a large account and the reply drops halfway:

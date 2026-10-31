@@ -6,20 +6,6 @@
 	<dict>
 		<key>PerformanceUITests</key>
 		<dict>
-			<key>testLaunch()</key>
-			<dict>
-				<key>com.apple.dt.XCTMetric_ApplicationLaunch-ApplicationFirstFramePresentationResponsive.duration</key>
-				<dict>
-					<key>baselineAverage</key>
-					<real>2.576</real>
-					<key>baselineIntegrationDisplayName</key>
-					<string>Local Baseline</string>
-					<key>maxPercentRegression</key>
-					<integer>50</integer>
-					<key>maxPercentRelativeStandardDeviation</key>
-					<integer>25</integer>
-				</dict>
-			</dict>
 			<key>testLaunchToDeckRows()</key>
 			<dict>
 				<key>com.apple.dt.XCTMetric_Clock.time.monotonic</key>

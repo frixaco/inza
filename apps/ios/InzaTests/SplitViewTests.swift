@@ -31,9 +31,10 @@ final class SplitViewTests: XCTestCase {
         await settle()
     }
 
-    /// Lets a push or pop animation end.
+    /// Lets the compact stack's push or pop animation end.
     private func transition() async {
-        try? await Task.sleep(for: .milliseconds(700))
+        let nav = root.viewController(for: .compact) as? UINavigationController
+        await eventually("the push or pop ends") { nav?.transitionCoordinator == nil }
     }
 
     private func top(_ column: UISplitViewController.Column) -> UIViewController? {
@@ -111,6 +112,7 @@ final class RotationTests: XCTestCase {
             if let b = v as? InzaButton, b.configuration?.title == "Show answer" { return b }
             return v.subviews.lazy.compactMap(button(in:)).first
         }
+        func animating(_ v: UIView) -> Bool { !(v.layer.animationKeys() ?? []).isEmpty || v.subviews.contains(where: animating) }
         await eventually("the card shows", timeout: 20) { button(in: study.view).map { !$0.isHidden } ?? false }
         for size in [CGSize(width: 874, height: 402), CGSize(width: 402, height: 874)] {
             window.rootViewController?.traitOverrides.verticalSizeClass = size.width > size.height ? .compact : .regular
@@ -118,9 +120,9 @@ final class RotationTests: XCTestCase {
                 window.frame = CGRect(origin: .zero, size: size)
                 window.layoutIfNeeded()
             }
-            try await Task.sleep(for: .milliseconds(600))
-            window.layoutIfNeeded()
             let b = try XCTUnwrap(button(in: study.view))
+            await eventually("the resize animation ends") { !animating(window) }
+            window.layoutIfNeeded()
             let label = try XCTUnwrap(b.titleLabel)
             let centre = label.convert(CGPoint(x: label.bounds.midX, y: label.bounds.midY), to: b)
             XCTAssertEqual(centre.x, b.bounds.midX, accuracy: 2, "\(size)")

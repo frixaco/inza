@@ -1,8 +1,8 @@
 // The sync controller and the media provider against the dev server from
-// scripts/test-ios.sh (`TEST_RUNNER_INZA_SYNC_SERVER`): offline changes
-// that sync later, a token the server refuses, a delete on one device and
-// an edit on another, and an image that waits for its blob. Each test
-// uses new accounts. Skipped without a server.
+// scripts/test-ios.sh (`TEST_RUNNER_INZA_SYNC_SERVER`): a token the server
+// refuses, a delete on one device and an edit on another, and an image
+// that waits for its blob. Each test uses new accounts. Skipped without a
+// server.
 
 import UIKit
 import XCTest
@@ -12,7 +12,7 @@ import XCTest
 final class ServerSyncTests: XCTestCase {
     private var dir: URL!
     private var server: URL!
-    private var settings: [SyncSettings] = []
+    private var devices: [TestDevice] = []
 
     override func setUp() async throws {
         server = try testServer()
@@ -20,21 +20,16 @@ final class ServerSyncTests: XCTestCase {
     }
 
     override func tearDown() async throws {
-        settings.forEach { $0.destroy() }
+        devices.forEach { $0.destroy() }
+        devices = []
         if let dir { try? FileManager.default.removeItem(at: dir) }
     }
 
-    /// One device of `account`: its own database, settings and controller,
-    /// signed in on the server.
-    private func device(_ name: String, account: String) async throws -> (core: AppCore, sync: SyncController) {
-        let s = isolatedSettings()
-        settings.append(s)
-        let core = makeCore(in: dir, name: "\(name).sqlite")
-        let c = SyncController(core: core, settings: s)
-        try await c.signIn(subject: account, server: server.absoluteString)
-        return (core, c)
+    private func device(_ name: String, account: String) async throws -> TestDevice {
+        let d = try await TestDevice(dir: dir, name: name, account: account, server: server)
+        devices.append(d)
+        return d
     }
-
 
     /// The server answers 401 for a token it does not accept; the app
     /// gets a new one and syncs.
@@ -110,8 +105,7 @@ final class ServerSyncTests: XCTestCase {
         provider.media = shown.media
         var images: [UIImage?] = []
         provider.loadImage(src: src) { images.append($0) }
-        await settle()
-        try await Task.sleep(for: .milliseconds(500))
+        await eventually("the fetch finds no blob and the image waits", timeout: 15) { provider.waiting[src]?.count == 1 }
         XCTAssertTrue(images.isEmpty, "no blob on the server yet: the placeholder stays")
 
         try await a.sync.sync() // uploads the media

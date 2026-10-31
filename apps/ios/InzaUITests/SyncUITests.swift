@@ -29,12 +29,12 @@ final class SyncUITests: XCTestCase {
         let api = try ServerAPI.fromEnvironment(account: "ios-ui-fg-\(UUID().uuidString)")
         let app = try signedInWithSample(api)
         app.decksMenu("Browse cards")
-        XCTAssertTrue(app.staticTexts["Symbol for oxygen?"].waitForExistence(timeout: 10))
+        XCTAssertTrue(app.staticTexts["Symbol for oxygen?"].appears(within: 10))
 
         XCUIDevice.shared.press(.home)
         try api.setPrompt(oxygen, "Changed while away")
         app.activate()
-        XCTAssertTrue(app.staticTexts["Changed while away"].waitForExistence(timeout: 20))
+        XCTAssertTrue(app.staticTexts["Changed while away"].appears(within: 20))
         shot(app, "50-foreground-pull", appearance)
         app.terminate()
     }
@@ -55,11 +55,11 @@ final class SyncUITests: XCTestCase {
 
         app.decksMenu("Browse cards")
         let row = app.staticTexts["Symbol for oxygen?"]
-        XCTAssertTrue(row.waitForExistence(timeout: 10))
+        XCTAssertTrue(row.appears(within: 10))
         row.press(forDuration: 1)
         app.buttons["Edit note"].tap()
         let prompt = app.textViews["Prompt"]
-        XCTAssertTrue(prompt.waitForExistence(timeout: 10))
+        XCTAssertTrue(prompt.appears(within: 10))
         app.replaceText(prompt, with: "Phone version")
         app.navigationBars["Edit note"].buttons["Save"].tap()
 
@@ -69,11 +69,11 @@ final class SyncUITests: XCTestCase {
         app.buttons["Sync now"].tap()
         app.showDecks()
         let issues = app.buttons["1 sync issue to resolve"]
-        XCTAssertTrue(issues.waitForExistence(timeout: 30))
+        XCTAssertTrue(issues.appears(within: 30))
         shot(app, "51-deck-list-issue", appearance)
         issues.tap()
         let keep = app.buttons["Keep chosen versions"]
-        XCTAssertTrue(keep.waitForExistence(timeout: 10))
+        XCTAssertTrue(keep.appears(within: 10))
         XCTAssertFalse(keep.isEnabled, "every field needs a choice")
         XCTAssertTrue(app.buttons["Kept on the server: Server version"].exists)
         let phone = app.buttons["Other device: Phone version"]
@@ -82,7 +82,7 @@ final class SyncUITests: XCTestCase {
         XCTAssertTrue(keep.isEnabled)
         shot(app, "52-conflict-chosen", appearance)
         keep.tap()
-        XCTAssertTrue(app.staticTexts["No sync issues"].waitForExistence(timeout: 10))
+        XCTAssertTrue(app.staticTexts["No sync issues"].appears(within: 10))
         waitUntil(30, "the server has the phone's version") { (try? api.prompt(oxygen)) == "Phone version" }
         app.terminate()
     }
@@ -102,14 +102,14 @@ final class SyncUITests: XCTestCase {
 
         app = launch(reset: false, ["-simulateOffline", "YES"], appearance: appearance)
         let deck = app.deckRow("Kaishi 1.5k")
-        XCTAssertTrue(deck.waitForExistence(timeout: 15))
+        XCTAssertTrue(deck.appears(within: 15))
         deck.tap()
-        XCTAssertTrue(app.buttons["Show answer"].waitForExistence(timeout: 10))
+        XCTAssertTrue(app.buttons["Show answer"].appears(within: 10))
         app.buttons["Show answer"].tap()
         app.buttons["Good"].tap()
         app.openSettings()
         app.buttons["Sync now"].tap()
-        XCTAssertTrue(app.text(containing: "Offline. Changes stay on this device").waitForExistence(timeout: 20))
+        XCTAssertTrue(app.text(containing: "Offline. Changes stay on this device").appears(within: 20))
         shot(app, "53-offline", appearance)
         XCTAssertEqual(reviewsOnServer(), 0)
         app.terminate()

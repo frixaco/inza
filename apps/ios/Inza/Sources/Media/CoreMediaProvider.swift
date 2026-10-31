@@ -23,7 +23,7 @@ final class CoreMediaProvider: NSObject, CardMediaProvider {
     private var playback = 0
 
     /// Images waiting for a blob the server did not have, by src.
-    private var waiting: [String: [@MainActor (UIImage?) -> Void]] = [:]
+    private(set) var waiting: [String: [@MainActor (UIImage?) -> Void]] = [:]
 
     private let core: AppCore
     private let sync: SyncController

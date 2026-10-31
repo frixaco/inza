@@ -50,10 +50,12 @@ final class CoreFlowTests: XCTestCase {
         XCTAssertNotEqual(result.next?.cardId, first.cardId)
 
         let label = await core.undoLabel()
-        XCTAssertNotNil(label)
-        _ = try await core.undo()
+        XCTAssertEqual(label, "Answer")
+        let undone = try await core.undo()
+        XCTAssertEqual(undone, "Answer")
         let again = try await core.queue(decks: [deck])
         XCTAssertEqual(again.counts.new, 7)
+        XCTAssertEqual((again.learning + again.main).first?.cardId, first.cardId, "the undone card is first again")
     }
 
     /// Re-import without one note: the preview lists it as missing (Keep by
