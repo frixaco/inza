@@ -138,7 +138,7 @@ pub fn jump_hash(epoch: &Epoch, seq: Seq) -> Hash {
 }
 
 /// The hash that a device must send as `cursor_hash` for `seq`.
-fn point_hash(tx: &mut impl ServerTx, row: &AccountRow, seq: Seq) -> SResult<Option<Hash>> {
+fn point_hash(tx: &mut impl ServerTx, row: &AccountRow, seq: Seq) -> crate::Result<Option<Hash>> {
     if seq == 0 {
         return Ok(Some([0; 32]));
     }
@@ -150,6 +150,57 @@ fn point_hash(tx: &mut impl ServerTx, row: &AccountRow, seq: Seq) -> SResult<Opt
         .iter()
         .find(|(s, _)| *s == seq)
         .map(|(s, e)| jump_hash(e, *s)))
+}
+
+/// The confirmed state of an account at its head, as a snapshot holds it
+/// (§11), with the blobs that it references. `epoch`: the database epoch,
+/// for an account that has no row yet.
+pub fn snapshot_data(
+    tx: &mut impl ServerTx,
+    hooks: &Hooks,
+    epoch: Epoch,
+) -> crate::Result<(SnapshotData, BTreeSet<Hash>)> {
+    let row = tx.account()?;
+    let seq = row.head_seq;
+    let cursor_hash = point_hash(tx, &row, seq)?
+        .ok_or_else(|| Error::Storage(format!("no event and no jump at head {seq}")))?;
+    let ct = hooks.schema.card_type;
+    let mut buckets = Vec::with_capacity(256);
+    let mut digest = Digest::ZERO;
+    let mut refs = BTreeSet::new();
+    for b in 0..=255u8 {
+        let c = tx.bucket_contents(b)?;
+        digest.add_digest(&c.digest(ct));
+        for (k, r) in &c.records {
+            refs.extend(record_media_refs(hooks, k, r));
+        }
+        buckets.push(c);
+    }
+    let pending = tx
+        .open_group_members()?
+        .into_iter()
+        .map(|e| {
+            Ok(PendingEvent {
+                seq: e.seq,
+                id: e.id,
+                body_hash: e.body_hash,
+                bytes: e
+                    .bytes
+                    .ok_or_else(|| Error::Storage("pending group member without body".into()))?
+                    .to_vec(),
+                outcome: e.outcome,
+            })
+        })
+        .collect::<crate::Result<Vec<_>>>()?;
+    let data = SnapshotData {
+        epoch: row.epoch.unwrap_or(epoch),
+        seq,
+        cursor_hash,
+        digest,
+        buckets,
+        pending,
+    };
+    Ok((data, refs))
 }
 
 /// Moves the head up by 2^40 at the first write on a new epoch (§9.2).
@@ -757,55 +808,8 @@ impl<S: ServerStore> Server<S> {
         {
             return Ok(c.info.clone());
         }
-        let (data, refs) = {
-            let mut tx = self.store.begin(account, false)?;
-            let row = tx.account()?;
-            let seq = row.head_seq;
-            let cursor_hash = point_hash(&mut tx, &row, seq)?
-                .ok_or_else(|| ServerError::Internal(Error::Storage("no hash at head".into())))?;
-            let mut buckets = Vec::with_capacity(256);
-            let mut digest = Digest::ZERO;
-            let mut refs = BTreeSet::new();
-            for b in 0..=255u8 {
-                let c = tx.bucket_contents(b)?;
-                digest.add_digest(&c.digest(ct));
-                for (k, r) in &c.records {
-                    refs.extend(record_media_refs(&self.hooks, k, r));
-                }
-                buckets.push(c);
-            }
-            let pending = tx
-                .open_group_members()?
-                .into_iter()
-                .map(|e| {
-                    Ok(PendingEvent {
-                        seq: e.seq,
-                        id: e.id,
-                        body_hash: e.body_hash,
-                        bytes: e
-                            .bytes
-                            .ok_or_else(|| {
-                                ServerError::Internal(Error::Storage(
-                                    "pending member without body".into(),
-                                ))
-                            })?
-                            .to_vec(),
-                        outcome: e.outcome,
-                    })
-                })
-                .collect::<SResult<Vec<_>>>()?;
-            (
-                SnapshotData {
-                    epoch,
-                    seq,
-                    cursor_hash,
-                    digest,
-                    buckets,
-                    pending,
-                },
-                refs,
-            )
-        };
+        let (data, refs) =
+            snapshot_data(&mut self.store.begin(account, false)?, &self.hooks, epoch)?;
         let bytes = snapshot::build(&data, ct)?;
         let info = SnapshotInfo {
             epoch,
