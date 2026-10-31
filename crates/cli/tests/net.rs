@@ -471,6 +471,8 @@ fn a_broken_or_endless_answer_is_a_network_error() {
         if name == "huge" {
             assert!(msg.contains("larger than 64 MiB"), "{msg}");
         }
+        // The same server sends the same answer again: no retry.
+        assert_eq!(m.requests().len(), 1, "{name}");
     }
 }
 

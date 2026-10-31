@@ -50,10 +50,14 @@ pub struct Http {
     pub base: String,
     pub token: String,
     pub client: reqwest::blocking::Client,
+    /// The last answer was larger than the limit: a broken server, not a
+    /// network failure, so it is not worth a retry.
+    pub oversized: bool,
 }
 
 impl HttpClient for Http {
     fn request(&mut self, req: HttpRequest) -> std::result::Result<HttpResponse, String> {
+        self.oversized = false;
         // An absolute URL is a presigned object-store URL: it carries its
         // own signature, and the JWT must not leave for the object store.
         let absolute = req.is_absolute();
@@ -96,6 +100,7 @@ impl HttpClient for Http {
             .read_to_end(&mut body)
             .map_err(|e| e.to_string())?;
         if body.len() as u64 > limit {
+            self.oversized = true;
             return Err(format!("the answer is larger than {} MiB", limit >> 20));
         }
         Ok(HttpResponse {

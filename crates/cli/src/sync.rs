@@ -85,6 +85,7 @@ fn sync(p: &mut Profile, s: &mut Store, download: MediaDownload) -> Result<SyncS
         base: server.clone(),
         token: access_token(p)?,
         client: client(),
+        oversized: false,
     });
     let rep = sync_events(p, s, &mut t, &server)?;
     let media = t.sync_media(s, &MediaSyncOptions { download })?;
@@ -159,6 +160,11 @@ fn sync_events(
                     "{}; it asks to wait {} s: run `inza sync` later",
                     describe(&err, server),
                     ms / 1000
+                )));
+            }
+            SyncError::Network(m) if t.client.oversized => {
+                return Err(Error::network(format!(
+                    "{server}: {m}; it is broken or not an Inza server"
                 )));
             }
             SyncError::Network(_)
