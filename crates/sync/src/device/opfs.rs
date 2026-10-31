@@ -33,7 +33,11 @@ pub fn open_opfs(name: &str) -> Result<Connection> {
         OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_CREATE,
         VFS_NAME,
     )?;
-    // Shared-memory WAL is not supported by the pool VFS.
-    conn.pragma_update(None, "journal_mode", "DELETE")?;
+    // The pool VFS has no shared memory, so WAL needs an exclusive lock,
+    // set before the first read: SQLite then keeps the WAL index in heap
+    // memory. Only one connection opens the database (§9.4). A WAL commit
+    // writes each changed page once; a rollback journal wrote it twice.
+    conn.pragma_update(None, "locking_mode", "EXCLUSIVE")?;
+    conn.pragma_update(None, "journal_mode", "WAL")?;
     Ok(conn)
 }

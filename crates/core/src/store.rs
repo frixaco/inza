@@ -56,13 +56,25 @@ impl Store {
         // default cache (16) is smaller than the set of queries one study
         // step runs, so each call prepared most of them again.
         conn.set_prepared_statement_cache_capacity(256);
-        conn.execute_batch(
-            "
-CREATE TABLE IF NOT EXISTS core_media(sha256 BLOB PRIMARY KEY NOT NULL, bytes BLOB NOT NULL) WITHOUT ROWID;
-CREATE TABLE IF NOT EXISTS core_undo(
-  id INTEGER PRIMARY KEY AUTOINCREMENT, label TEXT NOT NULL, ops BLOB NOT NULL, time INTEGER NOT NULL);
-",
+        // `core_undo` IDs only order the operations, so they need no
+        // AUTOINCREMENT, which writes `sqlite_sequence` on each operation.
+        // A database from before that gets the table again.
+        let autoincrement: bool = conn.query_row(
+            "SELECT count(*) FROM sqlite_schema WHERE name='core_undo' AND sql LIKE '%AUTOINCREMENT%'",
+            [],
+            |r| r.get(0),
         )?;
+        let undo = "CREATE TABLE IF NOT EXISTS core_undo(
+  id INTEGER PRIMARY KEY, label TEXT NOT NULL, ops BLOB NOT NULL, time INTEGER NOT NULL);";
+        if autoincrement {
+            conn.execute_batch(&format!(
+                "BEGIN IMMEDIATE; ALTER TABLE core_undo RENAME TO core_undo_old; {undo}
+INSERT INTO core_undo SELECT * FROM core_undo_old; DROP TABLE core_undo_old; COMMIT;"
+            ))?;
+        }
+        conn.execute_batch(&format!(
+            "CREATE TABLE IF NOT EXISTS core_media(sha256 BLOB PRIMARY KEY NOT NULL, bytes BLOB NOT NULL) WITHOUT ROWID; {undo}"
+        ))?;
         let cfg = DeviceConfig {
             check_commits: true,
             ..DeviceConfig::default()

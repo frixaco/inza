@@ -287,7 +287,10 @@ CREATE TABLE IF NOT EXISTS outbox(
   in_confirmed INTEGER NOT NULL, unsupported_at INTEGER,
   PRIMARY KEY(device_id, device_seq)) WITHOUT ROWID;
 CREATE UNIQUE INDEX IF NOT EXISTS outbox_ord ON outbox(ord);
-CREATE INDEX IF NOT EXISTS outbox_unconfirmed ON outbox(in_confirmed, ord);
+-- Only the unconfirmed rows: confirming a row then changes one index
+-- page, not two.
+DROP INDEX IF EXISTS outbox_unconfirmed;
+CREATE INDEX IF NOT EXISTS outbox_pending ON outbox(ord) WHERE in_confirmed=0;
 CREATE TABLE IF NOT EXISTS c_pending(
   device_id BLOB NOT NULL, device_seq INTEGER NOT NULL, group_id BLOB NOT NULL,
   seq INTEGER NOT NULL, bytes BLOB NOT NULL, body_hash BLOB NOT NULL, outcome BLOB NOT NULL,
