@@ -23,6 +23,11 @@ pub fn run(cx: &mut Ctx, args: StudyArgs) -> Result {
         tags: args.tag,
     };
     let mut s = cx.store()?;
+    // An unknown deck is an error, as in `card list --deck`, not an
+    // empty queue.
+    for d in &filter.decks {
+        s.deck(d)?;
+    }
     if let Some(g) = args.grade {
         let g = match g {
             GradeArg::Again => Grade::Again,

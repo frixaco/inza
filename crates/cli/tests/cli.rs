@@ -756,6 +756,17 @@ fn study_one_card_at_a_time() {
         "--note",
         "{id: b, type: prompt_response, prompt: Pb, answer: Ab, hint: Hb}",
     ]);
+    // An unknown deck is an error, as in `card list --deck`; nothing is
+    // answered.
+    for args in [
+        &["study", "--deck", "me/none"][..],
+        &[
+            "study", "--deck", "me/d", "--deck", "me/none", "--grade", "good",
+        ],
+    ] {
+        let msg = e.err(args, "not_found");
+        assert!(msg.contains("me/none"), "{msg}");
+    }
     let v = e.ok(&["study"]);
     assert_eq!(v["card_id"], "me/d:a:");
     assert_eq!(v["counts"]["new"], 2);
@@ -840,6 +851,12 @@ fn stats_count_cards_and_todays_answers() {
         (Some(1), Some(0))
     );
     assert_eq!(s["forecast"].as_array().unwrap().len(), 7);
+    // An unknown deck is an error, as in `card list --deck`, not zeros.
+    let msg = e.err(
+        &["stats", "--deck", "me/o", "--deck", "me/none"],
+        "not_found",
+    );
+    assert!(msg.contains("me/none"), "{msg}");
 }
 
 #[test]
