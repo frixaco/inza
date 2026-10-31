@@ -27,11 +27,9 @@ use axum::http::{HeaderMap, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
 use inza_sync::digest::Digest;
 use inza_sync::error::{Error, Result};
-use inza_sync::hooks::Hooks;
 use inza_sync::protocol::SnapshotInfo;
-use inza_sync::server::{ServerError, ServerStore, ServerTx, jump_hash};
-use inza_sync::snapshot::{self, PendingEvent, SnapshotData};
-use inza_sync::state::{StateStore, record_media_refs};
+use inza_sync::server::{ServerError, ServerStore, ServerTx, snapshot_data};
+use inza_sync::snapshot;
 use inza_sync::types::{AccountId, Epoch, Hash, hex};
 use sqlx_core::query::query;
 use sqlx_core::row::Row;
@@ -48,70 +46,6 @@ pub const KEEP_REPLACED_MS: i64 = 24 * 3600 * 1000;
 /// The object key of a snapshot file.
 pub fn object_key(hash: &Hash) -> String {
     format!("snapshots/{}", hex(hash))
-}
-
-/// The confirmed state of an account at its head, as a snapshot builds it,
-/// with the blobs that it references. `epoch`: the database epoch, for an
-/// account that has no row yet.
-pub fn read_state(
-    tx: &mut PgTx,
-    hooks: &Hooks,
-    epoch: Epoch,
-) -> Result<(SnapshotData, BTreeSet<Hash>)> {
-    let row = tx.account()?;
-    let seq = row.head_seq;
-    // The hash that a device sends as `cursor_hash` at this seq (§8.3): the
-    // event's body hash, or the jump hash after a restore (§9.2).
-    let cursor_hash = if seq == 0 {
-        [0; 32]
-    } else if let Some(e) = tx.event_at(seq)? {
-        e.body_hash
-    } else {
-        let (s, e) = row
-            .jumps
-            .iter()
-            .find(|(s, _)| *s == seq)
-            .ok_or_else(|| Error::Storage(format!("no event and no jump at head {seq}")))?;
-        jump_hash(e, *s)
-    };
-    let ct = hooks.schema.card_type;
-    let mut buckets = Vec::with_capacity(256);
-    let mut digest = Digest::ZERO;
-    let mut refs = BTreeSet::new();
-    for b in 0..=255u8 {
-        let c = tx.bucket_contents(b)?;
-        digest.add_digest(&c.digest(ct));
-        for (k, r) in &c.records {
-            refs.extend(record_media_refs(hooks, k, r));
-        }
-        buckets.push(c);
-    }
-    let pending = tx
-        .open_group_members()?
-        .into_iter()
-        .map(|e| {
-            let bytes = e
-                .bytes
-                .ok_or_else(|| Error::Storage("pending group member without body".into()))?
-                .to_vec();
-            Ok(PendingEvent {
-                seq: e.seq,
-                id: e.id,
-                body_hash: e.body_hash,
-                bytes,
-                outcome: e.outcome,
-            })
-        })
-        .collect::<Result<Vec<_>>>()?;
-    let data = SnapshotData {
-        epoch: row.epoch.unwrap_or(epoch),
-        seq,
-        cursor_hash,
-        digest,
-        buckets,
-        pending,
-    };
-    Ok((data, refs))
 }
 
 fn bytes32(r: &PgRow, i: usize) -> Result<[u8; 32]> {
@@ -274,7 +208,7 @@ pub async fn info(
             {
                 return Ok(Err(c));
             }
-            let (data, refs) = read_state(&mut tx, &hooks, epoch)?;
+            let (data, refs) = snapshot_data(&mut tx, &hooks, epoch)?;
             drop(tx);
             let bytes = snapshot::build(&data, hooks.schema.card_type)?;
             let info = SnapshotInfo {

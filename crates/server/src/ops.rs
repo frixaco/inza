@@ -44,7 +44,7 @@ use sqlx_core::row::Row;
 use sqlx_postgres::Postgres;
 
 use crate::app::{AppState, parse_hash};
-use crate::{now_ms, snapshot};
+use crate::now_ms;
 
 /// Working stores kept in memory (accounts). Older ones are dropped.
 const CACHE_ACCOUNTS: usize = 32;
@@ -293,7 +293,7 @@ impl CoreOps {
 
     /// The working store database of an account at its current head (a
     /// SQLite file image), from the cache or built from Postgres the way a
-    /// snapshot is built ([`snapshot::read_state`]).
+    /// snapshot is built ([`inza_sync::server::snapshot_data`]).
     async fn working_db(&self, account: &AccountId) -> OpResult<Arc<Vec<u8>>> {
         let known = self.shared.cache.lock().unwrap().get(account).cloned();
         let known_head = known.as_ref().map(|c| c.head);
@@ -307,7 +307,9 @@ impl CoreOps {
                 if Some(tx.account()?.head_seq) == known_head {
                     return Ok(None);
                 }
-                Ok(Some(snapshot::read_state(&mut tx, &hooks, epoch)?.0))
+                Ok(Some(
+                    inza_sync::server::snapshot_data(&mut tx, &hooks, epoch)?.0,
+                ))
             })
             .await?;
         let Some(data) = data else {

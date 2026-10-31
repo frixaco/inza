@@ -3,10 +3,10 @@
 mod common;
 
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use common::*;
-use futures_util::{SinkExt, StreamExt};
+use futures_util::SinkExt;
 use inza_server::domain::{CARD_TYPE, hooks};
 use inza_server::push::{PushFuture, PushMessage, PushSender};
 use inza_sync::cbor::{self, MapR, MapW, as_array};
@@ -20,8 +20,6 @@ use inza_sync::protocol::{Message, SyncOk, SyncRequest, SyncResponse};
 use inza_sync::types::{RecordKey, blake3_hash, hex, sha256};
 use inza_sync::wire::{self, CONTENT_TYPE_CBOR, CONTENT_TYPE_CBOR_ZSTD};
 use tokio_tungstenite::tungstenite::Message as Ws;
-use tokio_tungstenite::tungstenite::client::IntoClientRequest;
-use tokio_tungstenite::tungstenite::protocol::frame::coding::CloseCode;
 
 /// These tests exercise the sync protocol with generic records. Decks
 /// (`inza_core::schema::DECK`) have two free text fields, title (1) and
@@ -136,6 +134,7 @@ fn raw_cbor_bodies() {
     let r = post(CONTENT_TYPE_CBOR, req.to_cbor());
     assert_eq!(r.status(), 200);
     let ct = r.headers()["content-type"].to_str().unwrap().to_string();
+    assert_eq!(ct, CONTENT_TYPE_CBOR_ZSTD);
     let resp: SyncResponse = wire::decode(&ct, &r.bytes().unwrap()).unwrap();
     let SyncResponse::Ok(ok) = &resp else {
         panic!("{resp:?}")
@@ -166,10 +165,17 @@ fn raw_cbor_bodies() {
         ..req.clone()
     };
     assert_eq!(post(CONTENT_TYPE_CBOR, bad.to_cbor()).status(), 400);
-    // Small responses are not compressed.
+    // Small responses are not compressed (§12: under 256 bytes).
     let empty = a.build_request().unwrap();
     let r = post(CONTENT_TYPE_CBOR, empty.to_cbor());
     assert_eq!(r.status(), 200);
+    assert_eq!(r.headers()["content-type"], CONTENT_TYPE_CBOR);
+    let bytes = r.bytes().unwrap();
+    assert!(bytes.len() < 256, "{} bytes", bytes.len());
+    let SyncResponse::Ok(ok) = SyncResponse::from_cbor(&bytes).unwrap() else {
+        panic!()
+    };
+    assert_eq!((ok.head, ok.events.len()), (5, 0));
 }
 
 #[test]
@@ -194,23 +200,8 @@ fn auth_rejections_and_metadata() {
         "{www}"
     );
 
-    let r = get(Some("not.a.token"));
-    assert_eq!(r.status(), 401);
-    assert!(
-        r.headers()["www-authenticate"]
-            .to_str()
-            .unwrap()
-            .contains("error=\"invalid_token\"")
-    );
-    // Expired (beyond the 30 s leeway).
-    assert_eq!(
-        get(Some(
-            &ts.token_json(serde_json::json!({"sub": "x", "ttl_s": -120}))
-        ))
-        .status(),
-        401
-    );
-    // Wrong audience.
+    // Garbage, expired, unsigned and HMAC tokens: on every route, in
+    // `every_account_route_needs_a_valid_token`. Wrong audience:
     assert_eq!(
         get(Some(&ts.token_json(
             serde_json::json!({"sub": "x", "aud": "https://other.example"})
@@ -260,15 +251,6 @@ fn auth_rejections_and_metadata() {
         .json()
         .unwrap();
     assert_eq!(m["resource"], format!("{}/mcp", ts.url).as_str());
-
-    // Accounts are separate: bob sees nothing of alice.
-    let mut a = device(hooks(), 4);
-    create(&mut a, "secret", "alice only");
-    sync_done(&mut a, &mut ts.transport(&ts.token("alice")));
-    let mut b = device(hooks(), 5);
-    sync_done(&mut b, &mut ts.transport(&ts.token("bob")));
-    assert!(b.record(&RecordKey::new(NOTE, "secret")).unwrap().is_none());
-    assert_ne!(a.confirmed_digest().unwrap(), b.confirmed_digest().unwrap());
 }
 
 #[test]
@@ -311,36 +293,10 @@ fn rate_limit() {
     assert_eq!(close_code(&ts, &mut ws), 1011);
     // Accounts have their own buckets.
     let other = ts.token("calm");
-    assert!(ts.call::<_, SyncResponse>(&other, "/v1/sync", &req).is_ok());
-}
-
-fn decode_ws(b: &[u8]) -> Vec<u8> {
-    let ct = if b.starts_with(&[0x28, 0xB5, 0x2F, 0xFD]) {
-        CONTENT_TYPE_CBOR_ZSTD
-    } else {
-        CONTENT_TYPE_CBOR
-    };
-    wire::decode_bytes(ct, b).unwrap()
-}
-
-async fn next_binary(
-    ws: &mut tokio_tungstenite::WebSocketStream<
-        tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>,
-    >,
-    within: Duration,
-) -> Vec<u8> {
-    loop {
-        match tokio::time::timeout(within, ws.next())
-            .await
-            .expect("no message in time")
-            .expect("socket ended")
-            .unwrap()
-        {
-            Ws::Binary(b) => return decode_ws(&b),
-            Ws::Ping(_) | Ws::Pong(_) => continue,
-            other => panic!("unexpected {other:?}"),
-        }
-    }
+    assert!(matches!(
+        ts.call::<_, SyncResponse>(&other, "/v1/sync", &req),
+        Ok(SyncResponse::Ok(_))
+    ));
 }
 
 #[test]
@@ -350,33 +306,17 @@ fn websocket_live_push_between_two_devices() {
     let mut a = device(hooks(), 7);
     let mut b = device(hooks(), 8);
     let mut ta = ts.transport(&tok);
-    let mut req = (ts.url.replace("http://", "ws://") + "/v1/sync/live")
-        .into_client_request()
-        .unwrap();
-    req.headers_mut()
-        .insert("authorization", format!("Bearer {tok}").parse().unwrap());
-    let (mut ws, _) = ts
-        .rt
-        .block_on(tokio_tungstenite::connect_async(req))
-        .unwrap();
+    let mut ws = open_ws(&ts, &tok);
 
     // B's first request over the socket.
-    let r = b.build_request().unwrap();
-    ts.rt
-        .block_on(ws.send(Ws::Binary(wire::encode(&r).bytes.into())))
-        .unwrap();
-    let resp =
-        SyncResponse::from_cbor(&ts.rt.block_on(next_binary(&mut ws, Duration::from_secs(5))))
-            .unwrap();
-    assert_eq!(b.handle_response(resp).unwrap(), Next::Done);
+    ws_sync(&ts, &mut ws, &mut b);
 
-    // A changes something over POST; B gets it pushed within 2 s (§1 goal 4).
+    // A changes something over POST; B gets it pushed. (The latency of the
+    // push, §1 goal 4, is a number of the load test: a bound here fails on
+    // a busy machine.)
     create(&mut a, "pushed", "hello");
-    let t0 = Instant::now();
     sync_done(&mut a, &mut ta);
-    let ok =
-        SyncOk::from_cbor(&ts.rt.block_on(next_binary(&mut ws, Duration::from_secs(2)))).unwrap();
-    assert!(t0.elapsed() < Duration::from_secs(2));
+    let ok = SyncOk::from_cbor(&next_binary(&ts, &mut ws)).unwrap();
     assert_eq!(b.handle_live(ok).unwrap(), Next::Done);
     assert_eq!(
         b.record(&RecordKey::new(NOTE, "pushed"))
@@ -389,14 +329,7 @@ fn websocket_live_push_between_two_devices() {
     // B pushes over the socket; A's POST then pulls it; B's socket does not
     // echo B's own change back as a push.
     edit(&mut b, "pushed", 1, "from b");
-    let r = b.build_request().unwrap();
-    ts.rt
-        .block_on(ws.send(Ws::Binary(wire::encode(&r).bytes.into())))
-        .unwrap();
-    let resp =
-        SyncResponse::from_cbor(&ts.rt.block_on(next_binary(&mut ws, Duration::from_secs(5))))
-            .unwrap();
-    assert_eq!(b.handle_response(resp).unwrap(), Next::Done);
+    ws_sync(&ts, &mut ws, &mut b);
     sync_done(&mut a, &mut ta);
     assert_eq!(
         a.record(&RecordKey::new(NOTE, "pushed"))
@@ -406,29 +339,18 @@ fn websocket_live_push_between_two_devices() {
         Some(&text("from b")[..])
     );
     assert_eq!(a.confirmed_digest().unwrap(), b.confirmed_digest().unwrap());
-    let extra = ts
-        .rt
-        .block_on(async { tokio::time::timeout(Duration::from_millis(700), ws.next()).await });
-    assert!(extra.is_err(), "unexpected message: {extra:?}");
+    assert_quiet(&ts, &mut ws, "B's own change echoed back");
 
-    // Token expiry closes the socket with 4001 (§8.1).
-    let short = ts.token_json(serde_json::json!({"sub": "live", "ttl_s": 2}));
-    let mut req = (ts.url.replace("http://", "ws://") + "/v1/sync/live?access_token=" + &short)
-        .into_client_request()
-        .unwrap();
-    req.headers_mut().remove("authorization");
+    // Token expiry closes the socket with 4001 (§8.1). The token is in the
+    // query string, as browsers send it.
+    let short = ts.token_json(serde_json::json!({"sub": "live", "ttl_s": 3}));
     let (mut ws2, _) = ts
         .rt
-        .block_on(tokio_tungstenite::connect_async(req))
+        .block_on(tokio_tungstenite::connect_async(
+            ts.url.replace("http://", "ws://") + "/v1/sync/live?access_token=" + &short,
+        ))
         .unwrap();
-    let msg = ts
-        .rt
-        .block_on(async { tokio::time::timeout(Duration::from_secs(6), ws2.next()).await })
-        .expect("closed in time");
-    match msg {
-        Some(Ok(Ws::Close(Some(f)))) => assert_eq!(f.code, CloseCode::from(4001)),
-        other => panic!("expected close 4001, got {other:?}"),
-    }
+    assert_eq!(close_code(&ts, &mut ws2), 4001);
 }
 
 #[test]
@@ -575,19 +497,6 @@ fn media_upload_commit_download_against_minio() {
         )
         .unwrap();
     assert_eq!(r.items[0].1, MissingItem::Present);
-    // Another account must upload the bytes itself before it may read the
-    // blob: knowing the hash is not enough.
-    let other = ts.token("someone-else");
-    let r: MissingResponse = ts
-        .call(
-            &other,
-            "/v1/media/missing",
-            &MissingRequest {
-                items: vec![(sha, data.len() as u64)],
-            },
-        )
-        .unwrap();
-    assert!(matches!(r.items[0].1, MissingItem::Upload { .. }), "{r:?}");
 
     // No URL for a blob that no record of the account references (with
     // references, `entry.rs` downloads both ways), nor for an unknown one.
@@ -755,14 +664,7 @@ fn media_upload_commit_download_against_minio() {
 
     // GC: unreferenced for 30 days, then deleted (no record references the
     // blobs, since the default hooks report no media references).
-    let mut obj = ts.state.objects().clone();
-    let later = now_ms() + 31 * 24 * 3600 * 1000;
-    ts.rt
-        .block_on(ts.state.blocking(move |mut s| {
-            inza_server::run_maintenance(&mut s, &mut obj, later)
-                .map_err(inza_sync::server::ServerError::Internal)
-        }))
-        .unwrap();
+    maintenance_at(&ts, now_ms() + 31 * 24 * 3600 * 1000);
     assert_eq!(
         ts.rt
             .block_on(
@@ -829,14 +731,6 @@ fn snapshot_download_with_ranges() {
         r.headers()["content-range"].to_str().unwrap(),
         format!("bytes */{}", info.size)
     );
-    // Another account cannot read it.
-    let r = ts
-        .http
-        .get(&url)
-        .bearer_auth(ts.token("other"))
-        .send()
-        .unwrap();
-    assert_eq!(r.status(), 404);
 
     // A new device installs it in 256 KiB ranges and continues normally.
     let mut b = device(hooks(), 10);
@@ -913,11 +807,14 @@ fn push_registration_and_silent_push() {
     assert_eq!(reg(&a, Some("pager"), Some("x")), 400);
     create(&mut a, "n", "v");
     sync_done(&mut a, &mut ts.transport(&tok));
-    let t0 = Instant::now();
-    while rec.0.lock().unwrap().is_empty() && t0.elapsed() < Duration::from_secs(3) {
-        std::thread::sleep(Duration::from_millis(20));
-    }
-    std::thread::sleep(Duration::from_millis(200));
+    assert!(eventually(Duration::from_secs(30), || !rec
+        .0
+        .lock()
+        .unwrap()
+        .is_empty()));
+    // The pushes of one commit go out together: a push to the sender
+    // would be here by now.
+    std::thread::sleep(Duration::from_millis(300));
     let msgs = rec.0.lock().unwrap().clone();
     assert_eq!(msgs.len(), 1, "{msgs:?}");
     assert_eq!(msgs[0].token, "tok-b");
@@ -940,6 +837,7 @@ fn web_app_static_files_and_health() {
     std::fs::create_dir_all(dir.join("assets")).unwrap();
     std::fs::write(dir.join("index.html"), "<!doctype html>INDEX").unwrap();
     std::fs::write(dir.join("assets/app.js"), "console.log(1)").unwrap();
+    std::fs::write(dir.join("sw.js"), "self.x = 1").unwrap();
     let ts = TestServer::start_with(Options {
         web_dir: Some(dir.clone()),
         ..Options::default()
@@ -974,6 +872,9 @@ fn web_app_static_files_and_health() {
     assert_eq!(head("/assets/app.js", None), (200, immutable.clone(), None));
     assert_eq!(head("/", None), (200, Some("no-cache".into()), None));
     assert_eq!(head("/study", None), (200, Some("no-cache".into()), None));
+    // The service worker has a fixed name: cached for good, a new build
+    // would never reach the browser.
+    assert_eq!(head("/sw.js", None), (200, Some("no-cache".into()), None));
     assert_eq!(head("/assets/gone-1234.js", None), (404, None, None));
     // The core as WASM is several MiB: compressed when the client takes it.
     std::fs::write(dir.join("assets/core.wasm"), vec![7u8; 64 * 1024]).unwrap();
@@ -983,6 +884,124 @@ fn web_app_static_files_and_health() {
         assert_eq!(enc.unwrap_or_default(), encoding, "{accept}");
     }
     std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// The headers of a real client build of `apps/web` (`bun run build`):
+/// every file it has is served with the type the browser needs
+/// (`WebAssembly.instantiateStreaming` refuses WASM of another type) and
+/// the right cache rule, and client routes get the app shell. The build
+/// is in `INZA_TEST_WEB_DIR`, else in `apps/web/dist/client`; without one,
+/// the test says so and passes.
+#[test]
+fn web_app_headers_on_a_real_build() {
+    let dir = std::env::var_os("INZA_TEST_WEB_DIR")
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|| {
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../apps/web/dist/client")
+        });
+    if !dir.join("index.html").exists() {
+        eprintln!("no web build in {}: skipped", dir.display());
+        return;
+    }
+    let ts = TestServer::start_with(Options {
+        web_dir: Some(dir.clone()),
+        ..Options::default()
+    });
+    let get = |p: &str| {
+        let r = ts
+            .http
+            .get(format!("{}{p}", ts.url))
+            .header("accept-encoding", "br")
+            .send()
+            .unwrap();
+        let h = |n: &str| {
+            r.headers()
+                .get(n)
+                .map(|v| v.to_str().unwrap().to_string())
+                .unwrap_or_default()
+        };
+        (
+            r.status().as_u16(),
+            h("content-type"),
+            h("cache-control"),
+            h("content-encoding"),
+        )
+    };
+    let shell = std::fs::read(dir.join("index.html")).unwrap();
+    for p in ["/", "/study", "/deck/example%2Fkaishi", "/settings"] {
+        let (status, ct, cache, _) = get(p);
+        assert_eq!(status, 200, "{p}");
+        assert!(ct.starts_with("text/html"), "{p}: {ct}");
+        assert_eq!(cache, "no-cache", "{p}");
+    }
+    assert_eq!(
+        ts.http
+            .get(format!("{}/study", ts.url))
+            .send()
+            .unwrap()
+            .bytes()
+            .unwrap(),
+        shell
+    );
+    let types = [
+        ("js", "text/javascript"),
+        ("css", "text/css"),
+        ("wasm", "application/wasm"),
+        ("woff2", "font/woff2"),
+        // Browsers load fonts of either type.
+        ("woff", "application/font-woff"),
+        ("svg", "image/svg+xml"),
+        ("html", "text/html"),
+    ];
+    let mut seen = std::collections::BTreeMap::<String, usize>::new();
+    let mut files = vec![dir.clone()];
+    while let Some(d) = files.pop() {
+        for e in std::fs::read_dir(&d).unwrap() {
+            let p = e.unwrap().path();
+            if p.is_dir() {
+                files.push(p);
+                continue;
+            }
+            let rel = p
+                .strip_prefix(&dir)
+                .unwrap()
+                .to_string_lossy()
+                .replace('\\', "/");
+            let ext = p
+                .extension()
+                .unwrap_or_default()
+                .to_string_lossy()
+                .to_string();
+            let (status, ct, cache, enc) = get(&format!("/{rel}"));
+            let len = std::fs::metadata(&p).unwrap().len();
+            assert_eq!(status, 200, "{rel}");
+            let want = types
+                .iter()
+                .find(|(e, _)| *e == ext)
+                .unwrap_or_else(|| panic!("{rel}: a file type the test does not know"))
+                .1;
+            assert!(ct.starts_with(want), "{rel}: {ct}, not {want}");
+            let hashed = rel.starts_with("assets/");
+            let want_cache = if hashed {
+                "public, max-age=31536000, immutable"
+            } else {
+                "no-cache"
+            };
+            assert_eq!(cache, want_cache, "{rel}");
+            // Text and WASM are compressed; fonts are compressed already.
+            if ["js", "css", "wasm", "html", "svg"].contains(&ext.as_str()) && len > 1024 {
+                assert_eq!(enc, "br", "{rel}");
+            }
+            *seen.entry(ext).or_default() += 1;
+        }
+    }
+    eprintln!("checked the headers of {seen:?}");
+    for ext in ["js", "css", "wasm", "html"] {
+        assert!(seen.contains_key(ext), "the build has no .{ext} file");
+    }
+    // A file the build does not have is 404 under /assets/, the shell
+    // elsewhere.
+    assert_eq!(get("/assets/no-such-file-0000.js").0, 404);
 }
 
 // ---- restore: new epoch ----
@@ -1210,6 +1229,261 @@ fn every_account_route_needs_a_valid_token() {
     assert_eq!(r.status(), 503);
 }
 
+/// Every route that reads or writes account data works on the caller's
+/// account only (SYNC_DESIGN §3: sync never crosses accounts). Alice has
+/// data behind each route, and reads it first, so any cache holds it; then
+/// bob, with a valid token, asks every route for it. The live socket, MCP,
+/// idempotency keys, undo, confirmation tokens and media references have
+/// their own tests (`live_sockets_…`, `entry.rs`).
+#[test]
+fn every_account_route_keeps_accounts_apart() {
+    use inza_sync::protocol::{BucketDigests, BucketItems};
+    let pushes = Recorder::default();
+    let ts = TestServer::start_with(Options {
+        push: Arc::new(pushes.clone()),
+        ..Options::default()
+    });
+    let (alice, bob) = (ts.token("iso-alice"), ts.token("iso-bob"));
+    let mut a = device(hooks(), 50);
+    for i in 0..10 {
+        create(&mut a, &format!("a{i}"), "alice-secret");
+    }
+    sync_done(&mut a, &mut ts.transport(&alice));
+    let api = |tok: &str, path: &str, body: serde_json::Value| {
+        let r = ts
+            .http
+            .post(format!("{}{path}", ts.url))
+            .bearer_auth(tok)
+            .json(&body)
+            .send()
+            .unwrap();
+        (r.status().as_u16(), r.text().unwrap())
+    };
+    let (st, r) = api(
+        &alice,
+        "/v1/api/tools/create_deck",
+        serde_json::json!({"id": "me/alice-deck", "title": "alice-secret", "idempotency_key": "k"}),
+    );
+    assert_eq!(st, 200, "{r}");
+    // A blob, and an open upload.
+    let upload = |tok: &str, data: &[u8]| -> (String, String) {
+        let r: MissingResponse = ts
+            .call(
+                tok,
+                "/v1/media/missing",
+                &MissingRequest {
+                    items: vec![(sha256(data), data.len() as u64)],
+                },
+            )
+            .unwrap();
+        let MissingItem::Upload {
+            staging_key,
+            plan: UploadPlan::Single { url },
+        } = &r.items[0].1
+        else {
+            panic!("{r:?}")
+        };
+        (staging_key.clone(), url.clone())
+    };
+    let put = |url: &str, data: &[u8]| {
+        ts.http
+            .put(url)
+            .body(data.to_vec())
+            .send()
+            .unwrap()
+            .error_for_status()
+            .unwrap();
+    };
+    let commit = |tok: &str, key: &str| -> CommitResult {
+        let c: CommitResponse = ts
+            .call(
+                tok,
+                "/v1/media/commit",
+                &CommitRequest {
+                    staging_keys: vec![key.to_string()],
+                },
+            )
+            .unwrap();
+        c.results[0].1
+    };
+    let blob = b"alice's blob".to_vec();
+    let (k, url) = upload(&alice, &blob);
+    put(&url, &blob);
+    assert_eq!(commit(&alice, &k), CommitResult::Stored);
+    let open = b"alice's open upload".to_vec();
+    let (open_key, open_url) = upload(&alice, &open);
+    let reg = |tok: &str, token: &str| {
+        let r = ts
+            .http
+            .post(format!("{}/v1/push/register", ts.url))
+            .bearer_auth(tok)
+            .json(&serde_json::json!({"device_id": a.device_id().unwrap().to_string(), "platform": "apns", "token": token}))
+            .send()
+            .unwrap();
+        assert_eq!(r.status(), 204);
+    };
+    reg(&alice, "alice-push");
+    let snap = ts.transport(&alice).snapshot_info().unwrap();
+    for op in ["decks", "search", "tags"] {
+        let (st, r) = api(&alice, &format!("/v1/api/ops/{op}"), serde_json::json!({}));
+        assert_eq!(st, 200, "{op}: {r}");
+    }
+    let (_, r) = api(&alice, "/v1/api/tools/list_decks", serde_json::json!({}));
+    assert!(r.contains("alice-secret"), "{r}");
+
+    // Bob has as many events as alice, so his head is hers: a cache or a
+    // query that checks the head but not the account would answer with
+    // her data.
+    let head: u64 = ts
+        .psql("SELECT head_seq FROM accounts WHERE account_id = 'iso-alice'")
+        .parse()
+        .unwrap();
+    let mut b = device(hooks(), 51);
+    for i in 0..head {
+        create(&mut b, &format!("b{i}"), "bob-data");
+    }
+    sync_done(&mut b, &mut ts.transport(&bob));
+    assert_eq!(b.build_request().unwrap().cursor, head);
+    assert!(b.record(&RecordKey::new(NOTE, "a0")).unwrap().is_none());
+    let mut tb = ts.transport(&bob);
+    let BucketDigests {
+        head: bh, digests, ..
+    } = tb.bucket_digests().unwrap();
+    assert_eq!(bh, head);
+    assert_eq!(
+        inza_sync::digest::Digest::sum(&digests),
+        b.confirmed_digest().unwrap()
+    );
+    let all: Vec<u8> = (0..=255).collect();
+    let BucketItems { buckets, .. } = tb.bucket_items(&all).unwrap();
+    let ids: Vec<&[u8]> = buckets
+        .iter()
+        .flat_map(|c| &c.records)
+        .map(|(k, _)| k.id.as_bytes())
+        .collect();
+    assert_eq!(ids.len() as u64, head);
+    assert!(ids.iter().all(|id| id.starts_with(b"b")), "{ids:?}");
+    // Snapshots: bob's own; alice's file is not found.
+    let bs = tb.snapshot_info().unwrap();
+    assert_eq!((bs.seq, bs.digest), (head, b.confirmed_digest().unwrap()));
+    assert_ne!(bs.hash, snap.hash);
+    let r = ts
+        .http
+        .get(format!("{}/v1/snapshot/{}", ts.url, hex(&snap.hash)))
+        .bearer_auth(&bob)
+        .send()
+        .unwrap();
+    assert_eq!(r.status(), 404);
+    // Media: alice's blob is not present for bob (he must upload the
+    // bytes), has no URL, and alice's open upload is not his to commit.
+    let r: MissingResponse = ts
+        .call(
+            &bob,
+            "/v1/media/missing",
+            &MissingRequest {
+                items: vec![(sha256(&blob), blob.len() as u64)],
+            },
+        )
+        .unwrap();
+    assert!(matches!(r.items[0].1, MissingItem::Upload { .. }), "{r:?}");
+    let u: UrlsResponse = ts
+        .call(&bob, "/v1/media/urls", &UrlsRequest(vec![sha256(&blob)]))
+        .unwrap();
+    assert_eq!(u.0, vec![(sha256(&blob), None)]);
+    let r = ts
+        .http
+        .get(format!("{}/v1/media/{}", ts.url, hex(&sha256(&blob))))
+        .bearer_auth(&bob)
+        .send()
+        .unwrap();
+    assert_eq!(r.status(), 404);
+    assert_eq!(commit(&bob, &open_key), CommitResult::Missing);
+    // Push: bob's registration with alice's device ID is bob's own row.
+    reg(&bob, "bob-push");
+    assert_eq!(
+        ts.psql(
+            "SELECT account_id || '=' || push_token FROM devices WHERE push_token IS NOT NULL ORDER BY 1"
+        ),
+        "iso-alice=alice-push\niso-bob=bob-push"
+    );
+    // A change of alice wakes her device, not bob's.
+    let mut a3 = device(hooks(), 53);
+    create(&mut a3, "a-late", "alice-secret");
+    sync_done(&mut a3, &mut ts.transport(&alice));
+    assert!(eventually(Duration::from_secs(30), || pushes
+        .0
+        .lock()
+        .unwrap()
+        .iter()
+        .any(|m| m.token == "alice-push")));
+    std::thread::sleep(Duration::from_millis(300));
+    let tokens: Vec<String> = pushes
+        .0
+        .lock()
+        .unwrap()
+        .iter()
+        .map(|m| m.token.clone())
+        .collect();
+    assert!(!tokens.contains(&"bob-push".to_string()), "{tokens:?}");
+    // The API.
+    let r: serde_json::Value = ts
+        .http
+        .get(format!("{}/v1/api/me", ts.url))
+        .bearer_auth(&bob)
+        .send()
+        .unwrap()
+        .json()
+        .unwrap();
+    assert_eq!(r["account"], "iso-bob");
+    for (path, args) in [
+        ("/v1/api/ops/decks", serde_json::json!({})),
+        ("/v1/api/ops/search", serde_json::json!({})),
+        ("/v1/api/ops/tags", serde_json::json!({})),
+        (
+            "/v1/api/ops/deck",
+            serde_json::json!({"id": "me/alice-deck"}),
+        ),
+        ("/v1/api/tools/list_decks", serde_json::json!({})),
+        ("/v1/api/tools/stats", serde_json::json!({})),
+        (
+            "/v1/api/tools/export_deck",
+            serde_json::json!({"deck": "me/alice-deck"}),
+        ),
+    ] {
+        let (st, r) = api(&bob, path, args);
+        assert!(st < 500, "{path}: {st} {r}");
+        assert!(!r.contains("alice-secret"), "{path} told bob: {r}");
+    }
+    let json = |path: &str| -> serde_json::Value {
+        serde_json::from_str(&api(&bob, path, serde_json::json!({})).1).unwrap()
+    };
+    for decks in [
+        json("/v1/api/ops/decks")["result"].clone(),
+        json("/v1/api/tools/list_decks"),
+    ] {
+        let ids: Vec<&str> = decks
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|d| d["id"].as_str().unwrap())
+            .collect();
+        assert_eq!(ids.len() as u64, head, "{ids:?}");
+        assert!(ids.iter().all(|id| id.starts_with('b')), "{ids:?}");
+    }
+
+    // Alice's data is all still there: her open upload commits, and a new
+    // device of hers gets every record.
+    put(&open_url, &open);
+    assert_eq!(commit(&alice, &open_key), CommitResult::Stored);
+    sync_done(&mut a, &mut ts.transport(&alice));
+    let mut a2 = device(hooks(), 52);
+    sync_done(&mut a2, &mut ts.transport(&alice));
+    assert_eq!(
+        a2.confirmed_digest().unwrap(),
+        a.confirmed_digest().unwrap()
+    );
+}
+
 /// Replaces one envelope field of an encoded event (0: device ID, 2: kind).
 fn rewrite(event: &[u8], key: u64, value: ciborium::value::Value) -> Vec<u8> {
     use ciborium::value::Value;
@@ -1398,19 +1672,42 @@ fn request_size_limits() {
         ..base.clone()
     };
     assert_eq!(status_of("/v1/sync", &|| wire::encode(&big)), 413);
-    // One event that is too large (§8.6: 512 KiB) is a bad request.
-    create(&mut a, "n", "x");
-    let mut ev = a.build_request().unwrap().batch[0].clone();
-    ev.extend(vec![0u8; 600 * 1024]);
-    let one = SyncRequest {
-        batch: vec![ev],
-        ..base.clone()
-    };
-    assert!([400, 413].contains(&status_of("/v1/sync", &|| wire::encode(&one))));
     assert_eq!(
         ts.psql("SELECT count(*) FROM events WHERE account_id = 'limits'"),
         "0"
     );
+    // One well-formed event over 512 KiB (§8.6; the core never makes one):
+    // stored with outcome `rejected` (§9.5), so it does not block the
+    // device's later events.
+    let body = Body::RecordCreate {
+        key: RecordKey::new(NOTE, "big"),
+        fields: vec![(1, text(&"x".repeat(600 * 1024)))],
+        tags: vec![],
+    };
+    let big = inza_sync::event::Event {
+        id: inza_sync::types::EventId::new(a.device_id().unwrap(), 1),
+        kind_version: body.kind().current_version(),
+        device_time: now_ms(),
+        group_id: None,
+        group_end: false,
+        body,
+    }
+    .encode();
+    let ok = sync_ok(
+        &ts,
+        &tok,
+        &SyncRequest {
+            batch: vec![big],
+            ..base.clone()
+        },
+    );
+    match &ok.results[..] {
+        [(_, inza_sync::protocol::EventResult::Stored { seq: 1, outcome })] => assert_eq!(
+            outcome.status,
+            inza_sync::outcome::OutcomeStatus::Rejected("event too large".into())
+        ),
+        other => panic!("{other:?}"),
+    }
 
     // Media: item counts per request, and the 100 MiB file limit (§10).
     let missing = MissingRequest {
@@ -1513,8 +1810,6 @@ fn multipart_upload_continues_after_a_failure() {
     put(0);
     put(2);
     assert_eq!(commit(&tok), CommitResult::Missing);
-    // Another account cannot commit (or delete) this account's upload.
-    assert_eq!(commit(&ts.token("parts-other")), CommitResult::Missing);
     put(1);
     // A part sent twice (a retry after a lost response) is fine.
     put(1);
@@ -1730,14 +2025,7 @@ fn multipart_upload_continues_after_a_failure() {
             .status()
             .is_success()
     );
-    let mut obj = ts.state.objects().clone();
-    let later = now_ms() + 8 * 24 * 3600 * 1000;
-    ts.rt
-        .block_on(ts.state.blocking(move |mut s| {
-            inza_server::run_maintenance(&mut s, &mut obj, later)
-                .map_err(inza_sync::server::ServerError::Internal)
-        }))
-        .unwrap();
+    maintenance_at(&ts, now_ms() + 8 * 24 * 3600 * 1000);
     assert_eq!(ts.psql("SELECT count(*) FROM media_uploads"), "0");
     assert_eq!(
         ts.rt.block_on(ts.state.objects().get_async(skey)).unwrap(),
@@ -1827,52 +2115,6 @@ fn multipart_upload_continues_after_a_failure() {
     );
 }
 
-type WsStream =
-    tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>;
-
-fn open_ws(ts: &TestServer, tok: &str) -> WsStream {
-    let mut req = (ts.url.replace("http://", "ws://") + "/v1/sync/live")
-        .into_client_request()
-        .unwrap();
-    req.headers_mut()
-        .insert("authorization", format!("Bearer {tok}").parse().unwrap());
-    ts.rt
-        .block_on(tokio_tungstenite::connect_async(req))
-        .unwrap()
-        .0
-}
-
-/// One request of a device over its socket; applies the reply.
-fn ws_sync(ts: &TestServer, ws: &mut WsStream, d: &mut Device) {
-    let r = d.build_request().unwrap();
-    ts.rt
-        .block_on(ws.send(Ws::Binary(wire::encode(&r).bytes.into())))
-        .unwrap();
-    let resp =
-        SyncResponse::from_cbor(&ts.rt.block_on(next_binary(ws, Duration::from_secs(5)))).unwrap();
-    assert_eq!(d.handle_response(resp).unwrap(), Next::Done);
-}
-
-/// Asserts that the socket sends nothing for a while.
-fn assert_quiet(ts: &TestServer, ws: &mut WsStream, what: &str) {
-    let r = ts
-        .rt
-        .block_on(async { tokio::time::timeout(Duration::from_millis(800), ws.next()).await });
-    assert!(r.is_err(), "{what}: unexpected message {r:?}");
-}
-
-/// The close code of the next frame.
-fn close_code(ts: &TestServer, ws: &mut WsStream) -> u16 {
-    match ts
-        .rt
-        .block_on(async { tokio::time::timeout(Duration::from_secs(5), ws.next()).await })
-        .expect("closed in time")
-    {
-        Some(Ok(Ws::Close(Some(f)))) => f.code.into(),
-        other => panic!("expected a close frame, got {other:?}"),
-    }
-}
-
 #[test]
 fn live_channel_keeps_accounts_apart_and_follows_the_device_cursor() {
     let ts = TestServer::start();
@@ -1891,11 +2133,7 @@ fn live_channel_keeps_accounts_apart_and_follows_the_device_cursor() {
     // A change of alice reaches alice's socket and never bob's.
     create(&mut a1, "secret", "alice only");
     sync_done(&mut a1, &mut ts.transport(&alice));
-    let ok = SyncOk::from_cbor(
-        &ts.rt
-            .block_on(next_binary(&mut wa, Duration::from_secs(10))),
-    )
-    .unwrap();
+    let ok = SyncOk::from_cbor(&next_binary(&ts, &mut wa)).unwrap();
     assert_eq!(a2.handle_live(ok).unwrap(), Next::Done);
     assert!(
         a2.record(&RecordKey::new(NOTE, "secret"))
@@ -1906,11 +2144,7 @@ fn live_channel_keeps_accounts_apart_and_follows_the_device_cursor() {
     // And the other way round.
     create(&mut b1, "bobs", "bob only");
     sync_done(&mut b1, &mut ts.transport(&bob));
-    let ok = SyncOk::from_cbor(
-        &ts.rt
-            .block_on(next_binary(&mut wb, Duration::from_secs(10))),
-    )
-    .unwrap();
+    let ok = SyncOk::from_cbor(&next_binary(&ts, &mut wb)).unwrap();
     assert_eq!(b2.handle_live(ok).unwrap(), Next::Done);
     assert_quiet(&ts, &mut wa, "alice's socket after bob's change");
 
@@ -1923,11 +2157,7 @@ fn live_channel_keeps_accounts_apart_and_follows_the_device_cursor() {
     let cursor = a2.build_request().unwrap().cursor;
     create(&mut a1, "later", "y");
     sync_done(&mut a1, &mut ts.transport(&alice));
-    let ok = SyncOk::from_cbor(
-        &ts.rt
-            .block_on(next_binary(&mut wa, Duration::from_secs(10))),
-    )
-    .unwrap();
+    let ok = SyncOk::from_cbor(&next_binary(&ts, &mut wa)).unwrap();
     assert_eq!(ok.from_cursor, cursor);
     assert_eq!(a2.handle_live(ok).unwrap(), Next::Done);
     assert!(a2.record(&RecordKey::new(NOTE, "later")).unwrap().is_some());
@@ -1991,33 +2221,18 @@ fn push_token_is_removed_when_the_platform_says_unregistered() {
         .send()
         .unwrap();
     assert_eq!(r.status(), 200, "{}", r.text().unwrap());
-    let t0 = Instant::now();
-    while ts
-        .psql("SELECT count(*) FROM devices WHERE account_id = 'gone' AND push_token IS NOT NULL")
-        != "0"
-    {
-        assert!(
-            t0.elapsed() < Duration::from_secs(5),
-            "the token was not removed"
-        );
-        std::thread::sleep(Duration::from_millis(50));
-    }
+    assert!(
+        eventually(Duration::from_secs(30), || ts.psql(
+            "SELECT count(*) FROM devices WHERE account_id = 'gone' AND push_token IS NOT NULL"
+        ) == "0"),
+        "the token was not removed"
+    );
     assert_eq!(gone.0.lock().unwrap().len(), 1);
     // No more pushes to it.
     create(&mut a, "n", "v");
     sync_done(&mut a, &mut ts.transport(&tok));
     std::thread::sleep(Duration::from_millis(300));
     assert_eq!(gone.0.lock().unwrap().len(), 1);
-}
-
-fn maintenance_at(ts: &TestServer, at: i64) {
-    let mut obj = ts.state.objects().clone();
-    ts.rt
-        .block_on(ts.state.blocking(move |mut s| {
-            inza_server::run_maintenance(&mut s, &mut obj, at)
-                .map_err(inza_sync::server::ServerError::Internal)
-        }))
-        .unwrap();
 }
 
 /// A snapshot carries the members of a group that is still open (§5.3,
@@ -2316,5 +2531,94 @@ fn a_staged_object_changed_during_commit_never_becomes_a_blob() {
             (CommitResult::HashMismatch, None) => {}
             (r, b) => panic!("round {i}: {r:?} with blob {:?}", b.map(|b| b.len())),
         }
+    }
+}
+
+/// The server starts on an empty database, also with two instances at
+/// once, and on a database of each older schema (the migrations up to k,
+/// with an account in it): every one ends with the same schema, the
+/// account is kept, and the server syncs on it.
+#[test]
+fn migrations_from_an_empty_database_and_every_older_schema() {
+    use sqlx_core::migrate::Migrator;
+    let rt = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .enable_all()
+        .build()
+        .unwrap();
+    let all = inza_server::db::migrator();
+    let n = all.migrations.len();
+    let schema = |db: &str| {
+        psql(
+            db,
+            "SELECT string_agg(x, E'\\n' ORDER BY x) FROM (
+               SELECT table_name || '.' || column_name || ' ' || data_type || ' '
+                      || is_nullable || ' ' || coalesce(column_default, '') AS x
+                 FROM information_schema.columns WHERE table_schema = 'public'
+               UNION ALL SELECT indexdef FROM pg_indexes WHERE schemaname = 'public'
+               UNION ALL SELECT conrelid::regclass || ' ' || pg_get_constraintdef(oid)
+                 FROM pg_constraint WHERE connamespace = 'public'::regnamespace) s",
+        )
+    };
+    let versions = |db: &str| {
+        psql(
+            db,
+            "SELECT string_agg(version || ':' || success, ',' ORDER BY version) FROM _sqlx_migrations",
+        )
+    };
+    let (empty, url) = new_database();
+    rt.block_on(async {
+        let (a, b) = tokio::join!(
+            inza_server::db::connect(&url, 2),
+            inza_server::db::connect(&url, 2)
+        );
+        a.unwrap();
+        b.unwrap();
+    });
+    // (The dev issuer adds a table of its own when the server starts.)
+    drop(TestServer::start_with(Options {
+        db: Some((empty.clone(), url)),
+        ..Options::default()
+    }));
+    let want = schema(&empty);
+    assert!(want.contains("idempotency_created"), "{want}");
+    let all_done = (1..=n)
+        .map(|v| format!("{v}:true"))
+        .collect::<Vec<_>>()
+        .join(",");
+    assert_eq!(versions(&empty), all_done);
+
+    for k in 1..n {
+        let (db, url) = new_database();
+        rt.block_on(async {
+            let pool = sqlx_postgres::PgPool::connect(&url).await.unwrap();
+            Migrator {
+                migrations: all.migrations[..k].to_vec().into(),
+                ..Migrator::DEFAULT
+            }
+            .run(&pool)
+            .await
+            .unwrap();
+            pool.close().await;
+        });
+        psql(
+            &db,
+            "INSERT INTO accounts (account_id, jumps, created_at) VALUES ('old', '\\x80', 0)",
+        );
+        let ts = TestServer::start_with(Options {
+            db: Some((db.clone(), url)),
+            ..Options::default()
+        });
+        assert_eq!(schema(&db), want, "from schema {k}");
+        assert_eq!(versions(&db), all_done, "from schema {k}");
+        let tok = ts.token("old");
+        let mut d = device(hooks(), 60 + k as u64);
+        create(&mut d, "n", "after the migration");
+        sync_done(&mut d, &mut ts.transport(&tok));
+        assert_eq!(
+            ts.psql("SELECT head_seq FROM accounts WHERE account_id = 'old'"),
+            "1",
+            "from schema {k}"
+        );
     }
 }

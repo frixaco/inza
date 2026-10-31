@@ -759,6 +759,48 @@ pub fn try_open_ws(ts: &TestServer, tok: &str) -> std::result::Result<WsStream, 
     }
 }
 
+/// Opens a live socket; panics if refused.
+pub fn open_ws(ts: &TestServer, tok: &str) -> WsStream {
+    try_open_ws(ts, tok).unwrap_or_else(|s| panic!("socket refused: {s}"))
+}
+
+/// The close code of the socket's next frame (pings and pongs skipped).
+pub fn close_code(ts: &TestServer, ws: &mut WsStream) -> u16 {
+    use futures_util::StreamExt;
+    use tokio_tungstenite::tungstenite::Message as Ws;
+    ts.rt.block_on(async {
+        loop {
+            match tokio::time::timeout(Duration::from_secs(30), ws.next())
+                .await
+                .expect("closed in time")
+            {
+                Some(Ok(Ws::Ping(_) | Ws::Pong(_))) => continue,
+                Some(Ok(Ws::Close(Some(f)))) => return f.code.into(),
+                other => panic!("expected a close frame, got {other:?}"),
+            }
+        }
+    })
+}
+
+/// Asserts that the socket sends nothing for a while. A wrong push comes
+/// within milliseconds of its cause, so a short window finds it.
+pub fn assert_quiet(ts: &TestServer, ws: &mut WsStream, what: &str) {
+    if let Some(b) = next_binary_within(ts, ws, Duration::from_millis(500)) {
+        panic!("{what}: unexpected message of {} bytes", b.len());
+    }
+}
+
+/// One maintenance pass of the server as if run at `at`.
+pub fn maintenance_at(ts: &TestServer, at: i64) {
+    let mut obj = ts.state.objects().clone();
+    ts.rt
+        .block_on(ts.state.blocking(move |mut s| {
+            inza_server::run_maintenance(&mut s, &mut obj, at)
+                .map_err(inza_sync::server::ServerError::Internal)
+        }))
+        .unwrap();
+}
+
 /// The next binary message within `within`; `None` if none came.
 pub fn next_binary_within(ts: &TestServer, ws: &mut WsStream, within: Duration) -> Option<Vec<u8>> {
     use futures_util::StreamExt;
@@ -779,6 +821,12 @@ pub fn next_binary_within(ts: &TestServer, ws: &mut WsStream, within: Duration) 
     })
 }
 
+/// The next binary message; panics if none comes within 30 s (long: the
+/// machine may be busy).
+pub fn next_binary(ts: &TestServer, ws: &mut WsStream) -> Vec<u8> {
+    next_binary_within(ts, ws, Duration::from_secs(30)).expect("no message in time")
+}
+
 /// One request of a device over its socket; applies the reply.
 pub fn ws_sync(ts: &TestServer, ws: &mut WsStream, d: &mut Device) {
     use futures_util::SinkExt;
@@ -788,7 +836,7 @@ pub fn ws_sync(ts: &TestServer, ws: &mut WsStream, d: &mut Device) {
     ts.rt
         .block_on(ws.send(Ws::Binary(wire::encode(&r).bytes.into())))
         .unwrap();
-    let b = next_binary_within(ts, ws, Duration::from_secs(30)).expect("reply");
+    let b = next_binary(ts, ws);
     let resp = SyncResponse::from_cbor(&b).unwrap();
     assert_eq!(d.handle_response(resp).unwrap(), Next::Done);
 }
