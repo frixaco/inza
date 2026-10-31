@@ -593,12 +593,16 @@ fn load() {
             pct(&mut l, 1.0)
         );
         eprintln!("{}", split(&v));
-        for (what, d, ok) in big {
+        for (what, d, ok) in &big {
             eprintln!("  under load, {what}: {d:?} (done: {ok})");
         }
         eprintln!("  {}", peaks.line());
         eprintln!("  machine load after: {}", loadavg());
         eprintln!("  statements with the most time:\n{}", s.top_statements(12));
+        // Nothing here fails on its own (no faults, no rate limit): a
+        // failed sync is a bug, not load.
+        assert_eq!(errors.load(Ordering::SeqCst), 0, "failed syncs");
+        assert!(big.iter().all(|(_, _, ok)| *ok), "a large push failed");
     });
 
     // ---- live sockets: open many, then measure push latency ----
@@ -731,6 +735,9 @@ fn load() {
         pct(&mut push_lat, 1.0)
     );
     eprintln!("  during the push: {}", peaks.line());
+    // §1 goal 4: changes reach other online devices in less than 2 s.
+    let p99 = pct(&mut push_lat, 0.99);
+    assert!(p99 < Duration::from_secs(2), "push p99 {p99:?}");
     std::thread::sleep(Duration::from_secs(1));
     eprintln!(
         "  1 s later: server RSS {} MiB, threads {}; machine load {}",
