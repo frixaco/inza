@@ -485,13 +485,21 @@ fn groups_apply_together_and_reject_together() {
     sync(&mut b, &mut s);
     assert!(b.record(&note()).unwrap().is_some() && b.record(&n2).unwrap().is_some());
 
-    // One invalid member rejects the whole group.
+    // One invalid member rejects the whole group, except a review in it:
+    // a review is never rejected (§9.5).
     a.commit(
         vec![
             Body::RecordCreate {
                 key: RecordKey::new(NOTE, "n3"),
                 fields: vec![(1, b"ok".to_vec())],
                 tags: vec![],
+            },
+            Body::Review {
+                card: "c".into(),
+                grade: 3,
+                duration_ms: 0,
+                state_before: vec![],
+                state_after: b"s1".to_vec(),
             },
             Body::RecordCreate {
                 key: RecordKey::new(NOTE, "n4"),
@@ -505,6 +513,12 @@ fn groups_apply_together_and_reject_together() {
     sync(&mut a, &mut s);
     assert!(a.record(&RecordKey::new(NOTE, "n3")).unwrap().is_none());
     assert_eq!(a.rejections().unwrap().len(), 2);
+    sync(&mut b, &mut s);
+    for d in [&a, &b] {
+        let ce = d.card_events(&"c".into()).unwrap();
+        assert!(ce.len() == 1 && ce[0].live, "{ce:?}");
+        assert_eq!(d.rejections().unwrap().len(), 2);
+    }
 }
 
 #[test]
