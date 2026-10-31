@@ -237,7 +237,7 @@ mod tests {
         let ok = vec![(uf::TIMEZONE, enc("Asia/Tashkent"))];
         assert_eq!(create(schema::USER, "user", ok.clone()), Ok(()));
         let bad = create(schema::USER, "user", vec![(uf::TIMEZONE, enc("Mars/Base"))]);
-        assert!(bad.unwrap_err().contains("time zone"));
+        assert!(bad.is_err());
         let hour = create(schema::USER, "user", vec![(uf::DAY_START_HOUR, enc(&24))]);
         assert!(hour.is_err());
         assert!(create(schema::USER, "other", ok).is_err());

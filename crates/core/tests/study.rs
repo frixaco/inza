@@ -409,7 +409,7 @@ fn deck_counts_equal_the_queue_of_each_deck() {
 fn invalid_schedule_set_is_rejected_but_a_review_is_not() {
     use inza_core::codec;
     use inza_core::sched::Schedule;
-    use inza_core::sync::event::{Body, ScheduleOp};
+    use inza_core::sync::event::{Body, Kind, ScheduleOp};
     use inza_core::sync::types::RecordId;
 
     let (mut s, _clock) = new_store();
@@ -445,7 +445,7 @@ fn invalid_schedule_set_is_rejected_but_a_review_is_not() {
     assert!(s.sync(&mut t).unwrap().done);
     let rejected = s.device().rejections().unwrap();
     assert_eq!(rejected.len(), 1, "{rejected:?}");
-    assert!(rejected[0].reason.contains("new"), "{rejected:?}");
+    assert_eq!(rejected[0].kind, Kind::ScheduleSet as u16, "{rejected:?}");
     assert_eq!(row(&mut s, card).due, before);
 
     s.device_mut()

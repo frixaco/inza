@@ -8,7 +8,7 @@ use std::collections::BTreeMap;
 
 use common::*;
 use inza_core::deck::{self, NoteType};
-use inza_core::import::{DeckTarget, MissingChoice, Pick, TargetMode};
+use inza_core::import::{AssetChange, DeckTarget, MissingChoice, Pick, TargetMode};
 use inza_core::sched::{Grade, Phase};
 use inza_core::{ImportChoices, RecordStatus, Store};
 
@@ -118,6 +118,14 @@ fn fields_merge_three_ways() {
     assert_eq!(p.answer[0].html.as_deref(), Some("L"));
     assert_eq!(p.prompt[0].html.as_deref(), Some("LP"));
     assert_eq!(p.hint.as_ref().unwrap()[0].html.as_deref(), Some("H"));
+
+    // The package became the base: the same package again keeps the
+    // learner's value and changes nothing.
+    let pv = s.preview_import(&v2, &ImportChoices::default()).unwrap();
+    assert!(pv.updated.is_empty(), "{pv:#?}");
+    assert_eq!(pv.events, 0, "{pv:#?}");
+    s.apply_import(&v2, &ImportChoices::default()).unwrap();
+    assert_eq!(answer_of(&s, "t/merge:both"), "L");
 }
 
 #[test]
@@ -185,6 +193,18 @@ fn personal_is_filled_only_when_empty() {
     };
     assert_eq!(personal(&s, "t/merge:p1"), "mine");
     assert_eq!(personal(&s, "t/merge:p2"), "pkg2");
+
+    // p2's personal came from the package; a new package value does not
+    // replace it (it is filled only when the stored note has none).
+    let v3 = prepare(&v(r#"
+  - {id: p1, type: prompt_response, prompt: P, answer: A, personal: pkg1b}
+  - {id: p2, type: prompt_response, prompt: P, answer: A, personal: pkg2b}
+"#));
+    let pv = s.preview_import(&v3, &ImportChoices::default()).unwrap();
+    assert!(pv.updated.iter().all(|u| !u.personal_filled), "{pv:#?}");
+    s.apply_import(&v3, &ImportChoices::default()).unwrap();
+    assert_eq!(personal(&s, "t/merge:p1"), "mine");
+    assert_eq!(personal(&s, "t/merge:p2"), "pkg2");
 }
 
 #[test]
@@ -194,6 +214,8 @@ fn missing_notes_keep_remove_and_restore() {
   - {id: m1, type: cloze, text: '<span data-cloze="c1">A</span> <span data-cloze="c2">B</span>'}
   - {id: m2, type: prompt_response, prompt: P, answer: A}
   - {id: k1, type: prompt_response, prompt: K, answer: A}
+  - {id: m3, type: prompt_response, prompt: P3, answer: A}
+  - {id: m4, type: prompt_response, prompt: P4, answer: A}
 "#);
     import(&mut s, &v1, &ImportChoices::default());
     answer(&mut s, "t/merge:m1:c1", Grade::Good);
@@ -202,9 +224,11 @@ fn missing_notes_keep_remove_and_restore() {
         .create_note(D, basic("", "own", "note"), &Default::default())
         .unwrap();
 
-    let v2 = prepare(&v(
-        "  - {id: k1, type: prompt_response, prompt: K, answer: A}\n",
-    ));
+    let v2 = prepare(&v(r#"
+  - {id: k1, type: prompt_response, prompt: K, answer: A}
+  - {id: m3, type: prompt_response, prompt: P3, answer: A}
+  - {id: m4, type: prompt_response, prompt: P4, answer: A}
+"#));
     let pv = s.preview_import(&v2, &ImportChoices::default()).unwrap();
     let missing: Vec<(&str, MissingChoice, bool)> = pv
         .missing
@@ -241,23 +265,36 @@ fn missing_notes_keep_remove_and_restore() {
     assert_eq!((m2.status, m2.keep), (RecordStatus::Live, true));
     assert_eq!(s.note(&own).unwrap().status, RecordStatus::Live);
 
-    // Remembered Keep is not asked again, even with Remove for all.
+    // Remove for all: a remembered Keep is not asked again; a note never
+    // asked before is removed; a per-note Keep wins over Remove for all.
+    let v3 = prepare(&v(
+        "  - {id: k1, type: prompt_response, prompt: K, answer: A}\n",
+    ));
     let all_remove = ImportChoices {
         all_missing: Some(MissingChoice::Remove),
+        missing: [("m4".to_string(), MissingChoice::Keep)].into(),
         ..Default::default()
     };
-    let pv = s.preview_import(&v2, &all_remove).unwrap();
-    assert_eq!(pv.missing.len(), 1);
+    let pv = s.preview_import(&v3, &all_remove).unwrap();
+    let missing: Vec<(&str, MissingChoice, bool)> = pv
+        .missing
+        .iter()
+        .map(|m| (m.note_id.as_str(), m.choice, m.remembered))
+        .collect();
     assert_eq!(
-        (
-            pv.missing[0].note_id.as_str(),
-            pv.missing[0].remembered,
-            pv.missing[0].choice
-        ),
-        ("m2", true, MissingChoice::Keep)
+        missing,
+        [
+            ("m2", MissingChoice::Keep, true),
+            ("m3", MissingChoice::Remove, false),
+            ("m4", MissingChoice::Keep, false)
+        ]
     );
-    s.apply_import(&v2, &all_remove).unwrap();
+    s.apply_import(&v3, &all_remove).unwrap();
     assert_eq!(s.note("t/merge:m2").unwrap().status, RecordStatus::Live);
+    assert_eq!(s.note("t/merge:m3").unwrap().status, RecordStatus::Archived);
+    assert_eq!(s.card("t/merge:m3:").unwrap().status, RecordStatus::Deleted);
+    let m4 = s.note("t/merge:m4").unwrap();
+    assert_eq!((m4.status, m4.keep), (RecordStatus::Live, true));
 
     // A removed note can be restored with its cards' scheduling and history.
     let ch = s.restore_note("t/merge:m1").unwrap();
@@ -306,15 +343,25 @@ fn note_type_changes_map_cards() {
   - {id: t1, type: cloze, text: '<span data-cloze="c1">A</span> <span data-cloze="c2">B</span>'}
   - {id: b1, type: prompt_response, prompt: P, answer: A}
   - {id: e1, type: prompt_response, prompt: P, answer: A}
+  - {id: e2, type: prompt_response, prompt: P, answer: A}
 "#),
         &ImportChoices::default(),
     );
-    for c in ["t/merge:t1:c1", "t/merge:b1:", "t/merge:e1:"] {
+    for c in [
+        "t/merge:t1:c1",
+        "t/merge:t1:c2",
+        "t/merge:b1:",
+        "t/merge:e1:",
+        "t/merge:e2:",
+    ] {
         answer(&mut s, c, Grade::Easy);
     }
     set_answer(&mut s, "t/merge:e1", "L");
+    set_answer(&mut s, "t/merge:e2", "L");
     let before = snapshot(&mut s, &["t/merge:t1:c1", "t/merge:b1:", "t/merge:e1:"]);
     let b1_history = history(&s, "t/merge:b1:");
+    let t1_c2 = snapshot(&mut s, &["t/merge:t1:c2"]);
+    let e2 = snapshot(&mut s, &["t/merge:e2:"]);
 
     let mut v2 = v(r#"
   - id: t1
@@ -325,15 +372,18 @@ fn note_type_changes_map_cards() {
       - {id: m9, answer: B, shapes: [{kind: rect, x: 0, y: 0, w: 1, h: 1}]}
   - {id: b1, type: cloze, text: '<span data-cloze="c1">A</span>'}
   - {id: e1, type: cloze, text: '<span data-cloze="c1">A</span>'}
+  - {id: e2, type: cloze, text: '<span data-cloze="c1">A</span>'}
 "#);
     v2.insert("assets/images/i.webp".into(), image_bytes());
     let v2 = prepare(&v2);
+    // e2: the learner takes the package version of the whole note.
     let choices = ImportChoices {
         type_maps: [(
             "b1".to_string(),
             BTreeMap::from([(String::new(), "c1".to_string())]),
         )]
         .into(),
+        note_conflicts: [("e2".to_string(), Pick::Package)].into(),
         ..Default::default()
     };
     let pv = s.preview_import(&v2, &choices).unwrap();
@@ -352,6 +402,11 @@ fn note_type_changes_map_cards() {
         (e1.conflicts[0].field.as_str(), e1.conflicts[0].chosen),
         ("*", Pick::Learner)
     );
+    let e2_up = upd("e2");
+    assert_eq!(
+        (e2_up.conflicts[0].field.as_str(), e2_up.conflicts[0].chosen),
+        ("*", Pick::Package)
+    );
 
     s.apply_import(&v2, &choices).unwrap();
     assert_eq!(
@@ -359,10 +414,11 @@ fn note_type_changes_map_cards() {
         NoteType::Occlusion
     );
     assert_eq!(s.card("t/merge:t1:c1").unwrap().status, RecordStatus::Live);
-    assert_eq!(
-        s.card("t/merge:t1:c2").unwrap().status,
-        RecordStatus::Deleted
-    );
+    // The unmapped old card was answered: archived with its schedule and
+    // history, not deleted.
+    let mut archived = t1_c2.clone();
+    archived[0].1.status = RecordStatus::Archived;
+    assert_eq!(snapshot(&mut s, &["t/merge:t1:c2"]), archived);
     assert_eq!(phase(&mut s, "t/merge:t1:m9"), Phase::New);
     // The mapped card moved its scheduling and history.
     assert_eq!(history(&s, "t/merge:b1:c1"), b1_history);
@@ -378,6 +434,17 @@ fn note_type_changes_map_cards() {
         NoteType::PromptResponse
     );
     assert_eq!(answer_of(&s, "t/merge:e1"), "L");
+    // e2 took the package: a cloze now; its answered old card is archived
+    // with its history; the new card is new.
+    assert_eq!(
+        s.note("t/merge:e2").unwrap().note.note_type(),
+        NoteType::Cloze
+    );
+    let mut archived = e2.clone();
+    archived[0].1.status = RecordStatus::Archived;
+    assert_eq!(snapshot(&mut s, &["t/merge:e2:"]), archived);
+    assert_eq!(phase(&mut s, "t/merge:e2:c1"), Phase::New);
+    assert!(history(&s, "t/merge:e2:c1").is_empty());
     // An import never changes scheduling or review history.
     assert_eq!(
         snapshot(&mut s, &["t/merge:t1:c1", "t/merge:e1:"]),
@@ -466,11 +533,17 @@ fn new_card_order_follows_the_latest_package() {
     );
     answer(&mut s, "t/merge:o1:", Grade::Easy);
     let o1 = snapshot(&mut s, &["t/merge:o1:"]);
-    import(
-        &mut s,
-        &v(&["o3", "o4", "o2", "o1"].map(note).concat()),
-        &ImportChoices::default(),
-    );
+    let v2 = v(&["o3", "o4", "o2", "o1"].map(note).concat());
+    // A new position is not a content update.
+    let pv = s
+        .preview_import(&prepare(&v2), &ImportChoices::default())
+        .unwrap();
+    assert!(pv.updated.is_empty(), "{pv:#?}");
+    assert_eq!(pv.added, ["o4"]);
+    let mut unchanged = pv.unchanged.clone();
+    unchanged.sort();
+    assert_eq!(unchanged, ["o1", "o2", "o3"]);
+    import(&mut s, &v2, &ImportChoices::default());
     assert_eq!(
         queue_ids(&mut s, &all()),
         ["t/merge:o3:", "t/merge:o4:", "t/merge:o2:"]
@@ -557,7 +630,8 @@ fn a_matching_deck_id_with_another_title_imports_as_a_separate_deck() {
 #[test]
 fn a_note_over_512_kib_is_refused_at_the_preview() {
     let (mut s, _clock) = new_store();
-    let big = "word ".repeat(120_000);
+    // 525,000 bytes: just over 512 KiB (524,288).
+    let big = "word ".repeat(105_000);
     let notes = format!(
         "  - {{id: small, type: prompt_response, prompt: Q, answer: A}}\n  - {{id: huge-one, type: prompt_response, prompt: Q, answer: '{big}'}}\n"
     );
@@ -568,4 +642,270 @@ fn a_note_over_512_kib_is_refused_at_the_preview() {
     assert!(m.contains("`huge-one`") && !m.contains("`small`"), "{m}");
     assert!(s.apply_import(&p, &Default::default()).is_err());
     assert!(s.decks().unwrap().is_empty());
+}
+
+/// An accepted rename moves each card's scheduling and history to the card
+/// of the new note with the same variant ID, not the same position: the
+/// note lists c2 before c1, and only c2 was answered.
+#[test]
+fn an_accepted_rename_matches_cards_by_variant_id() {
+    let (mut s, _clock) = new_store();
+    let text = r#"'<span data-cloze="c2">A</span> <span data-cloze="c1">B</span>'"#;
+    import(
+        &mut s,
+        &v(&format!("  - {{id: old, type: cloze, text: {text}}}\n")),
+        &ImportChoices::default(),
+    );
+    answer(&mut s, "t/merge:old:c2", Grade::Easy);
+    let old_c2 = row(&mut s, "t/merge:old:c2");
+    let old_c2_history = history(&s, "t/merge:old:c2");
+    let v2 = prepare(&v(&format!("  - {{id: new, type: cloze, text: {text}}}\n")));
+    let r = s.apply_import(&v2, &ImportChoices::default()).unwrap();
+    assert_eq!(r.preview.renames.len(), 1);
+    assert!(r.preview.renames[0].accepted);
+    let new_c2 = row(&mut s, "t/merge:new:c2");
+    assert_eq!(
+        (new_c2.phase, new_c2.due, new_c2.reps, new_c2.interval_days),
+        (old_c2.phase, old_c2.due, old_c2.reps, old_c2.interval_days)
+    );
+    assert_eq!(history(&s, "t/merge:new:c2"), old_c2_history);
+    assert_eq!(phase(&mut s, "t/merge:new:c1"), Phase::New);
+    assert!(history(&s, "t/merge:new:c1").is_empty());
+}
+
+/// A card archived by an earlier import (its variant was removed) comes
+/// back when the package has the variant again: listed as restored, live,
+/// with the schedule and history it had.
+#[test]
+fn an_archived_card_is_restored_when_its_variant_returns() {
+    let (mut s, _clock) = new_store();
+    let with = "  - {id: r, type: prompt_response, prompt: P, answer: A, reverse: A}\n";
+    let without = "  - {id: r, type: prompt_response, prompt: P, answer: A}\n";
+    let rev = "t/merge:r:reverse";
+    import(&mut s, &v(with), &ImportChoices::default());
+    answer(&mut s, rev, Grade::Good);
+    let before = snapshot(&mut s, &[rev]);
+    let h = history(&s, rev);
+
+    import(&mut s, &v(without), &ImportChoices::default());
+    assert_eq!(s.card(rev).unwrap().status, RecordStatus::Archived);
+
+    let v3 = prepare(&v(with));
+    let pv = s.preview_import(&v3, &ImportChoices::default()).unwrap();
+    assert_eq!(pv.cards.restored, [rev.to_string()], "{:#?}", pv.cards);
+    assert!(pv.cards.new.is_empty(), "{:#?}", pv.cards);
+    s.apply_import(&v3, &ImportChoices::default()).unwrap();
+    assert_eq!(s.card(rev).unwrap().status, RecordStatus::Live);
+    assert_eq!(snapshot(&mut s, &[rev]), before);
+    assert_eq!(history(&s, rev), h);
+}
+
+/// A note that an earlier import removed (Remove) and that the package
+/// contains again is updated and restored: its answered card keeps its
+/// schedule, its never answered card is new again.
+#[test]
+fn a_removed_note_comes_back_when_the_package_has_it_again() {
+    let (mut s, _clock) = new_store();
+    let m1 = r#"  - {id: m1, type: cloze, text: '<span data-cloze="c1">A</span> <span data-cloze="c2">B</span>'}
+"#;
+    let k1 = "  - {id: k1, type: prompt_response, prompt: K, answer: A}\n";
+    import(&mut s, &v(&format!("{m1}{k1}")), &ImportChoices::default());
+    answer(&mut s, "t/merge:m1:c1", Grade::Good);
+    let c1 = snapshot(&mut s, &["t/merge:m1:c1"]);
+    let h = history(&s, "t/merge:m1:c1");
+    let remove = ImportChoices {
+        missing: [("m1".to_string(), MissingChoice::Remove)].into(),
+        ..Default::default()
+    };
+    import(&mut s, &v(k1), &remove);
+    assert_eq!(s.note("t/merge:m1").unwrap().status, RecordStatus::Archived);
+
+    let v3 = prepare(&v(&format!("{m1}{k1}")));
+    let pv = s.preview_import(&v3, &ImportChoices::default()).unwrap();
+    let u = pv
+        .updated
+        .iter()
+        .find(|u| u.note_id == "m1")
+        .unwrap_or_else(|| panic!("m1 not updated: {pv:#?}"));
+    assert!(u.restored, "{u:#?}");
+    s.apply_import(&v3, &ImportChoices::default()).unwrap();
+    assert_eq!(s.note("t/merge:m1").unwrap().status, RecordStatus::Live);
+    assert_eq!(snapshot(&mut s, &["t/merge:m1:c1"]), c1);
+    assert_eq!(history(&s, "t/merge:m1:c1"), h);
+    let c2 = row(&mut s, "t/merge:m1:c2");
+    assert_eq!((c2.status, c2.phase), (RecordStatus::Live, Phase::New));
+    assert_eq!(s.device().check_local_view().unwrap(), None);
+}
+
+/// An update replaces an asset whose bytes changed and removes an asset
+/// that no note references any more; the preview lists both with sizes.
+#[test]
+fn assets_are_replaced_and_removed() {
+    let (mut s, _clock) = new_store();
+    let fixtures =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../deck/tests/fixtures/assets");
+    let a1 = image_bytes();
+    let a2 = std::fs::read(fixtures.join("still.webp")).unwrap();
+    let b = std::fs::read(fixtures.join("still.png")).unwrap();
+    assert_ne!(a1, a2);
+    let note = |media: &str| {
+        format!(
+            r#"  - id: pic
+    type: prompt_response
+    prompt:
+      - html: P
+        media:
+{media}    answer: A
+"#
+        )
+    };
+    let a_ref = "          - {kind: image, src: assets/images/a.webp, alt: A}\n";
+    let b_ref = "          - {kind: image, src: assets/images/b.png, alt: B}\n";
+    let mut v1 = v(&note(&format!("{a_ref}{b_ref}")));
+    v1.insert("assets/images/a.webp".into(), a1);
+    v1.insert("assets/images/b.png".into(), b.clone());
+    import(&mut s, &v1, &ImportChoices::default());
+    assert_eq!(s.note("t/merge:pic").unwrap().assets.len(), 2);
+
+    let mut v2 = v(&note(a_ref));
+    v2.insert("assets/images/a.webp".into(), a2.clone());
+    let v2 = prepare(&v2);
+    let pv = s.preview_import(&v2, &ImportChoices::default()).unwrap();
+    let change = |path: &str, size: usize| AssetChange {
+        path: path.into(),
+        size: size as u64,
+    };
+    assert!(pv.assets.added.is_empty(), "{:#?}", pv.assets);
+    assert_eq!(
+        pv.assets.replaced,
+        [change("assets/images/a.webp", a2.len())]
+    );
+    assert_eq!(pv.assets.removed, [change("assets/images/b.png", b.len())]);
+    s.apply_import(&v2, &ImportChoices::default()).unwrap();
+    let n = s.note("t/merge:pic").unwrap();
+    let paths: Vec<&String> = n.assets.keys().collect();
+    assert_eq!(paths, ["assets/images/a.webp"]);
+    let sha = &v2.assets["assets/images/a.webp"].sha256;
+    assert_eq!(&n.assets["assets/images/a.webp"].sha256, sha);
+    assert_eq!(s.get_media(sha).unwrap(), Some(a2));
+    assert!(s.missing_media().unwrap().is_empty());
+}
+
+/// A note the learner created with an ID the package also has: the whole
+/// note is one conflict. By default the learner version stays; with the
+/// package version the note gets a base, so a later package change to
+/// another field merges without a conflict.
+#[test]
+fn a_learner_note_with_a_package_id_is_one_conflict() {
+    let (mut s, _clock) = new_store();
+    import(
+        &mut s,
+        &v("  - {id: p1, type: prompt_response, prompt: P, answer: A}\n"),
+        &ImportChoices::default(),
+    );
+    for id in ["x1", "x2"] {
+        s.create_note(D, basic(id, "mine q", "mine a"), &Default::default())
+            .unwrap();
+    }
+    let v2 = prepare(&v(r#"
+  - {id: p1, type: prompt_response, prompt: P, answer: A}
+  - {id: x1, type: prompt_response, prompt: Q2, answer: A2}
+  - {id: x2, type: prompt_response, prompt: Q2, answer: A2}
+"#));
+    let choices = ImportChoices {
+        note_conflicts: [("x2".to_string(), Pick::Package)].into(),
+        ..Default::default()
+    };
+    let pv = s.preview_import(&v2, &choices).unwrap();
+    let created: Vec<(&str, &str, Pick)> = pv
+        .learner_created
+        .iter()
+        .map(|u| {
+            assert_eq!(u.conflicts.len(), 1, "{u:#?}");
+            (
+                u.note_id.as_str(),
+                u.conflicts[0].field.as_str(),
+                u.conflicts[0].chosen,
+            )
+        })
+        .collect();
+    assert_eq!(
+        created,
+        [("x1", "*", Pick::Learner), ("x2", "*", Pick::Package)]
+    );
+    s.apply_import(&v2, &choices).unwrap();
+    assert_eq!(answer_of(&s, "t/merge:x1"), "mine a");
+    assert_eq!(answer_of(&s, "t/merge:x2"), "A2");
+    let x2 = s.note("t/merge:x2").unwrap();
+    assert!(x2.imported);
+    assert_eq!(pr(&x2.note).prompt[0].html.as_deref(), Some("Q2"));
+
+    let v3 = prepare(&v(r#"
+  - {id: p1, type: prompt_response, prompt: P, answer: A}
+  - {id: x1, type: prompt_response, prompt: Q2, answer: A2}
+  - {id: x2, type: prompt_response, prompt: Q2, answer: A2, hint: H}
+"#));
+    let pv = s.preview_import(&v3, &ImportChoices::default()).unwrap();
+    assert!(
+        pv.learner_created.iter().all(|u| u.note_id != "x2"),
+        "{pv:#?}"
+    );
+    let u = pv
+        .updated
+        .iter()
+        .find(|u| u.note_id == "x2")
+        .unwrap_or_else(|| panic!("x2 not updated: {pv:#?}"));
+    assert_eq!(u.package_fields, ["hint"]);
+    assert!(u.conflicts.is_empty(), "{u:#?}");
+    s.apply_import(&v3, &ImportChoices::default()).unwrap();
+    let x2 = s.note("t/merge:x2").unwrap().note;
+    assert_eq!(pr(&x2).hint.as_ref().unwrap()[0].html.as_deref(), Some("H"));
+    assert_eq!(pr(&x2).answer[0].html.as_deref(), Some("A2"));
+}
+
+/// Formatting-only changes (comments, key order, flow or block style,
+/// quoting) are not changes: no update and no event.
+#[test]
+fn a_formatting_only_change_is_no_update() {
+    let (mut s, _clock) = new_store();
+    import(
+        &mut s,
+        &v(r#"
+  - {id: f1, type: prompt_response, prompt: P, answer: A, hint: H, tags: [x, y]}
+  - {id: f2, type: cloze, text: '<span data-cloze="c1">A</span> B', extra: E}
+"#),
+        &ImportChoices::default(),
+    );
+    let mut f = deck::Files::new();
+    f.insert(
+        "deck.yaml".into(),
+        format!("# The same deck.\ntitle: Merge\nid: {D}\nformat: open-deck\n").into_bytes(),
+    );
+    f.insert(
+        "notes/notes.yaml".into(),
+        br#"# Comments, key order, block style, and other quotes.
+notes:
+  - answer: A  # the answer
+    tags:
+      - x
+      - y
+    hint: "H"
+    prompt: P
+    type: prompt_response
+    id: f1
+
+  - extra: E
+    text: "<span data-cloze=\"c1\">A</span> B"
+    type: cloze
+    id: f2
+"#
+        .to_vec(),
+    );
+    let pv = s
+        .preview_import(&prepare(&f), &ImportChoices::default())
+        .unwrap();
+    assert!(pv.added.is_empty() && pv.updated.is_empty(), "{pv:#?}");
+    assert_eq!(pv.unchanged, ["f1", "f2"]);
+    assert!(pv.deck_fields.is_empty(), "{pv:#?}");
+    assert_eq!(pv.events, 0, "{pv:#?}");
 }

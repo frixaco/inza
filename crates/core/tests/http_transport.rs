@@ -162,33 +162,6 @@ impl HttpClient for Fake {
 }
 
 #[test]
-fn http_transport_syncs_two_devices() {
-    let clock = Arc::new(AtomicI64::new(T0));
-    let server = Rc::new(RefCell::new(Server::new(
-        MemServerStore::new(schema::CARD, Epoch([1; 16])),
-        core_hooks(),
-        ServerConfig::default(),
-    )));
-    let seen = Rc::new(RefCell::new(Vec::new()));
-    let mut t = HttpTransport::new(Fake {
-        server: server.clone(),
-        media: Default::default(),
-        seen: seen.clone(),
-    });
-    let mut a = Store::open_in_memory(TestEnv::new(clock.clone(), 1)).unwrap();
-    let mut b = Store::open_in_memory(TestEnv::new(clock, 2)).unwrap();
-    let files =
-        deck::load_dir(Path::new(env!("CARGO_MANIFEST_DIR")).join("../deck/tests/fixtures/kaishi"))
-            .unwrap();
-    a.apply_import(&import::prepare(&files).unwrap(), &ImportChoices::default())
-        .unwrap();
-    assert!(a.sync(&mut t).unwrap().done);
-    assert!(b.sync(&mut t).unwrap().done);
-    assert_eq!(b.deck_notes("example/kaishi", false).unwrap().len(), 6);
-    assert!(seen.borrow().iter().any(|r| r == "POST /v1/sync"));
-}
-
-#[test]
 fn media_upload_prefetch_and_on_demand() {
     let clock = Arc::new(AtomicI64::new(T0));
     let server = Rc::new(RefCell::new(Server::new(
@@ -197,10 +170,11 @@ fn media_upload_prefetch_and_on_demand() {
         ServerConfig::default(),
     )));
     let media = Rc::new(RefCell::new(Media::default()));
+    let seen = Rc::new(RefCell::new(Vec::new()));
     let mut t = HttpTransport::new(Fake {
         server,
         media: media.clone(),
-        seen: Default::default(),
+        seen: seen.clone(),
     });
     let mut a = Store::open_in_memory(TestEnv::new(clock.clone(), 1)).unwrap();
     let files =
@@ -238,6 +212,8 @@ fn media_upload_prefetch_and_on_demand() {
     // then the prefetch of cards due soon (every fixture card is new).
     let mut b = Store::open_in_memory(TestEnv::new(clock, 2)).unwrap();
     assert!(b.sync(&mut t).unwrap().done);
+    assert!(seen.borrow().iter().any(|r| r == "POST /v1/sync"));
+    assert_eq!(b.deck_notes("example/kaishi", false).unwrap().len(), 6);
     let missing = b.missing_media().unwrap();
     assert_eq!(missing.len(), blobs - 1);
     let st = b.media_status().unwrap();

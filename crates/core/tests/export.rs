@@ -48,6 +48,7 @@ fn export_keeps_every_id_and_personal_only_on_request() {
     n.personal = Some(vec![inza_core::deck::Part::html("my mnemonic")]);
     s.edit_note("t/exp:r", n, &Default::default(), &Default::default())
         .unwrap();
+    set_answer(&mut s, "t/exp:r", "learner back");
     s.create_note(
         "t/exp",
         cloze("own", r#"<span data-cloze="k9">x</span>"#),
@@ -75,6 +76,8 @@ fn export_keeps_every_id_and_personal_only_on_request() {
         assert_eq!(fresh.deck("t/exp").unwrap().title, "Export");
         let personal = fresh.note("t/exp:r").unwrap().note.personal;
         assert_eq!(personal.is_some(), include_personal);
+        // The export has the learner's answer, not the package base.
+        assert_eq!(answer_of(&fresh, "t/exp:r"), "learner back");
         assert!(fresh.missing_media().unwrap().is_empty());
     }
 

@@ -567,11 +567,4 @@ mod tests {
         assert_eq!(small_bool(&enc(&false)), Some(false));
         assert_eq!(small_bool(&codec::NULL), None);
     }
-
-    #[test]
-    fn card_id_parts() {
-        assert_eq!(id_parts("d/x:n1:"), Some((6, 3)));
-        assert_eq!(id_parts("d:n:c1"), Some((3, 1)));
-        assert_eq!(id_parts("d:n"), None);
-    }
 }

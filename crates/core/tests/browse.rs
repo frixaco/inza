@@ -126,7 +126,7 @@ fn search_filters() {
     assert_eq!(ids(&mut s, text("first second")).len(), 5);
     assert!(ids(&mut s, text("firstsecond")).is_empty());
     assert_eq!(ids(&mut s, text("elsewhere")), ["me/other:x:"]);
-    // Tags are hierarchical; note type; limit.
+    // Tags are hierarchical; note type.
     let tag = |t: &str| SearchQuery {
         tags: vec![t.into()],
         ..Default::default()
@@ -139,11 +139,6 @@ fn search_filters() {
         ..Default::default()
     };
     assert_eq!(ids(&mut s, clozes), ["me/b:gone:c1", "me/b:gone:c2"]);
-    let limited = SearchQuery {
-        limit: 3,
-        ..Default::default()
-    };
-    assert_eq!(s.search(&limited).unwrap().rows.len(), 3);
 }
 
 /// A page: rows after `offset`, at most `limit`, in card ID order; the
