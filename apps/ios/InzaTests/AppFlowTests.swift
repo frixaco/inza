@@ -1,6 +1,6 @@
 // The app's own logic on the real core: Browse paging, deck options, the
-// archive, the import choices it sends, the editor's errors, and the time
-// zone setting.
+// archive, deleting a deck, export, the import choices it sends, the
+// editor's errors, and the time zone setting.
 
 import InzaCardView
 import UIKit
@@ -144,6 +144,50 @@ final class AppFlowTests: XCTestCase {
         try await core.restoreDeck("example/kaishi")
         let back = try await core.queue(decks: []).counts.new
         XCTAssertEqual(back, 7)
+    }
+
+    /// A deleted deck leaves the deck list, study and the archive; its
+    /// answered card does not come back to study.
+    func testDeletedDeckLeavesTheListAndTheArchive() async throws {
+        let copy = try await importSeparateCopy()
+        let card = try await core.queue(decks: [copy]).main[0].cardId
+        _ = try await core.answer(card: card, grade: 3, durationMs: 1000, decks: [copy])
+        try await core.deleteDeck(copy)
+        let rows = try await DeckListViewController.rows(core)
+        XCTAssertEqual(rows.map(\.deck.id), ["example/kaishi"])
+        let archive = try await ArchiveViewController.load(core)
+        XCTAssertTrue(archive.isEmpty, "\(archive.decks.map(\.id)) \(archive.notes.map(\.deck.id))")
+        let all = try await core.queue(decks: []).counts
+        let other = try await core.queue(decks: ["example/kaishi"]).counts
+        XCTAssertEqual(all, other, "only the other deck is in study")
+    }
+
+    // MARK: Export
+
+    /// Export writes the stored deck as a package with every ID kept; the
+    /// learner's `personal` goes in only when chosen (DECK §11).
+    func testExportKeepsIDsAndPersonalOnlyWhenChosen() async throws {
+        let key = "example/kaishi:oxygen"
+        let view = try await core.note(key: key)
+        var note = try XCTUnwrap(view["note"])
+        note["prompt"] = [["html": "Edited before the export?"]]
+        note["personal"] = [["html": "O as in oxygen"]]
+        try await core.editNote(key: key, note: note)
+        let cards = Set(try await core.search(SearchQuery(deck: "example/kaishi")).rows.map { "\($0.noteKey) \($0.variant)" })
+        XCTAssertEqual(cards.count, 7)
+
+        for personal in [false, true] {
+            let zip = dir.appendingPathComponent("export-\(personal).zip")
+            try await core.exportZip(deck: "example/kaishi", includePersonal: personal).write(to: zip)
+            let other = makeCore(in: dir, name: "other-\(personal).sqlite")
+            let deck = try await other.applyImport(try prepareImport(path: zip.path))
+            XCTAssertEqual(deck, "example/kaishi")
+            let imported = Set(try await other.search(SearchQuery(deck: deck)).rows.map { "\($0.noteKey) \($0.variant)" })
+            XCTAssertEqual(imported, cards, "every note and card ID kept")
+            let saved = try await other.note(key: key)["note"]
+            XCTAssertEqual(saved?["prompt"]?.editableHTML, "Edited before the export?", "the stored deck, not the package")
+            XCTAssertEqual(saved?["personal"]?.editableHTML, personal ? "O as in oxygen" : nil)
+        }
     }
 
     func testNotePreviewStripsMarkup() {

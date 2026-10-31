@@ -152,6 +152,7 @@ for t in $targets; do
   log="$derived/test-$t.log"
   mkdir -p "$derived"
   echo "Testing on $t ($id); log: $log"
+  started=$(date +%s)
   # shellcheck disable=SC2086
   if xcodebuild -project Inza.xcodeproj -scheme Inza -destination "id=$id" -derivedDataPath "$derived" \
       -jobs "${INZA_IOS_JOBS:-4}" -parallel-testing-enabled NO \
@@ -165,9 +166,7 @@ for t in $targets; do
   # The line after each bundle's result is that bundle's total.
   summary=$(awk "/^Test Suite '.*\.xctest' (passed|failed)/ { split(\$3, a, \"'\"); getline; sub(/^[[:space:]]*/, \"\"); print \"  \" a[2] \": \" \$0 }" "$log")
   skipped=$(grep -c "' skipped" "$log" || true)
-  # Known core bugs, marked XCTExpectFailure (xcodebuild prints each twice).
-  expected=$(grep "^XCTExpectFailure: matcher accepted" "$log" | sort -u | wc -l | tr -d ' ')
-  echo "$t: $result; skipped: $skipped; expected failures: $expected"
+  echo "$t: $result in $(($(date +%s) - started)) s; skipped: $skipped"
   echo "${summary:-  no tests ran}"
 done
 exit $status
