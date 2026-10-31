@@ -16,27 +16,6 @@ import XCTest
 
 @MainActor
 final class PerformanceTests: XCTestCase {
-    nonisolated(unsafe) private static var big: (dir: URL, core: AppCore, deck: String)?
-
-    override class func tearDown() {
-        if let dir = big?.dir { try? FileManager.default.removeItem(at: dir) }
-        big = nil
-        super.tearDown()
-    }
-
-    /// 20 000 notes in one deck plus 9 decks of 50, imported once.
-    private func account() async throws -> (core: AppCore, deck: String) {
-        if let b = Self.big { return (b.core, b.deck) }
-        let dir = try temporaryDirectory()
-        let core = makeCore(in: dir)
-        let deck = try await importDeck(at: try writeDeck(in: dir, id: "perf/big", title: "Big", count: 20_000), into: core)
-        for i in 0..<9 {
-            try await importDeck(at: try writeDeck(in: dir, id: "perf/small\(i)", title: "Small \(i)", count: 50), into: core)
-        }
-        Self.big = (dir, core, deck)
-        return (core, deck)
-    }
-
     /// The front of a card whose prompt is `html`.
     private func card(_ html: String) async throws -> Card {
         let dir = try temporaryDirectory()
@@ -119,10 +98,11 @@ final class PerformanceTests: XCTestCase {
     /// intervals), then Good (the answer, which returns the next card and
     /// the counts, the undo label, and the next front).
     func testStudyStep() async throws {
-        let (core, deck) = try await account()
+        let (core, deck) = try await LargeAccount.open()
         final class Current: @unchecked Sendable { var card = "" }
         let current = Current()
-        current.card = try await core.queue(decks: [deck]).main[0].cardId
+        let due = try await core.queue(decks: [deck]).main
+        current.card = try XCTUnwrap(due.first).cardId
         _ = try await core.show(card: current.card, back: false)
         measure(metrics: [XCTClockMetric()], options: options) {
             block {
@@ -139,7 +119,7 @@ final class PerformanceTests: XCTestCase {
     /// The deck list's first numbers (decks and their counts) for the
     /// large account.
     func testDeckListRows() async throws {
-        let (core, _) = try await account()
+        let (core, _) = try await LargeAccount.open()
         measure(metrics: [XCTClockMetric()], options: options) {
             block {
                 let rows = try await DeckListViewController.rows(core)
@@ -152,7 +132,7 @@ final class PerformanceTests: XCTestCase {
     /// loaded), scrolled from top to bottom in steps of 300 pt. Each step
     /// lays out and commits, as a frame of a scroll does.
     func testScrollBrowse() async throws {
-        let (core, _) = try await account()
+        let (core, _) = try await LargeAccount.open()
         let browse = BrowseViewController(deckId: nil)
         browse.core = core
         let nav = UINavigationController(rootViewController: browse)
