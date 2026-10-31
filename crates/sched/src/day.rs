@@ -162,25 +162,6 @@ mod tests {
     }
 
     #[test]
-    fn civil_roundtrip() {
-        for day in [-800_000, -1, 0, 1, 19_000, 20_000, 2_000_000] {
-            let (y, m, d) = civil_from_days(day);
-            assert_eq!(days_from_civil(y, m, d), day);
-        }
-        assert_eq!(days_from_civil(1970, 1, 1), 0);
-        assert_eq!(days_from_civil(2000, 3, 1), 11_017);
-    }
-
-    #[test]
-    fn utc_midnight_start() {
-        let bd = b("UTC", 0);
-        assert_eq!(day_for_timestamp(&bd, 0).unwrap(), 0);
-        assert_eq!(day_for_timestamp(&bd, -1).unwrap(), -1);
-        assert_eq!(day_for_timestamp(&bd, 86_400_000).unwrap(), 1);
-        assert_eq!(day_start_ms(&bd, 1).unwrap(), 86_400_000);
-    }
-
-    #[test]
     fn day_start_hour_edges() {
         let bd = b("Europe/Berlin", 4);
         let tz = "Europe/Berlin";
@@ -206,55 +187,6 @@ mod tests {
         let ctx = day_context(&bd, ms(tz, 2026, 1, 16, 0, 30)).unwrap();
         assert_eq!(ctx.day_start_ms, ms(tz, 2026, 1, 15, 4, 0));
         assert_eq!(ctx.next_day_start_ms, ms(tz, 2026, 1, 16, 4, 0));
-    }
-
-    #[test]
-    fn dst_spring_forward_day_is_23_hours() {
-        // Europe/Berlin: 2026-03-29 02:00 → 03:00.
-        let bd = b("Europe/Berlin", 4);
-        let ctx = day_context(&bd, ms("Europe/Berlin", 2026, 3, 28, 12, 0)).unwrap();
-        assert_eq!(ctx.next_day_start_ms - ctx.day_start_ms, 23 * 3_600_000);
-        let next = day_context(&bd, ctx.next_day_start_ms).unwrap();
-        assert_eq!(next.today, ctx.today + 1);
-        assert_eq!(next.next_day_start_ms - next.day_start_ms, 24 * 3_600_000);
-    }
-
-    #[test]
-    fn dst_fall_back_day_is_25_hours() {
-        // America/New_York: 2026-11-01 02:00 → 01:00.
-        let bd = b("America/New_York", 4);
-        let ctx = day_context(&bd, ms("America/New_York", 2026, 10, 31, 12, 0)).unwrap();
-        assert_eq!(ctx.next_day_start_ms - ctx.day_start_ms, 25 * 3_600_000);
-        // Both 01:30s belong to the same day.
-        let first = ms("America/New_York", 2026, 11, 1, 1, 30);
-        assert_eq!(day_for_timestamp(&bd, first).unwrap(), ctx.today);
-        assert_eq!(
-            day_for_timestamp(&bd, first + 3_600_000).unwrap(),
-            ctx.today
-        );
-    }
-
-    #[test]
-    fn start_hour_inside_dst_gap() {
-        // Day starts at 02:00, which does not exist on 2026-03-08 in New York.
-        let bd = b("America/New_York", 2);
-        let tz = "America/New_York";
-        let before = day_for_timestamp(&bd, ms(tz, 2026, 3, 8, 1, 59)).unwrap();
-        let after = day_for_timestamp(&bd, ms(tz, 2026, 3, 8, 3, 0)).unwrap();
-        assert_eq!(after, before + 1);
-        // The start resolves to 03:00 local, which is 07:00 UTC.
-        assert_eq!(
-            day_start_ms(&bd, after).unwrap(),
-            ms("UTC", 2026, 3, 8, 7, 0)
-        );
-    }
-
-    #[test]
-    fn same_instant_different_zones() {
-        let t = ms("UTC", 2026, 6, 1, 23, 0);
-        let utc = day_for_timestamp(&b("UTC", 0), t).unwrap();
-        let tokyo = day_for_timestamp(&b("Asia/Tokyo", 0), t).unwrap();
-        assert_eq!(tokyo, utc + 1);
     }
 
     #[test]

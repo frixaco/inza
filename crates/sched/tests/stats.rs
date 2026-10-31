@@ -196,22 +196,61 @@ fn training_reviews_are_reviews_on_a_later_day() {
     assert_eq!(training_review_count(&[]), 0);
 }
 
+/// Simulated learners: each card is reviewed on growing intervals and
+/// forgets with a probability that grows with the interval. 8 training
+/// reviews per card.
+fn simulated(cards: usize) -> Vec<CardHistory> {
+    let mut out = vec![];
+    for c in 0..cards {
+        let mut day = 0;
+        let mut ivl = 1;
+        let mut reviews = vec![rv(day, Grade::Good)];
+        for r in 0..8 {
+            day += ivl;
+            let h = fuzz_factor(fuzz_seed(&format!("sim{c}"), r));
+            let forgot = h < 0.04 * ivl as f32 / 3.0;
+            let grade = if forgot { Grade::Again } else { Grade::Good };
+            reviews.push(rv(day, grade));
+            ivl = if forgot { 1 } else { ivl * 3 };
+        }
+        out.push(CardHistory {
+            card_id: format!("sim{c}"),
+            reviews,
+        });
+    }
+    out
+}
+
 #[test]
-fn optimizer_minimum_is_inclusive() {
-    let days = [0, 1, 3, 7, 15, 30, 60, 120, 240];
-    let mut histories: Vec<CardHistory> =
-        (0..50).map(|c| history(&format!("c{c}"), &days)).collect();
-    assert_eq!(training_review_count(&histories), MIN_TRAINING_REVIEWS);
-    let input = |histories: Vec<CardHistory>| OptimizeInput {
+fn optimizer_minimum_is_inclusive_and_keeps_parameters_only_if_log_loss_improves() {
+    let input = |histories: Vec<CardHistory>, current_parameters: Vec<f32>| OptimizeInput {
         histories,
-        current_parameters: vec![],
+        current_parameters,
         num_relearning_steps: 1,
     };
-    let r = optimize_parameters(&input(histories.clone())).unwrap();
+    // Exactly the minimum.
+    let mut histories = simulated(50);
+    assert_eq!(training_review_count(&histories), MIN_TRAINING_REVIEWS);
+    let r = optimize_parameters(&input(histories.clone(), vec![])).unwrap();
     assert_eq!(r.review_count, MIN_TRAINING_REVIEWS);
+    // The simulated learners differ from the defaults, so training helps.
+    assert!(r.improved, "{r:?}");
+    assert_eq!(r.improved, r.log_loss_after < r.log_loss_before);
+    assert_eq!(r.parameters.len(), 21);
+
+    // From the trained parameters, training finds the same parameters
+    // again: the loss before is the first run's loss after, nothing
+    // improves, and the parameters stay the same.
+    let r2 = optimize_parameters(&input(histories.clone(), r.parameters.clone())).unwrap();
+    assert_eq!(r2.log_loss_before, r.log_loss_after);
+    assert_eq!(r2.improved, r2.log_loss_after < r2.log_loss_before);
+    assert!(!r2.improved, "{r2:?}");
+    assert_eq!(r2.parameters, r.parameters);
+
+    // One review fewer than the minimum.
     histories[0].reviews.pop();
     assert_eq!(
-        optimize_parameters(&input(histories)),
+        optimize_parameters(&input(histories, vec![])),
         Err(SchedError::NotEnoughReviews {
             have: MIN_TRAINING_REVIEWS - 1,
             need: MIN_TRAINING_REVIEWS

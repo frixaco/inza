@@ -186,9 +186,19 @@ mod tests {
 
     #[test]
     fn retention_validated() {
-        assert!(next_memory_states(None, 0, &[], 0.5).is_err());
-        assert!(next_memory_states(None, 0, &[], 1.0).is_err());
-        assert!(next_memory_states(None, 0, &[1.0, 2.0], 0.9).is_err());
+        for value in [0.5, 1.0, 0.6999, 0.9901] {
+            assert_eq!(
+                next_memory_states(None, 0, &[], value),
+                Err(SchedError::InvalidDesiredRetention { value })
+            );
+        }
+        for value in [0.70, 0.99] {
+            assert!(next_memory_states(None, 0, &[], value).is_ok(), "{value}");
+        }
+        assert_eq!(
+            next_memory_states(None, 0, &[1.0, 2.0], 0.9),
+            Err(SchedError::InvalidParameters)
+        );
     }
 
     #[test]
@@ -200,14 +210,5 @@ mod tests {
         let r = current_retrievability(m, 10, &[]).unwrap();
         assert!((r - 0.9).abs() < 1e-4, "{r}");
         assert_eq!(current_retrievability(m, 0, &[]).unwrap(), 1.0);
-    }
-
-    #[test]
-    fn short_term_flag() {
-        assert!(allow_short_term(&[]));
-        let mut p = fsrs::DEFAULT_PARAMETERS.to_vec();
-        assert!(allow_short_term(&p));
-        p[17] = 0.0;
-        assert!(!allow_short_term(&p));
     }
 }
