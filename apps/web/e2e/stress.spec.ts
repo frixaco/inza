@@ -1,12 +1,11 @@
-// Stress (pass 3): big decks, many decks, heavy cards. Each test records its
-// numbers as annotations (`numbers`), printed by the list reporter, and
-// fails only on a limit far above the measured value, so a slow machine
-// does not fail it but a regression by an order of magnitude does.
+// Stress (pass 3): many decks and heavy cards; the deck of 20 000 notes is
+// in perf.spec.ts. Each test records its numbers as annotations
+// (`numbers`), printed by the list reporter, and fails only on a limit far
+// above the measured value, so a slow machine does not fail it but a
+// regression by an order of magnitude does.
 
 import { expect, test } from '@playwright/test'
-import { bigDeck, device, front, go, heapMiB, importFolder, manifest, writeDeck } from './helpers'
-
-const BIG = Number(process.env.STRESS_NOTES ?? 20_000)
+import { device, go, importFolder, manifest, writeDeck } from './helpers'
 
 test.describe.configure({ timeout: 300_000 })
 
@@ -52,79 +51,6 @@ test('many decks: the deck list and the palette load in one pass', async ({ brow
   record(`palette with ${N} decks`, pal, 'ms')
   await page.keyboard.press('Escape')
   expect(Math.min(...times)).toBeLessThan(20_000)
-})
-
-test('a deck with tens of thousands of notes: import, deck list, browse, search, study, memory', async ({ browser }) => {
-  const dir = bigDeck(BIG)
-  const { page } = await device(browser)
-  const errors: string[] = []
-  page.on('pageerror', (e) => errors.push(e.message))
-
-  await page.goto('/import')
-  const [, prepare] = await timed(async () => {
-    await page.locator('input[webkitdirectory]').setInputFiles(dir)
-    await expect(page.getByRole('heading', { name: 'Big deck' })).toBeVisible({ timeout: 240_000 })
-  })
-  record(`import ${BIG} notes: read, validate and preview`, prepare, 'ms')
-  const [, apply] = await timed(async () => {
-    await page.getByRole('button', { name: 'Import deck' }).click()
-    await expect(page.getByText(/^Imported /)).toBeVisible({ timeout: 240_000 })
-  })
-  record(`import ${BIG} notes: apply`, apply, 'ms')
-
-  const [, list] = await timed(async () => {
-    await go(page, 'Decks')
-    await expect(page.locator('.deck-row__sub')).toContainText(`${BIG.toLocaleString('en-US')} cards`, { timeout: 60_000 })
-  })
-  record('deck list', list, 'ms')
-
-  // Browse: all cards in one search, one page drawn; scrolling loads more.
-  const total = `${BIG.toLocaleString('en-US')} cards`
-  const [, browse] = await timed(async () => {
-    await go(page, 'Browse')
-    await expect(page.getByText(`200 of ${total}`)).toBeVisible({ timeout: 60_000 })
-  })
-  record(`browse all ${BIG} cards`, browse, 'ms')
-  const [, scroll] = await timed(async () => {
-    while ((await page.locator('table.table tbody tr').count()) < 1_000) await page.mouse.wheel(0, 4_000)
-  })
-  record('browse: scroll until 1,000 rows are loaded', scroll, 'ms')
-  const [, search] = await timed(async () => {
-    await page.getByLabel('Search note text').fill(`Question number ${BIG - 2}`)
-    await expect(page.locator('table.table tbody tr')).toHaveCount(1, { timeout: 60_000 })
-  })
-  record('search one note by text (includes the 200 ms debounce)', search, 'ms')
-  const [, many] = await timed(async () => {
-    await page.getByLabel('Search note text').fill('Fact')
-    await expect(page.getByText(`200 of ${(BIG / 10).toLocaleString('en-US')} cards`)).toBeVisible({ timeout: 60_000 })
-  })
-  record(`search a word in ${BIG / 10} notes (includes the debounce)`, many, 'ms')
-
-  // Study: the first card, then answers.
-  await go(page, 'Decks')
-  await expect(page.locator('.deck-row__sub')).toContainText('cards', { timeout: 60_000 })
-  const [, first] = await timed(async () => {
-    await page.getByRole('link', { name: /^Study Big deck/ }).click()
-    await expect(front(page)).toHaveText('Question number 0', { timeout: 60_000 })
-  })
-  record('study: first card', first, 'ms')
-  const answers = 20
-  const [, answering] = await timed(async () => {
-    for (let i = 0; i < answers; i++) {
-      const before = await front(page).innerText()
-      await page.keyboard.press('Space')
-      await expect(page.getByRole('group', { name: 'Grade' })).toBeVisible()
-      await page.keyboard.press('4')
-      await expect(front(page)).not.toHaveText(before)
-    }
-  })
-  record('study: reveal + answer + next card, mean', answering / answers, 'ms')
-
-  record('page JS heap', await heapMiB(page), 'MiB')
-  const usage = await page.evaluate(async () => (await navigator.storage.estimate()) as StorageEstimate & { usageDetails?: { fileSystem?: number } })
-  record('OPFS database size', (usage.usageDetails?.fileSystem ?? 0) / 2 ** 20, 'MiB')
-  expect(errors).toEqual([])
-  expect(answering / answers).toBeLessThan(5_000)
 })
 
 // ---- heavy cards ----

@@ -143,9 +143,12 @@ export function bigDeck(n: number): string {
 }
 
 /** A device: a browser context with its own OPFS database, and one tab. */
-export async function device(browser: Browser, opts: { slowCoreMs?: number; baseURL?: string } = {}): Promise<{ ctx: BrowserContext; page: Page }> {
+export async function device(browser: Browser, opts: { slowCoreMs?: number; baseURL?: string; clock?: boolean } = {}): Promise<{ ctx: BrowserContext; page: Page }> {
   const ctx = await browser.newContext(opts.baseURL ? { baseURL: opts.baseURL } : {})
   if (opts.slowCoreMs) await slowCore(ctx, opts.slowCoreMs)
+  // A fake clock that runs at real speed until the test moves it on
+  // (`page.clock.fastForward`), so waits of the sync loop take no time.
+  if (opts.clock) await ctx.clock.install()
   const page = await ctx.newPage()
   page.on('pageerror', (e) => console.error(`[page error] ${e.message}`))
   await page.goto('/')
@@ -155,13 +158,16 @@ export async function device(browser: Browser, opts: { slowCoreMs?: number; base
 
 /** Delays every answer of the core worker by `ms` in all tabs of `ctx`
  *  (order is kept), so input that arrives while the app waits for the core
- *  is not a race the test can lose. Call before the first page opens. */
+ *  is not a race the test can lose. Call before the first page opens; a
+ *  page's `window.slowCoreMs` changes the delay of its worker later. */
 export async function slowCore(ctx: BrowserContext, ms: number) {
   await ctx.addInitScript((ms: number) => {
+    const w = window as unknown as { slowCoreMs: number }
+    w.slowCoreMs = ms
     const Base = window.Worker
     window.Worker = class extends Base {
       set onmessage(f: ((e: MessageEvent) => void) | null) {
-        super.onmessage = f && ((e: MessageEvent) => setTimeout(() => f.call(this, e), ms))
+        super.onmessage = f && ((e: MessageEvent) => setTimeout(() => f.call(this, e), w.slowCoreMs))
       }
     }
   }, ms)

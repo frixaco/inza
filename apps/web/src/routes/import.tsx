@@ -49,11 +49,13 @@ function Import() {
     }
   }, [handle])
 
-  const prepare = async (name: string, op: 'prepareZip' | 'prepareFiles', args: Record<string, unknown>) => {
+  /** Reads a package. The error of an earlier package goes away at once,
+   *  before the files are read. */
+  const prepare = async (name: string, op: 'prepareZip' | 'prepareFiles', args: () => Promise<Record<string, unknown>>) => {
     setError(null)
     setStage({ kind: 'reading', name })
     try {
-      const pkg = await core.run<PreparedInfo>(op, args)
+      const pkg = await core.run<PreparedInfo>(op, await args())
       const c: ImportChoices = {}
       const preview = await core.run<ImportPreview>('previewImport', { handle: pkg.handle, choices: c })
       setChoices(c)
@@ -64,12 +66,12 @@ function Import() {
     }
   }
 
-  const onZip = async (f: File) => prepare(f.name, 'prepareZip', { bytes: await f.arrayBuffer() })
-  const onFolder = async (name: string, files: PathFile[]) => prepare(name, 'prepareFiles', { files: await packageFiles(files) })
+  const onZip = (f: File) => prepare(f.name, 'prepareZip', async () => ({ bytes: await f.arrayBuffer() }))
+  const onFolder = (name: string, files: () => Promise<PathFile[]>) => prepare(name, 'prepareFiles', async () => ({ files: await packageFiles(await files()) }))
 
   const onDrop = async (data: DataTransfer) => {
     const entry = [...data.items].map((i) => i.webkitGetAsEntry?.()).find(Boolean)
-    if (entry?.isDirectory) onFolder(entry.name, await entryFiles(entry))
+    if (entry?.isDirectory) onFolder(entry.name, () => entryFiles(entry))
     else if (data.files[0]) onZip(data.files[0])
   }
 
@@ -147,7 +149,7 @@ function Import() {
             onChange={(e) => {
               const fs = [...(e.target.files ?? [])].map((file) => ({ path: file.webkitRelativePath || file.name, file }))
               e.target.value = ''
-              if (fs.length) onFolder(fs[0].path.split('/')[0], fs)
+              if (fs.length) onFolder(fs[0].path.split('/')[0], async () => fs)
             }}
           />
         </div>

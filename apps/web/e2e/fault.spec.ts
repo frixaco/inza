@@ -166,37 +166,63 @@ test('the live socket closes: changes go by POST, and the socket opens again', a
 
 test('a half-open socket (requests go out, nothing comes back) falls back to POST', async ({ browser }) => {
   const name = account('halfopen')
-  const a = await device(browser)
+  const a = await device(browser, { clock: true })
   const b = await device(browser)
   let deaf = false
+  let sent = 0
+  let heard = 0
   await a.ctx.routeWebSocket(/\/v1\/sync\/live/, (ws) => {
     const server = ws.connectToServer()
+    ws.onMessage((m) => {
+      sent++
+      server.send(m)
+    })
     server.onMessage((m) => {
-      if (!deaf) ws.send(m)
+      if (deaf) return
+      heard++
+      ws.send(m)
     })
   })
   await signIn(a.page, name)
   await importFolder(a.page, DECK)
   await expectSynced(a.page)
   await signIn(b.page, name)
+  // A opens the note (a page load), and its new socket has had its first round.
+  const h = heard
+  await a.page.goto(NOTE)
+  await expect.poll(() => heard).toBeGreaterThan(h)
+  await expectSynced(a.page)
   deaf = true
-  const saved = Date.now()
-  await setAnswer(a.page, 'Through a deaf socket')
-  // 2 s debounce + 15 s without an answer, then one POST.
-  await expectAnswer(b.page, 'Through a deaf socket', 40_000)
-  console.log(`[numbers] half-open socket: change reached the other device after ${Date.now() - saved} ms`)
-  await expectSynced(a.page, 20_000)
+  const n = sent
+  let posts = 0
+  await onSync(a.ctx, async (route) => {
+    posts++
+    await route.continue()
+  })
+  await saveField(a.page, 'Answer', 'Through a deaf socket')
+  // After the 2 s debounce the change goes on the socket, and no answer
+  // comes. After 15 s without one (the clock jumps), it goes by POST.
+  await expect.poll(() => sent).toBeGreaterThan(n)
+  expect(posts).toBe(0)
+  await a.page.clock.fastForward('00:16')
+  await expectAnswer(b.page, 'Through a deaf socket')
+  expect(posts).toBeGreaterThan(0)
+  await expectSynced(a.page)
 })
 
 test('a half-open socket on the receiving side: pushes stop, the device still finds out', async ({ browser }) => {
-  test.setTimeout(180_000)
   const name = account('deaf-rx')
   const a = await device(browser)
-  const b = await device(browser)
+  const b = await device(browser, { clock: true })
   let deaf = false
   let heard = 0
+  let sent = 0
   await b.ctx.routeWebSocket(/\/v1\/sync\/live/, (ws) => {
     const server = ws.connectToServer()
+    ws.onMessage((m) => {
+      sent++
+      server.send(m)
+    })
     server.onMessage((m) => {
       if (deaf) return
       heard++
@@ -206,20 +232,24 @@ test('a half-open socket on the receiving side: pushes stop, the device still fi
   await signIn(a.page, name)
   await importFolder(a.page, DECK)
   await signIn(b.page, name)
+  const h = heard
   await b.page.goto('/')
   await expect(b.page.locator('.deck-row')).toHaveCount(1)
-  // B's socket is open and answered; then it hears nothing more.
-  await expect.poll(() => heard).toBeGreaterThan(0)
+  // B's new socket is open and answered; then it hears nothing more.
+  await expect.poll(() => heard).toBeGreaterThan(h)
   await expectSynced(b.page)
-  await b.page.waitForTimeout(1_000)
   deaf = true
-  const t = Date.now()
   await importFolder(a.page, writeDeck({ 'deck.yaml': manifest('e2e/fault-2', 'Second deck'), 'notes/a.yaml': 'notes:\n  - {id: x, type: prompt_response, prompt: X, answer: Y}\n' }))
   await expectSynced(a.page)
-  // B does nothing: no reload, no focus, no input. It must find out by
-  // itself (heartbeat on the socket, then POST).
-  await expect(b.page.locator('.deck-row')).toHaveCount(2, { timeout: 120_000 })
-  console.log(`[numbers] half-open receive: the change reached the deaf device after ${Date.now() - t} ms`)
+  // B does nothing: no reload, no focus, no input. After a minute without
+  // a message its socket gets a round of its own (the heartbeat); after
+  // 15 s more without an answer, a POST brings the change.
+  const n = sent
+  await b.page.clock.fastForward('01:01')
+  await expect.poll(() => sent).toBeGreaterThan(n)
+  await expect(b.page.locator('.deck-row')).toHaveCount(1)
+  await b.page.clock.fastForward('00:16')
+  await expect(b.page.locator('.deck-row')).toHaveCount(2)
 })
 
 // ---- the server restarts ----
@@ -265,7 +295,6 @@ test('the server restarts: devices go offline, keep working, and sync again by t
     // A edits while the server is down: the change stays and waits.
     await setAnswer(a.page, 'Written while the server was down')
     await expect(badge(a.page)).toHaveText(/Offline|Not synced/, { timeout: 15_000 })
-    await a.page.waitForTimeout(3_000)
     await server.start()
     const t = Date.now()
     // Nobody touches either device: backoff and the socket bring them back.
