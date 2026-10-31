@@ -20,8 +20,13 @@ Control API (every answer is JSON):
         mode=cut     forward, then reset the connection after &after=BYTES
                      more bytes in &dir=up (client to server) or down
         mode=delay   wait &ms=MS before each chunk of the connection
+        mode=stall   forward, then stop the connection after &after=BYTES
+                     more bytes in &dir=up or down until /release; the
+                     request reached the server, its reply waits
         match: a substring of the request line ("POST /v1/sync ");
+        min_length: only requests with a body of at least this many bytes
         count: how many requests the rule takes (default 1, -1: no limit)
+    POST /release?route=R       stalled connections go on
     POST /hold?route=R&on=1|0   black hole: the open connections stay open
                      but nothing passes any more (half-open sockets); new
                      connections work
@@ -29,8 +34,9 @@ Control API (every answer is JSON):
     POST /drop?route=R           resets every open connection
     POST /restart                drops every connection and runs
                                  --restart-cmd (restarts the server)
-    POST /reset                  removes every rule, hold and refuse
-    GET  /stats                  connections and matched rules per route
+    POST /reset                  removes every rule, hold, refuse and stall
+    GET  /stats                  connections, matched rules and stalls
+                                 per route
 """
 
 import argparse
@@ -53,6 +59,8 @@ class Conn:
         self.cut = None  # (dir, bytes left)
         self.delay = 0.0
         self.held = False
+        self.stall = None  # (dir, bytes left)
+        self.gate = None  # set while stalled; /release opens it
 
     def abort(self):
         for w in (self.cw, self.sw):
@@ -66,11 +74,11 @@ class Route:
         self.conns = set()
         self.rules = []
         self.refuse = False
-        self.stats = {"connections": 0, "matched": 0, "refused": 0}
+        self.stats = {"connections": 0, "matched": 0, "refused": 0, "stalled": 0}
 
-    def match(self, request_line):
+    def match(self, request_line, length):
         for r in self.rules:
-            if r["match"] in request_line:
+            if r["match"] in request_line and length >= r["min_length"]:
                 if r["count"] > 0:
                     r["count"] -= 1
                 if r["count"] == 0:
@@ -83,6 +91,13 @@ class Route:
         self.rules = []
         self.refuse = False
         self.hold(False)
+        self.release()
+
+    def release(self):
+        for c in self.conns:
+            c.stall = None
+            if c.gate:
+                c.gate.set()
 
     def hold(self, on):
         for c in self.conns:
@@ -98,6 +113,20 @@ async def forward(route, conn, writer, data, direction):
         return  # black hole: dropped, the connection stays open
     if conn.delay:
         await asyncio.sleep(conn.delay)
+    if conn.gate:
+        await conn.gate.wait()
+    if conn.stall and conn.stall[0] == direction:
+        left = conn.stall[1]
+        if len(data) >= left:
+            writer.write(data[:left])
+            await writer.drain()
+            conn.stall = None
+            conn.gate = asyncio.Event()
+            route.stats["stalled"] += 1
+            await conn.gate.wait()
+            data = data[left:]
+        else:
+            conn.stall = (direction, left - len(data))
     if conn.cut and conn.cut[0] == direction:
         left = conn.cut[1]
         if len(data) >= left:
@@ -142,7 +171,7 @@ async def pipe_up(route, conn, cr):
                 headers[k.strip().lower()] = v.strip()
         length = int(headers.get("content-length", "0") or 0)
         raw = "upgrade" in headers.get("connection", "").lower() or "transfer-encoding" in headers
-        rule = route.match(lines[0])
+        rule = route.match(lines[0], length)
         if rule and rule["mode"] == "status":
             while len(buf) < length:
                 buf = await read_more(cr, buf)
@@ -156,6 +185,8 @@ async def pipe_up(route, conn, cr):
             conn.cut = (rule["dir"], rule["after"])
         if rule and rule["mode"] == "delay":
             conn.delay = rule["ms"] / 1000
+        if rule and rule["mode"] == "stall":
+            conn.stall = (rule["dir"], rule["after"])
         await forward(route, conn, conn.sw, head, "up")
         if raw:
             if buf:
@@ -244,10 +275,14 @@ def control_app(routes, restart_cmd):
                     "after": int(q.get("after", "0")),
                     "dir": q.get("dir", "down"),
                     "ms": int(q.get("ms", "0")),
+                    "min_length": int(q.get("min_length", "0")),
                 }
                 route.rules.append(rule)
                 if q.get("drop") == "1":
                     route.drop()  # new requests go on new connections
+                return await answer(cw, 200, {"ok": True})
+            if path == "/release":
+                route.release()
                 return await answer(cw, 200, {"ok": True})
             if path == "/hold":
                 route.hold(q.get("on", "1") == "1")

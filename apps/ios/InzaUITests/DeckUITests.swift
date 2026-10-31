@@ -21,13 +21,13 @@ final class DeckUITests: XCTestCase {
             app.navigationBars["Decks"].buttons["Import"].tap()
             app.buttons["Add the sample deck"].tap()
             let separate = app.buttons["Import as a separate deck"]
-            XCTAssertTrue(separate.waitForExistence(timeout: 30))
+            XCTAssertTrue(separate.appears(within: 30))
             XCTAssertTrue(app.buttons["Update deck"].exists, "the same title defaults to an update")
             separate.tap()
-            XCTAssertTrue(app.buttons["Import deck"].waitForExistence(timeout: 10))
+            XCTAssertTrue(app.buttons["Import deck"].appears(within: 10))
             shot(app, "30-import-separate", appearance)
             app.buttons["Import deck"].tap()
-            XCTAssertTrue(app.buttons["Show answer"].waitForExistence(timeout: 30))
+            XCTAssertTrue(app.buttons["Show answer"].appears(within: 30))
             app.showDecks()
             waitUntil(10, "two decks") { app.deckRow("Kaishi 1.5k").exists && app.cells.count == 2 }
 
@@ -35,13 +35,13 @@ final class DeckUITests: XCTestCase {
             app.deckRow("Kaishi 1.5k").press(forDuration: 1)
             app.buttons["Options"].tap()
             let title = app.textFields["Deck title"]
-            XCTAssertTrue(title.waitForExistence(timeout: 10))
+            XCTAssertTrue(title.appears(within: 10))
             let save = app.buttons["Save options"]
             XCTAssertFalse(save.isEnabled, "nothing changed yet")
             app.replaceText(title, with: "My kaishi")
             XCTAssertTrue(save.isEnabled, "a new title enables Save")
             save.tap()
-            XCTAssertTrue(app.staticTexts["Saved"].waitForExistence(timeout: 10))
+            XCTAssertTrue(app.staticTexts["Saved"].appears(within: 10))
 
             // Options of its own, with 2 new cards a day.
             let split = app.buttons["Separate"]
@@ -52,12 +52,12 @@ final class DeckUITests: XCTestCase {
             let perDay = app.textFields["New cards per day"]
             app.replaceText(perDay, with: "2")
             save.tap()
-            XCTAssertTrue(app.staticTexts["Saved"].waitForExistence(timeout: 10))
+            XCTAssertTrue(app.staticTexts["Saved"].appears(within: 10))
             shot(app, "32-options-own", appearance)
 
             app.showDecks()
             let mine = app.deckRow("My kaishi")
-            XCTAssertTrue(mine.waitForExistence(timeout: 10))
+            XCTAssertTrue(mine.appears(within: 10))
             waitUntil(10, "the renamed deck has 2 new cards") { (mine.value as? String)?.hasPrefix("2 new") == true }
             XCTAssertTrue((app.deckRow("Kaishi 1.5k").value as? String)?.hasPrefix("7 new") == true,
                           "the other deck keeps its options: \(String(describing: app.deckRow("Kaishi 1.5k").value))")
@@ -75,16 +75,16 @@ final class DeckUITests: XCTestCase {
             app.showDecks()
             app.deckRow("Kaishi 1.5k").press(forDuration: 1)
             app.buttons["Archive deck"].tap()
-            XCTAssertTrue(app.staticTexts["No decks yet"].waitForExistence(timeout: 10))
+            XCTAssertTrue(app.staticTexts["No decks yet"].appears(within: 10))
 
             app.decksMenu("Archive")
             let restore = app.buttons["Restore Kaishi 1.5k"]
-            XCTAssertTrue(restore.waitForExistence(timeout: 10))
+            XCTAssertTrue(restore.appears(within: 10))
             shot(app, "34-archive", appearance)
             restore.tap()
-            XCTAssertTrue(app.staticTexts["Nothing archived"].waitForExistence(timeout: 10))
+            XCTAssertTrue(app.staticTexts["Nothing archived"].appears(within: 10))
             app.showDecks()
-            XCTAssertTrue(app.deckRow("Kaishi 1.5k").waitForExistence(timeout: 10))
+            XCTAssertTrue(app.deckRow("Kaishi 1.5k").appears(within: 10))
             XCTAssertTrue((app.deckRow("Kaishi 1.5k").value as? String)?.hasPrefix("7 new") == true)
             app.terminate()
         }
@@ -99,12 +99,12 @@ final class DeckUITests: XCTestCase {
         app.importSampleFromEmptyState()
         app.decksMenu("Browse cards")
         let row = app.staticTexts["Symbol for oxygen?"]
-        XCTAssertTrue(row.waitForExistence(timeout: 10))
+        XCTAssertTrue(row.appears(within: 10))
         let before = app.cells.count
         row.press(forDuration: 1)
         app.buttons["Edit note"].tap()
         let delete = app.buttons["Delete note"]
-        XCTAssertTrue(delete.waitForExistence(timeout: 10))
+        XCTAssertTrue(delete.appears(within: 10))
         delete.tap()
         app.alerts.buttons["Delete"].tap()
         waitUntil(10, "the note left the list") { !row.exists }
@@ -114,7 +114,7 @@ final class DeckUITests: XCTestCase {
         let deck = app.deckRow("Kaishi 1.5k")
         waitUntil(10, "the deck counts one new card less") { (deck.value as? String)?.hasPrefix("6 new") == true }
         app.decksMenu("Archive")
-        XCTAssertTrue(app.staticTexts["Nothing archived"].waitForExistence(timeout: 10))
+        XCTAssertTrue(app.staticTexts["Nothing archived"].appears(within: 10))
         app.terminate()
     }
 
@@ -133,24 +133,24 @@ final class DeckUITests: XCTestCase {
 
         app.decksMenu("Browse cards")
         let row = app.staticTexts["Symbol for oxygen?"]
-        XCTAssertTrue(row.waitForExistence(timeout: 10))
+        XCTAssertTrue(row.appears(within: 10))
         row.press(forDuration: 1)
         app.buttons["Delete review history…"].tap()
-        XCTAssertTrue(app.alerts["Delete review history?"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.alerts["Delete review history?"].appears(within: 5))
         shot(app, "70-delete-history", appearance)
         app.alerts.buttons["Delete history"].tap()
         app.showDecks()
         waitUntil(10, "the card is new again") { (deck.value as? String)?.hasPrefix("7 new, 0 learning") == true }
 
         app.decksMenu("Browse cards")
-        XCTAssertTrue(row.waitForExistence(timeout: 10))
+        XCTAssertTrue(row.appears(within: 10))
         row.press(forDuration: 1)
         app.buttons["Set due date…"].tap()
         let alert = app.alerts["Set due date"]
-        XCTAssertTrue(alert.waitForExistence(timeout: 5))
+        XCTAssertTrue(alert.appears(within: 5))
         alert.textFields.firstMatch.typeText("x")
         alert.buttons["Set"].tap()
-        XCTAssertTrue(app.alerts["Could not set the due date"].waitForExistence(timeout: 5), "a wrong text says why")
+        XCTAssertTrue(app.alerts["Could not set the due date"].appears(within: 5), "a wrong text says why")
         app.alerts.buttons.firstMatch.tap()
 
         row.press(forDuration: 1)
@@ -178,15 +178,24 @@ final class DeckUITests: XCTestCase {
             app.importSampleFromEmptyState()
             app.buttons["Show answer"].tap()
             app.buttons["Good"].tap()
-            XCTAssertTrue(app.cardText(containing: "私").waitForExistence(timeout: 10))
+            XCTAssertTrue(app.cardText(containing: "私").appears(within: 10))
             shot(app, "36-japanese-front", appearance)
             app.buttons["Show answer"].tap()
             let image = app.images["A man introducing himself to three people"]
-            XCTAssertTrue(image.waitForExistence(timeout: 10))
-            RunLoop.current.run(until: Date().addingTimeInterval(1))
+            XCTAssertTrue(image.appears(within: 10))
+            // The answer's parts in order (the reading, ruby, is between
+            // the first two), the image below the example, and no empty
+            // band between one part and the next (a part label is about
+            // 20 pt).
+            let parts = ["I (polite, general)", "はアンです。", "I am Ann.", "Can also be read"].map(app.cardText(containing:))
+            let order = [parts[0], parts[1], image, parts[2], parts[3]].map(\.frame)
+            XCTAssertEqual(order.map(\.minY), order.map(\.minY).sorted(), "the parts in order, the image below the example")
+            for (a, b) in zip(order.dropFirst(), order.dropFirst(2)) {
+                XCTAssertLessThan(b.minY - a.maxY, 64, "an empty band between \(a) and \(b)")
+            }
+            if screenshotDir != nil { RunLoop.current.run(until: Date().addingTimeInterval(1)) }
             shot(app, "37-japanese-back", appearance)
             app.swipeUp()
-            RunLoop.current.run(until: Date().addingTimeInterval(1))
             shot(app, "38-japanese-back-end", appearance)
             app.terminate()
         }

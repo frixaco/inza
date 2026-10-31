@@ -45,13 +45,28 @@ func launch(reset: Bool = true, _ arguments: [String] = [], appearance: String =
     return app
 }
 
-/// Waits up to `timeout` seconds for `condition`.
+/// Waits up to `timeout` seconds for `condition`, checking every 0.1 s.
 @MainActor
 func waitUntil(_ timeout: TimeInterval = 10, _ what: String, _ condition: () -> Bool) {
     let deadline = Date().addingTimeInterval(timeout)
     while !condition() {
         if Date() > deadline { return XCTFail("timed out: \(what)") }
-        RunLoop.current.run(until: Date().addingTimeInterval(0.2))
+        RunLoop.current.run(until: Date().addingTimeInterval(0.1))
+    }
+}
+
+@MainActor
+extension XCUIElement {
+    /// Whether the element exists within `timeout` seconds. It checks at
+    /// once and then every 0.1 s; `waitForExistence` checks first after
+    /// about a second, also when the element is already there.
+    func appears(within timeout: TimeInterval) -> Bool {
+        let deadline = Date().addingTimeInterval(timeout)
+        while !exists {
+            if Date() > deadline { return false }
+            RunLoop.current.run(until: Date().addingTimeInterval(0.1))
+        }
+        return true
     }
 }
 
@@ -61,12 +76,12 @@ extension XCUIApplication {
     /// preview. Study opens.
     func importSampleFromEmptyState() {
         let sample = buttons["Add the sample deck"].firstMatch
-        XCTAssertTrue(sample.waitForExistence(timeout: 15))
+        XCTAssertTrue(sample.appears(within: 15))
         sample.tap()
         let importButton = buttons["Import deck"]
-        XCTAssertTrue(importButton.waitForExistence(timeout: 30))
+        XCTAssertTrue(importButton.appears(within: 30))
         importButton.tap()
-        XCTAssertTrue(buttons["Show answer"].waitForExistence(timeout: 30))
+        XCTAssertTrue(buttons["Show answer"].appears(within: 30))
     }
 
     /// The deck list is on screen: on iPhone, back to it; on iPad it is
@@ -77,7 +92,7 @@ extension XCUIApplication {
             navigationBars.buttons.element(boundBy: 0).tap()
             steps += 1
         }
-        XCTAssertTrue(navigationBars["Decks"].waitForExistence(timeout: 5))
+        XCTAssertTrue(navigationBars["Decks"].appears(within: 5))
     }
 
     /// An item of the deck list's ⋯ menu.
@@ -90,7 +105,7 @@ extension XCUIApplication {
     func openSettings() {
         showDecks()
         navigationBars["Decks"].buttons["Settings"].tap()
-        XCTAssertTrue(staticTexts["Sync"].waitForExistence(timeout: 10))
+        XCTAssertTrue(staticTexts["Sync"].appears(within: 10))
     }
 
     /// The deck row titled `title` (a cell whose label is the title).
@@ -102,7 +117,7 @@ extension XCUIApplication {
     func replaceText(_ element: XCUIElement, with text: String) {
         element.tap()
         element.press(forDuration: 1.1)
-        if menuItems["Select All"].waitForExistence(timeout: 2) {
+        if menuItems["Select All"].appears(within: 2) {
             menuItems["Select All"].tap()
             element.typeText(XCUIKeyboardKey.delete.rawValue)
         } else if let current = element.value as? String, !current.isEmpty {
@@ -210,10 +225,35 @@ struct FaultProxy {
     /// socket) are reset. Online: every fault is removed.
     func offline(_ on: Bool) throws {
         if on {
-            _ = try postJSON(URL(string: "\(control.absoluteString)/refuse?route=server&on=1")!, [:])
-            _ = try postJSON(URL(string: "\(control.absoluteString)/drop?route=server")!, [:])
+            try post("refuse", ["on": "1"])
+            try post("drop")
         } else {
-            _ = try postJSON(URL(string: "\(control.absoluteString)/reset")!, [:])
+            try post("reset")
         }
     }
+
+    /// One control call (see fault-proxy.py) on the server route.
+    @discardableResult
+    func post(_ path: String, _ query: [String: String] = [:]) throws -> [String: Any] {
+        var c = URLComponents(url: control.appendingPathComponent(path), resolvingAgainstBaseURL: false)!
+        c.queryItems = (query.merging(["route": "server"]) { a, _ in a }).map { URLQueryItem(name: $0.key, value: $0.value) }
+        return (try postJSON(c.url!, [:]) as? [String: Any]) ?? [:]
+    }
+
+    /// The import's sync stops in the middle: the live socket is refused,
+    /// so the import goes over POST, and the first request with a large
+    /// body stops until `release`. `up`: halfway through its body (the
+    /// server has nothing yet); `down`: the server stored it, and its reply
+    /// waits.
+    func stallTheFirstLargeSync(_ dir: String) throws {
+        try post("rule", ["mode": "status", "status": "503", "match": "GET /v1/sync/live", "count": "-1"])
+        try post("rule", ["mode": "stall", "match": "POST /v1/sync ", "min_length": "20000", "dir": dir, "after": dir == "up" ? "10000" : "0"])
+    }
+
+    private var stats: [String: Any] { ((try? post("stats"))?["server"] as? [String: Any]) ?? [:] }
+
+    /// Requests that stopped for `release` since the proxy started.
+    var stalled: Int { stats["stalled"] as? Int ?? 0 }
+
+    func release() throws { try post("release") }
 }
