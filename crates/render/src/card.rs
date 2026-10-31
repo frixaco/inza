@@ -518,7 +518,7 @@ fn normalized_html(html: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::input::{Cloze, Part, PromptResponse};
+    use crate::input::{Cloze, PromptResponse};
 
     fn pr(prompt: &str) -> Note {
         Note {
@@ -571,40 +571,6 @@ mod tests {
         };
         assert_eq!(size(&cloze, "c1", Side::Front), FrontSize::Sentence);
         assert_eq!(size(&cloze, "c1", Side::Back), FrontSize::Sentence);
-    }
-
-    #[test]
-    fn reverse_back_hides_only_parts_shown_on_the_front() {
-        let part = |html: &str| Part {
-            label: None,
-            html: Some(html.into()),
-            language: None,
-            media: Vec::new(),
-        };
-        let mut note = pr("p");
-        let NoteBody::PromptResponse(body) = &mut note.body else {
-            unreachable!()
-        };
-        // The first answer part shows nothing, so it has no part node.
-        body.answer = Content {
-            parts: vec![part("<p> </p>"), part("B"), part("<b>R</b>")],
-        };
-        body.reverse = Some(Content::html("<b>R</b>"));
-        let card = render_card(&note, "reverse", Side::Back, &RenderOptions::default()).unwrap();
-        let keys: Vec<&str> = card
-            .answer
-            .iter()
-            .filter_map(|s| match s {
-                Section::Content {
-                    field: Field::Answer,
-                    parts,
-                    ..
-                } => Some(parts.iter().map(|p| p.key.as_str())),
-                _ => None,
-            })
-            .flatten()
-            .collect();
-        assert_eq!(keys, ["answer[1]"]);
     }
 
     #[test]

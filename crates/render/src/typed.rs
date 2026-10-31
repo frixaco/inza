@@ -94,14 +94,6 @@ mod tests {
     }
 
     #[test]
-    fn exact_after_trim_and_nfc() {
-        // "é" decomposed vs composed.
-        let c = compare_typed("  cafe\u{301} ", "café");
-        assert!(c.correct);
-        assert_eq!(c.segments, vec![seg(DiffKind::Same, "café")]);
-    }
-
-    #[test]
     fn marks_differences() {
         let c = compare_typed("der Tsch", "der Tisch");
         assert!(!c.correct);
@@ -132,11 +124,5 @@ mod tests {
         assert_eq!(c.segments, vec![seg(DiffKind::Missing, "moves")]);
         let c = compare_typed("x", "");
         assert_eq!(c.segments, vec![seg(DiffKind::Extra, "x")]);
-        assert!(compare_typed(" ", "").correct);
-    }
-
-    #[test]
-    fn case_matters() {
-        assert!(!compare_typed("o", "O").correct);
     }
 }

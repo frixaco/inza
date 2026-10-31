@@ -141,44 +141,6 @@ fn load(name: &str) -> Note {
     fixture.note
 }
 
-fn json(note: &Note, variant: &str, side: Side) -> String {
-    let card = render_card(note, variant, side, &RenderOptions::default()).unwrap();
-    serde_json::to_string(&card).unwrap()
-}
-
-/// DECK_DESIGN §11: hidden cloze answers are absent, not merely invisible.
-#[test]
-fn hidden_answers_are_absent() {
-    for (fixture, variant, hidden) in [
-        ("03-wa-topic", "c1", &["は"][..]),
-        ("04-de-tisch", "", &["Tisch"]),
-        ("05-rust-move", "c1", &["moves"]),
-        ("10-ruby-in-cloze", "c1", &["私", "わたし"]),
-        ("10-ruby-in-cloze", "c2", &["学生", "がくせい"]),
-        ("15-math", "c1", &["mfrac", "msqrt"]),
-        ("20-cloze-in-code", "c1", &["def"]),
-    ] {
-        let note = load(fixture);
-        let front = json(&note, variant, Side::Front);
-        let back = json(&note, variant, Side::Back);
-        for text in hidden {
-            assert!(
-                !front.contains(text),
-                "{fixture} {variant}: {text} on the front"
-            );
-            assert!(
-                back.contains(text),
-                "{fixture} {variant}: {text} not on the back"
-            );
-        }
-    }
-    // Back-only fields and media are absent on the front.
-    let note = load("02-kaishi-watashi");
-    let front = json(&note, "", Side::Front);
-    assert!(!front.contains("I am Ann."));
-    assert!(!front.contains("watashi.mp3"));
-}
-
 #[test]
 fn unknown_variants_are_errors() {
     let note = load("01-oxygen");
@@ -197,14 +159,4 @@ fn unknown_variants_are_errors() {
         card_variants(&load("07-knee-ligaments")),
         ["acl", "meniscus"]
     );
-}
-
-#[test]
-fn expected_answer_text() {
-    use inza_render::expected_answer;
-    assert_eq!(
-        expected_answer("<ruby>私<rp>(</rp><rt>わたし</rt><rp>)</rp></ruby>"),
-        "私"
-    );
-    assert_eq!(expected_answer(" <b>der</b>\n  Tisch "), "der Tisch");
 }

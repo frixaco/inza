@@ -255,9 +255,8 @@ mod tests {
         // Lines on which the Makefile grammar backtracks for 50 ms each
         // used to take seconds for one card.
         let slow = format!("{}\n", "&".repeat(128)).repeat(200);
-        let start = std::time::Instant::now();
+        assert!(highlight_cost(&slow) > MAX_HIGHLIGHT_COST);
         assert!(highlight(&slow, "makefile").is_empty());
-        assert!(start.elapsed() < std::time::Duration::from_millis(100));
     }
 
     #[test]

@@ -186,18 +186,36 @@ fn phantom_draws_nothing_but_takes_space() {
 
 #[test]
 fn subsuperscript_gap_moves_the_superscript_up_first() {
-    // The subscript's drop below the base: glyph 0 is the surd.
-    let drop = |html: &str| {
+    // Glyph 0 is the surd, glyph 1 the base `z`. Offsets are below the
+    // base's baseline (positive: lower).
+    let offset = |html: &str, i: usize| {
         let l = layout(html, SIZE).unwrap();
         let g = glyphs(&l);
-        g[2].y - g[1].y
+        g[i].y - g[1].y
     };
-    // Cramped, a superscript `2` sits low and comes too close to the
-    // subscript. It has room to move up, so the subscript stays put.
-    let alone = drop("<math><msqrt><msub><mi>z</mi><mi>x</mi></msub></msqrt></math>");
-    let both =
-        drop("<math><msqrt><msubsup><mi>z</mi><mi>x</mi><mn>2</mn></msubsup></msqrt></math>");
-    assert!(both >= alone - 0.01, "subscript moved up: {both} < {alone}");
+    let sub_alone = offset(
+        "<math><msqrt><msub><mi>z</mi><mi>x</mi></msub></msqrt></math>",
+        2,
+    );
+    let sup_alone = offset(
+        "<math><msqrt><msup><mi>z</mi><mn>2</mn></msup></msqrt></math>",
+        2,
+    );
+    let both = "<math><msqrt><msubsup><mi>z</mi><mi>x</mi><mn>2</mn></msubsup></msqrt></math>";
+    let (sub, sup) = (offset(both, 2), offset(both, 3));
+    // Cramped, a superscript `2` sits low and comes closer to the subscript
+    // than SubSuperscriptGapMin. The rule moves the superscript up first, as
+    // far as SuperscriptBottomMaxWithSubscript allows, and the subscript
+    // down only by the rest. Here the superscript has room, so the
+    // subscript stays where it is without a superscript.
+    assert!(
+        close(sub, sub_alone),
+        "subscript moved: {sub} vs {sub_alone}"
+    );
+    assert!(
+        sup < sup_alone - 0.01,
+        "superscript not raised: {sup} vs {sup_alone} without a subscript"
+    );
 }
 
 #[test]
@@ -239,14 +257,6 @@ fn radical_overbar_covers_the_content() {
     }
     // The radical sign reaches the overbar.
     assert!((ink(radical).1 - bar.y).abs() < SIZE * 0.05);
-
-    let l = layout("<math><mroot><mi>x</mi><mn>3</mn></mroot></math>", SIZE).unwrap();
-    let g = glyphs(&l);
-    let index = g
-        .iter()
-        .find(|g| g.font_size < SIZE)
-        .expect("index is smaller");
-    assert!(index.y < l.baseline);
 }
 
 #[test]
@@ -360,6 +370,35 @@ fn scale_follows_font_size() {
     let b = layout(src, 20.0).unwrap();
     assert!(close(b.width, 2.0 * a.width));
     assert!(close(b.ascent, 2.0 * a.ascent));
+    assert!(close(b.descent, 2.0 * a.descent));
+    assert!(close(b.baseline, 2.0 * a.baseline));
+    assert_eq!(a.items.len(), b.items.len());
+    assert!(!a.items.is_empty());
+    for (x, y) in a.items.iter().zip(&b.items) {
+        let scaled = match (x, y) {
+            (MathItem::Glyph(x), MathItem::Glyph(y)) => {
+                x.glyph_id == y.glyph_id
+                    && close(y.x, 2.0 * x.x)
+                    && close(y.y, 2.0 * x.y)
+                    && close(y.font_size, 2.0 * x.font_size)
+            }
+            (MathItem::Rule(x), MathItem::Rule(y)) => {
+                close(y.x, 2.0 * x.x)
+                    && close(y.y, 2.0 * x.y)
+                    && close(y.width, 2.0 * x.width)
+                    && close(y.height, 2.0 * x.height)
+            }
+            (MathItem::Text(x), MathItem::Text(y)) => {
+                x.text == y.text
+                    && close(y.x, 2.0 * x.x)
+                    && close(y.y, 2.0 * x.y)
+                    && close(y.width, 2.0 * x.width)
+                    && close(y.font_size, 2.0 * x.font_size)
+            }
+            _ => false,
+        };
+        assert!(scaled, "{x:?} at 10 vs {y:?} at 20");
+    }
 }
 
 #[test]

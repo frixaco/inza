@@ -3,8 +3,9 @@
 //! which area and order, and what is absent.
 
 use inza_render::{
-    Block, Card, DiffKind, Field, Inline, MaskState, MediaPlacement, Note, RenderOptions, Section,
-    Side, card_variants, compare_typed, expected_answer, render_card,
+    Block, Card, ColorName, DiffKind, Field, Inline, MaskState, MediaPlacement, Note, RenderError,
+    RenderOptions, Section, Side, Style, card_variants, compare_typed, expected_answer,
+    render_card,
 };
 use serde_json::{Value, json};
 
@@ -126,7 +127,7 @@ fn full_pr() -> Note {
             "prompt": [{"html": "PROMPT", "media": [audio("p-both.mp3", "both"), audio("p-back.mp3", "back"), audio("p-front.mp3", "front")]}],
             "answer": [{"html": "ANSWER-1"}, {"html": "REV"}, {"html": "ANSWER-3", "media": [audio("a.mp3", "both")]}],
             "hint": [{"html": "HINT", "media": [audio("hint.mp3", "front")]}],
-            "typed": "ANSWER-1",
+            "typed": "TYPED-ANSWER",
             "reverse": [{"html": "REV", "media": [audio("r-back.mp3", "back")]}]
         }
     }))
@@ -147,7 +148,7 @@ fn forward_card_areas() {
         Some(Section::TypedInput { slot: 0 })
     ));
     assert!(front.answer.is_empty() && front.personal.is_empty());
-    for absent in ["ANSWER-1", "ANSWER-3", "PERSONAL", "REV"] {
+    for absent in ["ANSWER-1", "ANSWER-3", "PERSONAL", "REV", "TYPED-ANSWER"] {
         assert!(!contains(&front, absent), "{absent} on the front");
     }
 
@@ -155,6 +156,9 @@ fn forward_card_areas() {
     // Back: the front's prompt stays; the hint is a front-only field.
     assert_eq!(fields(&back.front), [(Field::Prompt, false)]);
     assert!(matches!(back.front.last(), Some(Section::TypedResults { slots }) if slots == &[0]));
+    // The expected answer is the `typed` field, not the answer.
+    assert_eq!(back.typed.len(), 1);
+    assert_eq!(back.typed[0].expected.as_deref(), Some("TYPED-ANSWER"));
     assert_eq!(fields(&back.answer), [(Field::Answer, false)]);
     // On the forward card every answer part shows, also one equal to reverse.
     assert_eq!(text(&back.answer), "ANSWER-1|REV|ANSWER-3|");
@@ -214,10 +218,11 @@ fn reverse_card_areas() {
 fn reverse_dedup_compares_whole_parts_only() {
     // Only an answer part equal to a whole reverse part is left out; a part
     // that merely contains the reverse text, or differs in markup, stays.
+    // A part that shows nothing has no node; keys keep their note index.
     let n = note(json!({"body": {
         "type": "prompt_response",
         "prompt": "p",
-        "answer": [{"html": "dog"}, {"html": "a dog"}, {"html": "<b>dog</b>"}, {"html": "cat"}],
+        "answer": [{"html": "<p> </p>"}, {"html": "dog"}, {"html": "a dog"}, {"html": "<b>dog</b>"}, {"html": "cat"}],
         "reverse": [{"html": "dog"}, {"html": "cat"}]
     }}));
     let back = render(&n, "reverse", Side::Back);
@@ -235,7 +240,7 @@ fn reverse_dedup_compares_whole_parts_only() {
         })
         .flatten()
         .collect();
-    assert_eq!(keys, ["answer[1]", "answer[2]"]);
+    assert_eq!(keys, ["answer[2]", "answer[3]"]);
 }
 
 #[test]
@@ -377,7 +382,7 @@ fn part_language_is_inherited() {
 #[test]
 fn typed_prompt_response() {
     let n = note(
-        json!({"body": {"type": "prompt_response", "prompt": "table", "answer": "der Tisch", "typed": "der Tisch"}}),
+        json!({"body": {"type": "prompt_response", "prompt": "table", "answer": "der Tisch", "typed": "Tisch"}}),
     );
     let front = render(&n, "", Side::Front);
     // The front never holds the expected answer.
@@ -385,8 +390,10 @@ fn typed_prompt_response() {
     assert_eq!(front.typed[0].expected, None);
     assert!(!contains(&front, "Tisch"));
     let back = render(&n, "", Side::Back);
-    assert_eq!(back.typed[0].expected.as_deref(), Some("der Tisch"));
-    // A learner setting turns typing off.
+    // The expected answer is `typed`, not the answer field.
+    assert_eq!(back.typed.len(), 1);
+    assert_eq!(back.typed[0].expected.as_deref(), Some("Tisch"));
+    // A learner setting turns typing off, on both sides.
     let off = RenderOptions {
         typed_answers: false,
     };
@@ -397,6 +404,15 @@ fn typed_prompt_response() {
             .front
             .iter()
             .any(|s| matches!(s, Section::TypedInput { .. }))
+    );
+    let card = render_card(&n, "", Side::Back, &off).unwrap();
+    assert!(card.typed.is_empty());
+    assert!(
+        !card
+            .front
+            .iter()
+            .chain(card.answer.iter())
+            .any(|s| matches!(s, Section::TypedInput { .. } | Section::TypedResults { .. }))
     );
 }
 
@@ -444,6 +460,8 @@ fn typed_cloze_has_one_input_per_hidden_occurrence() {
     let expected: Vec<Option<&str>> = back.typed.iter().map(|t| t.expected.as_deref()).collect();
     assert_eq!(expected, [Some("moves"), Some("私は")]);
     assert!(matches!(back.front.last(), Some(Section::TypedResults { slots }) if slots == &[0, 1]));
+    // The back shows the answers where the inputs were.
+    assert_eq!(text(&back.front), "moves and two|私(わたし)は|");
     // The other card asks only for c2.
     let c2 = render(&n, "c2", Side::Front);
     assert_eq!(c2.typed.len(), 1);
@@ -462,6 +480,8 @@ fn expected_answer_and_comparison() {
     // Compared trimmed (any Unicode whitespace) and in NFC on both sides.
     let c = compare_typed("\u{3000}\tder Tisch\n", " der Tisch\u{a0}");
     assert!(c.correct, "{c:?}");
+    // Only whitespace typed against an empty expected answer is correct.
+    assert!(compare_typed(" ", "").correct);
     assert!(compare_typed("\u{212B}", "\u{C5}").correct); // Å sign vs Å
     assert!(compare_typed("A\u{30A}", "\u{212B}").correct);
     assert!(compare_typed("\u{1100}\u{1161}", "\u{AC00}").correct); // 가
@@ -494,25 +514,28 @@ fn cloze_front_and_back() {
         "personal": "MINE",
         "body": {"type": "cloze",
         "text": [
-            {"html": "A <span data-cloze=\"c1\">ONE</span> B <span data-cloze=\"c2\" title=\"city\">PARIS</span> C <span data-cloze=\"c1\" title=\"  \">UNO</span>"},
+            {"html": "A <span data-cloze=\"c2\" title=\"city\">PARIS</span> B <span data-cloze=\"c1\">ONE</span> C <span data-cloze=\"c1\" title=\"  \">UNO</span>"},
             {"html": "<p>Then <span data-cloze=\"c1\" title=\"h2\">EINS</span>.</p>"}
         ],
         "extra": "EXTRA"}}));
-    assert_eq!(card_variants(&n), ["c1", "c2"]);
+    // Cards in order of first appearance, not sorted.
+    assert_eq!(card_variants(&n), ["c2", "c1"]);
     let front = render(&n, "c1", Side::Front);
     // Every occurrence of the card's ID is a hole; `[…]` or `[hint]`; a
     // blank title is no hint. Other clozes show their answers.
-    assert_eq!(text(&front.front), "A […] B PARIS C […]|Then [h2].|");
+    assert_eq!(text(&front.front), "A PARIS B […] C […]|Then [h2].|");
     for absent in ["ONE", "UNO", "EINS", "EXTRA", "MINE"] {
         assert!(!contains(&front, absent), "{absent} on the front");
     }
+    // A shown cloze answer keeps no hint: its title is not a tooltip.
+    assert!(!contains(&front, "city"));
     assert!(front.answer.is_empty());
     let front2 = render(&n, "c2", Side::Front);
-    assert_eq!(text(&front2.front), "A ONE B [city] C UNO|Then EINS.|");
+    assert_eq!(text(&front2.front), "A [city] B ONE C UNO|Then EINS.|");
     assert!(!contains(&front2, "PARIS"));
     // Back: every answer shown, then extra, then personal.
     let back = render(&n, "c1", Side::Back);
-    assert_eq!(text(&back.front), "A ONE B PARIS C UNO|Then EINS.|");
+    assert_eq!(text(&back.front), "A PARIS B ONE C UNO|Then EINS.|");
     assert_eq!(fields(&back.answer), [(Field::Extra, false)]);
     assert_eq!(back.personal.len(), 1);
     // The hint is not a tooltip on the back.
@@ -546,6 +569,135 @@ fn cloze_spans_are_plain_outside_cloze_text() {
     let pr = note(json!({"body": {"type": "prompt_response",
         "prompt": "<span data-cloze=\"c1\">VISIBLE</span>", "answer": "a"}}));
     assert_eq!(text(&render(&pr, "", Side::Front).front), "VISIBLE|");
+}
+
+#[test]
+fn cloze_hint_is_trimmed() {
+    let n = note(json!({"body": {"type": "cloze",
+        "text": "<span data-cloze=\"c1\" title=\" city \">Paris</span>"}}));
+    let holes: Vec<(String, Option<String>)> = inlines(&render(&n, "c1", Side::Front).front)
+        .into_iter()
+        .filter_map(|i| match i {
+            Inline::ClozeHole { text, hint, .. } => Some((text, hint)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(holes, [("[city]".to_string(), Some("city".to_string()))]);
+}
+
+// ---- Content and inline markup (§4, §6) ---------------------------------------
+
+/// The inlines of every paragraph of an area, in order.
+fn inlines(sections: &[Section]) -> Vec<Inline> {
+    sections
+        .iter()
+        .flat_map(|s| match s {
+            Section::Content { parts, .. } => parts.clone(),
+            _ => vec![],
+        })
+        .flat_map(|p| p.blocks)
+        .flat_map(|b| match b {
+            Block::Paragraph { inlines, .. } => inlines,
+            _ => vec![],
+        })
+        .collect()
+}
+
+/// The style of the text run `needle` on the front of a one-prompt note.
+fn style_of(prompt: Value, needle: &str) -> Style {
+    let n = note(json!({"body": {"type": "prompt_response", "prompt": prompt, "answer": "a"}}));
+    inlines(&render(&n, "", Side::Front).front)
+        .into_iter()
+        .find_map(|i| match i {
+            Inline::Text { text, style } if text == needle => Some(style),
+            _ => None,
+        })
+        .unwrap_or_else(|| panic!("no text run {needle:?}"))
+}
+
+#[test]
+fn colors() {
+    let s = style_of(json!("<span style=\"color: blue\">der</span> Tisch"), "der");
+    assert_eq!((s.color, s.background), (Some(ColorName::Blue), None));
+    let s = style_of(
+        json!("<mark style=\"background-color: green\">x</mark>"),
+        "x",
+    );
+    assert!(s.mark);
+    assert_eq!((s.color, s.background), (None, Some(ColorName::Green)));
+    // A plain `mark` uses the default highlight.
+    let s = style_of(json!("<mark>x</mark>"), "x");
+    assert!(s.mark);
+    assert_eq!(s.background, None);
+}
+
+#[test]
+fn links_keep_only_allowed_urls() {
+    // The text of a link with a disallowed URL stays, without the link.
+    for url in [
+        "javascript:alert(1)",
+        "mailto:",
+        "https:///etc",
+        "/relative",
+    ] {
+        assert_eq!(
+            style_of(json!(format!("<a href=\"{url}\">js</a>")), "js").link,
+            None,
+            "{url}"
+        );
+    }
+    for url in ["https://example.com/a", "mailto:a@example.com"] {
+        assert_eq!(
+            style_of(json!(format!("<a href=\"{url}\">l</a>")), "l")
+                .link
+                .as_deref(),
+            Some(url)
+        );
+    }
+}
+
+#[test]
+fn content_string_is_one_part() {
+    let short = note(json!({"body": {"type": "prompt_response", "prompt": "X", "answer": "Y"}}));
+    let long = note(json!({"body": {"type": "prompt_response",
+        "prompt": [{"html": "X"}], "answer": [{"html": "Y"}]}}));
+    assert_eq!(short, long);
+    for side in [Side::Front, Side::Back] {
+        assert_eq!(render(&short, "", side), render(&long, "", side));
+    }
+}
+
+#[test]
+fn inline_lang_overrides_the_part_language() {
+    let n = note(json!({"body": {"type": "prompt_response",
+        "prompt": [{"html": "<span lang=\"ja\">私</span>", "language": "en"}], "answer": "a"}}));
+    let card = render(&n, "", Side::Front);
+    let Section::Content { parts, .. } = &card.front[0] else {
+        panic!()
+    };
+    assert_eq!(parts[0].lang.as_deref(), Some("en"));
+    let s = style_of(
+        json!([{"html": "<span lang=\"ja\">私</span>", "language": "en"}]),
+        "私",
+    );
+    assert_eq!(s.lang.as_deref(), Some("ja"));
+}
+
+#[test]
+fn unknown_variant_is_an_error() {
+    let cloze =
+        note(json!({"body": {"type": "cloze", "text": "<span data-cloze=\"c1\">a</span>"}}));
+    let occ = occlusion("all");
+    for (n, variant) in [(&cloze, ""), (&cloze, "c9"), (&occ, "")] {
+        for side in [Side::Front, Side::Back] {
+            assert_eq!(
+                render_card(n, variant, side, &RenderOptions::default()),
+                Err(RenderError::UnknownVariant {
+                    variant: variant.to_string()
+                })
+            );
+        }
+    }
 }
 
 // ---- Occlusion (§8) ---------------------------------------------------------
@@ -817,8 +969,13 @@ proptest! {
             }
         }
     }
+}
 
-    /// Any HTML in any field of a note renders, and the card serializes.
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(32))]
+
+    /// Any HTML in any field of a note renders, the card reads back from
+    /// JSON unchanged, and the front holds no answer.
     #[test]
     fn any_note_renders(prompt in html_ish(), answer in html_ish(), hint in html_ish(), typed in proptest::option::of(html_ish()), reverse in proptest::option::of(html_ish()), text in html_ish()) {
         let pr = Note {
@@ -849,7 +1006,12 @@ proptest! {
                     for side in [Side::Front, Side::Back] {
                         let card = render_card(&n, &variant, side, &RenderOptions { typed_answers }).unwrap();
                         let json = serde_json::to_string(&card).unwrap();
-                        let _: Card = serde_json::from_str(&json).unwrap();
+                        let back: Card = serde_json::from_str(&json).unwrap();
+                        prop_assert_eq!(&back, &card);
+                        if side == Side::Front {
+                            prop_assert!(card.answer.is_empty() && card.personal.is_empty());
+                            prop_assert!(card.typed.iter().all(|t| t.expected.is_none()));
+                        }
                     }
                 }
             }
