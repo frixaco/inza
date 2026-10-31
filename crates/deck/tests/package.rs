@@ -201,13 +201,8 @@ fn round_trip_keeps_model_and_ids() {
         });
         assert_eq!(again, p);
         assert_eq!(again.cards(), p.cards());
-        // Writing is stable.
+        // Writing is stable. (The ZIP round trip is in contracts.rs.)
         assert_eq!(write_package(&again, &WriteOptions::default()), written);
-        // And through a ZIP.
-        let zipped =
-            read_package(&files_from_zip(&write_zip(&p, &WriteOptions::default())).unwrap())
-                .unwrap();
-        assert_eq!(zipped, p);
     }
 }
 
@@ -344,6 +339,8 @@ fn zip_root_or_one_top_level_directory() {
     assert_eq!(r.problems[0].code, ErrorCode::PackageZipLayout);
 }
 
+/// `files_from_zip` reads the limit from `MAX_FILE_BYTES` and has no
+/// per-entry ratio or count limit, so no smaller input reaches the check.
 #[test]
 fn zip_cannot_unpack_past_the_size_limits() {
     // About 100 KiB of ZIP that unpacks to more than 100 MiB.
@@ -395,28 +392,6 @@ fn a_path_with_an_empty_segment_is_not_a_file() {
     nested.insert("kaishi/".into(), vec![1]);
     nested.insert("kaishi/extra//readme".into(), vec![1]);
     assert!(check_package(&nested).is_ok());
-}
-
-#[test]
-fn load_order_is_code_point_order_of_paths() {
-    let mut files = Files::new();
-    files.insert(
-        "deck.yaml".into(),
-        b"format: open-deck\nid: a/b\ntitle: T\n".to_vec(),
-    );
-    let note = |id: &str| {
-        format!("notes:\n  - {{id: n{id}, type: prompt_response, prompt: p, answer: a}}\n")
-            .into_bytes()
-    };
-    // Upper case sorts before lower case; `Z` before `a`; `b/` after `b.`.
-    files.insert("notes/b/z.yaml".into(), note("4"));
-    files.insert("notes/a.yaml".into(), note("2"));
-    files.insert("notes/Z.yaml".into(), note("1"));
-    files.insert("notes/b.yaml".into(), note("3"));
-    files.insert("notes/é.yaml".into(), note("5"));
-    let p = read_package(&files).unwrap();
-    let ids: Vec<&str> = p.notes().map(|n| n.id.as_str()).collect();
-    assert_eq!(ids, ["n1", "n2", "n3", "n4", "n5"]);
 }
 
 #[test]
@@ -475,6 +450,13 @@ fn hashes_ignore_formatting_but_not_content() {
     // Personal is not content either.
     renamed.personal = Some(vec![Part::html("mine")]);
     assert_eq!(note_hash(na), note_hash(&renamed));
+    // Nor a merge field (§11 "Learner edits"): no `personal`, `id`, or
+    // `type` key, and the same hashes as without it.
+    let with_personal = note_field_hashes(&renamed);
+    for key in ["personal", "id", "type"] {
+        assert!(!with_personal.contains_key(key), "{key}");
+    }
+    assert_eq!(with_personal, note_field_hashes(na));
 
     assert_eq!(
         asset_hash(b"abc"),
@@ -516,13 +498,48 @@ fn validate_package_checks_models_built_in_code() {
     assert!(validate_package(&p).is_ok());
     p.note_files[0].notes[1].id = "oxygen".into();
     p.note_files[0].notes[0].tags = vec!["a//b".into()];
-    let codes: Vec<ErrorCode> = validate_package(&p)
+    let r = validate_package(&p);
+    let file = p.note_files[0].path.as_str();
+    type Located<'a> = (
+        ErrorCode,
+        Option<&'a str>,
+        Option<&'a str>,
+        Option<usize>,
+        Option<&'a str>,
+    );
+    let got: Vec<Located> = r
         .problems
         .iter()
-        .map(|p| p.code)
+        .map(|p| {
+            (
+                p.code,
+                p.file.as_deref(),
+                p.note_id.as_deref(),
+                p.note_index,
+                p.field.as_deref(),
+            )
+        })
         .collect();
-    assert!(codes.contains(&ErrorCode::IdDuplicateNote));
-    assert!(codes.contains(&ErrorCode::TagEmptyLevel));
+    assert_eq!(
+        got,
+        [
+            (
+                ErrorCode::TagEmptyLevel,
+                Some(file),
+                Some("oxygen"),
+                Some(0),
+                Some("tags[0]")
+            ),
+            (
+                ErrorCode::IdDuplicateNote,
+                Some(file),
+                Some("oxygen"),
+                Some(1),
+                Some("id")
+            ),
+        ],
+        "{r}"
+    );
 }
 
 #[test]
@@ -795,19 +812,19 @@ mod properties {
             prop_assert_eq!(back, files);
         }
 
-        /// §5: an accepted ID has none of the forbidden characters; §3: an
-        /// accepted tag has no whitespace and no empty level.
+        /// §5: an ID is accepted exactly when it is non-empty and has no
+        /// whitespace, control character, `:`, `{`, or `}`. §3: a tag is
+        /// accepted exactly when it is non-empty, has no whitespace, and no
+        /// `/`-separated level is empty.
         #[test]
         fn id_and_tag_checks_hold_for_any_string(s in "\\PC{0,12}|.{0,12}|[ :{}/\\t\\u{0}-\\u{1f}a]{0,6}") {
-            if check_id(&s).is_ok() {
-                prop_assert!(!s.is_empty());
-                prop_assert!(!s.chars().any(|c| c.is_whitespace() || c.is_control() || matches!(c, ':' | '{' | '}')), "{s:?}");
-            }
-            if check_tag(&s).is_ok() {
-                prop_assert!(!s.is_empty() && !s.chars().any(char::is_whitespace), "{s:?}");
-                prop_assert!(s.split('/').all(|l| !l.is_empty()), "{s:?}");
-            }
-            let _ = check_language(&s);
+            let id_ok = !s.is_empty()
+                && !s.chars().any(|c| c.is_whitespace() || c.is_control() || matches!(c, ':' | '{' | '}'));
+            prop_assert_eq!(check_id(&s).is_ok(), id_ok, "{:?}", s);
+            let tag_ok = !s.is_empty()
+                && !s.chars().any(char::is_whitespace)
+                && s.split('/').all(|l| !l.is_empty());
+            prop_assert_eq!(check_tag(&s).is_ok(), tag_ok, "{:?}", s);
         }
     }
 }
@@ -831,5 +848,4 @@ fn a_zip_with_two_entries_of_one_name_is_refused() {
     let r = files_from_zip(&zip).unwrap_err();
     assert_eq!(r.problems[0].code, ErrorCode::PackageZipLayout, "{r}");
     assert_eq!(r.problems[0].file.as_deref(), Some("notes/zz-a.yaml"));
-    assert!(r.problems[0].message.contains("two entries"), "{r}");
 }

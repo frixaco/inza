@@ -227,6 +227,7 @@ fn links_must_be_absolute_http_https_or_mailto() {
         "http://example.com/a?b#c",
         "mailto:me@example.com",
         "HTTPS://EXAMPLE.COM",
+        "https://example.com/a?b=1&amp;c",
     ] {
         assert_eq!(
             clean(&format!("<a href=\"{ok}\">x</a>")),
@@ -237,6 +238,7 @@ fn links_must_be_absolute_http_https_or_mailto() {
     for bad in [
         "javascript:alert(1)",
         "JavaScript:alert(1)",
+        " JaVaScRiPt:x",
         "java&#x0A;script:alert(1)",
         "&#106;avascript:alert(1)",
         "vbscript:x",
@@ -249,6 +251,8 @@ fn links_must_be_absolute_http_https_or_mailto() {
         "ftp://example.com",
         "file:///etc/passwd",
         "https://",
+        "https:///etc",
+        "https:// x",
         "https:example.com",
         "mailto:",
         "tel:123",
@@ -281,6 +285,9 @@ fn everything_else_goes() {
             "ab",
         ),
         ("a<object data=\"x\"></object><embed src=\"x\">b", "ab"),
+        // Inert and fallback content goes with its content.
+        ("<template><b>t</b></template>u", "u"),
+        ("<noscript><b>n</b></noscript>w", "w"),
         ("a<svg><circle r=\"1\"></circle><text>t</text></svg>b", "ab"),
         (
             "<link rel=\"stylesheet\" href=\"x\"><meta http-equiv=\"refresh\" content=\"0\">x",
@@ -314,6 +321,9 @@ fn everything_else_goes() {
 
 use inza_html::{Element, MATHVARIANTS, MAX_DEPTH, Node, cloze_ids, parse_checked, policy};
 use proptest::prelude::*;
+
+mod pieces;
+use pieces::html_ish;
 
 /// Checks that a tree holds only the allowlist, with valid values, nested
 /// at most `MAX_DEPTH` deep.
@@ -368,108 +378,6 @@ fn assert_element(el: &Element, cloze: bool, in_math: bool, in_cloze: bool) {
     }
 }
 
-const PIECES: &[&str] = &[
-    "<p>",
-    "</p>",
-    "<div>",
-    "</div>",
-    "<span>",
-    "</span>",
-    "<b>",
-    "</b>",
-    "<i>",
-    "</i>",
-    "<a href=\"https://x.y\">",
-    "<a href=\"javascript:x\">",
-    "</a>",
-    "<table>",
-    "</table>",
-    "<tr>",
-    "<td colspan=\"2\">",
-    "</td>",
-    "<ul>",
-    "<li value=\"3\">",
-    "</ul>",
-    "<ol start=\"2\" reversed>",
-    "</ol>",
-    "<ruby>",
-    "<rt>",
-    "<rp>",
-    "</ruby>",
-    "<pre>",
-    "</pre>",
-    "<code data-language=\"rust\">",
-    "</code>",
-    "<math>",
-    "<math display=\"block\">",
-    "</math>",
-    "<mi>",
-    "</mi>",
-    "<mrow>",
-    "</mrow>",
-    "<mtext>",
-    "<semantics>",
-    "<annotation-xml encoding=\"text/html\">",
-    "<svg>",
-    "</svg>",
-    "<template>",
-    "<noscript>",
-    "<script>",
-    "</script>",
-    "<style>",
-    "<textarea>",
-    "<xmp>",
-    "<!--",
-    "-->",
-    "<![CDATA[",
-    "]]>",
-    "<!DOCTYPE html>",
-    "&amp;",
-    "&lt;",
-    "&#13;",
-    "&#0;",
-    "&nbsp;",
-    "\r\n",
-    "\n",
-    "\0",
-    " ",
-    "x",
-    "私",
-    "<span data-cloze=\"c1\" title=\"h\">",
-    "<span data-cloze=\"c 2\">",
-    "<span style=\"color: red; background-color: blue\">",
-    "<mark style=\"color: grey\">",
-    "<span lang=\"ja\" dir=\"rtl\" title=\"t\">",
-    "<p class=\"c\" id=\"i\" onclick=\"x()\">",
-    "<form>",
-    "<select>",
-    "<option>",
-    "<frameset>",
-    "<body>",
-    "<h1>",
-    "<br>",
-    "</br>",
-    "<hr>",
-    "<img src=x>",
-    "<font>",
-    "<x>",
-    "</x>",
-    "<mglyph>",
-    "<foreignObject>",
-    "<nobr>",
-];
-
-fn html_ish() -> impl Strategy<Value = String> {
-    prop::collection::vec(
-        prop_oneof![
-            4 => prop::sample::select(PIECES).prop_map(str::to_string),
-            1 => "[a-z<>/=\"' &;#\n]{0,8}",
-        ],
-        0..40,
-    )
-    .prop_map(|pieces| pieces.concat())
-}
-
 proptest! {
     #![proptest_config(ProptestConfig::with_cases(300))]
 
@@ -491,12 +399,10 @@ fn deep_elements_outside_the_allowlist_do_not_overflow_the_stack() {
     // Each element outside the allowlist used to cost a stack frame without
     // counting towards MAX_DEPTH.
     for html in [
-        "<x>".repeat(50_000),
-        format!("<math>{}", "<semantics>".repeat(50_000)),
-        format!(
-            "{}<span data-cloze=\"c1\">a</span>",
-            "<font>".repeat(50_000)
-        ),
+        // Far past MAX_DEPTH and the depth at which the parser stops.
+        "<x>".repeat(2_000),
+        format!("<math>{}", "<semantics>".repeat(2_000)),
+        format!("{}<span data-cloze=\"c1\">a</span>", "<font>".repeat(2_000)),
     ] {
         let parsed = parse_checked(&html, true);
         assert!(parsed.too_deep);
@@ -568,28 +474,54 @@ fn trees_the_parser_builds_from_misnested_markup_are_stable() {
     }
 }
 
+/// The parser takes time quadratic in the nesting depth: 30 000 nested
+/// `div`s took seconds. It stops reading far past MAX_DEPTH, so four times
+/// the input must take well under sixteen times as long (the fastest of
+/// three runs, so a slow or busy machine does not matter).
 #[test]
 fn deeply_nested_markup_is_parsed_in_linear_time() {
-    // The parser takes time quadratic in the nesting depth: 30 000 nested
-    // `div`s took seconds. It stops reading far past MAX_DEPTH.
-    for html in [
-        "<div>".repeat(30_000),
-        "<rt>".repeat(30_000),
-        format!("<table>{}", "<div>".repeat(30_000)),
-        format!("<p>a</p>{}", "<blockquote><ul><li>".repeat(10_000)),
+    type Make = fn(usize) -> String;
+    let cases: [(&str, Make, usize); 5] = [
+        ("div", |n| "<div>".repeat(n), 7_500),
+        ("rt", |n| "<rt>".repeat(n), 7_500),
+        ("table", |n| format!("<table>{}", "<div>".repeat(n)), 7_500),
+        (
+            "lists",
+            |n| format!("<p>a</p>{}", "<blockquote><ul><li>".repeat(n)),
+            2_500,
+        ),
         // Found by fuzzing: each end tag scans the whole open-element stack.
-        "x</span><annotation-xml encoding=\"text/html\">".repeat(15_000),
-    ] {
-        let start = std::time::Instant::now();
-        let parsed = parse_checked(&html, false);
-        assert!(
-            start.elapsed() < std::time::Duration::from_secs(1),
-            "{:?}",
-            start.elapsed()
-        );
-        assert!(parsed.too_deep);
-        assert_allowlist(&parsed.nodes, false, 0, false, false);
+        (
+            "annotation-xml",
+            |n| "x</span><annotation-xml encoding=\"text/html\">".repeat(n),
+            3_750,
+        ),
+    ];
+    let fastest = |html: &str| {
+        (0..3)
+            .map(|_| {
+                let start = std::time::Instant::now();
+                let parsed = parse_checked(html, false);
+                let took = start.elapsed();
+                assert!(parsed.too_deep);
+                assert_allowlist(&parsed.nodes, false, 0, false, false);
+                took
+            })
+            .min()
+            .unwrap()
+    };
+    let mut slow = Vec::new();
+    for (name, make, n) in cases {
+        let small = fastest(&make(n));
+        let large = fastest(&make(4 * n));
+        if large > small * 12 {
+            slow.push(format!(
+                "{name}: {small:?} for {n}, {large:?} for {}",
+                4 * n
+            ));
+        }
     }
+    assert!(slow.is_empty(), "{slow:#?}");
     // Shallow content after deep content still counts as too deep.
     let html = format!("{}{}after", "<div>".repeat(300), "</div>".repeat(300));
     assert!(parse_checked(&html, false).too_deep);

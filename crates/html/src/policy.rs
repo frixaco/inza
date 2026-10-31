@@ -405,32 +405,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn links() {
-        for ok in [
-            "https://a.b/c?d#e",
-            "http://x",
-            "mailto:a@b.c",
-            "HTTPS://A.B",
-        ] {
-            assert!(is_link(ok), "{ok}");
-        }
-        for bad in [
-            "javascript:alert(1)",
-            "java\nscript:x",
-            "data:text/html,x",
-            "/relative",
-            "//example.com",
-            "https:///etc",
-            "https://",
-            "https:// x",
-            "ftp://x.y",
-            "mailto:",
-        ] {
-            assert!(!is_link(bad), "{bad}");
-        }
-    }
-
-    #[test]
     fn integers() {
         assert_eq!(integer("3"), Some(3));
         assert_eq!(integer("-12"), Some(-12));
@@ -456,7 +430,9 @@ mod tests {
         ] {
             assert!(is_language_tag(ok), "{ok}");
         }
-        for bad in ["", "english", "en_US", "e", "en--US", "en-a", "日本"] {
+        for bad in [
+            "", "english", "en_US", "e", "en--US", "en-a", "日本", "en-", "-en", "ja JP", "en-x",
+        ] {
             assert!(!is_language_tag(bad), "{bad}");
         }
     }

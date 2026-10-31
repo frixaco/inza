@@ -60,39 +60,8 @@ mod tests {
     use super::*;
 
     #[test]
-    fn ids() {
-        assert!(check_id("kaishi-0002-私").is_ok());
-        assert!(check_id("tofugu/kana").is_ok());
-        assert!(check_id("c1").is_ok());
-        for bad in [
-            "",
-            "a b",
-            "a:b",
-            "a{b",
-            "a}b",
-            "a\tb",
-            "a\u{7}b",
-            "a\u{3000}b",
-        ] {
-            assert!(check_id(bad).is_err(), "{bad:?}");
-        }
+    fn suggested_ids() {
         assert_eq!(suggest_id("my note: one", "x"), "my-note-one");
         assert_eq!(suggest_id("{}", "c1"), "c1");
-    }
-
-    #[test]
-    fn tags() {
-        assert_eq!(tag_problem("jlpt/n5"), Ok(()));
-        assert_eq!(
-            tag_problem("jlpt/"),
-            Err(TagError::EmptyLevel("jlpt".into()))
-        );
-        assert_eq!(tag_problem("/n5"), Err(TagError::EmptyLevel("n5".into())));
-        assert_eq!(tag_problem("a//b"), Err(TagError::EmptyLevel("a/b".into())));
-        assert!(check_tag("").is_err());
-        assert_eq!(
-            tag_problem("jlpt n5"),
-            Err(TagError::Whitespace("jlpt-n5".into()))
-        );
     }
 }

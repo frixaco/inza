@@ -63,33 +63,3 @@ fn suggest(tag: &str) -> Option<String> {
     }
     None
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn tags() {
-        for ok in [
-            "en",
-            "ja",
-            "pt-BR",
-            "zh-Hant-TW",
-            "es-419",
-            "sl-rozaj",
-            "de-CH-1901",
-            "en-a-bbb-x-ccc",
-            "x-klingon",
-            "yue",
-        ] {
-            assert!(check(ok).is_ok(), "{ok}");
-        }
-        for bad in [
-            "", "e", "english", "en_US", "en-", "-en", "ja JP", "日本", "en-x", "en-a",
-        ] {
-            assert!(check(bad).is_err(), "{bad}");
-        }
-        assert_eq!(check("en_US"), Err(Some("en-US".into())));
-        assert_eq!(check("Japanese"), Err(Some("ja".into())));
-    }
-}

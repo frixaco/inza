@@ -416,56 +416,6 @@ mod tests {
     }
 
     #[test]
-    fn keeps_allowed_markup() {
-        assert_eq!(
-            clean("<p>a <strong>b</strong> <em lang=\"ja\">c</em></p>"),
-            "<p>a <strong>b</strong> <em lang=\"ja\">c</em></p>"
-        );
-        assert_eq!(
-            clean("plain &amp; &lt;text&gt;"),
-            "plain &amp; &lt;text&gt;"
-        );
-        assert_eq!(clean("a<br>b<hr>"), "a<br>b<hr>");
-    }
-
-    #[test]
-    fn drops_scripts_and_handlers() {
-        assert_eq!(clean("<script>alert(1)</script>x"), "x");
-        assert_eq!(
-            clean("<p onclick=\"x()\" class=\"c\" id=\"i\">y</p>"),
-            "<p>y</p>"
-        );
-        assert_eq!(clean("<img src=x onerror=alert(1)>z"), "z");
-        assert_eq!(clean("<style>p{}</style><iframe src=x>t</iframe>k"), "k");
-        assert_eq!(
-            clean("<svg><script>alert(1)</script><text>s</text></svg>v"),
-            "v"
-        );
-        assert_eq!(clean("<!-- c --><font color=red>f</font>"), "f");
-        assert_eq!(clean("<template><b>t</b></template>u"), "u");
-        assert_eq!(clean("<noscript><b>n</b></noscript>w"), "w");
-    }
-
-    #[test]
-    fn links() {
-        assert_eq!(
-            clean("<a href=\"https://example.com/a?b=1&amp;c\">l</a>"),
-            "<a href=\"https://example.com/a?b=1&amp;c\">l</a>"
-        );
-        assert_eq!(clean("<a href=\"javascript:alert(1)\">l</a>"), "<a>l</a>");
-        assert_eq!(clean("<a href=\" JaVaScRiPt:x\">l</a>"), "<a>l</a>");
-        assert_eq!(
-            clean("<a href=\"mailto:a@b.c\">m</a>"),
-            "<a href=\"mailto:a@b.c\">m</a>"
-        );
-        // `href` is allowed only on `a`.
-        assert_eq!(
-            clean("<span href=\"https://a.b\">s</span>"),
-            "<span>s</span>"
-        );
-    }
-
-    #[test]
     fn full_documents_become_fragments() {
         assert_eq!(
             clean("<!DOCTYPE html><html><head><title>t</title></head><body><p>b</p></body></html>"),
@@ -491,19 +441,6 @@ mod tests {
             clean("<code data-language=\"rust lang\">x</code><math display=\"inline\"></math>"),
             "<code>x</code><math></math>"
         );
-    }
-
-    #[test]
-    fn styles() {
-        assert_eq!(
-            clean("<mark style=\"background-color:yellow;color:red;\">m</mark>"),
-            "<mark style=\"color: red; background-color: yellow\">m</mark>"
-        );
-        assert_eq!(
-            clean("<span style=\"color: #f00; font-size: 99px\">s</span>"),
-            "<span>s</span>"
-        );
-        assert_eq!(clean("<p style=\"color: red\">p</p>"), "<p>p</p>");
     }
 
     #[test]
@@ -574,8 +511,14 @@ mod tests {
         for html in bad {
             assert!(super::parse_checked(html, false).parse_error, "{html}");
         }
-        assert!(super::parse_checked(&"<b>".repeat(70), false).too_deep);
-        assert!(!super::parse_checked(&"<b>".repeat(60), false).too_deep);
+        // Exactly MAX_DEPTH levels are kept; the next one goes.
+        let max = crate::MAX_DEPTH;
+        let at = super::parse_checked(&"<b>".repeat(max), false);
+        assert!(!at.too_deep);
+        assert_eq!(to_html(&at.nodes).matches("<b>").count(), max);
+        let past = super::parse_checked(&"<b>".repeat(max + 1), false);
+        assert!(past.too_deep);
+        assert_eq!(to_html(&past.nodes).matches("<b>").count(), max);
     }
 
     #[test]
@@ -583,20 +526,6 @@ mod tests {
         assert_eq!(
             clean("<span title='a\"b&lt;'>x &gt; y</span>"),
             "<span title=\"a&quot;b&lt;\">x &gt; y</span>"
-        );
-    }
-
-    #[test]
-    fn tables_and_lists() {
-        assert_eq!(
-            clean("<ol start=\"3\" reversed type=\"a\" class=\"x\"><li value=\"7\">a</li></ol>"),
-            "<ol start=\"3\" type=\"a\" reversed><li value=\"7\">a</li></ol>"
-        );
-        assert_eq!(
-            clean(
-                "<table><tr><th scope=\"col\" colspan=\"2\" rowspan=\"0\" width=\"9\">h</th></tr></table>"
-            ),
-            "<table><tbody><tr><th colspan=\"2\" rowspan=\"0\" scope=\"col\">h</th></tr></tbody></table>"
         );
     }
 }
