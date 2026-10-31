@@ -241,6 +241,63 @@ fn a_cancelled_sign_in_stops_and_the_next_one_runs() {
     assert!(matches!(next(&mut events, 2.0), Some(Event::Started)));
 }
 
+/// The sync worker writes on its own connection to the database. After
+/// its sync, Browse, the deck list, and the study session show what it
+/// wrote: the core's index follows the commits of another connection.
+#[gpui_kit::test]
+fn the_screens_show_what_the_sync_connection_wrote(cx: &mut TestAppContext) {
+    use crate::app::Route;
+    use crate::screens::browse::BrowseView;
+    let mut h = super::open(cx);
+    let mut worker = Account::open(h.dir.0.join("account"))
+        .unwrap()
+        .open_store()
+        .unwrap();
+    let synced = |h: &mut super::Harness| {
+        h.state
+            .update(h.cx, |s, cx| s.on_sync_event(Event::Finished(Ok(())), cx));
+        h.run();
+    };
+
+    h.go(Route::Browse(None));
+    let browse = h.page::<BrowseView>();
+    assert_eq!(browse.read_with(h.cx, |b, _| b.shown_count()), 2);
+    let pkg = super::plain_deck("test/pulled", "Pulled", "p", 3).write(&h.dir.0.join("pulled"));
+    let prepared = inza_core::import::prepare_path(pkg).unwrap();
+    worker.apply_import(&prepared, &Default::default()).unwrap();
+    synced(&mut h);
+    assert_eq!(browse.read_with(h.cx, |b, _| b.shown_count()), 5);
+    let decks = h.state.read_with(h.cx, |s, _| {
+        s.overview
+            .decks
+            .iter()
+            .map(|d| (d.deck.id.clone(), d.counts.new))
+            .collect::<Vec<_>>()
+    });
+    assert_eq!(
+        decks,
+        [("test/keys".to_string(), 2), ("test/pulled".to_string(), 3)]
+    );
+
+    h.go(Route::Study(None));
+    let study = h.study();
+    let due = |h: &mut super::Harness| study.read_with(h.cx, |s, _| crate::state::due(&s.counts()));
+    assert_eq!(due(&mut h), 5);
+    let shown = h.card().0.unwrap();
+    let other = ["test/pulled:p-002:", "test/pulled:p-001:"]
+        .into_iter()
+        .find(|c| *c != shown)
+        .unwrap();
+    worker.suspend(&[other.to_string()], true).unwrap();
+    synced(&mut h);
+    assert_eq!(due(&mut h), 4);
+    assert_eq!(
+        h.card().0.as_deref(),
+        Some(shown.as_str()),
+        "the card stays"
+    );
+}
+
 /// What the app shows: a stale sign-in event (from a cancelled attempt)
 /// changes nothing; Offline and other failures read differently.
 #[gpui_kit::test]
