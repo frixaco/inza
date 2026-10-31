@@ -750,3 +750,86 @@ fn two_instances_share_idempotency_undo_and_snapshots() {
     );
 }
 
+/// The 7-day retention of idempotency results while calls claim keys on
+/// two instances and maintenance runs at the same time. Each key starts
+/// with the dead claim of an instance that died 8 days ago; maintenance
+/// may delete it, or a call may take it over first. Whatever the order,
+/// each key's write runs once, its result stays (it is new), and a later
+/// call with the key replays it; results older than 7 days are deleted.
+#[test]
+fn idempotency_retention_holds_under_concurrent_claims() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    const DAY: i64 = 24 * 3600 * 1000;
+    const KEYS: usize = 12;
+    let one = TestServer::start();
+    let two = TestServer::start_with(Options {
+        db: Some(one.db.clone()),
+        bucket: Some(one.bucket.clone()),
+        issuer_of: Some(one.url.clone()),
+        ..Options::default()
+    });
+    let tok = one.token("keys");
+    let (s, r) = api(
+        &one,
+        &tok,
+        "create_deck",
+        serde_json::json!({"id": "me/k", "title": "K", "idempotency_key": "deck"}),
+    );
+    assert_eq!(s, 200, "{r}");
+    let old = now_ms() - 8 * DAY;
+    for i in 0..KEYS {
+        one.psql(&format!(
+            "INSERT INTO idempotency (account_id, key, tool, result, created_at) VALUES
+               ('keys', 'k{i}', 'create_note', '', {old}),
+               ('keys', 'old{i}', 'create_note', '{{}}', {old})"
+        ));
+    }
+    let note = |i: usize| serde_json::json!({"deck": "me/k", "note": {"id": format!("n{i}"), "type": "prompt_response", "prompt": "p", "answer": "a"}, "idempotency_key": format!("k{i}")});
+    // Maintenance runs in a loop while the calls run. A failed call must
+    // not stop the loop's end, so the checks come after it.
+    let done = AtomicBool::new(false);
+    let results = std::thread::scope(|sc| {
+        sc.spawn(|| {
+            while !done.load(Ordering::SeqCst) {
+                maintenance_at(&one, now_ms());
+            }
+        });
+        let r: Vec<_> = (0..KEYS)
+            .map(|i| {
+                std::thread::scope(|sc| {
+                    let h1 = sc.spawn(|| api(&one, &tok, "create_note", note(i)));
+                    let h2 = sc.spawn(|| api(&two, &tok, "create_note", note(i)));
+                    (h1.join(), h2.join())
+                })
+            })
+            .collect();
+        done.store(true, Ordering::SeqCst);
+        r
+    });
+    for (i, (r1, r2)) in results.into_iter().enumerate() {
+        let (r1, r2) = (r1.unwrap(), r2.unwrap());
+        assert_eq!((r1.0, r2.0), (200, 200), "k{i}: {r1:?} {r2:?}");
+        let replayed = [&r1.1, &r2.1]
+            .iter()
+            .filter(|v| v["replayed"] == serde_json::json!(true))
+            .count();
+        assert_eq!(replayed, 1, "k{i}: {r1:?} {r2:?}");
+    }
+    maintenance_at(&one, now_ms());
+    for i in 0..KEYS {
+        let (s, r) = api(&two, &tok, "create_note", note(i));
+        assert_eq!(s, 200, "{r}");
+        assert_eq!(r["replayed"], true, "k{i}: the result was deleted: {r}");
+    }
+    let (_, notes) = api(
+        &one,
+        &tok,
+        "list_notes",
+        serde_json::json!({"deck": "me/k"}),
+    );
+    assert_eq!(notes["total"], KEYS, "{notes}");
+    assert_eq!(
+        one.psql("SELECT count(*) FROM idempotency WHERE key LIKE 'old%'"),
+        "0"
+    );
+}
