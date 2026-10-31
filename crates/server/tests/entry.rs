@@ -690,33 +690,6 @@ fn entry_points_keep_accounts_apart() {
         www.contains("/.well-known/oauth-protected-resource/mcp") && www.contains("invalid_token"),
         "{www}"
     );
-
-    // API errors are JSON, also for a body that is not JSON.
-    let r = ts
-        .http
-        .post(format!("{}/v1/api/tools/list_decks", ts.url))
-        .bearer_auth(&alice)
-        .header("content-type", "application/json")
-        .body("{")
-        .send()
-        .unwrap();
-    assert!(r.status().is_client_error(), "{}", r.status());
-    let v: Value = r.json().expect("a JSON error");
-    assert_eq!(v["kind"], "invalid", "{v}");
-    let (st, v) = api(&ts, &alice, "/v1/api/tools/no_such_tool", json!({}));
-    assert_eq!((st, &v["kind"]), (422, &json!("invalid")), "{v}");
-    let (st, v) = api(&ts, &alice, "/v1/api/ops/missing_media", json!({}));
-    assert_eq!(st, 422, "{v}");
-}
-
-fn maintenance_at(ts: &TestServer, at: i64) {
-    let mut obj = ts.state.objects().clone();
-    ts.rt
-        .block_on(ts.state.blocking(move |mut s| {
-            inza_server::run_maintenance(&mut s, &mut obj, at)
-                .map_err(inza_sync::server::ServerError::Internal)
-        }))
-        .unwrap();
 }
 
 /// Idempotency results are kept for 7 days; maintenance deletes older
@@ -1007,15 +980,29 @@ fn api_errors_are_json_also_outside_the_handlers() {
         413,
         "too_large",
     );
-    // Errors of the handlers keep their own JSON.
-    let r = ts
-        .http
-        .post(url("/v1/api/tools/no_such_tool"))
-        .bearer_auth(&tok)
-        .json(&json!({}))
-        .send()
-        .unwrap();
-    assert!(r.status().is_client_error());
-    let v: Value = r.json().unwrap();
-    assert!(v["kind"].is_string(), "{v}");
+    // Errors of the handlers keep their own JSON: a body that is not JSON,
+    // an unknown tool, an operation that the API does not offer.
+    check(
+        ts.http
+            .post(url("/v1/api/tools/list_decks"))
+            .bearer_auth(&tok)
+            .header("content-type", "application/json")
+            .body("{")
+            .send()
+            .unwrap(),
+        422,
+        "invalid",
+    );
+    for p in ["/v1/api/tools/no_such_tool", "/v1/api/ops/missing_media"] {
+        check(
+            ts.http
+                .post(url(p))
+                .bearer_auth(&tok)
+                .json(&json!({}))
+                .send()
+                .unwrap(),
+            422,
+            "invalid",
+        );
+    }
 }

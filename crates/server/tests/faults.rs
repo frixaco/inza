@@ -46,10 +46,12 @@ fn proxied_server() -> (Proxy, TestServer) {
 /// A push of 1000 events made one round trip to Postgres per statement,
 /// about 13 per event, all while it held the account lock: with 1 ms to the
 /// database (a database on another host), 13 s and more. The transaction
-/// now caches reads and sends its writes in batches.
+/// now caches reads and sends its writes in batches. The test counts the
+/// statements (each one round trip), so a busy machine does not change
+/// the result.
 #[test]
 fn a_large_push_makes_few_round_trips_to_postgres() {
-    let (proxy, ts) = proxied_server();
+    let ts = TestServer::start();
     let tok = ts.token("latency");
     let mut a = device(hooks(), 1);
     create(&mut a, "first");
@@ -57,13 +59,18 @@ fn a_large_push_makes_few_round_trips_to_postgres() {
     for i in 0..1000 {
         create(&mut a, &format!("n{i}"));
     }
-    proxy.set_delay(Duration::from_millis(1));
-    let t = Instant::now();
+    ts.psql("CREATE EXTENSION IF NOT EXISTS pg_stat_statements");
+    let this_db = "(SELECT oid FROM pg_database WHERE datname = current_database())";
+    ts.psql(&format!("SELECT pg_stat_statements_reset(0, {this_db}, 0)"));
     sync_done(&mut a, &mut ts.transport(&tok));
-    let took = t.elapsed();
-    proxy.set_delay(Duration::ZERO);
-    eprintln!("1000 events took {took:?}");
-    assert!(took < Duration::from_secs(8), "1000 events took {took:?}");
+    let statements: u64 = ts
+        .psql(&format!(
+            "SELECT sum(calls) FROM pg_stat_statements WHERE dbid = {this_db}"
+        ))
+        .parse()
+        .unwrap();
+    eprintln!("1000 events: {statements} statements");
+    assert!(statements < 100, "1000 events: {statements} statements");
     assert_eq!(
         ts.psql("SELECT count(*) FROM events WHERE account_id = 'latency'"),
         "1001"
@@ -87,11 +94,19 @@ fn short_timeouts() -> inza_server::config::Timeouts {
     }
 }
 
+/// A connection whose reads wait long enough that a server which never
+/// closes it is told apart from one that closes it after its timeouts.
 fn tcp(ts: &TestServer) -> std::net::TcpStream {
     let s = std::net::TcpStream::connect(ts.url.trim_start_matches("http://")).unwrap();
-    s.set_read_timeout(Some(Duration::from_secs(15))).unwrap();
+    s.set_read_timeout(Some(CLIENT_WAIT)).unwrap();
     s
 }
+
+/// How long a test client waits for the server to close a connection.
+const CLIENT_WAIT: Duration = Duration::from_secs(30);
+/// The bound for a close that [`short_timeouts`] cause: well above the
+/// timeouts (a busy machine is slow), well below [`CLIENT_WAIT`].
+const CLOSED_WITHIN: Duration = Duration::from_secs(15);
 
 /// Reads until the server closes the connection. Returns what it sent and
 /// how long it took.
@@ -119,7 +134,8 @@ fn healthy(ts: &TestServer) -> bool {
 
 /// Before, a client that sent half its headers, or nothing, or a body
 /// that never ended, held its connection for ever: `axum::serve` sets no
-/// header timeout, and the body had no timeout.
+/// header timeout, and the body had no timeout. The clients run at once,
+/// so the test waits for the longest timeout only.
 #[test]
 fn slow_silent_and_broken_clients_are_closed() {
     use std::io::Write;
@@ -128,64 +144,61 @@ fn slow_silent_and_broken_clients_are_closed() {
         ..Options::default()
     });
     let tok = ts.token("slow");
-
-    // Half the headers.
-    let mut s = tcp(&ts);
-    s.write_all(b"POST /v1/sync HTTP/1.1\r\nHost: x\r\n")
-        .unwrap();
-    let (_, took) = until_closed(&mut s);
-    assert!(took < Duration::from_secs(4), "half headers held {took:?}");
-
-    // Nothing at all.
-    let mut s = tcp(&ts);
-    let (_, took) = until_closed(&mut s);
-    assert!(
-        took < Duration::from_secs(4),
-        "a silent connection held {took:?}"
-    );
-
-    // A body that stops, and one that trickles.
     let head = |len: usize| {
         format!(
             "POST /v1/sync HTTP/1.1\r\nHost: x\r\nAuthorization: Bearer {tok}\r\nContent-Type: application/vnd.inza.sync+cbor+zstd\r\nContent-Length: {len}\r\n\r\n"
         )
     };
-    let mut s = tcp(&ts);
-    s.write_all(head(1000).as_bytes()).unwrap();
-    s.write_all(&[0u8; 10]).unwrap();
-    let (resp, took) = until_closed(&mut s);
-    assert!(
-        took < Duration::from_secs(4),
-        "a stopped body held {took:?}"
-    );
-    assert!(!resp.starts_with("HTTP/1.1 5"), "{resp}");
-    let mut s = tcp(&ts);
-    s.write_all(head(100_000).as_bytes()).unwrap();
-    let t = Instant::now();
-    let mut closed = false;
-    while t.elapsed() < Duration::from_secs(8) {
-        if s.write_all(b"x").is_err() {
-            closed = true;
-            break;
+    std::thread::scope(|sc| {
+        let closed = |what: &'static str, mut s: std::net::TcpStream| {
+            sc.spawn(move || {
+                let (resp, took) = until_closed(&mut s);
+                assert!(took < CLOSED_WITHIN, "{what} held {took:?}");
+                assert!(!resp.starts_with("HTTP/1.1 5"), "{what}: {resp}");
+            })
+        };
+        // Half the headers.
+        let mut s = tcp(&ts);
+        s.write_all(b"POST /v1/sync HTTP/1.1\r\nHost: x\r\n")
+            .unwrap();
+        closed("half headers", s);
+        // Nothing at all.
+        closed("a silent connection", tcp(&ts));
+        // A body that stops.
+        let mut s = tcp(&ts);
+        s.write_all(head(1000).as_bytes()).unwrap();
+        s.write_all(&[0u8; 10]).unwrap();
+        closed("a stopped body", s);
+        // A body that trickles, one byte in 300 ms: never idle, but past
+        // the deadline.
+        let mut s = tcp(&ts);
+        s.write_all(head(100_000).as_bytes()).unwrap();
+        sc.spawn(move || {
+            let t = Instant::now();
+            while s.write_all(b"x").is_ok() {
+                assert!(
+                    t.elapsed() < CLOSED_WITHIN,
+                    "a trickling body was not stopped"
+                );
+                std::thread::sleep(Duration::from_millis(300));
+            }
+            let (resp, _) = until_closed(&mut s);
+            assert!(!resp.starts_with("HTTP/1.1 5"), "{resp}");
+        });
+        // Many silent connections at once: the server keeps serving, and
+        // closes them all.
+        let mut many: Vec<_> = (0..300).map(|_| tcp(&ts)).collect();
+        assert!(healthy(&ts));
+        let t = Instant::now();
+        for s in &mut many {
+            until_closed(s);
+            assert!(
+                t.elapsed() < CLOSED_WITHIN,
+                "silent connections held {:?}",
+                t.elapsed()
+            );
         }
-        std::thread::sleep(Duration::from_millis(300));
-    }
-    let (resp, _) = until_closed(&mut s);
-    assert!(
-        closed || t.elapsed() < Duration::from_secs(8),
-        "a trickling body was not stopped"
-    );
-    assert!(!resp.starts_with("HTTP/1.1 5"), "{resp}");
-
-    // Many silent connections at once: the server keeps serving, and
-    // closes them all.
-    let mut many: Vec<_> = (0..300).map(|_| tcp(&ts)).collect();
-    assert!(healthy(&ts));
-    let t = Instant::now();
-    for s in &mut many {
-        until_closed(s);
-    }
-    assert!(t.elapsed() < Duration::from_secs(6), "{:?}", t.elapsed());
+    });
 
     // A sync body cut off by the client stores nothing.
     let mut a = device(hooks(), 3);
@@ -736,3 +749,4 @@ fn two_instances_share_idempotency_undo_and_snapshots() {
         d.confirmed_digest().unwrap()
     );
 }
+

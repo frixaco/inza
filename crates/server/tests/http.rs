@@ -3,10 +3,10 @@
 mod common;
 
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use common::*;
-use futures_util::{SinkExt, StreamExt};
+use futures_util::SinkExt;
 use inza_server::domain::{CARD_TYPE, hooks};
 use inza_server::push::{PushFuture, PushMessage, PushSender};
 use inza_sync::cbor::{self, MapR, MapW, as_array};
@@ -20,8 +20,6 @@ use inza_sync::protocol::{Message, SyncOk, SyncRequest, SyncResponse};
 use inza_sync::types::{RecordKey, blake3_hash, hex, sha256};
 use inza_sync::wire::{self, CONTENT_TYPE_CBOR, CONTENT_TYPE_CBOR_ZSTD};
 use tokio_tungstenite::tungstenite::Message as Ws;
-use tokio_tungstenite::tungstenite::client::IntoClientRequest;
-use tokio_tungstenite::tungstenite::protocol::frame::coding::CloseCode;
 
 /// These tests exercise the sync protocol with generic records. Decks
 /// (`inza_core::schema::DECK`) have two free text fields, title (1) and
@@ -136,6 +134,7 @@ fn raw_cbor_bodies() {
     let r = post(CONTENT_TYPE_CBOR, req.to_cbor());
     assert_eq!(r.status(), 200);
     let ct = r.headers()["content-type"].to_str().unwrap().to_string();
+    assert_eq!(ct, CONTENT_TYPE_CBOR_ZSTD);
     let resp: SyncResponse = wire::decode(&ct, &r.bytes().unwrap()).unwrap();
     let SyncResponse::Ok(ok) = &resp else {
         panic!("{resp:?}")
@@ -166,10 +165,17 @@ fn raw_cbor_bodies() {
         ..req.clone()
     };
     assert_eq!(post(CONTENT_TYPE_CBOR, bad.to_cbor()).status(), 400);
-    // Small responses are not compressed.
+    // Small responses are not compressed (§12: under 256 bytes).
     let empty = a.build_request().unwrap();
     let r = post(CONTENT_TYPE_CBOR, empty.to_cbor());
     assert_eq!(r.status(), 200);
+    assert_eq!(r.headers()["content-type"], CONTENT_TYPE_CBOR);
+    let bytes = r.bytes().unwrap();
+    assert!(bytes.len() < 256, "{} bytes", bytes.len());
+    let SyncResponse::Ok(ok) = SyncResponse::from_cbor(&bytes).unwrap() else {
+        panic!()
+    };
+    assert_eq!((ok.head, ok.events.len()), (5, 0));
 }
 
 #[test]
@@ -194,23 +200,8 @@ fn auth_rejections_and_metadata() {
         "{www}"
     );
 
-    let r = get(Some("not.a.token"));
-    assert_eq!(r.status(), 401);
-    assert!(
-        r.headers()["www-authenticate"]
-            .to_str()
-            .unwrap()
-            .contains("error=\"invalid_token\"")
-    );
-    // Expired (beyond the 30 s leeway).
-    assert_eq!(
-        get(Some(
-            &ts.token_json(serde_json::json!({"sub": "x", "ttl_s": -120}))
-        ))
-        .status(),
-        401
-    );
-    // Wrong audience.
+    // Garbage, expired, unsigned and HMAC tokens: on every route, in
+    // `every_account_route_needs_a_valid_token`. Wrong audience:
     assert_eq!(
         get(Some(&ts.token_json(
             serde_json::json!({"sub": "x", "aud": "https://other.example"})
@@ -311,36 +302,10 @@ fn rate_limit() {
     assert_eq!(close_code(&ts, &mut ws), 1011);
     // Accounts have their own buckets.
     let other = ts.token("calm");
-    assert!(ts.call::<_, SyncResponse>(&other, "/v1/sync", &req).is_ok());
-}
-
-fn decode_ws(b: &[u8]) -> Vec<u8> {
-    let ct = if b.starts_with(&[0x28, 0xB5, 0x2F, 0xFD]) {
-        CONTENT_TYPE_CBOR_ZSTD
-    } else {
-        CONTENT_TYPE_CBOR
-    };
-    wire::decode_bytes(ct, b).unwrap()
-}
-
-async fn next_binary(
-    ws: &mut tokio_tungstenite::WebSocketStream<
-        tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>,
-    >,
-    within: Duration,
-) -> Vec<u8> {
-    loop {
-        match tokio::time::timeout(within, ws.next())
-            .await
-            .expect("no message in time")
-            .expect("socket ended")
-            .unwrap()
-        {
-            Ws::Binary(b) => return decode_ws(&b),
-            Ws::Ping(_) | Ws::Pong(_) => continue,
-            other => panic!("unexpected {other:?}"),
-        }
-    }
+    assert!(matches!(
+        ts.call::<_, SyncResponse>(&other, "/v1/sync", &req),
+        Ok(SyncResponse::Ok(_))
+    ));
 }
 
 #[test]
@@ -350,33 +315,17 @@ fn websocket_live_push_between_two_devices() {
     let mut a = device(hooks(), 7);
     let mut b = device(hooks(), 8);
     let mut ta = ts.transport(&tok);
-    let mut req = (ts.url.replace("http://", "ws://") + "/v1/sync/live")
-        .into_client_request()
-        .unwrap();
-    req.headers_mut()
-        .insert("authorization", format!("Bearer {tok}").parse().unwrap());
-    let (mut ws, _) = ts
-        .rt
-        .block_on(tokio_tungstenite::connect_async(req))
-        .unwrap();
+    let mut ws = open_ws(&ts, &tok);
 
     // B's first request over the socket.
-    let r = b.build_request().unwrap();
-    ts.rt
-        .block_on(ws.send(Ws::Binary(wire::encode(&r).bytes.into())))
-        .unwrap();
-    let resp =
-        SyncResponse::from_cbor(&ts.rt.block_on(next_binary(&mut ws, Duration::from_secs(5))))
-            .unwrap();
-    assert_eq!(b.handle_response(resp).unwrap(), Next::Done);
+    ws_sync(&ts, &mut ws, &mut b);
 
-    // A changes something over POST; B gets it pushed within 2 s (§1 goal 4).
+    // A changes something over POST; B gets it pushed. (The latency of the
+    // push, §1 goal 4, is a number of the load test: a bound here fails on
+    // a busy machine.)
     create(&mut a, "pushed", "hello");
-    let t0 = Instant::now();
     sync_done(&mut a, &mut ta);
-    let ok =
-        SyncOk::from_cbor(&ts.rt.block_on(next_binary(&mut ws, Duration::from_secs(2)))).unwrap();
-    assert!(t0.elapsed() < Duration::from_secs(2));
+    let ok = SyncOk::from_cbor(&next_binary(&ts, &mut ws)).unwrap();
     assert_eq!(b.handle_live(ok).unwrap(), Next::Done);
     assert_eq!(
         b.record(&RecordKey::new(NOTE, "pushed"))
@@ -389,14 +338,7 @@ fn websocket_live_push_between_two_devices() {
     // B pushes over the socket; A's POST then pulls it; B's socket does not
     // echo B's own change back as a push.
     edit(&mut b, "pushed", 1, "from b");
-    let r = b.build_request().unwrap();
-    ts.rt
-        .block_on(ws.send(Ws::Binary(wire::encode(&r).bytes.into())))
-        .unwrap();
-    let resp =
-        SyncResponse::from_cbor(&ts.rt.block_on(next_binary(&mut ws, Duration::from_secs(5))))
-            .unwrap();
-    assert_eq!(b.handle_response(resp).unwrap(), Next::Done);
+    ws_sync(&ts, &mut ws, &mut b);
     sync_done(&mut a, &mut ta);
     assert_eq!(
         a.record(&RecordKey::new(NOTE, "pushed"))
@@ -406,29 +348,18 @@ fn websocket_live_push_between_two_devices() {
         Some(&text("from b")[..])
     );
     assert_eq!(a.confirmed_digest().unwrap(), b.confirmed_digest().unwrap());
-    let extra = ts
-        .rt
-        .block_on(async { tokio::time::timeout(Duration::from_millis(700), ws.next()).await });
-    assert!(extra.is_err(), "unexpected message: {extra:?}");
+    assert_quiet(&ts, &mut ws, "B's own change echoed back");
 
-    // Token expiry closes the socket with 4001 (§8.1).
-    let short = ts.token_json(serde_json::json!({"sub": "live", "ttl_s": 2}));
-    let mut req = (ts.url.replace("http://", "ws://") + "/v1/sync/live?access_token=" + &short)
-        .into_client_request()
-        .unwrap();
-    req.headers_mut().remove("authorization");
+    // Token expiry closes the socket with 4001 (§8.1). The token is in the
+    // query string, as browsers send it.
+    let short = ts.token_json(serde_json::json!({"sub": "live", "ttl_s": 3}));
     let (mut ws2, _) = ts
         .rt
-        .block_on(tokio_tungstenite::connect_async(req))
+        .block_on(tokio_tungstenite::connect_async(
+            ts.url.replace("http://", "ws://") + "/v1/sync/live?access_token=" + &short,
+        ))
         .unwrap();
-    let msg = ts
-        .rt
-        .block_on(async { tokio::time::timeout(Duration::from_secs(6), ws2.next()).await })
-        .expect("closed in time");
-    match msg {
-        Some(Ok(Ws::Close(Some(f)))) => assert_eq!(f.code, CloseCode::from(4001)),
-        other => panic!("expected close 4001, got {other:?}"),
-    }
+    assert_eq!(close_code(&ts, &mut ws2), 4001);
 }
 
 #[test]
@@ -755,14 +686,7 @@ fn media_upload_commit_download_against_minio() {
 
     // GC: unreferenced for 30 days, then deleted (no record references the
     // blobs, since the default hooks report no media references).
-    let mut obj = ts.state.objects().clone();
-    let later = now_ms() + 31 * 24 * 3600 * 1000;
-    ts.rt
-        .block_on(ts.state.blocking(move |mut s| {
-            inza_server::run_maintenance(&mut s, &mut obj, later)
-                .map_err(inza_sync::server::ServerError::Internal)
-        }))
-        .unwrap();
+    maintenance_at(&ts, now_ms() + 31 * 24 * 3600 * 1000);
     assert_eq!(
         ts.rt
             .block_on(
@@ -913,11 +837,14 @@ fn push_registration_and_silent_push() {
     assert_eq!(reg(&a, Some("pager"), Some("x")), 400);
     create(&mut a, "n", "v");
     sync_done(&mut a, &mut ts.transport(&tok));
-    let t0 = Instant::now();
-    while rec.0.lock().unwrap().is_empty() && t0.elapsed() < Duration::from_secs(3) {
-        std::thread::sleep(Duration::from_millis(20));
-    }
-    std::thread::sleep(Duration::from_millis(200));
+    assert!(eventually(Duration::from_secs(30), || !rec
+        .0
+        .lock()
+        .unwrap()
+        .is_empty()));
+    // The pushes of one commit go out together: a push to the sender
+    // would be here by now.
+    std::thread::sleep(Duration::from_millis(300));
     let msgs = rec.0.lock().unwrap().clone();
     assert_eq!(msgs.len(), 1, "{msgs:?}");
     assert_eq!(msgs[0].token, "tok-b");
@@ -940,6 +867,7 @@ fn web_app_static_files_and_health() {
     std::fs::create_dir_all(dir.join("assets")).unwrap();
     std::fs::write(dir.join("index.html"), "<!doctype html>INDEX").unwrap();
     std::fs::write(dir.join("assets/app.js"), "console.log(1)").unwrap();
+    std::fs::write(dir.join("sw.js"), "self.x = 1").unwrap();
     let ts = TestServer::start_with(Options {
         web_dir: Some(dir.clone()),
         ..Options::default()
@@ -974,6 +902,9 @@ fn web_app_static_files_and_health() {
     assert_eq!(head("/assets/app.js", None), (200, immutable.clone(), None));
     assert_eq!(head("/", None), (200, Some("no-cache".into()), None));
     assert_eq!(head("/study", None), (200, Some("no-cache".into()), None));
+    // The service worker has a fixed name: cached for good, a new build
+    // would never reach the browser.
+    assert_eq!(head("/sw.js", None), (200, Some("no-cache".into()), None));
     assert_eq!(head("/assets/gone-1234.js", None), (404, None, None));
     // The core as WASM is several MiB: compressed when the client takes it.
     std::fs::write(dir.join("assets/core.wasm"), vec![7u8; 64 * 1024]).unwrap();
@@ -1398,19 +1329,42 @@ fn request_size_limits() {
         ..base.clone()
     };
     assert_eq!(status_of("/v1/sync", &|| wire::encode(&big)), 413);
-    // One event that is too large (§8.6: 512 KiB) is a bad request.
-    create(&mut a, "n", "x");
-    let mut ev = a.build_request().unwrap().batch[0].clone();
-    ev.extend(vec![0u8; 600 * 1024]);
-    let one = SyncRequest {
-        batch: vec![ev],
-        ..base.clone()
-    };
-    assert!([400, 413].contains(&status_of("/v1/sync", &|| wire::encode(&one))));
     assert_eq!(
         ts.psql("SELECT count(*) FROM events WHERE account_id = 'limits'"),
         "0"
     );
+    // One well-formed event over 512 KiB (§8.6; the core never makes one):
+    // stored with outcome `rejected` (§9.5), so it does not block the
+    // device's later events.
+    let body = Body::RecordCreate {
+        key: RecordKey::new(NOTE, "big"),
+        fields: vec![(1, text(&"x".repeat(600 * 1024)))],
+        tags: vec![],
+    };
+    let big = inza_sync::event::Event {
+        id: inza_sync::types::EventId::new(a.device_id().unwrap(), 1),
+        kind_version: body.kind().current_version(),
+        device_time: now_ms(),
+        group_id: None,
+        group_end: false,
+        body,
+    }
+    .encode();
+    let ok = sync_ok(
+        &ts,
+        &tok,
+        &SyncRequest {
+            batch: vec![big],
+            ..base.clone()
+        },
+    );
+    match &ok.results[..] {
+        [(_, inza_sync::protocol::EventResult::Stored { seq: 1, outcome })] => assert_eq!(
+            outcome.status,
+            inza_sync::outcome::OutcomeStatus::Rejected("event too large".into())
+        ),
+        other => panic!("{other:?}"),
+    }
 
     // Media: item counts per request, and the 100 MiB file limit (§10).
     let missing = MissingRequest {
@@ -1730,14 +1684,7 @@ fn multipart_upload_continues_after_a_failure() {
             .status()
             .is_success()
     );
-    let mut obj = ts.state.objects().clone();
-    let later = now_ms() + 8 * 24 * 3600 * 1000;
-    ts.rt
-        .block_on(ts.state.blocking(move |mut s| {
-            inza_server::run_maintenance(&mut s, &mut obj, later)
-                .map_err(inza_sync::server::ServerError::Internal)
-        }))
-        .unwrap();
+    maintenance_at(&ts, now_ms() + 8 * 24 * 3600 * 1000);
     assert_eq!(ts.psql("SELECT count(*) FROM media_uploads"), "0");
     assert_eq!(
         ts.rt.block_on(ts.state.objects().get_async(skey)).unwrap(),
@@ -1827,52 +1774,6 @@ fn multipart_upload_continues_after_a_failure() {
     );
 }
 
-type WsStream =
-    tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>;
-
-fn open_ws(ts: &TestServer, tok: &str) -> WsStream {
-    let mut req = (ts.url.replace("http://", "ws://") + "/v1/sync/live")
-        .into_client_request()
-        .unwrap();
-    req.headers_mut()
-        .insert("authorization", format!("Bearer {tok}").parse().unwrap());
-    ts.rt
-        .block_on(tokio_tungstenite::connect_async(req))
-        .unwrap()
-        .0
-}
-
-/// One request of a device over its socket; applies the reply.
-fn ws_sync(ts: &TestServer, ws: &mut WsStream, d: &mut Device) {
-    let r = d.build_request().unwrap();
-    ts.rt
-        .block_on(ws.send(Ws::Binary(wire::encode(&r).bytes.into())))
-        .unwrap();
-    let resp =
-        SyncResponse::from_cbor(&ts.rt.block_on(next_binary(ws, Duration::from_secs(5)))).unwrap();
-    assert_eq!(d.handle_response(resp).unwrap(), Next::Done);
-}
-
-/// Asserts that the socket sends nothing for a while.
-fn assert_quiet(ts: &TestServer, ws: &mut WsStream, what: &str) {
-    let r = ts
-        .rt
-        .block_on(async { tokio::time::timeout(Duration::from_millis(800), ws.next()).await });
-    assert!(r.is_err(), "{what}: unexpected message {r:?}");
-}
-
-/// The close code of the next frame.
-fn close_code(ts: &TestServer, ws: &mut WsStream) -> u16 {
-    match ts
-        .rt
-        .block_on(async { tokio::time::timeout(Duration::from_secs(5), ws.next()).await })
-        .expect("closed in time")
-    {
-        Some(Ok(Ws::Close(Some(f)))) => f.code.into(),
-        other => panic!("expected a close frame, got {other:?}"),
-    }
-}
-
 #[test]
 fn live_channel_keeps_accounts_apart_and_follows_the_device_cursor() {
     let ts = TestServer::start();
@@ -1891,11 +1792,7 @@ fn live_channel_keeps_accounts_apart_and_follows_the_device_cursor() {
     // A change of alice reaches alice's socket and never bob's.
     create(&mut a1, "secret", "alice only");
     sync_done(&mut a1, &mut ts.transport(&alice));
-    let ok = SyncOk::from_cbor(
-        &ts.rt
-            .block_on(next_binary(&mut wa, Duration::from_secs(10))),
-    )
-    .unwrap();
+    let ok = SyncOk::from_cbor(&next_binary(&ts, &mut wa)).unwrap();
     assert_eq!(a2.handle_live(ok).unwrap(), Next::Done);
     assert!(
         a2.record(&RecordKey::new(NOTE, "secret"))
@@ -1906,11 +1803,7 @@ fn live_channel_keeps_accounts_apart_and_follows_the_device_cursor() {
     // And the other way round.
     create(&mut b1, "bobs", "bob only");
     sync_done(&mut b1, &mut ts.transport(&bob));
-    let ok = SyncOk::from_cbor(
-        &ts.rt
-            .block_on(next_binary(&mut wb, Duration::from_secs(10))),
-    )
-    .unwrap();
+    let ok = SyncOk::from_cbor(&next_binary(&ts, &mut wb)).unwrap();
     assert_eq!(b2.handle_live(ok).unwrap(), Next::Done);
     assert_quiet(&ts, &mut wa, "alice's socket after bob's change");
 
@@ -1923,11 +1816,7 @@ fn live_channel_keeps_accounts_apart_and_follows_the_device_cursor() {
     let cursor = a2.build_request().unwrap().cursor;
     create(&mut a1, "later", "y");
     sync_done(&mut a1, &mut ts.transport(&alice));
-    let ok = SyncOk::from_cbor(
-        &ts.rt
-            .block_on(next_binary(&mut wa, Duration::from_secs(10))),
-    )
-    .unwrap();
+    let ok = SyncOk::from_cbor(&next_binary(&ts, &mut wa)).unwrap();
     assert_eq!(ok.from_cursor, cursor);
     assert_eq!(a2.handle_live(ok).unwrap(), Next::Done);
     assert!(a2.record(&RecordKey::new(NOTE, "later")).unwrap().is_some());
@@ -1991,33 +1880,18 @@ fn push_token_is_removed_when_the_platform_says_unregistered() {
         .send()
         .unwrap();
     assert_eq!(r.status(), 200, "{}", r.text().unwrap());
-    let t0 = Instant::now();
-    while ts
-        .psql("SELECT count(*) FROM devices WHERE account_id = 'gone' AND push_token IS NOT NULL")
-        != "0"
-    {
-        assert!(
-            t0.elapsed() < Duration::from_secs(5),
-            "the token was not removed"
-        );
-        std::thread::sleep(Duration::from_millis(50));
-    }
+    assert!(
+        eventually(Duration::from_secs(30), || ts.psql(
+            "SELECT count(*) FROM devices WHERE account_id = 'gone' AND push_token IS NOT NULL"
+        ) == "0"),
+        "the token was not removed"
+    );
     assert_eq!(gone.0.lock().unwrap().len(), 1);
     // No more pushes to it.
     create(&mut a, "n", "v");
     sync_done(&mut a, &mut ts.transport(&tok));
     std::thread::sleep(Duration::from_millis(300));
     assert_eq!(gone.0.lock().unwrap().len(), 1);
-}
-
-fn maintenance_at(ts: &TestServer, at: i64) {
-    let mut obj = ts.state.objects().clone();
-    ts.rt
-        .block_on(ts.state.blocking(move |mut s| {
-            inza_server::run_maintenance(&mut s, &mut obj, at)
-                .map_err(inza_sync::server::ServerError::Internal)
-        }))
-        .unwrap();
 }
 
 /// A snapshot carries the members of a group that is still open (§5.3,
@@ -2318,3 +2192,4 @@ fn a_staged_object_changed_during_commit_never_becomes_a_blob() {
         }
     }
 }
+
