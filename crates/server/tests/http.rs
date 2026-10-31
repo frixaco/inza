@@ -251,15 +251,6 @@ fn auth_rejections_and_metadata() {
         .json()
         .unwrap();
     assert_eq!(m["resource"], format!("{}/mcp", ts.url).as_str());
-
-    // Accounts are separate: bob sees nothing of alice.
-    let mut a = device(hooks(), 4);
-    create(&mut a, "secret", "alice only");
-    sync_done(&mut a, &mut ts.transport(&ts.token("alice")));
-    let mut b = device(hooks(), 5);
-    sync_done(&mut b, &mut ts.transport(&ts.token("bob")));
-    assert!(b.record(&RecordKey::new(NOTE, "secret")).unwrap().is_none());
-    assert_ne!(a.confirmed_digest().unwrap(), b.confirmed_digest().unwrap());
 }
 
 #[test]
@@ -506,19 +497,6 @@ fn media_upload_commit_download_against_minio() {
         )
         .unwrap();
     assert_eq!(r.items[0].1, MissingItem::Present);
-    // Another account must upload the bytes itself before it may read the
-    // blob: knowing the hash is not enough.
-    let other = ts.token("someone-else");
-    let r: MissingResponse = ts
-        .call(
-            &other,
-            "/v1/media/missing",
-            &MissingRequest {
-                items: vec![(sha, data.len() as u64)],
-            },
-        )
-        .unwrap();
-    assert!(matches!(r.items[0].1, MissingItem::Upload { .. }), "{r:?}");
 
     // No URL for a blob that no record of the account references (with
     // references, `entry.rs` downloads both ways), nor for an unknown one.
@@ -753,14 +731,6 @@ fn snapshot_download_with_ranges() {
         r.headers()["content-range"].to_str().unwrap(),
         format!("bytes */{}", info.size)
     );
-    // Another account cannot read it.
-    let r = ts
-        .http
-        .get(&url)
-        .bearer_auth(ts.token("other"))
-        .send()
-        .unwrap();
-    assert_eq!(r.status(), 404);
 
     // A new device installs it in 256 KiB ranges and continues normally.
     let mut b = device(hooks(), 10);
@@ -1141,6 +1111,261 @@ fn every_account_route_needs_a_valid_token() {
     assert_eq!(r.status(), 503);
 }
 
+/// Every route that reads or writes account data works on the caller's
+/// account only (SYNC_DESIGN §3: sync never crosses accounts). Alice has
+/// data behind each route, and reads it first, so any cache holds it; then
+/// bob, with a valid token, asks every route for it. The live socket, MCP,
+/// idempotency keys, undo, confirmation tokens and media references have
+/// their own tests (`live_sockets_…`, `entry.rs`).
+#[test]
+fn every_account_route_keeps_accounts_apart() {
+    use inza_sync::protocol::{BucketDigests, BucketItems};
+    let pushes = Recorder::default();
+    let ts = TestServer::start_with(Options {
+        push: Arc::new(pushes.clone()),
+        ..Options::default()
+    });
+    let (alice, bob) = (ts.token("iso-alice"), ts.token("iso-bob"));
+    let mut a = device(hooks(), 50);
+    for i in 0..10 {
+        create(&mut a, &format!("a{i}"), "alice-secret");
+    }
+    sync_done(&mut a, &mut ts.transport(&alice));
+    let api = |tok: &str, path: &str, body: serde_json::Value| {
+        let r = ts
+            .http
+            .post(format!("{}{path}", ts.url))
+            .bearer_auth(tok)
+            .json(&body)
+            .send()
+            .unwrap();
+        (r.status().as_u16(), r.text().unwrap())
+    };
+    let (st, r) = api(
+        &alice,
+        "/v1/api/tools/create_deck",
+        serde_json::json!({"id": "me/alice-deck", "title": "alice-secret", "idempotency_key": "k"}),
+    );
+    assert_eq!(st, 200, "{r}");
+    // A blob, and an open upload.
+    let upload = |tok: &str, data: &[u8]| -> (String, String) {
+        let r: MissingResponse = ts
+            .call(
+                tok,
+                "/v1/media/missing",
+                &MissingRequest {
+                    items: vec![(sha256(data), data.len() as u64)],
+                },
+            )
+            .unwrap();
+        let MissingItem::Upload {
+            staging_key,
+            plan: UploadPlan::Single { url },
+        } = &r.items[0].1
+        else {
+            panic!("{r:?}")
+        };
+        (staging_key.clone(), url.clone())
+    };
+    let put = |url: &str, data: &[u8]| {
+        ts.http
+            .put(url)
+            .body(data.to_vec())
+            .send()
+            .unwrap()
+            .error_for_status()
+            .unwrap();
+    };
+    let commit = |tok: &str, key: &str| -> CommitResult {
+        let c: CommitResponse = ts
+            .call(
+                tok,
+                "/v1/media/commit",
+                &CommitRequest {
+                    staging_keys: vec![key.to_string()],
+                },
+            )
+            .unwrap();
+        c.results[0].1
+    };
+    let blob = b"alice's blob".to_vec();
+    let (k, url) = upload(&alice, &blob);
+    put(&url, &blob);
+    assert_eq!(commit(&alice, &k), CommitResult::Stored);
+    let open = b"alice's open upload".to_vec();
+    let (open_key, open_url) = upload(&alice, &open);
+    let reg = |tok: &str, token: &str| {
+        let r = ts
+            .http
+            .post(format!("{}/v1/push/register", ts.url))
+            .bearer_auth(tok)
+            .json(&serde_json::json!({"device_id": a.device_id().unwrap().to_string(), "platform": "apns", "token": token}))
+            .send()
+            .unwrap();
+        assert_eq!(r.status(), 204);
+    };
+    reg(&alice, "alice-push");
+    let snap = ts.transport(&alice).snapshot_info().unwrap();
+    for op in ["decks", "search", "tags"] {
+        let (st, r) = api(&alice, &format!("/v1/api/ops/{op}"), serde_json::json!({}));
+        assert_eq!(st, 200, "{op}: {r}");
+    }
+    let (_, r) = api(&alice, "/v1/api/tools/list_decks", serde_json::json!({}));
+    assert!(r.contains("alice-secret"), "{r}");
+
+    // Bob has as many events as alice, so his head is hers: a cache or a
+    // query that checks the head but not the account would answer with
+    // her data.
+    let head: u64 = ts
+        .psql("SELECT head_seq FROM accounts WHERE account_id = 'iso-alice'")
+        .parse()
+        .unwrap();
+    let mut b = device(hooks(), 51);
+    for i in 0..head {
+        create(&mut b, &format!("b{i}"), "bob-data");
+    }
+    sync_done(&mut b, &mut ts.transport(&bob));
+    assert_eq!(b.build_request().unwrap().cursor, head);
+    assert!(b.record(&RecordKey::new(NOTE, "a0")).unwrap().is_none());
+    let mut tb = ts.transport(&bob);
+    let BucketDigests {
+        head: bh, digests, ..
+    } = tb.bucket_digests().unwrap();
+    assert_eq!(bh, head);
+    assert_eq!(
+        inza_sync::digest::Digest::sum(&digests),
+        b.confirmed_digest().unwrap()
+    );
+    let all: Vec<u8> = (0..=255).collect();
+    let BucketItems { buckets, .. } = tb.bucket_items(&all).unwrap();
+    let ids: Vec<&[u8]> = buckets
+        .iter()
+        .flat_map(|c| &c.records)
+        .map(|(k, _)| k.id.as_bytes())
+        .collect();
+    assert_eq!(ids.len() as u64, head);
+    assert!(ids.iter().all(|id| id.starts_with(b"b")), "{ids:?}");
+    // Snapshots: bob's own; alice's file is not found.
+    let bs = tb.snapshot_info().unwrap();
+    assert_eq!((bs.seq, bs.digest), (head, b.confirmed_digest().unwrap()));
+    assert_ne!(bs.hash, snap.hash);
+    let r = ts
+        .http
+        .get(format!("{}/v1/snapshot/{}", ts.url, hex(&snap.hash)))
+        .bearer_auth(&bob)
+        .send()
+        .unwrap();
+    assert_eq!(r.status(), 404);
+    // Media: alice's blob is not present for bob (he must upload the
+    // bytes), has no URL, and alice's open upload is not his to commit.
+    let r: MissingResponse = ts
+        .call(
+            &bob,
+            "/v1/media/missing",
+            &MissingRequest {
+                items: vec![(sha256(&blob), blob.len() as u64)],
+            },
+        )
+        .unwrap();
+    assert!(matches!(r.items[0].1, MissingItem::Upload { .. }), "{r:?}");
+    let u: UrlsResponse = ts
+        .call(&bob, "/v1/media/urls", &UrlsRequest(vec![sha256(&blob)]))
+        .unwrap();
+    assert_eq!(u.0, vec![(sha256(&blob), None)]);
+    let r = ts
+        .http
+        .get(format!("{}/v1/media/{}", ts.url, hex(&sha256(&blob))))
+        .bearer_auth(&bob)
+        .send()
+        .unwrap();
+    assert_eq!(r.status(), 404);
+    assert_eq!(commit(&bob, &open_key), CommitResult::Missing);
+    // Push: bob's registration with alice's device ID is bob's own row.
+    reg(&bob, "bob-push");
+    assert_eq!(
+        ts.psql(
+            "SELECT account_id || '=' || push_token FROM devices WHERE push_token IS NOT NULL ORDER BY 1"
+        ),
+        "iso-alice=alice-push\niso-bob=bob-push"
+    );
+    // A change of alice wakes her device, not bob's.
+    let mut a3 = device(hooks(), 53);
+    create(&mut a3, "a-late", "alice-secret");
+    sync_done(&mut a3, &mut ts.transport(&alice));
+    assert!(eventually(Duration::from_secs(30), || pushes
+        .0
+        .lock()
+        .unwrap()
+        .iter()
+        .any(|m| m.token == "alice-push")));
+    std::thread::sleep(Duration::from_millis(300));
+    let tokens: Vec<String> = pushes
+        .0
+        .lock()
+        .unwrap()
+        .iter()
+        .map(|m| m.token.clone())
+        .collect();
+    assert!(!tokens.contains(&"bob-push".to_string()), "{tokens:?}");
+    // The API.
+    let r: serde_json::Value = ts
+        .http
+        .get(format!("{}/v1/api/me", ts.url))
+        .bearer_auth(&bob)
+        .send()
+        .unwrap()
+        .json()
+        .unwrap();
+    assert_eq!(r["account"], "iso-bob");
+    for (path, args) in [
+        ("/v1/api/ops/decks", serde_json::json!({})),
+        ("/v1/api/ops/search", serde_json::json!({})),
+        ("/v1/api/ops/tags", serde_json::json!({})),
+        (
+            "/v1/api/ops/deck",
+            serde_json::json!({"id": "me/alice-deck"}),
+        ),
+        ("/v1/api/tools/list_decks", serde_json::json!({})),
+        ("/v1/api/tools/stats", serde_json::json!({})),
+        (
+            "/v1/api/tools/export_deck",
+            serde_json::json!({"deck": "me/alice-deck"}),
+        ),
+    ] {
+        let (st, r) = api(&bob, path, args);
+        assert!(st < 500, "{path}: {st} {r}");
+        assert!(!r.contains("alice-secret"), "{path} told bob: {r}");
+    }
+    let json = |path: &str| -> serde_json::Value {
+        serde_json::from_str(&api(&bob, path, serde_json::json!({})).1).unwrap()
+    };
+    for decks in [
+        json("/v1/api/ops/decks")["result"].clone(),
+        json("/v1/api/tools/list_decks"),
+    ] {
+        let ids: Vec<&str> = decks
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|d| d["id"].as_str().unwrap())
+            .collect();
+        assert_eq!(ids.len() as u64, head, "{ids:?}");
+        assert!(ids.iter().all(|id| id.starts_with('b')), "{ids:?}");
+    }
+
+    // Alice's data is all still there: her open upload commits, and a new
+    // device of hers gets every record.
+    put(&open_url, &open);
+    assert_eq!(commit(&alice, &open_key), CommitResult::Stored);
+    sync_done(&mut a, &mut ts.transport(&alice));
+    let mut a2 = device(hooks(), 52);
+    sync_done(&mut a2, &mut ts.transport(&alice));
+    assert_eq!(
+        a2.confirmed_digest().unwrap(),
+        a.confirmed_digest().unwrap()
+    );
+}
+
 /// Replaces one envelope field of an encoded event (0: device ID, 2: kind).
 fn rewrite(event: &[u8], key: u64, value: ciborium::value::Value) -> Vec<u8> {
     use ciborium::value::Value;
@@ -1467,8 +1692,6 @@ fn multipart_upload_continues_after_a_failure() {
     put(0);
     put(2);
     assert_eq!(commit(&tok), CommitResult::Missing);
-    // Another account cannot commit (or delete) this account's upload.
-    assert_eq!(commit(&ts.token("parts-other")), CommitResult::Missing);
     put(1);
     // A part sent twice (a retry after a lost response) is fine.
     put(1);

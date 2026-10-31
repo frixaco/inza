@@ -375,12 +375,6 @@ fn devices_api_and_mcp_share_one_account() {
     assert!(e["message"].as_str().unwrap().contains("idempotency_key"));
     sync(&mut b, &ts, &tok);
     assert_eq!(b.deck("me/api").unwrap().title, "From the API");
-
-    // Another account sees none of it.
-    let other = ts.token("mallory");
-    let mut m = store();
-    sync(&mut m, &ts, &other);
-    assert!(m.decks().unwrap().is_empty());
 }
 
 #[test]
