@@ -23,6 +23,9 @@ import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
 import org.junit.Before
 import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
 import java.io.File
 import java.nio.file.Files
 
@@ -30,7 +33,15 @@ import java.nio.file.Files
  * [Core] against the real Rust core (built for this machine): the app's
  * models must decode what the core sends, and the core must accept what the
  * app sends. The sample deck is DECK_DESIGN §13's example.
+ *
+ * Every test that loads the core runs in the one Robolectric sandbox: the
+ * core keeps one table of Kotlin callbacks (HttpTransport) per process, and
+ * the bindings of each class loader register their own. Bindings loaded
+ * outside the sandbox after it made the sandbox's sync calls fail
+ * ("not enough bytes remaining in buffer (0 < 2)").
  */
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [34])
 class CoreTest {
     private lateinit var dir: File
     private lateinit var core: Core
