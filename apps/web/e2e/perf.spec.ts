@@ -20,7 +20,7 @@ import { mkdirSync, writeFileSync } from 'node:fs'
 import { cpus, loadavg } from 'node:os'
 import { dirname } from 'node:path'
 import { type BrowserContext, type Page, expect, test } from '@playwright/test'
-import { bigDeck, front, go, heapMiB, importFolder } from './helpers'
+import { bigDeck, front, go, heapMiB } from './helpers'
 
 const NOTES = Number(process.env.PERF_NOTES ?? 20_000)
 const ANSWERS = Number(process.env.PERF_ANSWERS ?? 200)
@@ -120,12 +120,16 @@ const mean = (xs: number[]) => xs.reduce((a, b) => a + b, 0) / Math.max(1, xs.le
 
 let ctx: BrowserContext
 let page: Page
+const pageErrors: string[] = []
 
 test.beforeAll(async ({ browser }) => {
   ctx = await browser.newContext()
   await ctx.addInitScript(instrument, MODE)
   page = await ctx.newPage()
-  page.on('pageerror', (e) => console.error(`[page error] ${e.message}`))
+  page.on('pageerror', (e) => {
+    console.error(`[page error] ${e.message}`)
+    pageErrors.push(e.message)
+  })
 })
 
 test.afterAll(async () => {
@@ -193,7 +197,16 @@ test('warm load: the service worker serves the app', async () => {
 })
 
 test(`a deck of ${NOTES} notes: deck list, first card, browse`, async () => {
-  await importFolder(page, bigDeck(NOTES))
+  const dir = bigDeck(NOTES)
+  await page.goto('/import')
+  let t0 = Date.now()
+  await page.locator('input[webkitdirectory]').setInputFiles(dir)
+  await expect(page.getByRole('heading', { name: 'Big deck' })).toBeVisible({ timeout: 240_000 })
+  record(`import ${NOTES} notes: read, validate and preview`, Date.now() - t0, 'ms')
+  t0 = Date.now()
+  await page.getByRole('button', { name: 'Import deck' }).click()
+  await expect(page.getByText(`${NOTES.toLocaleString('en-US')} notes added, 0 updated.`)).toBeVisible({ timeout: 240_000 })
+  record(`import ${NOTES} notes: apply`, Date.now() - t0, 'ms')
   record(`OPFS after import of ${NOTES} notes`, await opfsMiB(page), 'MiB')
 
   // A page load straight onto the deck list and onto the study screen.
@@ -233,6 +246,20 @@ test(`a deck of ${NOTES} notes: deck list, first card, browse`, async () => {
   await expect(page.locator('table.table tbody tr').first()).toBeVisible({ timeout: 60_000 })
   record(`browse: all ${NOTES} cards shown`, Date.now() - t, 'ms')
   results['browse: worker operations'] = summarize((await ops(page)).slice(n0))
+  const browseRows = page.locator('table.table tbody tr')
+  await expect(page.getByText(`200 of ${NOTES.toLocaleString('en-US')} cards`)).toBeVisible()
+  let t1 = Date.now()
+  while ((await browseRows.count()) < 1_000) await page.mouse.wheel(0, 4_000)
+  record('browse: scroll until 1,000 rows are loaded', Date.now() - t1, 'ms')
+  t1 = Date.now()
+  await page.getByLabel('Search note text').fill(`Question number ${NOTES - 2}`)
+  await expect(browseRows).toHaveCount(1, { timeout: 60_000 })
+  await expect(browseRows).toContainText(`Question number ${NOTES - 2}`)
+  record('browse: search one note by text (includes the 200 ms debounce)', Date.now() - t1, 'ms')
+  t1 = Date.now()
+  await page.getByLabel('Search note text').fill('Fact')
+  await expect(page.getByText(`200 of ${(NOTES / 10).toLocaleString('en-US')} cards`)).toBeVisible({ timeout: 60_000 })
+  record(`browse: search a word in ${NOTES / 10} notes (includes the debounce)`, Date.now() - t1, 'ms')
 })
 
 test(`a study session of ${ANSWERS} answers: latency, long tasks, traffic, renders, memory, OPFS writes`, async () => {
@@ -301,4 +328,5 @@ test(`a study session of ${ANSWERS} answers: latency, long tasks, traffic, rende
   record(`study: wasm memory after ${n} answers`, w1.wasmBytes / 2 ** 20, 'MiB')
   results['study: memory every 50 answers'] = memory
   expect(pct(answer, 50)).toBeLessThan(10_000)
+  expect(pageErrors).toEqual([])
 })

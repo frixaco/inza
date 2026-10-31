@@ -44,20 +44,6 @@ test('a folder from the picker: preview, then the deck with its cards', async ({
   expect(await deckCounts(page, 'Picked')).toEqual([3, 0, 0])
 })
 
-test('a ZIP from the picker', async ({ browser }) => {
-  const zip = zipFolder(writeDeck({
-    'deck.yaml': manifest('e2e/zip', 'Zipped'),
-    'notes/n.yaml': 'notes:\n  - {id: z, type: cloze, text: "Rust has <span data-cloze=\\"c1\\">one owner</span> per <span data-cloze=\\"c2\\">value</span>."}\n',
-  }))
-  const { page } = await device(browser)
-  await page.goto('/import')
-  await page.locator('input[type=file]:not([webkitdirectory])').setInputFiles(zip)
-  await expect(page.getByRole('heading', { name: 'Zipped' })).toBeVisible()
-  await expect(page.getByText(/^2 new cards/)).toBeVisible()
-  await page.getByRole('button', { name: 'Import deck' }).click()
-  await expect(page.getByText('1 note added, 0 updated.')).toBeVisible()
-})
-
 test('a dropped folder with more than 100 files in one directory, and a dropped ZIP', async ({ browser }) => {
   // readEntries returns about 100 entries per call: every file must arrive.
   const files: Record<string, string> = { 'deck.yaml': manifest('e2e/many', 'Many files') }

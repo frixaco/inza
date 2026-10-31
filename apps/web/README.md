@@ -51,8 +51,8 @@ Ports and the server binary are variables; see `playwright.config.ts`.
 |---|---|
 | `fault.spec.ts` | The network drops after the server stored a push, a slow network, HTTP 429, 503 and 426, the live socket closes or goes half-open (both ways), the server restarts (the test starts its own server on `18320 +` worker index), uploads and downloads cut in transit or with wrong bytes, offline across a closed tab. |
 | `storage.spec.ts` | Six tabs at once, the tab that holds the database closes during a write, the storage quota is full (CDP `Storage.overrideQuotaForOrigin`), an old tab holds the database files. |
-| `stress.spec.ts` | 30 decks; a deck of 20 000 notes (`STRESS_NOTES`); heavy cards (big and deep HTML and MathML, odd Unicode). Numbers print as `[numbers]` lines. |
-| `perf.spec.ts` | Performance numbers (project `perf`, after `stress`): first load, time to the first card, reveal and answer latency, long tasks, worker traffic, React commits, memory over 200 answers, OPFS size and writes, with 20 000 notes. Writes `perf-results/*.json`; variables in the file. The app records worker calls only with localStorage `inza.perf` set. |
+| `stress.spec.ts` | 30 decks; heavy cards (big and deep HTML and MathML, odd Unicode). Numbers print as `[numbers]` lines. |
+| `perf.spec.ts` | Performance numbers (project `perf`, after `stress`): first load, import, browse scrolling and search, time to the first card, reveal and answer latency, long tasks, worker traffic, React commits, memory over 200 answers, OPFS size and writes, with 20 000 notes. Writes `perf-results/*.json`; variables in the file. The app records worker calls only with localStorage `inza.perf` set. |
 | `fuzz.spec.ts` | Broken packages through the ZIP picker (`FUZZ_SEED`, `FUZZ_CASES`); a note over the 512 KiB event limit. |
 
 Stress and fuzz are the project `stress`; it runs after the others. `--project e2e` skips it; `--project stress --no-deps` runs it alone.

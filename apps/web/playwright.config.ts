@@ -15,8 +15,8 @@
 // Each test signs in with its own account name, so tests need no clean
 // database and can run in parallel. Stress and fuzz tests (project
 // `stress`) run after the others and record their numbers as `[numbers]`
-// lines: `bun run e2e --project stress --no-deps`. STRESS_NOTES (default 20000),
-// FUZZ_SEED and FUZZ_CASES widen them. Performance numbers (project `perf`,
+// lines: `bun run e2e --project stress --no-deps`. FUZZ_SEED and
+// FUZZ_CASES widen the fuzz. Performance numbers (project `perf`,
 // after `stress`) go to perf-results/: `bun run e2e --project perf --no-deps`;
 // the variables are in e2e/perf.spec.ts.
 

@@ -116,11 +116,13 @@ async function deleteAndEdit(browser: import('@playwright/test').Browser) {
 
 const KEY = `/edit/${encodeURIComponent('e2e/conflict:n')}`
 
-test('deleted on one device, edited on the other: restore with the edit', async ({ browser }) => {
+test('deleted on one device, edited on the other: restore with the edit, and the cards come back', async ({ browser }) => {
   const { a, b } = await deleteAndEdit(browser)
   await b.page.getByRole('button', { name: 'Restore with the edit' }).click()
   await expect(b.page.getByText('No open conflicts.')).toBeVisible()
   await expectSynced(b.page)
+  await go(b.page, 'Browse')
+  await expect(b.page.getByRole('row', { name: /Original prompt/ })).toContainText('new')
   for (const d of [b, a]) {
     await expect(async () => {
       await d.page.goto(KEY)
@@ -138,12 +140,4 @@ test('deleted on one device, edited on the other: keep deleted', async ({ browse
     await d.page.goto(KEY)
     await expect(d.page.getByText('This note does not exist any more.')).toBeVisible()
   }
-})
-
-test('a restored note gets its cards back', async ({ browser }) => {
-  const { b } = await deleteAndEdit(browser)
-  await b.page.getByRole('button', { name: 'Restore with the edit' }).click()
-  await expectSynced(b.page)
-  await go(b.page, 'Browse')
-  await expect(b.page.getByRole('row', { name: /Original prompt/ })).toBeVisible({ timeout: 5_000 })
 })
