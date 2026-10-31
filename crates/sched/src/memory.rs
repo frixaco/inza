@@ -111,7 +111,11 @@ pub(crate) fn fsrs_reviews(reviews: &[ReplayReview]) -> Vec<FSRSReview> {
     reviews
         .iter()
         .map(|r| {
-            let delta = last_day.map_or(0, |last: i32| (r.day - last).max(0) as u32);
+            // In i64: two days far apart (a corrupt or hostile day number)
+            // overflow an i32 difference.
+            let delta = last_day.map_or(0, |last: i32| {
+                (i64::from(r.day) - i64::from(last)).clamp(0, i64::from(u32::MAX)) as u32
+            });
             last_day = Some(last_day.map_or(r.day, |last: i32| last.max(r.day)));
             FSRSReview {
                 rating: r.grade.as_number(),
@@ -156,6 +160,20 @@ pub fn current_retrievability(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Found by fuzz/sched_time: an i32 day difference overflowed.
+    #[test]
+    fn far_apart_days_do_not_overflow() {
+        let review = |day| ReplayReview {
+            day,
+            grade: Grade::Good,
+        };
+        let reviews = [review(i32::MIN), review(i32::MAX), review(0)];
+        let deltas: Vec<u32> = fsrs_reviews(&reviews).iter().map(|r| r.delta_t).collect();
+        assert_eq!(deltas, [0, u32::MAX, 0]);
+        let m = replay_memory(&reviews, &[]).unwrap().unwrap();
+        assert!(m.stability.is_finite() && m.difficulty.is_finite(), "{m:?}");
+    }
 
     #[test]
     fn new_card_states_match_defaults() {
