@@ -75,26 +75,38 @@ test('a finished session says so, and no card is graded twice', async ({ browser
 })
 
 test('keys pressed while the next card loads never grade the previous card again', async ({ browser }) => {
-  const { page } = await device(browser, { slowCoreMs: 150 })
+  const { page } = await device(browser, { slowCoreMs: 1 })
   await importFolder(page, DECK)
   await page.goto('/study')
   await expect(front(page)).toHaveText('Symbol for oxygen?')
   await page.keyboard.press('Space')
   await expect(page.locator('.card .cf-back')).toHaveText('O')
-  // A fast learner: Easy, then Space and Easy while the next card loads
-  // (each core answer takes 150 ms here: the answer, then the next front).
+  // Each core answer takes 500 ms from now on.
+  await page.evaluate(() => ((window as unknown as { slowCoreMs: number }).slowCoreMs = 500))
+  // A fast learner: Easy, then Space and Easy once the answer is stored
+  // (the session count moves) and the next card still loads, so the
+  // answered card is still on show.
   await page.keyboard.press('4')
-  await page.waitForTimeout(200)
+  await page.waitForFunction(
+    () => document.querySelector('.session__count')?.textContent?.startsWith('1 ') && document.querySelector('.card .cf-back')?.textContent === 'O',
+    null,
+    { polling: 'raf' },
+  )
   await page.keyboard.press('Space')
-  await page.waitForTimeout(400)
   await page.keyboard.press('4')
   await expect(front(page)).toHaveText('Symbol for hydrogen?')
+  // The keys did not reveal the new card either.
+  await expect(page.getByRole('button', { name: 'Show answer' })).toBeVisible()
+  await page.evaluate(() => ((window as unknown as { slowCoreMs: number }).slowCoreMs = 0))
   await page.goto('/browse')
+  await expect(page.getByRole('row', { name: /Symbol for hydrogen\?/ }).locator('td').last()).toHaveText('0')
   await expect(page.getByRole('row', { name: /Symbol for oxygen\?/ }).locator('td').last()).toHaveText('1')
 })
 
-test('the sync at page start does not hide an answer the learner revealed', async ({ browser }) => {
+test('a sync that ends while the answer shows does not hide it', async ({ browser }) => {
   const { page } = await device(browser, { slowCoreMs: 150 })
+  // With inza.perf the page has window.__inzaCore, for the probe below.
+  await page.evaluate(() => localStorage.setItem('inza.perf', '1'))
   await signIn(page, account('reveal'))
   await importFolder(page, DECK)
   await expectSynced(page)
@@ -102,8 +114,17 @@ test('the sync at page start does not hide an answer the learner revealed', asyn
   await expect(front(page)).toHaveText('Symbol for oxygen?')
   await page.keyboard.press('Space')
   await expect(page.locator('.card .cf-back')).toHaveText('O')
-  await expectSynced(page)
-  await page.waitForTimeout(500)
+  // A sync that ends while the answer is shown: the tab announces it on the
+  // `inza` channel when it ends.
+  await page.evaluate(() => new Promise<void>((done) => {
+    const bc = new BroadcastChannel('inza')
+    bc.onmessage = (e) => e.data.type === 'changed' && e.data.ops.includes('sync') && (bc.close(), done())
+    window.dispatchEvent(new Event('focus'))
+  }))
+  // A reload of the card would then ask the core for the queue, then for
+  // the front. The worker answers in order, so two calls in a row made now
+  // come back after both.
+  for (let i = 0; i < 2; i++) await page.evaluate(() => (window as unknown as { __inzaCore: { run(op: string): Promise<unknown> } }).__inzaCore.run('perf'))
   await expect(page.locator('.card .cf-back')).toHaveText('O')
 })
 
@@ -162,6 +183,80 @@ test('undo names what it takes back, in study and anywhere with ⌘Z', async ({ 
   expect(await deckCounts(page, 'Chemistry')).toEqual([4, 0, 0])
   await page.goto(`/edit/${encodeURIComponent('e2e/chem:hydrogen')}`)
   await expect(page.getByRole('textbox', { name: 'Answer', exact: true })).toHaveValue('H')
+})
+
+test('cloze fronts hide only their own cloze, absent from the page; hints open on request', async ({ browser }) => {
+  const { page } = await device(browser)
+  await importFolder(page, writeDeck({
+    'deck.yaml': manifest('e2e/cloze', 'Cloze deck'),
+    'notes/a.yaml': `notes:
+  - {id: capital, type: cloze, text: '<span data-cloze="c1" title="city">Paris</span> is the capital of <span data-cloze="c2">France</span>.'}
+  - {id: tisch, type: prompt_response, prompt: table, hint: Masculine, answer: der Tisch}
+`,
+  }))
+  await page.goto('/study')
+  // c1: its own cloze is the hint in brackets; the other cloze shows.
+  await expect(front(page)).toHaveText('[city] is the capital of France.')
+  await expect(page.getByLabel('Blank, hint: city')).toHaveText('[city]')
+  // The hidden answer is not in the page at all (DECK_DESIGN §11 Rendering).
+  expect(await page.locator('main').innerHTML()).not.toContain('Paris')
+  await page.keyboard.press('Space')
+  await expect(front(page)).toHaveText('Paris is the capital of France.')
+  await page.keyboard.press('4')
+  // c2: without a hint, […].
+  await expect(front(page)).toHaveText('Paris is the capital of […].')
+  expect(await page.locator('main').innerHTML()).not.toContain('France')
+  await page.keyboard.press('Space')
+  await expect(front(page)).toHaveText('Paris is the capital of France.')
+  await page.keyboard.press('4')
+
+  // A hint is collapsed until the learner opens it.
+  await expect(front(page)).toContainText('table')
+  const hint = page.getByText('Masculine')
+  await expect(hint).toBeHidden()
+  await page.getByText('Show hint').click()
+  await expect(hint).toBeVisible()
+  await expect(page.getByText('Hide hint')).toBeVisible()
+})
+
+test('typed answers: trimmed and NFC-equal is correct; a wrong answer shows each difference', async ({ browser }) => {
+  const { page } = await device(browser)
+  await importFolder(page, writeDeck({
+    'deck.yaml': manifest('e2e/typed', 'Typed deck'),
+    'notes/a.yaml': `notes:
+  - {id: cafe, type: prompt_response, prompt: coffee shop, answer: café, typed: café}
+  - {id: haus, type: prompt_response, prompt: house, answer: das Haus, typed: das Haus}
+  - {id: move, type: cloze, typed: true, text: 'Assigning a value <span data-cloze="c1">moves</span> it.'}
+`,
+  }))
+  await page.goto('/study')
+  const result = page.locator('.card .typed-result')
+  // Spaces around, and é as e + a combining accent: the same answer.
+  await page.getByLabel('Type the answer').fill('  cafe\u0301 ')
+  await page.keyboard.press('Enter')
+  await expect(result.locator('.c-good')).toHaveText('caf\u00e9')
+  await expect(result).not.toContainText('Expected')
+  await page.keyboard.press('4')
+
+  await page.getByLabel('Type the answer').fill('der Haus')
+  await page.keyboard.press('Enter')
+  // The result first: before the reveal there is no result to be wrong.
+  await expect(result).toContainText('Expected: das Haus')
+  await expect(result.locator('.c-good')).toHaveCount(0)
+  // The segments without the missing ones are what was typed; without the
+  // extra ones, the expected answer.
+  const segs = await result.locator('span > span').evaluateAll((els) => els.map((e) => [e.className, e.textContent]))
+  expect(segs.filter(([c]) => c !== 'seg-missing').map(([, t]) => t).join('')).toBe('der Haus')
+  expect(segs.filter(([c]) => c !== 'seg-extra').map(([, t]) => t).join('')).toBe('das Haus')
+  expect(segs.some(([c]) => c === 'seg-extra') && segs.some(([c]) => c === 'seg-missing')).toBe(true)
+  await page.keyboard.press('4')
+
+  // A typed cloze: the input sits in the text, and the answer is not on the page.
+  await expect(front(page)).toContainText('Assigning a value')
+  expect(await page.locator('main').innerHTML()).not.toContain('moves')
+  await page.getByLabel('Type the missing text').fill('moves')
+  await page.keyboard.press('Enter')
+  await expect(result.locator('.c-good')).toHaveText('moves')
 })
 
 test('the card follows the design system (B.2): deck and note in the bar; answer, example sentence and gloss sizes', async ({ browser }) => {

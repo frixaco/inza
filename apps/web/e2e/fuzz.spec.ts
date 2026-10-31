@@ -120,12 +120,14 @@ function brokenPackage(r: ReturnType<typeof rng>, base: Buffer): [string, Buffer
   }
 }
 
+const MUST_FAIL = new Set(['truncated', 'random bytes', 'empty file', 'no deck.yaml', 'two roots'])
+
 /** Picks a ZIP and waits for the preview or an error. */
 async function tryZip(page: Page, name: string, bytes: Buffer): Promise<'preview' | 'error'> {
-  if (!(await page.locator('input[type=file]:not([webkitdirectory])').count())) {
-    await page.getByRole('navigation', { name: 'Main' }).getByRole('link', { name: 'Decks' }).click()
-    await page.getByRole('navigation', { name: 'Main' }).getByRole('link', { name: 'Import' }).click()
-  }
+  // A fresh import screen, so an error shown is this package's error.
+  await page.getByRole('navigation', { name: 'Main' }).getByRole('link', { name: 'Decks' }).click()
+  await page.getByRole('navigation', { name: 'Main' }).getByRole('link', { name: 'Import' }).click()
+  await expect(page.locator('.notice--error')).toHaveCount(0)
   await page.locator('input[type=file]:not([webkitdirectory])').setInputFiles({ name: `${name}.zip`, mimeType: 'application/zip', buffer: bytes })
   const preview = page.getByRole('button', { name: /^Import deck|^Update deck/ })
   const error = page.locator('.notice--error')
@@ -160,6 +162,9 @@ test(`import fuzz: ${CASES} broken packages (seed ${SEED})`, async ({ browser })
     } catch (e) {
       throw new Error(`case ${i} (${kind}, seed ${SEED}): ${(e as Error).message}`)
     }
+    // These are never a package (DECK_DESIGN §1): no ZIP, no deck.yaml,
+    // or two top-level directories.
+    if (MUST_FAIL.has(kind)) expect(out, `case ${i} (${kind}, seed ${SEED})`).toBe('error')
     slowest = Math.max(slowest, Date.now() - t)
     seen[kind] ??= {}
     seen[kind][out] = (seen[kind][out] ?? 0) + 1
@@ -180,12 +185,10 @@ test('a note too big for one sync event: the import says so and imports nothing'
     'deck.yaml': manifest('fuzz/huge', 'Huge note'),
     'notes/a.yaml': `notes:\n  - id: huge\n    type: prompt_response\n    prompt: Big\n    answer: '${huge}'\n  - {id: small, type: prompt_response, prompt: Small, answer: S}\n`,
   })))
-  const button = page.getByRole('button', { name: 'Import deck' })
-  const error = page.locator('.notice--error')
-  await expect(button.or(error).first()).toBeVisible({ timeout: 30_000 })
-  if (await button.isVisible()) await button.click()
-  // The core checks the size when it reads the package and names the note.
-  await expect(error).toContainText('a note can be at most 512 KiB, with its import bookkeeping; too large: note `huge`', { timeout: 30_000 })
+  // The core checks the size when it reads the package and names the
+  // note: there is no preview to confirm.
+  await expect(page.locator('.notice--error')).toContainText('a note can be at most 512 KiB, with its import bookkeeping; too large: note `huge`', { timeout: 30_000 })
+  await expect(page.getByRole('button', { name: 'Import deck' })).toHaveCount(0)
   // One transaction: not even the small note came in.
   await page.getByRole('navigation', { name: 'Main' }).getByRole('link', { name: 'Decks' }).click()
   await expect(page.getByText('No decks yet.')).toBeVisible()

@@ -72,6 +72,64 @@ test('occlusion: all masks cover the front; the back uncovers only the active on
   expect(await imageSize(page, 'A chart')).toEqual([60, 30, true])
 })
 
+test('autoplay: front audio when the card shows, the newly visible audio on the reveal; R replays; off in deck options', async ({ browser }) => {
+  const ctx = await browser.newContext()
+  // Records what plays: the size of each played blob tells the files apart.
+  await ctx.addInitScript(() => {
+    const w = window as unknown as { played: Promise<number>[] }
+    w.played = []
+    HTMLMediaElement.prototype.play = function (this: HTMLMediaElement) {
+      w.played.push(fetch(this.src).then((r) => r.arrayBuffer()).then((b) => b.byteLength))
+      setTimeout(() => this.onended?.(new Event('ended')))
+      return Promise.resolve()
+    }
+  })
+  const page = await ctx.newPage()
+  const played = () => page.evaluate(() => Promise.all((window as unknown as { played: Promise<number>[] }).played))
+  const WORD = wav(100).length
+  const SENTENCE = wav(300).length
+  const NOTE = (id: string) => `  - id: ${id}
+    type: prompt_response
+    prompt:
+      - html: ${id}
+        media: [{kind: audio, src: assets/word.wav, label: Word}]
+    answer:
+      - html: Answer ${id}
+        media: [{kind: audio, src: assets/sentence.wav, label: Sentence}]
+`
+  await page.goto('/')
+  await importFolder(page, writeDeck({
+    'deck.yaml': manifest('e2e/autoplay', 'Autoplay deck'),
+    'notes/a.yaml': `notes:\n${NOTE('first')}${NOTE('second')}`,
+    'assets/word.wav': wav(100),
+    'assets/sentence.wav': wav(300),
+  }))
+  await page.goto('/study')
+  await expect(front(page)).toHaveText(/first/)
+  await expect.poll(played).toEqual([WORD])
+  await page.keyboard.press('Space')
+  await expect.poll(played).toEqual([WORD, SENTENCE])
+  await page.keyboard.press('r')
+  await expect.poll(played).toEqual([WORD, SENTENCE, SENTENCE])
+
+  // Off for this deck: nothing plays by itself, R still plays.
+  await page.getByRole('link', { name: 'Decks' }).click()
+  await page.getByRole('link', { name: 'Autoplay deck options' }).click()
+  await page.getByRole('switch', { name: 'Autoplay audio and video' }).click()
+  await page.getByRole('button', { name: 'Save options' }).click()
+  await expect(page.getByText('Saved', { exact: true })).toBeVisible()
+  await page.goto('/study')
+  await expect(page.getByRole('button', { name: 'Word' })).toHaveAttribute('title', 'Word')
+  await page.keyboard.press('Space')
+  // The audio is loaded (the title has no "not downloaded"), so autoplay
+  // would have started.
+  await expect(page.getByRole('button', { name: 'Sentence' })).toHaveAttribute('title', 'Sentence')
+  await page.keyboard.press('r')
+  // The R press is the only play since the options changed.
+  await expect.poll(played).toEqual([SENTENCE])
+  await ctx.close()
+})
+
 test('a card whose media is not uploaded yet shows a placeholder, then the image when it arrives', async ({ browser }) => {
   const name = account('later')
   const a = await device(browser)

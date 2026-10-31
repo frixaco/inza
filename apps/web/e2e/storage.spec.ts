@@ -3,7 +3,7 @@
 // is full, and an old tab blocks the database files.
 
 import { type Page, expect, test } from '@playwright/test'
-import { deckCounts, device, front, go, importFolder, manifest, notePath, slowCore, writeDeck } from './helpers'
+import { deckCounts, device, exactly, front, go, importFolder, manifest, notePath, slowCore, writeDeck } from './helpers'
 
 const NOTES = Array.from({ length: 8 }, (_, i) => `  - {id: n${i}, type: prompt_response, prompt: Prompt ${i}, answer: Answer ${i}}`).join('\n')
 const DECK = writeDeck({ 'deck.yaml': manifest('e2e/tabs', 'Tabs deck'), 'notes/a.yaml': `notes:\n${NOTES}\n` })
@@ -31,12 +31,14 @@ test('six tabs write at once through the one that holds the database', async ({ 
 
 test('the tab that holds the database closes during a write: the other tab says so, then works', async ({ browser }) => {
   const ctx = await browser.newContext()
-  // Every answer of the core takes a second, so the close falls inside the write.
-  await slowCore(ctx, 1_000)
+  await slowCore(ctx, 0)
   const leader = await ctx.newPage()
   await leader.goto('/')
   await expect(leader.getByRole('heading', { name: 'Decks' })).toBeVisible()
   await importFolder(leader, DECK)
+  // From now on every answer of the core takes a second, so the close falls
+  // inside the write.
+  await leader.evaluate(() => ((window as unknown as { slowCoreMs: number }).slowCoreMs = 1_000))
   const other = await ctx.newPage()
   await other.goto(note(0))
   await expect(other.getByLabel('Answer', { exact: true })).toHaveValue('Answer 0')
@@ -45,9 +47,12 @@ test('the tab that holds the database closes during a write: the other tab says 
   await leader.close()
   // Either the write ran before the close (Saved) or the tab says it may
   // not have: never a silent hang.
-  await expect(other.getByRole('status').or(other.getByText('The Inza tab that held the database closed.'))).toBeVisible({ timeout: 15_000 })
-  // The other tab now holds the database, and a save works.
+  const saved = other.getByRole('status').filter({ hasText: exactly('Saved.') })
+  await expect(saved.or(other.getByText('The Inza tab that held the database closed.'))).toBeVisible({ timeout: 15_000 })
+  const wasSaved = await saved.isVisible()
+  // The other tab now holds the database; a write it saw saved is there.
   await other.reload()
+  if (wasSaved) await expect(other.getByLabel('Answer', { exact: true })).toHaveValue('Written during the close')
   await other.getByLabel('Answer', { exact: true }).fill('Written after the close')
   await other.getByRole('button', { name: 'Save' }).click()
   await expect(other.getByRole('status')).toHaveText('Saved.', { timeout: 15_000 })

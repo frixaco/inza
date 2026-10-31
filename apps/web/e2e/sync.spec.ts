@@ -55,8 +55,10 @@ test('a change on one device reaches the other in seconds, sent over the live so
   await signIn(b.page, name)
   await b.page.goto('/')
   expect(await deckCounts(b.page, 'Synced deck')).toEqual([2, 0, 0])
-  await b.page.goto(NOTE)
-  await expect(b.page.getByLabel('Answer', { exact: true })).toHaveValue('First answer')
+  // B waits on Browse, whose rows show the prompt.
+  await b.page.goto('/browse')
+  await expect(b.page.getByRole('row', { name: /First prompt/ })).toBeVisible()
+  await expectSynced(b.page)
 
   // A opens the editor (a page load: its start sync is a POST), then waits
   // until its socket is open and has had its first round.
@@ -66,18 +68,16 @@ test('a change on one device reaches the other in seconds, sent over the live so
   await expectSynced(a.page)
   const posts = ta.posts
   const frames = ta.frames
-  await setAnswer(a.page, 'Changed on A', false)
+  await saveField(a.page, 'Prompt', 'Changed on A')
   const saved = Date.now()
-  // B shows it without a reload: the server pushed it (the editor reads
-  // the note again only when it opens, so reopen it after the deck list).
-  await b.page.goto('/browse')
-  await expect(b.page.getByRole('row', { name: /First prompt/ })).toBeVisible()
-  await expect(async () => {
-    await b.page.goto(NOTE)
-    await expect(b.page.getByLabel('Answer', { exact: true })).toHaveValue('Changed on A', { timeout: 500 })
-  }).toPass({ timeout: 8_000 })
-  // 2 s debounce, then less than 2 s to the other device (SYNC §1).
-  expect(Date.now() - saved).toBeLessThan(6_000)
+  // B shows it without a reload or any input: the server pushed it.
+  await expect(b.page.getByRole('row', { name: /Changed on A/ })).toBeVisible({ timeout: 10_000 })
+  const ms = Date.now() - saved
+  console.log(`[numbers] live change: saved on A, shown on B after ${ms} ms`)
+  // Sent 2 s after the change (the debounce), then on the other device in
+  // less than 2 s (SYNC §1, §8.7).
+  expect(ms).toBeGreaterThanOrEqual(1_900)
+  expect(ms).toBeLessThan(4_000)
   await expectSynced(a.page)
   // The change went as a socket message, and the server answered it there.
   expect(ta.frames).toBeGreaterThan(frames)
