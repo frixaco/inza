@@ -83,6 +83,7 @@ impl From<inza_core::Error> for Error {
             E::Sched(_) => "scheduler",
             E::Render(_) => "render",
             E::NothingToUndo => "nothing_to_undo",
+            E::UndoBlocked => "undo_blocked",
         };
         Error::new(kind, e.to_string())
     }

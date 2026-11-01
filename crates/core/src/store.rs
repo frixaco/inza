@@ -39,6 +39,21 @@ pub struct Store {
     /// In a transaction of [`Store::atomically`]: the connection's
     /// `total_changes` when it began.
     tx_start: Cell<Option<u64>>,
+    /// This connection's own changes, for [`Store::undo_own`].
+    own: Own,
+}
+
+/// What [`Store::undo_own`] needs to know about this connection's changes.
+/// Every process (an app window, a CLI run) opens its own `Store`, so this
+/// tells its changes from those of another process on the same database.
+#[derive(Clone, Debug, Default)]
+struct Own {
+    /// The device ID and next `device_seq` after this connection's last
+    /// commit. When the database has others, another connection
+    /// committed since.
+    mark: Option<(inza_sync::types::DeviceId, u64)>,
+    /// The `core_undo` rows that this connection wrote.
+    rows: Vec<i64>,
 }
 
 /// All live (and archived, and deleted) records of one type, read in bulk.
@@ -89,6 +104,7 @@ INSERT INTO core_undo SELECT * FROM core_undo_old; DROP TABLE core_undo_old; COM
             index: RefCell::new(None),
             index_loads: Cell::new(0),
             tx_start: Cell::new(None),
+            own: Own::default(),
         })
     }
 
@@ -147,11 +163,15 @@ INSERT INTO core_undo SELECT * FROM core_undo_old; DROP TABLE core_undo_old; COM
         self.device.connection().execute_batch("BEGIN IMMEDIATE")?;
         self.tx_start
             .set(Some(self.device.connection().total_changes()));
+        let own = self.own.clone();
         let result = f(self).and_then(|v| {
             self.device.connection().execute_batch("COMMIT")?;
             Ok(v)
         });
         self.tx_start.set(None);
+        if result.is_err() {
+            self.own = own;
+        }
         let c = self.device.connection();
         if result.is_err() && !c.is_autocommit() {
             let _ = c.execute_batch("ROLLBACK");
@@ -182,7 +202,16 @@ INSERT INTO core_undo SELECT * FROM core_undo_old; DROP TABLE core_undo_old; COM
             return Ok(Vec::new());
         }
         let group = group && bodies.len() > 1;
-        Ok(self.device.commit(bodies, group)?)
+        let ids = self.device.commit(bodies, group)?;
+        if let (Some(first), Some(last)) = (ids.first(), ids.last()) {
+            // Another connection committed since this one's last commit:
+            // its earlier changes can no longer be undone as its own.
+            if self.own.mark != Some((first.device, first.seq)) {
+                self.own.rows.clear();
+            }
+            self.own.mark = Some((last.device, last.seq + 1));
+        }
+        Ok(ids)
     }
 
     /// Syncs with the server until up to date (§8.5).
@@ -529,6 +558,9 @@ INSERT INTO core_undo SELECT * FROM core_undo_old; DROP TABLE core_undo_old; COM
             "INSERT INTO core_undo(label, ops, time) VALUES (?1, ?2, ?3)",
             params![label, codec::enc(ops), now],
         )?;
+        let row = c.last_insert_rowid();
+        self.own.rows.push(row);
+        let c = self.device.connection();
         c.execute(
             "DELETE FROM core_undo WHERE id <= (SELECT MAX(id) FROM core_undo) - ?1",
             params![UNDO_LIMIT],
@@ -668,9 +700,60 @@ INSERT INTO core_undo SELECT * FROM core_undo_old; DROP TABLE core_undo_old; COM
         Ok(ids)
     }
 
-    /// Undoes the last undoable operation and returns its label.
+    /// Undoes the last undoable operation of the database and returns its
+    /// label, whatever connection made it (another app window, a CLI run).
+    /// [`Store::undo_own`] takes back only this connection's own change.
     pub fn undo(&mut self) -> Result<String> {
         self.atomically(Store::undo_last)
+    }
+
+    /// Undoes this connection's last undoable operation and returns its
+    /// label. When another connection (another app window, a CLI run on
+    /// the same database) changed the store after it, nothing changes and
+    /// the error is [`Error::UndoBlocked`]: undo would else take back that
+    /// change, or this one on top of a newer change. With nothing of this
+    /// connection's to undo, the error is [`Error::NothingToUndo`].
+    pub fn undo_own(&mut self) -> Result<String> {
+        self.atomically(|s| {
+            s.check_own_undo()?;
+            s.undo_last()
+        })
+    }
+
+    /// The label of the operation that [`Store::undo_own`] would undo;
+    /// `None` when it would refuse.
+    pub fn own_undo_label(&self) -> Result<Option<String>> {
+        self.reading(|| match self.check_own_undo() {
+            Ok(()) => self.undo_label(),
+            Err(Error::NothingToUndo | Error::UndoBlocked) => Ok(None),
+            Err(e) => Err(e),
+        })
+    }
+
+    /// Whether the newest undo entry is this connection's and no other
+    /// connection committed after this connection's last commit.
+    fn check_own_undo(&self) -> Result<()> {
+        let c = self.device.connection();
+        let top: Option<i64> =
+            c.query_row("SELECT max(id) FROM core_undo", [], |r| r.get(0))?;
+        let mut mine = c.prepare_cached("SELECT 1 FROM core_undo WHERE id=?1")?;
+        let mut any = false;
+        for id in &self.own.rows {
+            if mine.exists(params![id])? {
+                any = true;
+                break;
+            }
+        }
+        if !any {
+            return Err(Error::NothingToUndo);
+        }
+        let st = self.device.state()?;
+        let unchanged = self.own.mark == Some((st.device_id, st.next_device_seq));
+        if unchanged && top.is_some_and(|t| self.own.rows.contains(&t)) {
+            Ok(())
+        } else {
+            Err(Error::UndoBlocked)
+        }
     }
 
     fn undo_last(&mut self) -> Result<String> {
@@ -758,6 +841,7 @@ INSERT INTO core_undo SELECT * FROM core_undo_old; DROP TABLE core_undo_old; COM
         self.device
             .connection()
             .execute("DELETE FROM core_undo WHERE id=?1", params![id])?;
+        self.own.rows.retain(|r| *r != id);
         Ok(label)
     }
 }

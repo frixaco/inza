@@ -373,6 +373,14 @@ impl AccountStore {
         Ok(self.lock().undo()?)
     }
 
+    /// Undoes this store's own last operation; returns its label. Fails
+    /// with kind `undo_blocked` when another program changed the store
+    /// after it (nothing changes), `nothing_to_undo` when this store has
+    /// none. `call("own_undo_label")` gives the label it would undo.
+    pub fn undo_own(&self) -> R<String> {
+        Ok(self.lock().undo_own()?)
+    }
+
     /// What an import would do (`ImportPreview` JSON) under `ImportChoices`
     /// JSON (empty: the defaults).
     pub fn preview_import(&self, package: Arc<PreparedPackage>, choices_json: String) -> R<String> {

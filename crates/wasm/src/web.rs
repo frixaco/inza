@@ -291,6 +291,12 @@ impl InzaStore {
         self.store.undo().map_err(err)
     }
 
+    /// Undoes this store's own last operation: see `Store::undo_own`.
+    #[wasm_bindgen(js_name = undoOwn)]
+    pub fn undo_own(&mut self) -> R<String> {
+        self.store.undo_own().map_err(err)
+    }
+
     #[wasm_bindgen(js_name = previewImport)]
     pub fn preview_import(&mut self, package: &PreparedPackage, choices_json: &str) -> R<String> {
         let c: ImportChoices = parse(choices_json)?;
