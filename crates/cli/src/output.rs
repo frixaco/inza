@@ -74,8 +74,22 @@ fn write_failed(e: std::io::Error) -> ! {
     if e.kind() == std::io::ErrorKind::BrokenPipe {
         std::process::exit(0);
     }
-    eprintln!("error: cannot write the output: {e}");
+    stderr_line(format_args!("error: cannot write the output: {e}"));
     std::process::exit(1);
+}
+
+/// Writes a prompt, without a line break, to stdout. A closed terminal is
+/// not an error here: the read that follows ends the input.
+pub fn prompt(s: &str) {
+    let mut out = std::io::stdout().lock();
+    let _ = out.write_all(s.as_bytes()).and_then(|()| out.flush());
+}
+
+/// Writes one line to stderr: progress and errors. A closed stderr (a
+/// closed terminal, `2>&1 | head`) loses the line but never stops the
+/// command, as `eprintln!` does with a panic.
+pub fn stderr_line(s: impl Display) {
+    let _ = writeln!(std::io::stderr().lock(), "{s}");
 }
 
 /// ANSI text styles; plain text when off.

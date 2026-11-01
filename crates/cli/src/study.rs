@@ -2,7 +2,7 @@
 //! agents use (`--json --show-back`, then `--card ID --grade N`).
 
 use std::collections::BTreeMap;
-use std::io::{BufRead, IsTerminal, Lines, StdinLock, Write};
+use std::io::{BufRead, IsTerminal, Lines, StdinLock};
 use std::time::Instant;
 
 use inza_core::render::{Card, Field, Section, Side, TypedComparison, compare_typed};
@@ -13,7 +13,7 @@ use serde::Serialize;
 use crate::Ctx;
 use crate::cli::{GradeArg, StudyArgs};
 use crate::error::{Error, Result};
-use crate::output::{Ansi, stdout_line};
+use crate::output::{Ansi, prompt, stdout_line};
 use crate::paint::Paint;
 use crate::text::{count, due, grade_name, now_ms, one_line, span};
 
@@ -390,14 +390,14 @@ impl Session<'_> {
 
     /// Reads one line after a prompt. `q` and the end of input end the
     /// session.
-    fn ask(&mut self, prompt: &str) -> Result<String, Stop> {
-        print!("{prompt}");
-        std::io::stdout().flush().ok();
+    fn ask(&mut self, prompt_text: &str) -> Result<String, Stop> {
+        prompt(prompt_text);
         match self.lines.next() {
             Some(Ok(l)) if l.trim() == "q" => Err(Stop::Quit),
             Some(Ok(l)) => Ok(l),
+            // The end of input, or a terminal that closed.
             _ => {
-                println!();
+                prompt("\n");
                 Err(Stop::Quit)
             }
         }

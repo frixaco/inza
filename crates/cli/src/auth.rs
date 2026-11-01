@@ -16,6 +16,7 @@ use serde_json::json;
 use crate::Ctx;
 use crate::error::{Error, Result};
 use crate::net::{client, reason};
+use crate::output::stderr_line;
 use crate::profile::{Profile, Token, normalize_server};
 use crate::text::now_ms;
 
@@ -256,7 +257,9 @@ fn discover_and_sign_in(
         device_flow(c, device_ep, &meta.token_endpoint, &client_id, resource)
     } else if issuer.ends_with(DEV_ISSUER_PATH) {
         let sub = account.unwrap_or_else(|| "local".into());
-        eprintln!("Local mode: the server runs its development issuer. Signing in as `{sub}`.");
+        stderr_line(format_args!(
+            "Local mode: the server runs its development issuer. Signing in as `{sub}`."
+        ));
         let t: TokenResponse = read_json(
             "the development issuer",
             c.post(format!("{issuer}/token"))
@@ -318,14 +321,14 @@ fn device_flow(
             .send(),
     )?;
     match &d.verification_uri_complete {
-        Some(u) => eprintln!(
+        Some(u) => stderr_line(format_args!(
             "To sign in, open {u}\nand check that it shows the code {}.",
             d.user_code
-        ),
-        None => eprintln!(
+        )),
+        None => stderr_line(format_args!(
             "To sign in, open {}\nand enter the code {}.",
             d.verification_uri, d.user_code
-        ),
+        )),
     }
     let expired = || Error::auth("the sign-in code expired: run `inza login` again");
     let deadline = Instant::now() + Duration::from_secs(d.expires_in);
@@ -348,13 +351,15 @@ fn device_flow(
         let (status, body) = match r.and_then(|r| Ok((r.status(), r.bytes()?))) {
             Ok(x) => x,
             Err(e) => {
-                eprintln!("sign-in: {}; trying again", reason(&e));
+                stderr_line(format_args!("sign-in: {}; trying again", reason(&e)));
                 interval = (interval * 2).min(60);
                 continue;
             }
         };
         if status.is_server_error() {
-            eprintln!("sign-in: the issuer answered HTTP {status}; trying again");
+            stderr_line(format_args!(
+                "sign-in: the issuer answered HTTP {status}; trying again"
+            ));
             interval = (interval * 2).min(60);
             continue;
         }

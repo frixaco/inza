@@ -1,7 +1,7 @@
 //! `inza deck`: deck packages (new, check, import, export) and stored decks.
 
 use std::collections::BTreeMap;
-use std::io::{BufRead, IsTerminal, Write};
+use std::io::{BufRead, IsTerminal};
 use std::path::Path;
 use std::process::ExitCode;
 
@@ -14,7 +14,7 @@ use serde_json::json;
 use crate::Ctx;
 use crate::cli::{DeckCmd, PickArg};
 use crate::error::{Error, Result};
-use crate::output::{Ansi, stdout_line};
+use crate::output::{Ansi, prompt, stdout_line};
 use crate::package::load_package;
 use crate::text::{count, one_line, short_value, table, truncate};
 
@@ -309,8 +309,7 @@ fn import(cx: &mut Ctx, path: &Path, ch: &ImportChoices, preview_only: bool, yes
 
 /// Asks a yes/no question on the terminal; no is the default.
 fn confirm(question: &str) -> Result<bool> {
-    print!("{question} [y/N] ");
-    std::io::stdout().flush().ok();
+    prompt(&format!("{question} [y/N] "));
     let mut l = String::new();
     std::io::stdin()
         .lock()

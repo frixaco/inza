@@ -12,6 +12,7 @@ use inza_core::sync::device::SystemEnv;
 use serde::{Deserialize, Serialize};
 
 use crate::error::{Error, Result};
+use crate::output::stderr_line;
 
 /// The saved settings of a profile. `config.json` holds tokens, so it is
 /// readable by its owner only.
@@ -98,9 +99,9 @@ impl Profile {
         match f.try_lock() {
             Ok(()) => {}
             Err(std::fs::TryLockError::WouldBlock) => {
-                eprintln!(
+                stderr_line(format_args!(
                     "Waiting for another `inza sync` or `inza login` on this profile to end…"
-                );
+                ));
                 f.lock().map_err(|e| Error::io(&path, e))?;
             }
             Err(std::fs::TryLockError::Error(e)) => return Err(Error::io(&path, e)),

@@ -31,7 +31,7 @@ use serde::Serialize;
 
 use crate::cli::{Cli, Cmd};
 use crate::error::{Error, Result};
-use crate::output::{Ansi, Out, print_json};
+use crate::output::{Ansi, Out, print_json, stderr_line};
 use crate::profile::Profile;
 
 fn main() -> ExitCode {
@@ -47,7 +47,7 @@ fn main() -> ExitCode {
                 }
                 print_json(&Envelope { error: &e });
             } else {
-                eprintln!("{} {e}", Ansi::stderr().sgr("1;31", "error:"));
+                stderr_line(format_args!("{} {e}", Ansi::stderr().sgr("1;31", "error:")));
             }
             ExitCode::FAILURE
         }
