@@ -3,6 +3,7 @@ package dev.inza.app
 import android.os.Process
 import android.os.StatFs
 import android.util.Log
+import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
 import androidx.compose.ui.test.performClick
@@ -16,6 +17,7 @@ import dev.inza.app.core.toUserError
 import dev.inza.app.sync.OkHttpTransport
 import dev.inza.app.sync.SyncController
 import dev.inza.app.sync.SyncOutcome
+import dev.inza.app.ui.Route
 import dev.inza.app.ui.syncLine
 import dev.inza.ffi.AccountStore
 import kotlinx.coroutines.runBlocking
@@ -299,8 +301,11 @@ class FaultTest {
         d.importStart(d.generatedPackage(id, "Recreated", 20_000))
         d.waitFor("Importing Recreated", 60_000)
         compose.activityRule.scenario.recreate()
-        // The import finishes in its transaction, the deck list shows it, and its change syncs.
-        compose.waitUntil(120_000) { compose.onAllNodes(hasText("Recreated")).fetchSemanticsNodes().isNotEmpty() }
+        // The import finishes in its transaction, the screen closes (it does not read the package
+        // again and offer Apply a second time), the deck list shows it, and its change syncs.
+        compose.waitUntil(120_000) { graph.nav.top == Route.Home }
+        assertTrue("no second preview", compose.onAllNodes(hasTestTag("apply")).fetchSemanticsNodes().isEmpty())
+        compose.waitUntil(60_000) { compose.onAllNodes(hasText("Recreated")).fetchSemanticsNodes().isNotEmpty() }
         val deck = runBlocking { core.decks() }.first { it.packageId == id || it.id == id }.id
         assertEquals(20_000, localCards(deck))
         d.until("the import reached the server", 900_000) { d.settledAfter(changedAt) }

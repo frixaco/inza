@@ -16,7 +16,6 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -79,6 +78,8 @@ private sealed interface ImportPhase {
  * readable after the picker's grant ends.
  */
 private suspend fun stage(context: Context, source: ImportSource, into: File): File = withContext(Dispatchers.IO) {
+    // Copies a killed process left behind (a package can be hundreds of MB).
+    into.parentFile?.listFiles()?.forEach { it.delete() }
     into.parentFile?.mkdirs()
     val input = when (source) {
         is ImportSource.Document -> context.contentResolver.openInputStream(source.uri) ?: error("The file could not be opened.")
@@ -88,18 +89,29 @@ private suspend fun stage(context: Context, source: ImportSource, into: File): F
     into
 }
 
+/** The import's phase; on the navigation stack, so a recreated activity keeps it (an apply in progress, the choices). */
+private class ImportState {
+    var phase by mutableStateOf<ImportPhase>(ImportPhase.Reading)
+}
+
 /** Reads a package, previews it with the learner's choices, then applies it (DECK_DESIGN §11). */
 @Composable
 fun ImportScreen(ctx: ScreenContext, source: ImportSource) {
     val core = ctx.graph.core
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    var phase by remember { mutableStateOf<ImportPhase>(ImportPhase.Reading) }
-    val staged = remember { File(context.cacheDir, "import/${System.nanoTime()}.zip") }
-    DisposableEffect(staged) { onDispose { staged.delete() } }
+    val state = ctx.nav.retain("import") { ImportState() }
+    var phase by state::phase
     LaunchedEffect(source) {
+        if (phase != ImportPhase.Reading) return@LaunchedEffect
+        val staged = File(context.cacheDir, "import/${System.nanoTime()}.zip")
         phase = try {
-            val pkg = core.prepareImport(stage(context, source, staged).absolutePath)
+            // The core reads the whole package into memory: the copy can go at once.
+            val pkg = try {
+                core.prepareImport(stage(context, source, staged).absolutePath)
+            } finally {
+                staged.delete()
+            }
             val choices = ImportChoices()
             ImportPhase.Preview(pkg, core.previewImport(pkg, choices), choices)
         } catch (e: CancellationException) {
@@ -140,7 +152,8 @@ fun ImportScreen(ctx: ScreenContext, source: ImportSource) {
                 onApply = {
                     // The latest choices, even when their preview is not back yet.
                     val choices = (phase as? ImportPhase.Preview)?.choices ?: p.choices
-                    scope.launch {
+                    // In the graph's scope: the apply and its end outlive a recreated activity.
+                    ctx.graph.scope.launch {
                         phase = ImportPhase.Applying(p.preview.title)
                         try {
                             core.applyImport(p.pkg, choices)

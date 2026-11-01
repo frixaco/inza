@@ -50,6 +50,9 @@ class ImportScreenTest {
         override fun setDarkBars(dark: Boolean) = Unit
     }
 
+    /** Runs what waits on the main looper: the apply runs in the graph's scope, which the compose rule does not idle. */
+    private fun mainIdle() = org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+
     private fun restored(id: String) =
         compose.onNodeWithContentDescription("Restore $id").fetchSemanticsNode().config.getOrNull(SemanticsProperties.StateDescription) == "On"
 
@@ -74,6 +77,6 @@ class ImportScreenTest {
         assertTrue(restored("oxygen") && restored("de-tisch"))
 
         compose.onNodeWithTag("apply").performScrollTo().performClick()
-        compose.waitUntil(20_000) { runBlocking { core.search(SearchQuery(deck = deck)).rows.size } == 7 }
+        compose.waitUntil(20_000) { mainIdle(); runBlocking { core.search(SearchQuery(deck = deck)).rows.size } == 7 }
     }
 }
