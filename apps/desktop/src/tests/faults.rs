@@ -242,6 +242,27 @@ fn child() {
             std::fs::write(dir.join(APPLYING), b"").unwrap();
             s.apply_import(&prepared, &Default::default()).unwrap();
         }
+        "export" => {
+            // Writes past this size fail, as on a full disk.
+            #[cfg(unix)]
+            unsafe {
+                libc::signal(libc::SIGXFSZ, libc::SIG_IGN);
+                let limit = libc::rlimit {
+                    rlim_cur: EXPORT_LIMIT,
+                    rlim_max: EXPORT_LIMIT,
+                };
+                assert_eq!(libc::setrlimit(libc::RLIMIT_FSIZE, &limit), 0);
+            }
+            let out = std::path::PathBuf::from(std::env::var("INZA_CHILD_PKG").unwrap());
+            let store = Account::open(dir).unwrap().open_store().unwrap();
+            let r = crate::screens::deck::export_to(
+                &std::sync::Mutex::new(store),
+                "faults/export",
+                &Default::default(),
+                &out,
+            );
+            assert!(r.is_err(), "the export fit under the limit");
+        }
         _ => panic!("unknown child mode {mode}"),
     }
 }
@@ -414,4 +435,56 @@ fn the_app_quits_in_the_middle_of_an_import() {
     let prepared = inza_core::import::prepare_path(&path).unwrap();
     s.apply_import(&prepared, &Default::default()).unwrap();
     assert_eq!(counts(&mut s), (1, N));
+}
+
+/// The file size limit of the export child.
+const EXPORT_LIMIT: u64 = 40_000;
+
+/// The disk fills while an export writes its ZIP: the file the learner
+/// chose to replace stays whole, and no cut ZIP or temporary file is
+/// left in the folder.
+#[cfg(unix)]
+#[test]
+fn a_full_disk_during_an_export_keeps_the_old_file() {
+    let dir = TempDir::new();
+    let acct = Account::open(dir.0.join("account")).unwrap();
+    // About 80 KB of text that does not compress much: over the limit.
+    let mut x: u64 = 1;
+    let mut pkg = plain_deck("faults/export", "Export", "e", 0);
+    pkg.notes = String::from("notes:\n");
+    for i in 0..1000 {
+        let answer: String = (0..80)
+            .map(|_| {
+                x = x
+                    .wrapping_mul(6364136223846793005)
+                    .wrapping_add(1442695040888963407);
+                char::from(b'a' + (x >> 59) as u8 % 26)
+            })
+            .collect();
+        pkg.notes.push_str(&format!(
+            "  - {{id: n{i}, type: prompt_response, prompt: P{i}, answer: {answer}}}\n"
+        ));
+    }
+    let prepared = inza_core::import::prepare_path(pkg.write(&dir.0.join("pkg"))).unwrap();
+    acct.open_store()
+        .unwrap()
+        .apply_import(&prepared, &Default::default())
+        .unwrap();
+    let out_dir = dir.0.join("out");
+    std::fs::create_dir_all(&out_dir).unwrap();
+    let out = out_dir.join("export.zip");
+    std::fs::write(&out, b"the export of last week").unwrap();
+    let mut c = spawn_child("export", &dir.0.join("account"), Some(&out));
+    assert!(c.0.wait().unwrap().success(), "the child failed");
+    let now = std::fs::read(&out).unwrap();
+    assert!(
+        now == b"the export of last week",
+        "the old export was replaced by {} bytes",
+        now.len()
+    );
+    let left: Vec<_> = std::fs::read_dir(&out_dir)
+        .unwrap()
+        .map(|e| e.unwrap().file_name())
+        .collect();
+    assert_eq!(left, ["export.zip"]);
 }

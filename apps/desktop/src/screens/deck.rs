@@ -2,7 +2,7 @@
 //! steps, retention, leeches, order, burying, autoplay), a preset of its
 //! own when others share it, the FSRS optimizer, and export.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 use gpui_kit::component::input::{Input, InputEvent, InputState};
@@ -351,13 +351,9 @@ impl DeckView {
             let Ok(Ok(Some(path))) = path.await else {
                 return;
             };
-            let write = cx.background_executor().spawn(async move {
-                let zip = lock(&store)
-                    .export_zip(&id, &opts)
-                    .map_err(|e| e.to_string())?;
-                std::fs::write(&path, zip).map_err(|e| format!("{}: {e}", path.display()))?;
-                Ok::<_, String>(path)
-            });
+            let write = cx
+                .background_executor()
+                .spawn(async move { export_to(&store, &id, &opts, &path).map(|()| path) });
             let r = write
                 .await
                 .map_err(|e| format!("Inza could not export the deck: {e}"));
@@ -749,6 +745,29 @@ impl Render for DeckView {
         }
         ui::page("deck", col).track_focus(&self.focus)
     }
+}
+
+/// Writes a deck's package ZIP at `path`. It goes to a hidden file beside
+/// `path` first and is renamed into place: a full disk or a quit in the
+/// middle leaves no cut ZIP at `path`, and a file the learner chose to
+/// replace stays whole until the new one is complete.
+pub fn export_to(
+    store: &std::sync::Mutex<inza_core::Store>,
+    deck_id: &str,
+    opts: &ExportOptions,
+    path: &Path,
+) -> Result<(), String> {
+    let zip = lock(store)
+        .export_zip(deck_id, opts)
+        .map_err(|e| e.to_string())?;
+    let name = path.file_name().unwrap_or_default().to_string_lossy();
+    let tmp = path.with_file_name(format!(".{name}.inza-export-{}", std::process::id()));
+    std::fs::write(&tmp, zip)
+        .and_then(|()| std::fs::rename(&tmp, path))
+        .map_err(|e| {
+            let _ = std::fs::remove_file(&tmp);
+            format!("{}: {e}", path.display())
+        })
 }
 
 #[cfg(test)]
