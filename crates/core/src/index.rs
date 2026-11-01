@@ -288,11 +288,14 @@ impl StudyIndex {
                 cards[i].2.schedule = codec::decode_schedule(blob(r, 1)?).ok();
             }
         }
-        for (id, status, cols) in cards {
-            if let Some(card) = ix.card(id, status, cols) {
-                ix.cards.insert(card.queue.card_id.clone(), card);
-            }
-        }
+        // The cards come in key order: the map is built in bulk, not by
+        // one insert per card.
+        let cards: Vec<(Arc<str>, IndexedCard)> = cards
+            .into_iter()
+            .filter_map(|(id, status, cols)| ix.card(id, status, cols))
+            .map(|c| (c.queue.card_id.clone(), c))
+            .collect();
+        ix.cards = cards.into_iter().collect();
         Ok(ix)
     }
 
@@ -523,6 +526,9 @@ fn small_bool(v: &[u8]) -> Option<bool> {
     match v {
         [0xf5] => Some(true),
         [0xf4] => Some(false),
+        // Null, the common value of a cleared field: the slow decoder
+        // builds and formats an error for it.
+        [0xf6] => None,
         _ => codec::dec(v).ok(),
     }
 }
@@ -531,6 +537,11 @@ fn small_bool(v: &[u8]) -> Option<bool> {
 fn small_int(v: &[u8]) -> Option<i64> {
     let (&head, rest) = v.split_first()?;
     let (major, info) = (head >> 5, head & 0x1f);
+    if v == codec::NULL {
+        // A cleared field, such as `buried_until` of every card that was
+        // never buried: the slow decoder builds and formats an error.
+        return None;
+    }
     if major > 1 {
         return codec::dec::<i64>(v).ok();
     }
