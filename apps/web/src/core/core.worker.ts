@@ -9,7 +9,10 @@
 // while a transfer waits. Only the core's own sync (a snapshot, a repair, a
 // new device ID) calls a blocking `request`, done with synchronous XHR.
 
-import init, { InzaStore, type MediaJob, type PreparedPackage, compareTyped, prepareImportFiles, prepareImportZip } from 'inza-wasm'
+import init, {
+  InzaStore, type MediaJob, type PreparedPackage,
+  compareTyped, maxFileBytes, maxPackageBytes, prepareImportFiles, prepareImportZip,
+} from 'inza-wasm'
 import wasmUrl from '../../../../crates/wasm/pkg/inza_wasm_bg.wasm?url'
 import type { CoreFailure, WorkerRequest, WorkerResponse } from './protocol'
 
@@ -224,6 +227,30 @@ function drop(handle: unknown) {
   packages.delete(Number(handle))
 }
 
+const MiB = 2 ** 20
+
+// A package over the core's size limits (`maxFileBytes`, `maxPackageBytes`)
+// is refused before any byte is read, so a huge folder or ZIP does not fill
+// the worker's memory. The core checks the limits again as it reads.
+
+function tooLarge(problems: { file?: string; message: string }[]): never {
+  fail({ kind: 'invalid', message: problems[0].message, problems: problems.map((p) => ({ code: 'package.unreadable', ...p })) })
+}
+
+function checkZipSize(f: File) {
+  if (f.size > maxPackageBytes()) tooLarge([{ message: `\`${f.name}\` is larger than ${maxPackageBytes() / MiB} MiB.` }])
+}
+
+function checkFileSizes(files: [string, File][]) {
+  const problems: { file?: string; message: string }[] = files
+    .filter(([, f]) => f.size > maxFileBytes())
+    .map(([file]) => ({ file, message: `\`${file}\` is larger than ${maxFileBytes() / MiB} MiB.` }))
+  if (files.reduce((n, [, f]) => n + f.size, 0) > maxPackageBytes()) problems.push({ message: `The package is larger than ${maxPackageBytes() / MiB} MiB.` })
+  if (problems.length) tooLarge(problems)
+}
+
+const bytes = async (f: File) => new Uint8Array(await f.arrayBuffer())
+
 /** Wasm bytes as a transferable ArrayBuffer. */
 const buffer = (b: Uint8Array | undefined | null) => (b ? (b.buffer as ArrayBuffer) : null)
 const json = (s: string) => JSON.parse(s)
@@ -274,10 +301,17 @@ const handlers: Record<string, (a: Args) => unknown> = {
   answer: (a) => json(db().answer(a.card, a.grade, a.durationMs ?? 0, text(a.filter))),
   undo: () => db().undo(),
   compareTyped: (a) => json(compareTyped(a.typed ?? '', a.expected ?? '')),
-  prepareZip: (a) => keep(prepareImportZip(new Uint8Array(a.bytes))),
-  prepareFiles: (a) => {
+  /** `file`: the picked or dropped ZIP. */
+  prepareZip: async (a) => {
+    checkZipSize(a.file)
+    return keep(prepareImportZip(await bytes(a.file)))
+  },
+  /** `files`: package path → File, the package root's files. */
+  prepareFiles: async (a) => {
+    const entries = Object.entries(a.files as Record<string, File>)
+    checkFileSizes(entries)
     const files: Record<string, Uint8Array> = {}
-    for (const [path, bytes] of Object.entries(a.files as Record<string, ArrayBuffer>)) files[path] = new Uint8Array(bytes)
+    for (const [path, f] of entries) files[path] = await bytes(f)
     return keep(prepareImportFiles(files))
   },
   previewImport: (a) => json(db().previewImport(pkg(a.handle), text(a.choices))),
