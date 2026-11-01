@@ -47,7 +47,6 @@ pub fn run(cx: &mut Ctx, args: StudyArgs) -> Result {
         lines: std::io::stdin().lock().lines(),
         studied: 0,
         undoable: Vec::new(),
-        mark: 0,
     }
     .run()
 }
@@ -196,13 +195,10 @@ struct Session<'a> {
     a: Ansi,
     lines: Lines<StdinLock<'static>>,
     studied: usize,
-    /// The changes of this session, newest last. Older changes on the
-    /// device (edits, imports) are never undone from here.
+    /// The changes of this session that `u` may undo, newest last.
+    /// Older changes on the device (edits, imports) are never undone from
+    /// here.
     undoable: Vec<Change>,
-    /// The device's next event number after this session's last change.
-    /// Undo takes back the newest change of the store, so when another
-    /// command changed the profile since, `u` would undo that one.
-    mark: u64,
 }
 
 impl Session<'_> {
@@ -276,7 +272,7 @@ impl Session<'_> {
         let ms = started.elapsed().as_millis().min(u128::from(u32::MAX)) as u32;
         let r = self.s.answer(id, g, ms, self.filter)?;
         self.studied += 1;
-        self.changed(Change::Answer)?;
+        self.undoable.push(Change::Answer);
         let mut t = format!(
             "{} · due {}",
             grade_name(g),
@@ -366,34 +362,15 @@ impl Session<'_> {
     fn session_key(&mut self, key: &str, id: &str) -> Result<bool, Stop> {
         let a = self.a;
         match key {
-            "u" => {
-                let Some(change) = self.undoable.pop() else {
-                    stdout_line(a.dim("Nothing to undo in this session."));
-                    return Ok(true);
-                };
-                if self.next_seq()? != self.mark {
-                    self.undoable.clear();
-                    stdout_line(a.dim(
-                        "Not undone: another command changed this profile after this session's last change, and undo takes back the newest change.",
-                    ));
-                    return Ok(true);
-                }
-                let label = self.s.undo()?;
-                self.mark = self.next_seq()?;
-                // An undone answer brings its card back to the queue.
-                if let Change::Answer = change {
-                    self.studied -= 1;
-                }
-                stdout_line(a.dim(&format!("Undone: {label}.")));
-            }
+            "u" => return self.undo(),
             "b" => {
                 self.s.bury(&[id.to_string()])?;
-                self.changed(Change::BuryOrSuspend)?;
+                self.undoable.push(Change::BuryOrSuspend);
                 stdout_line(a.dim("Buried until tomorrow."));
             }
             "s" => {
                 self.s.suspend(&[id.to_string()], true)?;
-                self.changed(Change::BuryOrSuspend)?;
+                self.undoable.push(Change::BuryOrSuspend);
                 stdout_line(a.dim("Suspended."));
             }
             _ => return Ok(false),
@@ -401,20 +378,35 @@ impl Session<'_> {
         Err(Stop::NextCard)
     }
 
-    /// Records a change of this session that `u` may undo.
-    fn changed(&mut self, c: Change) -> Result<(), Stop> {
-        self.undoable.push(c);
-        self.mark = self.next_seq()?;
-        Ok(())
-    }
-
-    fn next_seq(&self) -> Result<u64, Stop> {
-        Ok(self
-            .s
-            .device()
-            .state()
-            .map_err(Error::from)?
-            .next_device_seq)
+    /// `u`: takes back the session's last change. The core undoes only
+    /// this store's own change, and refuses when another command changed
+    /// the profile after it; then the session's earlier changes are not
+    /// its own to undo any more either.
+    fn undo(&mut self) -> Result<bool, Stop> {
+        let a = self.a;
+        let nothing = "Nothing to undo in this session.";
+        let Some(change) = self.undoable.pop() else {
+            stdout_line(a.dim(nothing));
+            return Ok(true);
+        };
+        let refused = match self.s.undo_own() {
+            Ok(label) => {
+                // An undone answer brings its card back to the queue.
+                if let Change::Answer = change {
+                    self.studied -= 1;
+                }
+                stdout_line(a.dim(&format!("Undone: {label}.")));
+                return Err(Stop::NextCard);
+            }
+            Err(inza_core::Error::UndoBlocked) => {
+                "Not undone: another command changed this profile after this session's last change."
+            }
+            Err(inza_core::Error::NothingToUndo) => nothing,
+            Err(e) => return Err(e.into()),
+        };
+        self.undoable.clear();
+        stdout_line(a.dim(refused));
+        Ok(true)
     }
 
     /// Reads one line after a prompt. `q` and the end of input end the

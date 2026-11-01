@@ -244,7 +244,14 @@ reviews better, and then sync to every device.",
         deck: String,
     },
     /// Undo the last change made on this device.
-    #[command(after_long_help = "Examples:\n  inza undo")]
+    #[command(
+        long_about = "\
+Takes back the newest change in this profile's local store, whichever inza
+command made it (a study session, an agent's `note add`). Changes that came
+from other devices by sync are not undone here. In `inza study`, `u` takes
+back only the session's own changes.",
+        after_long_help = "Examples:\n  inza undo"
+    )]
     Undo,
     /// Sync the local store with the server: changes, then media.
     #[command(
