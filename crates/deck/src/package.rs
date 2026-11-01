@@ -525,9 +525,11 @@ pub fn read_package(files: &Files) -> Result<Package, Report> {
 fn no_note_file() -> Problem {
     Problem::new(
         ErrorCode::PackageNoNoteFile,
-        "The package has no note file. `notes/` holds one or more `.yaml` note files; a deck with no notes has one file with an empty list.",
+        "The package has no note file. `notes/` holds one or more `.yaml` note files; a deck with no notes has one file with an empty list, such as `notes/notes.yaml`.",
     )
-    .file("notes/notes.yaml")
+    // The folder, not a note file that does not exist (DECK: every
+    // problem names its file path).
+    .file("notes/")
     .fix("notes: []")
 }
 

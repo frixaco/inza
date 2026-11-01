@@ -322,7 +322,9 @@ fn a_package_needs_a_note_file() {
     assert_eq!(r.problems.len(), 1, "{r}");
     let p = &r.problems[0];
     assert_eq!(p.code, ErrorCode::PackageNoNoteFile);
-    assert_eq!(p.file.as_deref(), Some("notes/notes.yaml"));
+    // The folder is named, not a note file that does not exist.
+    assert_eq!(p.file.as_deref(), Some("notes/"));
+    assert!(p.message.contains("`notes/notes.yaml`"), "{p}");
     assert_eq!(p.fix.as_deref(), Some("notes: []"));
     files.insert("notes/notes.yaml".into(), b"notes: []\n".to_vec());
     let pkg = read_package(&files).unwrap();
