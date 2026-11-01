@@ -1,6 +1,8 @@
 // The one account store of this device (the Rust core through inza-ffi).
 // Every store call blocks, so all of them run in order on one background
-// queue; the UI awaits them.
+// queue; the UI awaits them. Sync and media transfers wait on the network,
+// so they run on a second connection to the same database (`transfers`),
+// with its own queue: a slow or stuck server never holds up study.
 
 import Foundation
 import InzaCardView
@@ -11,13 +13,27 @@ final class AppCore: @unchecked Sendable {
     /// The database file of this store.
     let url: URL
 
+    /// The connection for sync and media transfers (nil on that
+    /// connection itself). It writes only what sync pulls and media
+    /// blobs, never an undoable change, so undo on the main connection
+    /// still takes back the learner's own last change.
+    private let network: AppCore?
+
     init(url: URL) {
         self.url = url
+        network = AppCore(connectionTo: url)
     }
+
+    private init(connectionTo url: URL) {
+        self.url = url
+        network = nil
+    }
+
+    /// Where sync and media transfers run.
+    var transfers: AppCore { network ?? self }
 
     private let queue = DispatchQueue(label: "app.inza.core", qos: .userInitiated)
     private var opened: AccountStore?
-    private var openError: Error?
 
     /// Application Support/Inza/account.sqlite
     static var databaseURL: URL {
@@ -36,34 +52,70 @@ final class AppCore: @unchecked Sendable {
         SyncController.shared.syncSoon()
     }
 
+    /// The open store. A failed open is tried again at the next call: the
+    /// cause can pass (the device was still locked after a restart, the
+    /// disk was full). The two connections can open a new database at
+    /// once; the one that finds it locked waits up to 5 s.
     private func store() throws -> AccountStore {
         if let opened { return opened }
-        if let openError { throw openError }
-        do {
-            try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
-            let store = try AccountStore.open(path: url.path)
-            opened = store
-            return store
-        } catch {
-            openError = error
-            throw error
+        try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+        let end = Date().addingTimeInterval(5)
+        while true {
+            do {
+                let store = try AccountStore.open(path: url.path)
+                opened = store
+                return store
+            } catch let InzaError.Failed(_, message, _) where message.contains("database is locked") && Date() < end {
+                Thread.sleep(forTimeInterval: 0.05)
+            }
         }
     }
 
     /// Closes the store and deletes its database: this device then holds an
     /// empty account.
     func reset() async throws {
-        try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
-            queue.async {
-                self.opened = nil
-                self.openError = nil
-                continuation.resume(with: Result {
-                    for suffix in ["", "-wal", "-shm"] {
-                        let file = URL(fileURLWithPath: self.url.path + suffix)
-                        if FileManager.default.fileExists(atPath: file.path) { try FileManager.default.removeItem(at: file) }
-                    }
-                })
+        try await network?.close()
+        try await onQueue {
+            self.opened = nil
+            for file in self.files where FileManager.default.fileExists(atPath: file.path) {
+                try FileManager.default.removeItem(at: file)
             }
+        }
+    }
+
+    /// A damaged database (`StoreError.damaged`): closes it and moves it
+    /// with its -wal and -shm files to `account-damaged-<time>.sqlite`
+    /// beside it, so nothing in it is lost. The next call opens an empty
+    /// account; a sync brings back what this device synced. Returns the
+    /// new name of the database file.
+    @discardableResult
+    func moveAside(now: Date = Date()) async throws -> URL {
+        try await network?.close()
+        let stamp = Int(now.timeIntervalSince1970)
+        let base = url.deletingPathExtension().lastPathComponent
+        let target = url.deletingLastPathComponent().appendingPathComponent("\(base)-damaged-\(stamp).\(url.pathExtension)")
+        try await onQueue {
+            self.opened = nil
+            for (file, suffix) in zip(self.files, ["", "-wal", "-shm"]) where FileManager.default.fileExists(atPath: file.path) {
+                try FileManager.default.moveItem(at: file, to: URL(fileURLWithPath: target.path + suffix))
+            }
+        }
+        return target
+    }
+
+    /// Drops the connection; the next call opens it again.
+    private func close() async throws {
+        try await onQueue { self.opened = nil }
+    }
+
+    /// The database file and its -wal and -shm files.
+    private var files: [URL] {
+        ["", "-wal", "-shm"].map { URL(fileURLWithPath: url.path + $0) }
+    }
+
+    private func onQueue(_ body: @escaping @Sendable () throws -> Void) async throws {
+        try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
+            queue.async { continuation.resume(with: Result { try body() }) }
         }
     }
 
@@ -90,6 +142,7 @@ final class AppCore: @unchecked Sendable {
     /// may wrap the SQLite message (`sync: sqlite: …`).
     private func storeError(_ error: Error) -> Error {
         guard case let InzaError.Failed(_, message, _) = error, message.contains("sqlite:") else { return error }
+        if message.contains("file is not a database") || message.contains("database disk image is malformed") { return StoreError.damaged }
         if message.contains("database is locked") || message.contains("database table is locked") { return StoreError.busy }
         if message.contains("disk is full") || (freeSpace ?? .max) < 20_000_000 { return StoreError.full }
         return error
@@ -173,11 +226,14 @@ enum StoreError: LocalizedError, Equatable {
     case busy
     /// No space left on the device.
     case full
+    /// The database file is damaged or is not a database.
+    case damaged
 
     var errorDescription: String? {
         switch self {
         case .busy: "The account database is busy. Nothing was changed. Try again."
         case .full: "This device is out of storage. Nothing was changed. Free some space and try again."
+        case .damaged: "The account database on this device is damaged. Start over moves it aside, keeps it, and opens an empty account; syncing brings back what this device synced. Changes that were not synced stay in the moved file."
         }
     }
 }

@@ -35,8 +35,11 @@ struct SyncEngine: Sendable {
     /// Applies one live message: `done`, or what makes a POST necessary.
     var liveMessage: @Sendable (Data) async throws -> String = { _ in "again" }
 
-    static func core(_ core: AppCore) -> SyncEngine {
-        SyncEngine(
+    /// On the core's transfer connection (`AppCore.transfers`), so a
+    /// slow server never holds up the screens' store calls.
+    static func core(_ main: AppCore) -> SyncEngine {
+        let core = main.transfers
+        return SyncEngine(
             events: { t in try await core.run { try $0.sync(http: t) } },
             media: { t, options in try await core.run { try $0.syncMedia(http: t, optionsJson: options) } },
             liveRequest: { try await core.run { try $0.liveRequest() } },
