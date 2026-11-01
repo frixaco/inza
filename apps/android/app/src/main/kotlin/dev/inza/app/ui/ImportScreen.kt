@@ -128,9 +128,7 @@ fun ImportScreen(ctx: ScreenContext, source: ImportSource) {
                                 val preview = core.previewImport(current.pkg, next)
                                 // A later change overtook this one: its own preview follows.
                                 val now = phase as? ImportPhase.Preview
-                                // The core leaves restored notes out of `deleted`; keep their rows, so a
-                                // restore can be taken back (the stored deck, not the choices, decides the list).
-                                if (now?.choices == next) phase = now.copy(preview = preview.copy(deleted = now.preview.deleted))
+                                if (now?.choices == next) phase = now.copy(preview = preview)
                             } catch (e: CancellationException) {
                                 throw e
                             } catch (e: Exception) {
