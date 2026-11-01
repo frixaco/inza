@@ -274,12 +274,12 @@ function Preview({
         <Stat label="Missing" value={p.missing.length} cls="c-again" />
       </div>
       <p className="t-small">
-        {fmtInt(p.cards.new.length)} new cards · {fmtInt(p.cards.kept.length)} kept
+        {plural(p.cards.new.length, 'new card')} · {fmtInt(p.cards.kept.length)} kept
         {p.cards.restored.length ? ` · ${fmtInt(p.cards.restored.length)} restored` : ''}
         {p.cards.archived.length ? ` · ${fmtInt(p.cards.archived.length)} archived` : ''}
         {p.cards.deleted.length ? ` · ${fmtInt(p.cards.deleted.length)} deleted` : ''}
-        {p.unchanged.length ? ` · ${fmtInt(p.unchanged.length)} notes unchanged` : ''}
-        {assetsN ? ` · ${fmtInt(assetsN)} media files` : ''}
+        {p.unchanged.length ? ` · ${plural(p.unchanged.length, 'note')} unchanged` : ''}
+        {assetsN ? ` · ${plural(assetsN, 'media file')}` : ''}
       </p>
 
       {conflicts.length ? (
