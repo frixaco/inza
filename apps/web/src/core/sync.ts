@@ -16,6 +16,7 @@
 //   included) is a socket message, and the core applies the server's
 //   pushes when they follow the device cursor. Anything the socket cannot
 //   finish falls back to `POST /v1/sync`.
+// - Waits use the monotonic clock: the device clock can jump.
 
 import { config, getToken, session } from './auth'
 import type { CoreFailure, SyncStatus, WorkerResponse } from './protocol'
@@ -37,6 +38,10 @@ const MAX_POST_ROUNDS = 16
  *  half-open socket (nothing comes back) then falls back to POST, so the
  *  device does not wait for pushes that never arrive. */
 const HEARTBEAT_MS = 60_000
+
+/** Monotonic milliseconds: unlike `Date.now()`, a clock change does not
+ *  move it. */
+const now = () => performance.now()
 
 /** Runs one operation in the core worker. */
 export type WorkerCall = (op: string, args?: Record<string, unknown>, transfer?: Transferable[]) => Promise<WorkerResponse>
@@ -87,9 +92,9 @@ export class SyncLoop {
    *  `timeout` / `closed`. Only one sync request is in flight (§8.5). */
   private reply: ((next: string) => void) | null = null
   private liveRounds = 0
-  /** When the socket last brought a message. */
+  /** When the socket last brought a message (`now()`). */
   private heard = 0
-  /** No sync before this time (backoff, Retry-After; Infinity after 426). */
+  /** No sync before this `now()` (backoff, Retry-After; Infinity after 426). */
   private notBefore = 0
 
   constructor(
@@ -102,7 +107,7 @@ export class SyncLoop {
   ) {
     this.status = { state: account ? 'syncing' : 'signed_out', lastSync: null, unacked: 0 }
     setInterval(() => !this.live && this.soon(0), PERIOD_MS)
-    setInterval(() => this.live && !this.running && Date.now() - this.heard > HEARTBEAT_MS && this.soon(0), HEARTBEAT_MS / 4)
+    setInterval(() => this.live && !this.running && now() - this.heard > HEARTBEAT_MS && this.soon(0), HEARTBEAT_MS / 4)
   }
 
   /** True while the live socket is open; the 5-minute poll pauses. */
@@ -112,7 +117,7 @@ export class SyncLoop {
 
   /** Schedules a sync in `ms`; a sooner request replaces a later one. */
   soon(ms: number) {
-    const wait = Math.max(ms, this.notBefore - Date.now())
+    const wait = Math.max(ms, this.notBefore - now())
     if (wait === Infinity) return
     if (this.timer) clearTimeout(this.timer)
     this.timer = setTimeout(() => this.run(), wait)
@@ -192,7 +197,7 @@ export class SyncLoop {
     if (!r.ok) {
       this.failures++
       this.set(failedStatus(r.error, this.status))
-      this.notBefore = this.status.state === 'outdated' ? Infinity : Date.now() + backoffMs(this.failures, r.error.retryAfterMs)
+      this.notBefore = this.status.state === 'outdated' ? Infinity : now() + backoffMs(this.failures, r.error.retryAfterMs)
       this.soon(0)
       return false
     }
@@ -203,14 +208,14 @@ export class SyncLoop {
       // Pulled events this version cannot read (SYNC §9.6): local changes
       // are still pushed; try again later.
       this.set({ state: 'blocked', lastSync: Date.now(), unacked: rep.unacked, message: 'Another device uses a newer version of Inza. Reload the page to update.' })
-      this.notBefore = Date.now() + PERIOD_MS
+      this.notBefore = now() + PERIOD_MS
       this.soon(0)
       return false
     }
     if (rep.backoff) {
       this.failures++
       this.set({ state: 'error', lastSync: this.status.lastSync, unacked: rep.unacked, message: 'The server asked Inza to wait. Inza tries again soon.' })
-      this.notBefore = Date.now() + backoffMs(this.failures)
+      this.notBefore = now() + backoffMs(this.failures)
       this.soon(0)
       return false
     }
@@ -349,13 +354,13 @@ export class SyncLoop {
     this.ws = ws
     // The first request registers the socket; then the server pushes.
     ws.onopen = () => {
-      this.heard = Date.now()
+      this.heard = now()
       this.soon(0)
     }
     ws.onmessage = async (e: MessageEvent<ArrayBuffer>) => {
       if (!(e.data instanceof ArrayBuffer)) return
       this.wsFailures = 0
-      this.heard = Date.now()
+      this.heard = now()
       // Read before the bytes move to the worker.
       const answer = this.reply && liveReply(new Uint8Array(e.data)) !== false ? this.reply : null
       const r = await this.worker('liveMessage', { bytes: e.data }, [e.data])

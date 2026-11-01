@@ -514,3 +514,36 @@ test('the tab closes while the server answers a sync: the change goes again and 
   await b.page.goto('/conflicts')
   await expect(b.page.getByText('No open conflicts.')).toBeVisible()
 })
+
+test('the clock jumps back during a backoff: sync runs when the wait is over', async ({ browser }) => {
+  const { a, b } = await pairWithClock(browser, 'clock-back')
+  let refused = 0
+  await onSync(a.ctx, async (route) =>
+    refused++ === 0 ? route.fulfill({ status: 429, headers: { 'Retry-After': '20' }, body: 'slow down' }) : route.continue())
+  await setAnswer(a.page, 'Before the clock jump')
+  await expect.poll(() => refused, { timeout: 15_000 }).toBe(1)
+  await expect(badge(a.page).and(a.page.locator('[title^="The server is busy"]'))).toBeVisible()
+  // The device clock goes back an hour (a time zone or NTP fix), and
+  // another change asks for a sync. The server's 20 s still count.
+  await a.page.clock.setSystemTime(Date.now() - 3_600_000)
+  await saveField(a.page, 'Answer', 'After the clock jump')
+  await a.page.clock.fastForward('00:21')
+  await expectSynced(a.page, 15_000)
+  await expectAnswer(b.page, 'After the clock jump')
+})
+
+test('the clock jumps back while a card is shown: the answer records a real time', async ({ browser }) => {
+  const { page } = await device(browser, { clock: true })
+  await importFolder(page, DECK)
+  await page.goto('/study')
+  await expect(front(page)).toHaveText('First prompt')
+  await page.clock.setSystemTime(Date.now() - 120_000)
+  await page.keyboard.press('Space')
+  await expect(page.locator('.card .cf-back')).toHaveText('First answer')
+  await page.keyboard.press('3')
+  await expect(front(page)).toHaveText('Second prompt')
+  await page.goto('/stats')
+  const today = (label: string) => page.locator('.stat', { has: page.getByText(label, { exact: true }) }).first().locator('.stat__value')
+  await expect(today('Reviews')).toHaveText('1')
+  await expect(today('Time')).toHaveText('0 min')
+})

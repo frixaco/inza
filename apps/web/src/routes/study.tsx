@@ -83,7 +83,7 @@ function Study() {
     setResults({})
     setPressed(null)
     setCounts(counts)
-    setCur(entry && front ? { id: entry.card_id, kind: entry.kind, front, back: null, answers: null, shownAt: Date.now() } : null)
+    setCur(entry && front ? { id: entry.card_id, kind: entry.kind, front, back: null, answers: null, shownAt: performance.now() } : null)
     setDone(!entry)
     if (entry && front) {
       const p = Promise.all([
@@ -91,7 +91,7 @@ function Study() {
         core.run<AllAnswers>('preview', { card: entry.card_id }),
       ])
       p.catch(() => {}) // the reveal loads again
-      ahead.current = { id: entry.card_id, at: Date.now(), p }
+      ahead.current = { id: entry.card_id, at: performance.now(), p }
     }
   }, [])
 
@@ -140,7 +140,7 @@ function Study() {
       // The prefetched back, unless something changed since (a change
       // reloads the card) or the intervals are old (they count from now).
       const a = ahead.current
-      const fresh = a && a.id === cur.id && Date.now() - a.at < 60_000 ? await a.p.catch(() => null) : null
+      const fresh = a && a.id === cur.id && performance.now() - a.at < 60_000 ? await a.p.catch(() => null) : null
       const [back, answers] = fresh ?? await Promise.all([
         core.run<ShownCard>('render', { card: cur.id, back: true }),
         core.run<AllAnswers>('preview', { card: cur.id }),
@@ -170,7 +170,7 @@ function Study() {
         const r = await core.run<AnswerResult>('answer', {
           card: cur.id,
           grade: g,
-          durationMs: Math.min(Date.now() - cur.shownAt, 60_000),
+          durationMs: Math.round(Math.min(performance.now() - cur.shownAt, 60_000)),
           filter,
         })
         setAnswered((n) => n + 1)
