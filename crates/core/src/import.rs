@@ -407,6 +407,17 @@ impl Store {
         prepared: &PreparedImport,
         choices: &ImportChoices,
     ) -> Result<ImportReport> {
+        // Plan in the write transaction, so that no commit of another
+        // connection (a second import, an edit) falls between the plan and
+        // its commit.
+        self.atomically(|s| s.apply_planned(prepared, choices))
+    }
+
+    fn apply_planned(
+        &mut self,
+        prepared: &PreparedImport,
+        choices: &ImportChoices,
+    ) -> Result<ImportReport> {
         let (preview, bodies) = self.plan_import(prepared, choices)?;
         let mut used = BTreeSet::new();
         for b in &bodies {
@@ -431,14 +442,12 @@ impl Store {
                 );
             }
         }
-        self.atomically(|s| {
-            for a in prepared.assets.values() {
-                if used.contains(&a.sha256) {
-                    s.store_blob(&a.bytes, MEDIA_PRESENT)?;
-                }
+        for a in prepared.assets.values() {
+            if used.contains(&a.sha256) {
+                self.store_blob(&a.bytes, MEDIA_PRESENT)?;
             }
-            s.commit(bodies, true)
-        })?;
+        }
+        self.commit(bodies, true)?;
         Ok(ImportReport {
             deck_id: preview.target.deck_id.clone(),
             preview,

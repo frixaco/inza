@@ -329,61 +329,65 @@ impl Store {
 
     /// Creates an empty deck. Without an ID, one is generated.
     pub fn create_deck(&mut self, id: Option<&str>, title: &str) -> Result<String> {
-        if title.trim().is_empty() {
-            return Err(invalid("a deck needs a title"));
-        }
-        let id = match id {
-            Some(i) => i.to_string(),
-            None => format!("local/{}", self.random_hex(8)),
-        };
-        if self.record(&schema::deck_key(&id))?.is_some() {
-            return Err(invalid(format!("deck {id} already exists")));
-        }
-        let m = deck::Manifest {
-            id: id.clone(),
-            title: title.to_string(),
-            ..Default::default()
-        };
-        let body = Body::RecordCreate {
-            key: schema::deck_key(&id),
-            fields: model::deck_fields(&m, None, schema::DEFAULT_PRESET),
-            tags: Vec::new(),
-        };
-        self.commit_undoable("Create deck", vec![body], false)?;
-        Ok(id)
+        self.atomically(|store| {
+            if title.trim().is_empty() {
+                return Err(invalid("a deck needs a title"));
+            }
+            let id = match id {
+                Some(i) => i.to_string(),
+                None => format!("local/{}", store.random_hex(8)),
+            };
+            if store.record(&schema::deck_key(&id))?.is_some() {
+                return Err(invalid(format!("deck {id} already exists")));
+            }
+            let m = deck::Manifest {
+                id: id.clone(),
+                title: title.to_string(),
+                ..Default::default()
+            };
+            let body = Body::RecordCreate {
+                key: schema::deck_key(&id),
+                fields: model::deck_fields(&m, None, schema::DEFAULT_PRESET),
+                tags: Vec::new(),
+            };
+            store.commit_undoable("Create deck", vec![body], false)?;
+            Ok(id)
+        })
     }
 
     pub fn edit_deck(&mut self, id: &str, e: &DeckEdit) -> Result<()> {
-        self.deck(id)?;
-        let mut ch = Vec::new();
-        if let Some(t) = &e.title {
-            if t.trim().is_empty() {
-                return Err(invalid("a deck needs a title"));
+        self.atomically(|store| {
+            store.deck(id)?;
+            let mut ch = Vec::new();
+            if let Some(t) = &e.title {
+                if t.trim().is_empty() {
+                    return Err(invalid("a deck needs a title"));
+                }
+                ch.push((df::TITLE, enc(t)));
             }
-            ch.push((df::TITLE, enc(t)));
-        }
-        for (f, v) in [
-            (df::DESCRIPTION, &e.description),
-            (df::LANGUAGE, &e.language),
-            (df::LICENSE, &e.license),
-        ] {
-            if let Some(v) = v {
-                ch.push((f, crate::codec::enc_opt(v.as_ref())));
+            for (f, v) in [
+                (df::DESCRIPTION, &e.description),
+                (df::LANGUAGE, &e.language),
+                (df::LICENSE, &e.license),
+            ] {
+                if let Some(v) = v {
+                    ch.push((f, crate::codec::enc_opt(v.as_ref())));
+                }
             }
-        }
-        if let Some(p) = &e.preset {
-            ch.push((df::PRESET, enc(p)));
-        }
-        let key = schema::deck_key(id);
-        let rec = self.record(&key)?.ok_or_else(|| not_found(id))?;
-        let ch: Vec<_> = ch
-            .into_iter()
-            .filter(|(f, v)| rec.value(*f).unwrap_or(&NULL) != v.as_slice())
-            .collect();
-        if let Some(b) = self.edit_body(&key, ch)? {
-            self.commit_undoable("Edit deck", vec![b], false)?;
-        }
-        Ok(())
+            if let Some(p) = &e.preset {
+                ch.push((df::PRESET, enc(p)));
+            }
+            let key = schema::deck_key(id);
+            let rec = store.record(&key)?.ok_or_else(|| not_found(id))?;
+            let ch: Vec<_> = ch
+                .into_iter()
+                .filter(|(f, v)| rec.value(*f).unwrap_or(&NULL) != v.as_slice())
+                .collect();
+            if let Some(b) = store.edit_body(&key, ch)? {
+                store.commit_undoable("Edit deck", vec![b], false)?;
+            }
+            Ok(())
+        })
     }
 
     /// Deletes a deck with its notes. Answered cards are archived, the
@@ -391,9 +395,11 @@ impl Store {
     /// marked as deleted with the deck, so a re-import or a restore of the
     /// deck brings them back, unlike notes the learner deleted one by one.
     pub fn delete_deck(&mut self, id: &str) -> Result<()> {
-        let bodies = self.delete_deck_bodies(id)?;
-        self.commit_undoable("Delete deck", bodies, true)?;
-        Ok(())
+        self.atomically(|store| {
+            let bodies = store.delete_deck_bodies(id)?;
+            store.commit_undoable("Delete deck", bodies, true)?;
+            Ok(())
+        })
     }
 
     pub(crate) fn delete_deck_bodies(&self, id: &str) -> Result<Vec<Body>> {
@@ -499,28 +505,32 @@ impl Store {
 
     /// Archives a deck: it leaves study and counts; notes and cards are kept.
     pub fn archive_deck(&mut self, id: &str) -> Result<()> {
-        let key = schema::deck_key(id);
-        let rec = self.record(&key)?.ok_or_else(|| not_found(id))?;
-        self.commit_undoable(
-            "Archive deck",
-            vec![inza_sync::builder::archive(&key, &rec)],
-            false,
-        )?;
-        Ok(())
+        self.atomically(|store| {
+            let key = schema::deck_key(id);
+            let rec = store.record(&key)?.ok_or_else(|| not_found(id))?;
+            store.commit_undoable(
+                "Archive deck",
+                vec![inza_sync::builder::archive(&key, &rec)],
+                false,
+            )?;
+            Ok(())
+        })
     }
 
     /// Restores an archived deck, or a deleted one with the notes that its
     /// delete removed.
     pub fn restore_deck(&mut self, id: &str) -> Result<()> {
-        let key = schema::deck_key(id);
-        let rec = self.record(&key)?.ok_or_else(|| not_found(id))?;
-        let mut bodies = vec![inza_sync::builder::restore(&key, &rec)];
-        if rec.status == Status::Deleted {
-            self.restore_deck_notes(id, &mut bodies)?;
-        }
-        let group = bodies.len() > 1;
-        self.commit_undoable("Restore deck", bodies, group)?;
-        Ok(())
+        self.atomically(|store| {
+            let key = schema::deck_key(id);
+            let rec = store.record(&key)?.ok_or_else(|| not_found(id))?;
+            let mut bodies = vec![inza_sync::builder::restore(&key, &rec)];
+            if rec.status == Status::Deleted {
+                store.restore_deck_notes(id, &mut bodies)?;
+            }
+            let group = bodies.len() > 1;
+            store.commit_undoable("Restore deck", bodies, group)?;
+            Ok(())
+        })
     }
 
     // ---- notes ----
@@ -533,49 +543,51 @@ impl Store {
         mut n: deck::Note,
         assets: &Assets,
     ) -> Result<String> {
-        self.live_deck(deck_id)?;
-        if n.id.is_empty() {
-            n.id = format!("n-{}", self.random_hex(8));
-        }
-        Self::check_note(&n)?;
-        let key = schema::note_key(deck_id, &n.id);
-        if self.record(&key)?.is_some() {
-            return Err(invalid(format!(
-                "note {} already exists in deck {deck_id} (a deleted note keeps its ID)",
-                n.id
-            )));
-        }
-        let assets = self.resolve_assets(deck_id, &n, assets, &Assets::new())?;
-        let mut fields: Vec<_> = model::note_content_fields(&n).into_iter().collect();
-        fields.push((nf::ASSETS, model::encode_assets(&assets)));
-        let mut tags = n.tags.clone();
-        tags.sort();
-        tags.dedup();
-        let mut bodies = vec![Body::RecordCreate {
-            key: key.clone(),
-            fields,
-            tags,
-        }];
-        let cards = self.records(CARD)?;
-        let start = self.next_position(deck_id, &cards);
-        let variants = n.variant_ids();
-        let positions = variants
-            .iter()
-            .enumerate()
-            .map(|(i, v)| (v.clone(), start + i as u32))
-            .collect();
-        let plan = CardPlan {
-            deck: deck_id,
-            note: &n.id,
-            variants,
-            positions,
-            reposition: false,
-            remap: BTreeMap::new(),
-            removed: false,
-        };
-        self.plan_cards(&plan, &cards, &mut bodies)?;
-        self.commit_undoable("Add note", bodies, true)?;
-        Ok(schema::id_str(&key.id))
+        self.atomically(|store| {
+            store.live_deck(deck_id)?;
+            if n.id.is_empty() {
+                n.id = format!("n-{}", store.random_hex(8));
+            }
+            Self::check_note(&n)?;
+            let key = schema::note_key(deck_id, &n.id);
+            if store.record(&key)?.is_some() {
+                return Err(invalid(format!(
+                    "note {} already exists in deck {deck_id} (a deleted note keeps its ID)",
+                    n.id
+                )));
+            }
+            let assets = store.resolve_assets(deck_id, &n, assets, &Assets::new())?;
+            let mut fields: Vec<_> = model::note_content_fields(&n).into_iter().collect();
+            fields.push((nf::ASSETS, model::encode_assets(&assets)));
+            let mut tags = n.tags.clone();
+            tags.sort();
+            tags.dedup();
+            let mut bodies = vec![Body::RecordCreate {
+                key: key.clone(),
+                fields,
+                tags,
+            }];
+            let cards = store.records(CARD)?;
+            let start = store.next_position(deck_id, &cards);
+            let variants = n.variant_ids();
+            let positions = variants
+                .iter()
+                .enumerate()
+                .map(|(i, v)| (v.clone(), start + i as u32))
+                .collect();
+            let plan = CardPlan {
+                deck: deck_id,
+                note: &n.id,
+                variants,
+                positions,
+                reposition: false,
+                remap: BTreeMap::new(),
+                removed: false,
+            };
+            store.plan_cards(&plan, &cards, &mut bodies)?;
+            store.commit_undoable("Add note", bodies, true)?;
+            Ok(schema::id_str(&key.id))
+        })
     }
 
     /// Replaces a note's content and tags (a learner edit). New variants get
@@ -589,47 +601,50 @@ impl Store {
         assets: &Assets,
         remap: &BTreeMap<String, String>,
     ) -> Result<CardChanges> {
-        let k = RecordKey::new(NOTE, key);
-        let rec = self
-            .record(&k)?
-            .ok_or_else(|| not_found(format!("note {key}")))?;
-        if rec.status == Status::Deleted {
-            return Err(invalid(format!("note {key} is deleted")));
-        }
-        let (deck_id, note_id) = schema::parse_note_id(&k.id).ok_or_else(|| invalid("note key"))?;
-        n.id = note_id.clone();
-        Self::check_note(&n)?;
-        let old = model::note_from_fields(&note_id, &rec, &rec.tags)?;
-        let existing = model::decode_assets(rec.value(nf::ASSETS));
-        let assets = self.resolve_assets(&deck_id, &n, assets, &existing)?;
-        let mut changes = model::content_changes(&rec, &model::note_content_fields(&n));
-        if assets != existing {
-            changes.push((nf::ASSETS, model::encode_assets(&assets)));
-        }
-        let mut bodies = Vec::new();
-        bodies.extend(self.edit_body(&k, changes)?);
-        let new_tags: BTreeSet<String> = n.tags.iter().cloned().collect();
-        let add: Vec<String> = new_tags.difference(&rec.tags).cloned().collect();
-        let remove: Vec<String> = rec.tags.difference(&new_tags).cloned().collect();
-        if !add.is_empty() || !remove.is_empty() {
-            bodies.push(Body::TagsChange {
-                key: k.clone(),
-                add,
-                remove,
-            });
-        }
-        let ch = if rec.status == Status::Live {
-            let remap = if old.note_type() != n.note_type() {
-                remap.clone()
+        self.atomically(|store| {
+            let k = RecordKey::new(NOTE, key);
+            let rec = store
+                .record(&k)?
+                .ok_or_else(|| not_found(format!("note {key}")))?;
+            if rec.status == Status::Deleted {
+                return Err(invalid(format!("note {key} is deleted")));
+            }
+            let (deck_id, note_id) =
+                schema::parse_note_id(&k.id).ok_or_else(|| invalid("note key"))?;
+            n.id = note_id.clone();
+            Self::check_note(&n)?;
+            let old = model::note_from_fields(&note_id, &rec, &rec.tags)?;
+            let existing = model::decode_assets(rec.value(nf::ASSETS));
+            let assets = store.resolve_assets(&deck_id, &n, assets, &existing)?;
+            let mut changes = model::content_changes(&rec, &model::note_content_fields(&n));
+            if assets != existing {
+                changes.push((nf::ASSETS, model::encode_assets(&assets)));
+            }
+            let mut bodies = Vec::new();
+            bodies.extend(store.edit_body(&k, changes)?);
+            let new_tags: BTreeSet<String> = n.tags.iter().cloned().collect();
+            let add: Vec<String> = new_tags.difference(&rec.tags).cloned().collect();
+            let remove: Vec<String> = rec.tags.difference(&new_tags).cloned().collect();
+            if !add.is_empty() || !remove.is_empty() {
+                bodies.push(Body::TagsChange {
+                    key: k.clone(),
+                    add,
+                    remove,
+                });
+            }
+            let ch = if rec.status == Status::Live {
+                let remap = if old.note_type() != n.note_type() {
+                    remap.clone()
+                } else {
+                    BTreeMap::new()
+                };
+                store.plan_note_cards(&deck_id, &note_id, n.variant_ids(), remap, &mut bodies)?
             } else {
-                BTreeMap::new()
+                CardChanges::default()
             };
-            self.plan_note_cards(&deck_id, &note_id, n.variant_ids(), remap, &mut bodies)?
-        } else {
-            CardChanges::default()
-        };
-        self.commit_undoable("Edit note", bodies, true)?;
-        Ok(ch)
+            store.commit_undoable("Edit note", bodies, true)?;
+            Ok(ch)
+        })
     }
 
     /// Deletes a note. Inza keeps its ID (a tombstone), so a later import
@@ -644,42 +659,48 @@ impl Store {
     }
 
     fn remove_note(&mut self, key: &str, to: Status, label: &str) -> Result<CardChanges> {
-        let k = RecordKey::new(NOTE, key);
-        let rec = self
-            .record(&k)?
-            .filter(|r| r.status != Status::Deleted)
-            .ok_or_else(|| not_found(format!("note {key}")))?;
-        let (deck_id, note_id) = schema::parse_note_id(&k.id).ok_or_else(|| invalid("note key"))?;
-        let mut bodies = Vec::new();
-        let ch = self.plan_removed_cards(&deck_id, &note_id, &mut bodies)?;
-        bodies.push(match to {
-            Status::Deleted => inza_sync::builder::delete(&k, &rec),
-            _ => inza_sync::builder::archive(&k, &rec),
-        });
-        self.commit_undoable(label, bodies, true)?;
-        Ok(ch)
+        self.atomically(|store| {
+            let k = RecordKey::new(NOTE, key);
+            let rec = store
+                .record(&k)?
+                .filter(|r| r.status != Status::Deleted)
+                .ok_or_else(|| not_found(format!("note {key}")))?;
+            let (deck_id, note_id) =
+                schema::parse_note_id(&k.id).ok_or_else(|| invalid("note key"))?;
+            let mut bodies = Vec::new();
+            let ch = store.plan_removed_cards(&deck_id, &note_id, &mut bodies)?;
+            bodies.push(match to {
+                Status::Deleted => inza_sync::builder::delete(&k, &rec),
+                _ => inza_sync::builder::archive(&k, &rec),
+            });
+            store.commit_undoable(label, bodies, true)?;
+            Ok(ch)
+        })
     }
 
     /// Restores an archived (or deleted) note; its cards come back with
     /// their scheduling and history.
     pub fn restore_note(&mut self, key: &str) -> Result<CardChanges> {
-        let k = RecordKey::new(NOTE, key);
-        let rec = self
-            .record(&k)?
-            .ok_or_else(|| not_found(format!("note {key}")))?;
-        let (deck_id, note_id) = schema::parse_note_id(&k.id).ok_or_else(|| invalid("note key"))?;
-        let n = model::note_from_fields(&note_id, &rec, &rec.tags)?;
-        let mut bodies = vec![inza_sync::builder::restore(&k, &rec)];
-        bodies.extend(self.clear_deleted_with_deck(&k, &rec)?);
-        let ch = self.plan_note_cards(
-            &deck_id,
-            &note_id,
-            n.variant_ids(),
-            BTreeMap::new(),
-            &mut bodies,
-        )?;
-        self.commit_undoable("Restore note", bodies, true)?;
-        Ok(ch)
+        self.atomically(|store| {
+            let k = RecordKey::new(NOTE, key);
+            let rec = store
+                .record(&k)?
+                .ok_or_else(|| not_found(format!("note {key}")))?;
+            let (deck_id, note_id) =
+                schema::parse_note_id(&k.id).ok_or_else(|| invalid("note key"))?;
+            let n = model::note_from_fields(&note_id, &rec, &rec.tags)?;
+            let mut bodies = vec![inza_sync::builder::restore(&k, &rec)];
+            bodies.extend(store.clear_deleted_with_deck(&k, &rec)?);
+            let ch = store.plan_note_cards(
+                &deck_id,
+                &note_id,
+                n.variant_ids(),
+                BTreeMap::new(),
+                &mut bodies,
+            )?;
+            store.commit_undoable("Restore note", bodies, true)?;
+            Ok(ch)
+        })
     }
 
     /// The card events that give a live note exactly the cards of
@@ -740,70 +761,74 @@ impl Store {
         add: &[String],
         remove: &[String],
     ) -> Result<()> {
-        let mut bodies = Vec::new();
-        for key in note_keys {
-            let k = RecordKey::new(NOTE, key.as_str());
-            let rec = self
-                .record(&k)?
-                .ok_or_else(|| not_found(format!("note {key}")))?;
-            let a: Vec<String> = add
-                .iter()
-                .filter(|t| !rec.tags.contains(*t))
-                .cloned()
-                .collect();
-            let r: Vec<String> = remove
-                .iter()
-                .filter(|t| rec.tags.contains(*t) && !add.contains(t))
-                .cloned()
-                .collect();
-            if !a.is_empty() || !r.is_empty() {
-                bodies.push(Body::TagsChange {
-                    key: k,
-                    add: a,
-                    remove: r,
-                });
+        self.atomically(|store| {
+            let mut bodies = Vec::new();
+            for key in note_keys {
+                let k = RecordKey::new(NOTE, key.as_str());
+                let rec = store
+                    .record(&k)?
+                    .ok_or_else(|| not_found(format!("note {key}")))?;
+                let a: Vec<String> = add
+                    .iter()
+                    .filter(|t| !rec.tags.contains(*t))
+                    .cloned()
+                    .collect();
+                let r: Vec<String> = remove
+                    .iter()
+                    .filter(|t| rec.tags.contains(*t) && !add.contains(t))
+                    .cloned()
+                    .collect();
+                if !a.is_empty() || !r.is_empty() {
+                    bodies.push(Body::TagsChange {
+                        key: k,
+                        add: a,
+                        remove: r,
+                    });
+                }
             }
-        }
-        self.commit_undoable("Change tags", bodies, true)?;
-        Ok(())
+            store.commit_undoable("Change tags", bodies, true)?;
+            Ok(())
+        })
     }
 
     /// Renames a tag and its children (`jlpt` → `japanese/jlpt` renames
     /// `jlpt/n5` too).
     pub fn rename_tag(&mut self, from: &str, to: &str) -> Result<usize> {
-        let mut bodies = Vec::new();
-        for (id, rec) in self.records(NOTE)? {
-            if rec.status == Status::Deleted {
-                continue;
-            }
-            let mut add = Vec::new();
-            let mut remove = Vec::new();
-            for t in &rec.tags {
-                let renamed = if t == from {
-                    Some(to.to_string())
-                } else {
-                    t.strip_prefix(from)
-                        .and_then(|rest| rest.strip_prefix('/'))
-                        .map(|rest| format!("{to}/{rest}"))
-                };
-                if let Some(n) = renamed {
-                    remove.push(t.clone());
-                    if !rec.tags.contains(&n) {
-                        add.push(n);
+        self.atomically(|store| {
+            let mut bodies = Vec::new();
+            for (id, rec) in store.records(NOTE)? {
+                if rec.status == Status::Deleted {
+                    continue;
+                }
+                let mut add = Vec::new();
+                let mut remove = Vec::new();
+                for t in &rec.tags {
+                    let renamed = if t == from {
+                        Some(to.to_string())
+                    } else {
+                        t.strip_prefix(from)
+                            .and_then(|rest| rest.strip_prefix('/'))
+                            .map(|rest| format!("{to}/{rest}"))
+                    };
+                    if let Some(n) = renamed {
+                        remove.push(t.clone());
+                        if !rec.tags.contains(&n) {
+                            add.push(n);
+                        }
                     }
                 }
+                if !remove.is_empty() {
+                    bodies.push(Body::TagsChange {
+                        key: RecordKey { rtype: NOTE, id },
+                        add,
+                        remove,
+                    });
+                }
             }
-            if !remove.is_empty() {
-                bodies.push(Body::TagsChange {
-                    key: RecordKey { rtype: NOTE, id },
-                    add,
-                    remove,
-                });
-            }
-        }
-        let n = bodies.len();
-        self.commit_undoable("Rename tag", bodies, true)?;
-        Ok(n)
+            let n = bodies.len();
+            store.commit_undoable("Rename tag", bodies, true)?;
+            Ok(n)
+        })
     }
 
     /// Every tag on live notes with its note count, sorted.
@@ -815,51 +840,55 @@ impl Store {
 
     /// Stores the per-user settings (day boundary, timezone, limits, ...).
     pub fn set_user_settings(&mut self, u: &UserSettingsView) -> Result<()> {
-        let key = RecordKey::new(USER, schema::USER_ID);
-        let body = match self.record(&key)? {
-            None => Body::RecordCreate {
-                key,
-                fields: model::user_fields(u),
-                tags: Vec::new(),
-            },
-            Some(rec) => {
-                let ch: Vec<_> = model::user_fields(u)
-                    .into_iter()
-                    .filter(|(f, v)| rec.value(*f) != Some(v.as_slice()))
-                    .collect();
-                match self.edit_body(&key, ch)? {
-                    Some(b) => b,
-                    None => return Ok(()),
+        self.atomically(|store| {
+            let key = RecordKey::new(USER, schema::USER_ID);
+            let body = match store.record(&key)? {
+                None => Body::RecordCreate {
+                    key,
+                    fields: model::user_fields(u),
+                    tags: Vec::new(),
+                },
+                Some(rec) => {
+                    let ch: Vec<_> = model::user_fields(u)
+                        .into_iter()
+                        .filter(|(f, v)| rec.value(*f) != Some(v.as_slice()))
+                        .collect();
+                    match store.edit_body(&key, ch)? {
+                        Some(b) => b,
+                        None => return Ok(()),
+                    }
                 }
-            }
-        };
-        self.commit_undoable("Change settings", vec![body], false)?;
-        Ok(())
+            };
+            store.commit_undoable("Change settings", vec![body], false)?;
+            Ok(())
+        })
     }
 
     /// Stores a preset's options (not its FSRS parameters, see
     /// [`Store::set_fsrs_params`]).
     pub fn set_preset(&mut self, p: &PresetView) -> Result<()> {
-        let key = RecordKey::new(PRESET, p.id.as_str());
-        let body = match self.record(&key)? {
-            None => Body::RecordCreate {
-                key,
-                fields: model::preset_fields(p),
-                tags: Vec::new(),
-            },
-            Some(rec) => {
-                let ch: Vec<_> = model::preset_fields(p)
-                    .into_iter()
-                    .filter(|(f, v)| rec.value(*f) != Some(v.as_slice()))
-                    .collect();
-                match self.edit_body(&key, ch)? {
-                    Some(b) => b,
-                    None => return Ok(()),
+        self.atomically(|store| {
+            let key = RecordKey::new(PRESET, p.id.as_str());
+            let body = match store.record(&key)? {
+                None => Body::RecordCreate {
+                    key,
+                    fields: model::preset_fields(p),
+                    tags: Vec::new(),
+                },
+                Some(rec) => {
+                    let ch: Vec<_> = model::preset_fields(p)
+                        .into_iter()
+                        .filter(|(f, v)| rec.value(*f) != Some(v.as_slice()))
+                        .collect();
+                    match store.edit_body(&key, ch)? {
+                        Some(b) => b,
+                        None => return Ok(()),
+                    }
                 }
-            }
-        };
-        self.commit_undoable("Change deck options", vec![body], false)?;
-        Ok(())
+            };
+            store.commit_undoable("Change deck options", vec![body], false)?;
+            Ok(())
+        })
     }
 
     /// Stores FSRS parameters for a preset (`fsrs_params_set`, with the
@@ -903,26 +932,28 @@ impl Store {
         name: &str,
         fields: &BTreeMap<String, String>,
     ) -> Result<()> {
-        deck::NoteType::parse(note_type)
-            .ok_or_else(|| invalid(format!("unknown note type {note_type}")))?;
-        let key = RecordKey::new(NOTE_TYPE, note_type);
-        let vals = vec![
-            (schema::note_type::NAME, enc(name)),
-            (schema::note_type::FIELD_NAMES, enc(fields)),
-        ];
-        let body = match self.record(&key)? {
-            None => Body::RecordCreate {
-                key,
-                fields: vals,
-                tags: Vec::new(),
-            },
-            Some(_) => match self.edit_body(&key, vals)? {
-                Some(b) => b,
-                None => return Ok(()),
-            },
-        };
-        self.commit(vec![body], false)?;
-        Ok(())
+        self.atomically(|store| {
+            deck::NoteType::parse(note_type)
+                .ok_or_else(|| invalid(format!("unknown note type {note_type}")))?;
+            let key = RecordKey::new(NOTE_TYPE, note_type);
+            let vals = vec![
+                (schema::note_type::NAME, enc(name)),
+                (schema::note_type::FIELD_NAMES, enc(fields)),
+            ];
+            let body = match store.record(&key)? {
+                None => Body::RecordCreate {
+                    key,
+                    fields: vals,
+                    tags: Vec::new(),
+                },
+                Some(_) => match store.edit_body(&key, vals)? {
+                    Some(b) => b,
+                    None => return Ok(()),
+                },
+            };
+            store.commit(vec![body], false)?;
+            Ok(())
+        })
     }
 
     /// Notes of a deck, live (and archived), in new-card order.

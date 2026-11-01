@@ -36,6 +36,9 @@ pub struct Store {
     index: RefCell<Option<StudyIndex>>,
     /// Full loads of the study index (tests).
     index_loads: Cell<u32>,
+    /// In a transaction of [`Store::atomically`]: the connection's
+    /// `total_changes` when it began.
+    tx_start: Cell<Option<u64>>,
 }
 
 /// All live (and archived, and deleted) records of one type, read in bulk.
@@ -85,6 +88,7 @@ INSERT INTO core_undo SELECT * FROM core_undo_old; DROP TABLE core_undo_old; COM
             device,
             index: RefCell::new(None),
             index_loads: Cell::new(0),
+            tx_start: Cell::new(None),
         })
     }
 
@@ -129,12 +133,25 @@ INSERT INTO core_undo SELECT * FROM core_undo_old; DROP TABLE core_undo_old; COM
     /// errors (a full disk, an I/O error), so the rollback here is only for
     /// a transaction that is still open, and its own error never hides the
     /// cause.
+    ///
+    /// It takes the write lock before `f` reads anything, so an operation
+    /// that reads the store and then writes what it computed sees every
+    /// commit of other connections (another process, a sync worker)
+    /// before its reads, and none between its reads and its commit. Inside
+    /// a transaction it only runs `f`; the outer call commits or rolls
+    /// back.
     pub(crate) fn atomically<T>(&mut self, f: impl FnOnce(&mut Store) -> Result<T>) -> Result<T> {
+        if !self.device.connection().is_autocommit() {
+            return f(self);
+        }
         self.device.connection().execute_batch("BEGIN IMMEDIATE")?;
+        self.tx_start
+            .set(Some(self.device.connection().total_changes()));
         let result = f(self).and_then(|v| {
             self.device.connection().execute_batch("COMMIT")?;
             Ok(v)
         });
+        self.tx_start.set(None);
         let c = self.device.connection();
         if result.is_err() && !c.is_autocommit() {
             let _ = c.execute_batch("ROLLBACK");
@@ -186,7 +203,16 @@ INSERT INTO core_undo SELECT * FROM core_undo_old; DROP TABLE core_undo_old; COM
             };
             if !fresh {
                 *ix = None;
-                *ix = Some(StudyIndex::load(c)?);
+                let mut loaded = StudyIndex::load(c)?;
+                // A transaction that has written nothing yet reads the
+                // committed state: the index stays valid after it, also
+                // when it rolls back. (An operation that reads the index
+                // before its commit, such as an answer, would else load
+                // it twice on a cold open.)
+                if !c.is_autocommit() && self.tx_start.get() == Some(c.total_changes()) {
+                    loaded.loaded_committed();
+                }
+                *ix = Some(loaded);
                 self.index_loads.set(self.index_loads.get() + 1);
             }
         }

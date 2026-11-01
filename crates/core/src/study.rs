@@ -361,40 +361,48 @@ impl Store {
         duration_ms: u32,
         filter: &StudyFilter,
     ) -> Result<AnswerResult> {
-        let l = self.load_card(card_id)?;
-        if l.card.status != model::RecordStatus::Live || l.note.status != model::RecordStatus::Live
-        {
-            return Err(invalid(format!("card {card_id} is archived")));
-        }
-        let preset = self.preset(&l.deck.preset)?;
-        let input = self.answer_input(&l, &preset, grade)?;
-        let out = sched::answer_card(&input)?;
-        let card_rid = RecordId::from(card_id);
-        let mut bodies = vec![Body::Review {
-            card: card_rid.clone(),
-            grade: grade.as_number() as u8,
-            duration_ms,
-            state_before: codec::encode_schedule(&input.schedule),
-            state_after: codec::encode_schedule(&out.schedule),
-        }];
-        if out.leeched {
-            let nkey = RecordKey::new(NOTE, l.note.key.as_str());
-            if !l.note.note.tags.iter().any(|t| t == "leech") {
-                bodies.push(Body::TagsChange {
-                    key: nkey,
-                    add: vec!["leech".into()],
-                    remove: Vec::new(),
-                });
+        // Read the card in the write transaction: another process (a
+        // second CLI run, an app) that answers the same card commits
+        // before this read or waits for this commit, so each answer starts
+        // from the schedule that the one before it wrote.
+        let out = self.atomically(|store| {
+            let l = store.load_card(card_id)?;
+            if l.card.status != model::RecordStatus::Live
+                || l.note.status != model::RecordStatus::Live
+            {
+                return Err(invalid(format!("card {card_id} is archived")));
             }
-        }
-        if out.suspend {
-            let k = RecordKey {
-                rtype: CARD,
-                id: card_rid,
-            };
-            bodies.extend(self.edit_body(&k, vec![(cf::SUSPENDED, enc(&true))])?);
-        }
-        self.commit_undoable("Answer", bodies, false)?;
+            let preset = store.preset(&l.deck.preset)?;
+            let input = store.answer_input(&l, &preset, grade)?;
+            let out = sched::answer_card(&input)?;
+            let card_rid = RecordId::from(card_id);
+            let mut bodies = vec![Body::Review {
+                card: card_rid.clone(),
+                grade: grade.as_number() as u8,
+                duration_ms,
+                state_before: codec::encode_schedule(&input.schedule),
+                state_after: codec::encode_schedule(&out.schedule),
+            }];
+            if out.leeched {
+                let nkey = RecordKey::new(NOTE, l.note.key.as_str());
+                if !l.note.note.tags.iter().any(|t| t == "leech") {
+                    bodies.push(Body::TagsChange {
+                        key: nkey,
+                        add: vec!["leech".into()],
+                        remove: Vec::new(),
+                    });
+                }
+            }
+            if out.suspend {
+                let k = RecordKey {
+                    rtype: CARD,
+                    id: card_rid,
+                };
+                bodies.extend(store.edit_body(&k, vec![(cf::SUSPENDED, enc(&true))])?);
+            }
+            store.commit_undoable("Answer", bodies, false)?;
+            Ok(out)
+        })?;
         let q = self.queue(filter)?;
         let now = self.now();
         Ok(AnswerResult {
@@ -414,18 +422,20 @@ impl Store {
         f: u32,
         value: Vec<u8>,
     ) -> Result<()> {
-        let mut bodies = Vec::new();
-        for id in card_ids {
-            let k = RecordKey::new(CARD, id.as_str());
-            let rec = self
-                .record(&k)?
-                .ok_or_else(|| not_found(format!("card {id}")))?;
-            if rec.value(f).unwrap_or(&NULL) != value.as_slice() {
-                bodies.extend(self.edit_body(&k, vec![(f, value.clone())])?);
+        self.atomically(|store| {
+            let mut bodies = Vec::new();
+            for id in card_ids {
+                let k = RecordKey::new(CARD, id.as_str());
+                let rec = store
+                    .record(&k)?
+                    .ok_or_else(|| not_found(format!("card {id}")))?;
+                if rec.value(f).unwrap_or(&NULL) != value.as_slice() {
+                    bodies.extend(store.edit_body(&k, vec![(f, value.clone())])?);
+                }
             }
-        }
-        self.commit_undoable(label, bodies, true)?;
-        Ok(())
+            store.commit_undoable(label, bodies, true)?;
+            Ok(())
+        })
     }
 
     /// Suspends or unsuspends cards (a versioned card field).
@@ -455,20 +465,22 @@ impl Store {
         op: ScheduleOp,
         f: impl Fn(&CardRecordView, &Schedule, &DayContext) -> Schedule,
     ) -> Result<()> {
-        let day = self.today()?;
-        let mut bodies = Vec::new();
-        for id in card_ids {
-            let l = self.load_card(id)?;
-            let s = self.schedule_of(&l.card, l.state.as_ref());
-            let n = f(&l.card, &s, &day);
-            bodies.push(Body::ScheduleSet {
-                card: RecordId::from(id.as_str()),
-                op,
-                state: codec::encode_schedule(&n),
-            });
-        }
-        self.commit_undoable(label, bodies, true)?;
-        Ok(())
+        self.atomically(|store| {
+            let day = store.today()?;
+            let mut bodies = Vec::new();
+            for id in card_ids {
+                let l = store.load_card(id)?;
+                let s = store.schedule_of(&l.card, l.state.as_ref());
+                let n = f(&l.card, &s, &day);
+                bodies.push(Body::ScheduleSet {
+                    card: RecordId::from(id.as_str()),
+                    op,
+                    state: codec::encode_schedule(&n),
+                });
+            }
+            store.commit_undoable(label, bodies, true)?;
+            Ok(())
+        })
     }
 
     /// Forgets cards: new again at their position. History is kept; a
@@ -485,29 +497,31 @@ impl Store {
     /// (§7). An explicit learner action that cannot be undone; the undo log
     /// forgets the deleted reviews and schedule changes of these cards.
     pub fn delete_review_history(&mut self, card_ids: &[String]) -> Result<()> {
-        let mut cards: Vec<RecordId> = Vec::new();
-        let mut events = BTreeSet::new();
-        for id in card_ids {
-            let rid = RecordId::from(id.as_str());
-            if self.record(&RecordKey::new(CARD, id.as_str()))?.is_none() {
-                return Err(not_found(format!("card {id}")));
+        self.atomically(|store| {
+            let mut cards: Vec<RecordId> = Vec::new();
+            let mut events = BTreeSet::new();
+            for id in card_ids {
+                let rid = RecordId::from(id.as_str());
+                if store.record(&RecordKey::new(CARD, id.as_str()))?.is_none() {
+                    return Err(not_found(format!("card {id}")));
+                }
+                events.extend(store.card_events(&rid)?.into_iter().map(|e| e.id));
+                if !cards.contains(&rid) {
+                    cards.push(rid);
+                }
             }
-            events.extend(self.card_events(&rid)?.into_iter().map(|e| e.id));
-            if !cards.contains(&rid) {
-                cards.push(rid);
+            if cards.is_empty() {
+                return Ok(());
             }
-        }
-        if cards.is_empty() {
-            return Ok(());
-        }
-        self.atomically(|s| {
-            s.commit(
-                vec![Body::ReviewHistoryDelete {
-                    cards: cards.clone(),
-                }],
-                false,
-            )?;
-            s.drop_undo_of(&cards, &events)
+            store.atomically(|s| {
+                s.commit(
+                    vec![Body::ReviewHistoryDelete {
+                        cards: cards.clone(),
+                    }],
+                    false,
+                )?;
+                s.drop_undo_of(&cards, &events)
+            })
         })
     }
 
@@ -524,52 +538,54 @@ impl Store {
 
     /// Repositions new cards in the new-card order.
     pub fn reposition(&mut self, card_ids: &[String], spec: RepositionSpec) -> Result<()> {
-        let mut selected = Vec::new();
-        let mut others = Vec::new();
-        let mut views = BTreeMap::new();
-        let want: BTreeSet<&str> = card_ids.iter().map(String::as_str).collect();
-        for c in self.index()?.cards() {
-            let s = &c.queue.schedule;
-            if c.status != Status::Live || s.phase != Phase::New {
-                continue;
+        self.atomically(|store| {
+            let mut selected = Vec::new();
+            let mut others = Vec::new();
+            let mut views = BTreeMap::new();
+            let want: BTreeSet<&str> = card_ids.iter().map(String::as_str).collect();
+            for c in store.index()?.cards() {
+                let s = &c.queue.schedule;
+                if c.status != Status::Live || s.phase != Phase::New {
+                    continue;
+                }
+                let sched::Due::New { position } = s.due else {
+                    continue;
+                };
+                let id = &c.queue.card_id;
+                let np = NewPosition {
+                    card_id: id.to_string(),
+                    position,
+                };
+                if want.contains(&**id) {
+                    selected.push(np)
+                } else {
+                    others.push(np)
+                }
+                views.insert(id.clone(), (s.clone(), c.has_schedule));
             }
-            let sched::Due::New { position } = s.due else {
-                continue;
-            };
-            let id = &c.queue.card_id;
-            let np = NewPosition {
-                card_id: id.to_string(),
-                position,
-            };
-            if want.contains(&**id) {
-                selected.push(np)
-            } else {
-                others.push(np)
+            let mut bodies = Vec::new();
+            for np in sched::reposition(&selected, &others, spec) {
+                let (s, has_events) = &views[np.card_id.as_str()];
+                let rid = RecordId::from(np.card_id.as_str());
+                if *has_events {
+                    bodies.push(Body::ScheduleSet {
+                        card: rid,
+                        op: ScheduleOp::Reposition,
+                        state: codec::encode_schedule(&sched::with_position(s, np.position)),
+                    });
+                } else {
+                    bodies.extend(store.edit_body(
+                        &RecordKey {
+                            rtype: CARD,
+                            id: rid,
+                        },
+                        vec![(cf::POSITION, enc(&np.position))],
+                    )?);
+                }
             }
-            views.insert(id.clone(), (s.clone(), c.has_schedule));
-        }
-        let mut bodies = Vec::new();
-        for np in sched::reposition(&selected, &others, spec) {
-            let (s, has_events) = &views[np.card_id.as_str()];
-            let rid = RecordId::from(np.card_id.as_str());
-            if *has_events {
-                bodies.push(Body::ScheduleSet {
-                    card: rid,
-                    op: ScheduleOp::Reposition,
-                    state: codec::encode_schedule(&sched::with_position(s, np.position)),
-                });
-            } else {
-                bodies.extend(self.edit_body(
-                    &RecordKey {
-                        rtype: CARD,
-                        id: rid,
-                    },
-                    vec![(cf::POSITION, enc(&np.position))],
-                )?);
-            }
-        }
-        self.commit_undoable("Reposition", bodies, true)?;
-        Ok(())
+            store.commit_undoable("Reposition", bodies, true)?;
+            Ok(())
+        })
     }
 }
 

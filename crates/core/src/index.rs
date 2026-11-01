@@ -214,6 +214,13 @@ impl StudyIndex {
         Ok(ix)
     }
 
+    /// Marks an index loaded inside a transaction as a load of the
+    /// committed state: the caller knows that the transaction has not
+    /// changed the database.
+    pub fn loaded_committed(&mut self) {
+        self.loaded_in_transaction = false;
+    }
+
     fn load_now(c: &Connection) -> Result<StudyIndex> {
         let seen = last_change(c)?;
         let mut ix = StudyIndex {
