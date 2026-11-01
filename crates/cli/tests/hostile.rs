@@ -261,3 +261,89 @@ fn a_closed_pipe_ends_the_output_quietly() {
         assert_eq!((o.status.code(), err.as_ref()), (Some(0), ""), "{args:?}");
     }
 }
+
+/// Runs `inza ARGS --json` with files limited to `limit` bytes: a write
+/// past it fails as on a full disk.
+#[cfg(unix)]
+fn with_file_limit(e: &Env, args: &[&str], limit: u64) -> std::process::Output {
+    use std::os::unix::process::CommandExt;
+    let mut c = e.command("profile", args);
+    c.arg("--json");
+    unsafe {
+        c.pre_exec(move || {
+            libc::signal(libc::SIGXFSZ, libc::SIG_IGN);
+            let r = libc::rlimit {
+                rlim_cur: limit as libc::rlim_t,
+                rlim_max: limit as libc::rlim_t,
+            };
+            if libc::setrlimit(libc::RLIMIT_FSIZE, &r) != 0 {
+                return Err(std::io::Error::last_os_error());
+            }
+            Ok(())
+        });
+    }
+    c.output().unwrap()
+}
+
+#[cfg(unix)]
+#[test]
+fn a_failed_export_leaves_no_part_of_a_package() {
+    let e = Env::new();
+    // About 80 KiB of text that does not compress much.
+    let mut x: u64 = 1;
+    let mut notes = String::from("notes:\n");
+    for i in 0..1000 {
+        let answer: String = (0..80)
+            .map(|_| {
+                x = x
+                    .wrapping_mul(6364136223846793005)
+                    .wrapping_add(1442695040888963407);
+                char::from(b'a' + (x >> 59) as u8 % 26)
+            })
+            .collect();
+        notes.push_str(&format!(
+            "  - {{id: n{i}, type: prompt_response, prompt: P{i}, answer: {answer}}}\n"
+        ));
+    }
+    e.write("pkg/deck.yaml", "format: open-deck\nid: me/h\ntitle: H\n");
+    e.write("pkg/notes/n.yaml", &notes);
+    e.ok(&["deck", "import", "pkg", "--yes"]);
+    let entries = || {
+        let mut v: Vec<String> = std::fs::read_dir(e.dir())
+            .unwrap()
+            .map(|d| d.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        v.sort();
+        v
+    };
+    let before = entries();
+
+    // A new ZIP and a new folder: nothing at the path, nothing left beside.
+    for out in ["out.zip", "out"] {
+        let o = with_file_limit(&e, &["deck", "export", "me/h", out], 40_000);
+        common::error_of(&o, &["deck", "export", out], "io");
+        assert_eq!(entries(), before, "{out}");
+    }
+    // An empty folder stays.
+    std::fs::create_dir(e.dir().join("empty")).unwrap();
+    let o = with_file_limit(&e, &["deck", "export", "me/h", "empty"], 40_000);
+    common::error_of(&o, &["deck", "export", "empty"], "io");
+    assert_eq!(std::fs::read_dir(e.dir().join("empty")).unwrap().count(), 0);
+
+    // --force keeps the old ZIP when the new one cannot be written.
+    e.ok(&["deck", "export", "me/h", "old.zip"]);
+    let old = std::fs::read(e.dir().join("old.zip")).unwrap();
+    let o = with_file_limit(
+        &e,
+        &["deck", "export", "me/h", "old.zip", "--force"],
+        40_000,
+    );
+    common::error_of(&o, &["deck", "export", "old.zip"], "io");
+    assert_eq!(std::fs::read(e.dir().join("old.zip")).unwrap(), old);
+
+    // With space, the same exports work, and the folder imports whole.
+    e.ok(&["deck", "export", "me/h", "out.zip"]);
+    e.ok(&["deck", "export", "me/h", "empty"]);
+    let check = e.run(&["deck", "check", "empty", "--json"]);
+    assert_eq!(json(&check)["notes"], 1000);
+}
