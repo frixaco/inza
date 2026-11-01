@@ -347,3 +347,35 @@ fn a_failed_export_leaves_no_part_of_a_package() {
     let check = e.run(&["deck", "check", "empty", "--json"]);
     assert_eq!(json(&check)["notes"], 1000);
 }
+
+#[test]
+fn a_note_file_or_stdin_larger_than_a_package_file_is_refused() {
+    // The read stops at the limit: `/dev/zero` or an endless pipe would
+    // fill the memory. A sparse file stands in for them.
+    let e = Env::new();
+    e.ok(&["deck", "create", "me/h", "H"]);
+    let big = e.dir().join("big.yaml");
+    std::fs::File::create(&big)
+        .unwrap()
+        .set_len(101 << 20)
+        .unwrap();
+    let m = e.err(&["note", "add", "me/h", "big.yaml"], "usage");
+    assert!(m.contains("larger than 100 MiB"), "{m}");
+    let o = e
+        .command("profile", &["note", "add", "me/h", "-", "--json"])
+        .stdin(std::fs::File::open(&big).unwrap())
+        .output()
+        .unwrap();
+    let m = common::error_of(&o, &["note", "add", "-"], "usage");
+    assert!(m.contains("<stdin> is larger than 100 MiB"), "{m}");
+    // A media file of the note too.
+    std::fs::create_dir(e.dir().join("assets")).unwrap();
+    std::fs::File::create(e.dir().join("assets/big.png"))
+        .unwrap()
+        .set_len(101 << 20)
+        .unwrap();
+    let note = "{id: a, type: prompt_response, prompt: P, answer: A, media: [{kind: image, src: assets/big.png, alt: X}]}";
+    let m = e.err(&["note", "add", "me/h", "--note", note], "usage");
+    assert!(m.contains("larger than 100 MiB"), "{m}");
+    assert_eq!(e.ok(&["note", "list", "me/h"]), serde_json::json!([]));
+}
