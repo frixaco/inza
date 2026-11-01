@@ -127,8 +127,6 @@ class Core(
         own
     }
 
-    suspend fun exportZip(deckId: String, includePersonal: Boolean): ByteArray = read("exportZip") { exportZip(deckId, includePersonal) }
-
     // ── Study ──────────────────────────────────────────────────────────
 
     private fun AccountStoreInterface.queueOf(deck: String?): StudyQueue = decode(StudyQueue.serializer(), studyQueue(filter(deck)))
