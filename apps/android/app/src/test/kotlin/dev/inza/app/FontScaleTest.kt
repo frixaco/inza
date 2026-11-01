@@ -2,6 +2,7 @@ package dev.inza.app
 
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.width
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalDensity
@@ -20,6 +21,7 @@ import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.DpRect
 import androidx.compose.ui.unit.height
+import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import dev.inza.app.core.DueCounts
 import dev.inza.app.core.Grade
@@ -56,6 +58,8 @@ class FontScaleTest {
                     Column {
                         Box(Modifier.testTag("head")) { CountsHead() }
                         Box(Modifier.testTag("counts")) { CountsRow(counts) }
+                        // Squeezed by its row (a long deck title beside it): still one line, never a count in two.
+                        Box(Modifier.width(120.dp).testTag("counts-squeezed")) { CountsRow(DueCounts(new = 4_321, learning = 7, review = 98_765)) }
                         // One line of each text style.
                         Box(Modifier.testTag("legend-line")) { T("New", Type.legend) }
                         Box(Modifier.testTag("count-line")) { T("1", TextStyle(fontFamily = InzaFonts.ui, fontSize = 15.sp, lineHeight = 24.sp)) }
@@ -67,6 +71,7 @@ class FontScaleTest {
         }
         assertEquals("one line of legends", height("legend-line"), height("head"), 0.5f)
         assertEquals("one line of counts", height("count-line"), height("counts"), 0.5f)
+        assertEquals("one line of squeezed counts", height("count-line"), height("counts-squeezed"), 0.5f)
         assertInside(text("12,345"), compose.onNodeWithTag("counts").getBoundsInRoot())
         assertInside(text("learning"), compose.onNodeWithTag("badge").getBoundsInRoot())
         val good = compose.onNodeWithContentDescription("Good, 10mo").getBoundsInRoot()
