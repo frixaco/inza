@@ -185,6 +185,31 @@ test('undo names what it takes back, in study and anywhere with ⌘Z', async ({ 
   await expect(page.getByRole('textbox', { name: 'Answer', exact: true })).toHaveValue('H')
 })
 
+test('a tab undoes only its own changes, not those of another tab', async ({ browser }) => {
+  const { ctx, page: one } = await device(browser)
+  await importFolder(one, DECK)
+  // The second tab works through the first, which holds the database.
+  const two = await ctx.newPage()
+  await two.goto('/study')
+  await expect(front(two)).toHaveText('Symbol for oxygen?')
+  await two.keyboard.press('Space')
+  await two.keyboard.press('4')
+  await expect(two.getByRole('button', { name: 'Undo answer' })).toBeEnabled()
+  // The first tab reloads, so the second one now holds the database. The
+  // first tab's last change is older than that answer: ⌘Z there leaves
+  // it.
+  await one.goto('/')
+  await expect.poll(() => deckCounts(one, 'Chemistry')).toEqual([3, 0, 0])
+  await one.keyboard.press('ControlOrMeta+z')
+  await expect(one.getByRole('status')).toHaveText('Not undone: another Inza tab changed this account after your last change here.')
+  expect(await deckCounts(one, 'Chemistry')).toEqual([3, 0, 0])
+  // The tab that answered takes its answer back.
+  await two.keyboard.press('z')
+  await expect(front(two)).toHaveText('Symbol for oxygen?')
+  await expect(two.getByRole('button', { name: 'Undo answer' })).toHaveCount(0)
+  await expect.poll(() => deckCounts(one, 'Chemistry')).toEqual([4, 0, 0])
+})
+
 test('cloze fronts hide only their own cloze, absent from the page; hints open on request', async ({ browser }) => {
   const { page } = await device(browser)
   await importFolder(page, writeDeck({
