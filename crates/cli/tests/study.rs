@@ -234,6 +234,41 @@ fn a_terminal_that_closes_ends_the_session_and_keeps_the_answers() {
 }
 
 #[test]
+fn undo_in_a_session_never_takes_back_another_commands_change() {
+    let e = Env::new();
+    deck(
+        &e,
+        &[
+            "{id: a, type: prompt_response, prompt: Pa, answer: Aa}",
+            "{id: b, type: prompt_response, prompt: Pb, answer: Ab}",
+        ],
+    );
+    let mut t = study(&e);
+    t.expect("show the answer");
+    t.line("");
+    t.expect("q quit:");
+    t.line("3");
+    t.expect("Good · due");
+    t.expect("show the answer");
+    // An agent adds a note while the session waits.
+    e.ok(&[
+        "note",
+        "add",
+        "me/d",
+        "--note",
+        "{id: c, type: prompt_response, prompt: Pc, answer: Ac}",
+    ]);
+    t.line("u");
+    t.expect("Not undone: another command changed this profile");
+    t.line("u");
+    t.expect("Nothing to undo in this session.");
+    t.line("q");
+    assert_eq!(t.wait(), Some(0));
+    assert_eq!(strings(&e.ok(&["note", "list", "me/d"]), "key").len(), 3);
+    assert_eq!(e.ok(&["stats"])["reviews_today"], 1);
+}
+
+#[test]
 fn import_asks_at_a_terminal() {
     let e = Env::new();
     e.ok(&["deck", "new", "d", "--id", "me/d"]);
