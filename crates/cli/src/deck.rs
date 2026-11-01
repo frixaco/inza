@@ -1,7 +1,7 @@
 //! `inza deck`: deck packages (new, check, import, export) and stored decks.
 
 use std::collections::BTreeMap;
-use std::io::{BufRead, IsTerminal, Write};
+use std::io::{BufRead, IsTerminal};
 use std::path::Path;
 use std::process::ExitCode;
 
@@ -14,7 +14,7 @@ use serde_json::json;
 use crate::Ctx;
 use crate::cli::{DeckCmd, PickArg};
 use crate::error::{Error, Result};
-use crate::output::{Ansi, stdout_line};
+use crate::output::{Ansi, prompt, stdout_line};
 use crate::package::load_package;
 use crate::text::{count, one_line, short_value, table, truncate};
 
@@ -309,8 +309,7 @@ fn import(cx: &mut Ctx, path: &Path, ch: &ImportChoices, preview_only: bool, yes
 
 /// Asks a yes/no question on the terminal; no is the default.
 fn confirm(question: &str) -> Result<bool> {
-    print!("{question} [y/N] ");
-    std::io::stdout().flush().ok();
+    prompt(&format!("{question} [y/N] "));
     let mut l = String::new();
     std::io::stdin()
         .lock()
@@ -489,10 +488,41 @@ fn export(
     }
     let s = cx.store()?;
     let files = s.export_files(deck, &ExportOptions { include_personal })?;
-    if as_zip {
-        std::fs::write(out, format::files_to_zip(&files)).map_err(|e| Error::io(out, e))?;
+    // Written next to `out`, then renamed: a full disk or a kill never
+    // leaves a part of a package at `out` (a folder with some note files
+    // would import as a deck without the others), nor destroys the file
+    // that --force replaces.
+    let name = out.file_name().ok_or_else(|| {
+        Error::usage(format!(
+            "{}: give a new folder or a .zip file",
+            out.display()
+        ))
+    })?;
+    let parent = out.parent().filter(|p| !p.as_os_str().is_empty());
+    let tmp = parent.unwrap_or(Path::new(".")).join(format!(
+        ".{}.inza-export-{}",
+        name.to_string_lossy(),
+        std::process::id()
+    ));
+    let written = if as_zip {
+        std::fs::write(&tmp, format::files_to_zip(&files))
     } else {
-        format::write_dir(out, &files).map_err(|e| Error::io(out, e))?;
+        parent
+            .map_or(Ok(()), std::fs::create_dir_all)
+            .and_then(|()| format::write_dir(&tmp, &files))
+            // An empty folder at `out` is replaced.
+            .and_then(|()| match std::fs::remove_dir(out) {
+                Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e),
+                _ => Ok(()),
+            })
+    };
+    if let Err(e) = written.and_then(|()| std::fs::rename(&tmp, out)) {
+        let _ = if as_zip {
+            std::fs::remove_file(&tmp)
+        } else {
+            std::fs::remove_dir_all(&tmp)
+        };
+        return Err(Error::io(out, e));
     }
     cx.out.emit(
         &json!({ "deck": deck, "out": out, "zip": as_zip, "files": files.len() }),

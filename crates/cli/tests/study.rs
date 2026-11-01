@@ -197,6 +197,78 @@ fn ctrl_c_ends_the_session_and_keeps_the_answers() {
 }
 
 #[test]
+fn a_terminal_that_closes_ends_the_session_and_keeps_the_answers() {
+    let e = Env::new();
+    deck(
+        &e,
+        &[
+            "{id: a, type: prompt_response, prompt: Pa, answer: Aa}",
+            "{id: b, type: prompt_response, prompt: Pb, answer: Ab}",
+        ],
+    );
+    let mut t = study(&e);
+    t.expect("show the answer");
+    t.line("");
+    t.expect("q quit:");
+    t.line("3");
+    t.expect("Good · due");
+    // The window closes at the grade prompt of the second card.
+    t.expect("show the answer");
+    t.line("");
+    t.expect("q quit:");
+    // Not a panic (101): the output that is left cannot be written.
+    assert_eq!(t.hangup(), Some(1));
+    assert_eq!(e.ok(&["stats"])["reviews_today"], 1);
+    assert_eq!(e.ok(&["card", "history", "me/d:b:"]), serde_json::json!([]));
+
+    // The same at the question of an import.
+    e.write("pkg/deck.yaml", "format: open-deck\nid: me/i\ntitle: I\n");
+    e.write(
+        "pkg/notes/n.yaml",
+        "notes:\n  - {id: a, type: prompt_response, prompt: P, answer: A}\n",
+    );
+    let mut t = Pty::spawn(e.command("profile", &["deck", "import", "pkg"]));
+    t.expect("Apply this import? [y/N]");
+    assert_eq!(t.hangup(), Some(1));
+    assert_eq!(strings(&e.ok(&["deck", "list"]), "id"), ["me/d"]);
+}
+
+#[test]
+fn undo_in_a_session_never_takes_back_another_commands_change() {
+    let e = Env::new();
+    deck(
+        &e,
+        &[
+            "{id: a, type: prompt_response, prompt: Pa, answer: Aa}",
+            "{id: b, type: prompt_response, prompt: Pb, answer: Ab}",
+        ],
+    );
+    let mut t = study(&e);
+    t.expect("show the answer");
+    t.line("");
+    t.expect("q quit:");
+    t.line("3");
+    t.expect("Good · due");
+    t.expect("show the answer");
+    // An agent adds a note while the session waits.
+    e.ok(&[
+        "note",
+        "add",
+        "me/d",
+        "--note",
+        "{id: c, type: prompt_response, prompt: Pc, answer: Ac}",
+    ]);
+    t.line("u");
+    t.expect("Not undone: another command changed this profile");
+    t.line("u");
+    t.expect("Nothing to undo in this session.");
+    t.line("q");
+    assert_eq!(t.wait(), Some(0));
+    assert_eq!(strings(&e.ok(&["note", "list", "me/d"]), "key").len(), 3);
+    assert_eq!(e.ok(&["stats"])["reviews_today"], 1);
+}
+
+#[test]
 fn import_asks_at_a_terminal() {
     let e = Env::new();
     e.ok(&["deck", "new", "d", "--id", "me/d"]);

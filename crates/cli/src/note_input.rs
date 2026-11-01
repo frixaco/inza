@@ -7,9 +7,10 @@
 //! columns of the text as given. A note without `id` is valid here: the
 //! store generates one.
 
+use std::io::Read;
 use std::path::{Path, PathBuf};
 
-use inza_core::deck::{self, ErrorCode, Problem, Report};
+use inza_core::deck::{self, ErrorCode, MAX_FILE_BYTES, Problem, Report};
 use inza_core::{Assets, Store};
 use serde_json::{Value, json};
 
@@ -35,13 +36,13 @@ impl Source {
         let (text, name, dir) = match (file, inline) {
             (_, Some(t)) => (t, "--note".to_string(), cwd()),
             (Some(f), None) if f.as_os_str() == "-" => {
-                let mut t = String::new();
-                std::io::Read::read_to_string(&mut std::io::stdin(), &mut t)
-                    .map_err(|e| Error::io(Path::new("<stdin>"), e))?;
-                (t, "<stdin>".to_string(), cwd())
+                let stdin = Path::new("<stdin>");
+                let t = read_capped(std::io::stdin().lock(), stdin)?;
+                (text(t, stdin)?, "<stdin>".to_string(), cwd())
             }
             (Some(f), None) => {
-                let t = std::fs::read_to_string(f).map_err(|e| Error::io(f, e))?;
+                let file = std::fs::File::open(f).map_err(|e| Error::io(f, e))?;
+                let t = text(read_capped(file, f)?, f)?;
                 let dir = f
                     .parent()
                     .filter(|d| !d.as_os_str().is_empty())
@@ -116,9 +117,9 @@ impl Source {
                     path.display()
                 )));
             }
-            match std::fs::read(&path) {
-                Ok(bytes) => {
-                    out.insert(src, s.add_asset(&bytes)?);
+            match std::fs::File::open(&path) {
+                Ok(f) => {
+                    out.insert(src, s.add_asset(&read_capped(f, &path)?)?);
                 }
                 Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
                     if s.asset_blob(deck_id, &src)?.is_none() {
@@ -133,6 +134,27 @@ impl Source {
         }
         Ok(out)
     }
+}
+
+/// The bytes of a note or media file, at most the size of a package file:
+/// `/dev/zero` or an endless pipe never fills the memory.
+fn read_capped(r: impl Read, path: &Path) -> Result<Vec<u8>> {
+    let mut bytes = Vec::new();
+    r.take(MAX_FILE_BYTES + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|e| Error::io(path, e))?;
+    if bytes.len() as u64 > MAX_FILE_BYTES {
+        return Err(Error::usage(format!(
+            "{} is larger than {} MiB",
+            path.display(),
+            MAX_FILE_BYTES >> 20
+        )));
+    }
+    Ok(bytes)
+}
+
+fn text(bytes: Vec<u8>, path: &Path) -> Result<String> {
+    String::from_utf8(bytes).map_err(|_| Error::io(path, "stream did not contain valid UTF-8"))
 }
 
 /// Stands in for a missing `id` while parsing.

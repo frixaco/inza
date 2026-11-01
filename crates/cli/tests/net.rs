@@ -517,3 +517,52 @@ fn a_waiting_sync_never_sends_a_token_to_another_server() {
         "{to_b:?}"
     );
 }
+
+#[cfg(unix)]
+#[test]
+fn a_closed_stderr_does_not_stop_a_sync() {
+    use std::os::fd::{FromRawFd, OwnedFd};
+    // `inza sync 2>&1 | head -1`: the reader is gone before the retry line.
+    let m = Mock::start(sync_answers(vec![Resp::status(503), Resp::status(426)]));
+    let e = Env::new();
+    signed_in(&e, &m.url, now_s() + 3600);
+    let mut fds = [0; 2];
+    assert_eq!(unsafe { libc::pipe(fds.as_mut_ptr()) }, 0);
+    let (read, write) = unsafe { (OwnedFd::from_raw_fd(fds[0]), OwnedFd::from_raw_fd(fds[1])) };
+    drop(read);
+    let o = e
+        .command("profile", &["sync", "--json"])
+        .stdout(Stdio::piped())
+        .stderr(write)
+        .output()
+        .unwrap();
+    error_of(&o, &["sync"], "update_required");
+    assert_eq!(m.requests().iter().filter(|r| is_sync(r)).count(), 2);
+}
+
+#[test]
+fn a_logout_waits_for_a_sync_that_refreshes_the_token() {
+    let e = Env::new();
+    signed_in(&e, "http://127.0.0.1:9", now_s() + 3600);
+    // A sync holds the lock and will save a refreshed token at its end.
+    let lock = std::fs::File::create(e.profile_dir("profile").join("sync.lock")).unwrap();
+    lock.lock().unwrap();
+    let mut run = e
+        .command("profile", &["logout", "--json"])
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut stderr = BufReader::new(run.stderr.take().unwrap());
+    let mut line = String::new();
+    stderr.read_line(&mut line).unwrap();
+    assert!(line.starts_with("Waiting for another"), "{line}");
+    let mut refreshed = e.config("profile");
+    refreshed["token"]["access_token"] = "refreshed".into();
+    e.set_config("profile", &refreshed);
+    lock.unlock().unwrap();
+    assert_eq!(run.wait().unwrap().code(), Some(0));
+    let c = e.config("profile");
+    assert!(c.get("token").is_none(), "{c}");
+    assert_eq!(c["account"], "acc");
+}

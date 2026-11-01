@@ -21,7 +21,7 @@ use crate::auth::{access_token, refresh};
 use crate::cli::MediaArg;
 use crate::error::{Error, Result};
 use crate::net::{Http, client};
-use crate::output::Ansi;
+use crate::output::{Ansi, stderr_line};
 use crate::profile::{Profile, normalize_server};
 use crate::text::count;
 
@@ -177,11 +177,11 @@ fn sync_events(
                     _ => None,
                 };
                 let ms = backoff.next_delay(crate::random_u64(), retry_after);
-                eprintln!(
+                stderr_line(format_args!(
                     "{}; retrying in {:.1} s",
                     describe(&err, server),
                     ms as f64 / 1000.0
-                );
+                ));
                 std::thread::sleep(Duration::from_millis(ms));
             }
             // Another command wrote to the store while the sync read it
