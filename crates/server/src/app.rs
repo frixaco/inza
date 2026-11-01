@@ -39,7 +39,7 @@ use inza_sync::hooks::Hooks;
 use inza_sync::outcome::Outcome;
 use inza_sync::protocol::{EventResult, Message, RepairReport, SyncRequest, SyncResponse};
 use inza_sync::server::live::end_cursor;
-use inza_sync::server::{Server, ServerConfig, ServerError, ServerStore, ServerTx};
+use inza_sync::server::{Server, ServerConfig, ServerError, ServerTx, Written};
 use inza_sync::types::{AccountId, DeviceId, EventId, Hash, Seq};
 use inza_sync::wire::{self, CONTENT_TYPE_CBOR, CONTENT_TYPE_CBOR_ZSTD};
 use serde::Deserialize;
@@ -48,7 +48,7 @@ use sqlx_postgres::Postgres;
 use tower_http::trace::TraceLayer;
 
 use crate::auth::{self, AuthContext, Authed};
-use crate::db::{PgStore, Timing, pg};
+use crate::db::{PgStore, PgTx, Timing, pg};
 use crate::live::{self, CHANNEL, Hub};
 use crate::now_ms;
 use crate::ops::CoreOps;
@@ -212,34 +212,41 @@ impl AppState {
 
     /// Writes events as the server device (MCP, CLI, API; §3) and wakes the
     /// account's devices. `group`: the bodies apply together (§5.3).
-    pub async fn write(
+    /// `finish` runs in the write's transaction before it commits
+    /// ([`Server::write_with`]); its `Err(r)` rolls the write back.
+    pub async fn write<T: Send + 'static, R: Send + 'static>(
         &self,
         account: AccountId,
         bodies: Vec<EventBody>,
         group: bool,
-    ) -> Result<Vec<(EventId, Outcome)>, ServerError> {
-        if bodies.is_empty() {
-            return Ok(Vec::new());
-        }
+        finish: impl FnOnce(&mut PgTx, &[(EventId, Outcome)]) -> Result<Result<T, R>, ServerError>
+        + Send
+        + 'static,
+    ) -> Result<Result<(Written, T), R>, ServerError> {
         // In a task of its own, as for `sync`.
         let st = self.clone();
         detached(async move {
             let a = account.clone();
             let card_type = st.inner.hooks.card_type();
-            let (out, head) = st
+            let done = st
                 .blocking(move |mut s| {
                     let mut keys = Vec::new();
                     for b in &bodies {
                         crate::db::body_keys(b, card_type, &mut keys);
                     }
                     s.store.prefetch(keys);
-                    let out = s.write(&a, bodies, group, now_ms())?;
-                    let head = s.store.begin(&a, false)?.account()?.head_seq;
-                    Ok((out, head))
+                    s.write_with(&a, bodies, group, now_ms(), |tx, out| {
+                        let head = tx.account()?.head_seq;
+                        Ok(finish(tx, out)?.map(|t| (t, head)))
+                    })
                 })
                 .await?;
-            st.committed(&account, None, head);
-            Ok(out)
+            Ok(done.map(|(out, (t, head))| {
+                if !out.is_empty() {
+                    st.committed(&account, None, head);
+                }
+                (out, t)
+            }))
         })
         .await
     }

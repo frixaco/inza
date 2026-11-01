@@ -880,46 +880,51 @@ async fn write(
                 .await?;
             let assets = asset_refs(&files);
             let n = name.to_string();
-            let (v, ch) = ops
-                .write(account, source, name, move |s| {
-                    if n == "create_note" {
-                        let deck_id = req_str(&a, "deck")?;
-                        let note = parse_note(a.get("note").unwrap_or(&Value::Null), None)?;
-                        let key = s.create_note(&deck_id, note, &assets)?;
-                        Ok(json!({"key": key, "cards": s.note_cards(&key)?}))
-                    } else {
-                        let key = req_str(&a, "key")?;
-                        let current = s.note(&key)?;
-                        let note = match (a.get("note"), a.get("set").and_then(Value::as_object)) {
-                            (Some(n), None) => parse_note(n, Some(&current.note_id))?,
-                            (None, Some(set)) => {
-                                let mut v = to_json(&current.note)?;
-                                for (k, x) in set {
-                                    if k == "id" || k == "type" {
-                                        return Err(invalid(format!("`set` cannot change `{k}`; pass the whole note as `note`")));
-                                    }
-                                    v[k] = x.clone();
+            ops.write(account, source, name, move |s| {
+                if n == "create_note" {
+                    let deck_id = req_str(&a, "deck")?;
+                    let note = parse_note(a.get("note").unwrap_or(&Value::Null), None)?;
+                    let key = s.create_note(&deck_id, note, &assets)?;
+                    Ok(json!({"key": key, "cards": s.note_cards(&key)?}))
+                } else {
+                    let key = req_str(&a, "key")?;
+                    let current = s.note(&key)?;
+                    let note = match (a.get("note"), a.get("set").and_then(Value::as_object)) {
+                        (Some(n), None) => parse_note(n, Some(&current.note_id))?,
+                        (None, Some(set)) => {
+                            let mut v = to_json(&current.note)?;
+                            for (k, x) in set {
+                                if k == "id" || k == "type" {
+                                    return Err(invalid(format!(
+                                        "`set` cannot change `{k}`; pass the whole note as `note`"
+                                    )));
                                 }
-                                parse_note(&v, None)?
+                                v[k] = x.clone();
                             }
-                            _ => return Err(invalid("pass either `note` (the whole note) or `set` (fields to replace)")),
-                        };
-                        if note.id != current.note_id {
-                            return Err(invalid(format!("the note ID is `{}`; a different ID is a new note", current.note_id)));
+                            parse_note(&v, None)?
                         }
-                        let changes = s.edit_note(&key, note, &assets, &BTreeMap::new())?;
-                        Ok(json!({"key": key, "cards": changes}))
+                        _ => {
+                            return Err(invalid(
+                                "pass either `note` (the whole note) or `set` (fields to replace)",
+                            ));
+                        }
+                    };
+                    if note.id != current.note_id {
+                        return Err(invalid(format!(
+                            "the note ID is `{}`; a different ID is a new note",
+                            current.note_id
+                        )));
                     }
-                })
-                .await?;
-            with_changes(v, ch)
+                    let changes = s.edit_note(&key, note, &assets, &BTreeMap::new())?;
+                    Ok(json!({"key": key, "cards": changes}))
+                }
+            })
+            .await
         }
         _ => {
             let n = name.to_string();
-            let (v, ch) = ops
-                .write(account, source, name, move |s| write_sync(s, &n, &a))
-                .await?;
-            with_changes(v, ch)
+            ops.write(account, source, name, move |s| write_sync(s, &n, &a))
+                .await
         }
     }
 }
@@ -1038,12 +1043,10 @@ async fn import(ops: &CoreOps, account: &AccountId, source: Source, a: Value) ->
         prepared.assets.values().map(|x| x.bytes.clone()).collect(),
     )
     .await?;
-    let (report, ch) = ops
-        .write(account, source, "import_package", move |s| {
-            Ok(s.apply_import(&prepared, &choices)?)
-        })
-        .await?;
-    with_changes(to_json(report)?, ch)
+    ops.write(account, source, "import_package", move |s| {
+        Ok(s.apply_import(&prepared, &choices)?)
+    })
+    .await
 }
 
 async fn delete_history(
@@ -1105,22 +1108,18 @@ async fn delete_history(
         .filter(|(_, n)| *n > 0)
         .map(|(c, _)| RecordId::from(c.as_str()))
         .collect();
-    let mut ran = crate::ops::Ran {
-        value: (),
-        bodies: Vec::new(),
+    let value = json!({"deleted_reviews": reviews, "cards": cards.len()});
+    if ids.is_empty() {
+        // Nothing to delete, but the call still counts as a write for its
+        // idempotency key.
+        return with_changes(value, Some(crate::ops::WriteInfo::default()));
+    }
+    let ran = crate::ops::Ran {
+        value,
+        bodies: vec![Body::ReviewHistoryDelete { cards: ids }],
+        // A history deletion has no undo record.
         undo: None,
     };
-    if !ids.is_empty() {
-        ran.bodies.push(Body::ReviewHistoryDelete { cards: ids });
-    }
-    let ch = ops
-        .commit(account, source, "delete_review_history", &mut ran)
-        .await?;
-    // A history deletion has no undo record, but the call still counts as
-    // a write for its idempotency key.
-    let ch = ch.or(Some(crate::ops::WriteInfo::default()));
-    with_changes(
-        json!({"deleted_reviews": reviews, "cards": cards.len()}),
-        ch,
-    )
+    ops.commit(account, source, "delete_review_history", ran)
+        .await
 }

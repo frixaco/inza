@@ -84,10 +84,10 @@ pub fn run_maintenance(
     }
     let snapshots = snapshot::prune(&mut s.store, obj, now - snapshot::KEEP_REPLACED_MS, now)?;
     const { assert!(IDEMPOTENCY_KEEP_MS > CLAIM_STALE_MS) };
-    let idempotency = s.store.block_on(delete_old_idempotency(
-        &s.store.pool,
-        now - IDEMPOTENCY_KEEP_MS,
-    ))?;
+    // By the database clock, as the claims are.
+    let idempotency = s
+        .store
+        .block_on(delete_old_idempotency(&s.store.pool, IDEMPOTENCY_KEEP_MS))?;
     if blobs + uploads + snapshots + idempotency as usize > 0 {
         tracing::info!(
             blobs,

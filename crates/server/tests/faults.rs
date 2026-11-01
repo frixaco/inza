@@ -1155,7 +1155,9 @@ fn a_long_write_keeps_its_idempotency_claim() {
     assert_eq!(events() - base, r1.1["changes"]["events"].as_u64().unwrap());
 
     // A claim taken over while the first write runs (its instance seemed
-    // dead): the first call does not store its result over the new claim.
+    // dead): the first call does not store its result over the new claim,
+    // and does not write either (else the new owner writes it again).
+    let base = events();
     let lock = hold_account_lock(&rt, &one.db.1, "long");
     let r = std::thread::scope(|sc| {
         let h = sc.spawn(|| {
@@ -1177,7 +1179,9 @@ fn a_long_write_keeps_its_idempotency_claim() {
         release(&rt, lock);
         h.join().unwrap()
     });
-    assert_eq!(r.expect("call").0, 200);
+    let (s, r) = r.expect("call");
+    assert_eq!((s, &r["kind"]), (409, &serde_json::json!("retry")), "{r}");
+    assert_eq!(events(), base);
     assert_eq!(
         one.psql("SELECT owner || ':' || result FROM idempotency WHERE account_id = 'long' AND key = 'k2'"),
         "other:"
@@ -1235,6 +1239,110 @@ fn a_client_that_goes_away_during_a_keyed_write_gets_the_result_on_retry() {
     assert_eq!(
         ts.psql("SELECT count(*) FROM undo_log WHERE account_id = 'gone' AND tool = 'create_note'"),
         "1"
+    );
+}
+
+/// A crash after the events of a keyed write, before the rows that belong
+/// to them. Before, the events committed in a transaction of their own,
+/// and the undo entry and the idempotency result each in a statement after
+/// it: a crash between the steps left events without their result, and the
+/// retry with the key wrote them again. A crash during an undo left its
+/// entry marked undone with nothing undone, so the next undo took back an
+/// older change. Here a trigger fails the step after the events, as a
+/// crash stops the process there: nothing after it runs, so a claim is not
+/// given back either.
+#[test]
+fn a_crash_after_the_events_of_a_keyed_write_never_writes_them_twice() {
+    let ts = TestServer::start_with(Options {
+        timeouts: inza_server::config::Timeouts {
+            idempotency_claim: Duration::from_secs(2),
+            ..Default::default()
+        },
+        ..Options::default()
+    });
+    let tok = ts.token("crash");
+    let (s, r) = api(
+        &ts,
+        &tok,
+        "create_deck",
+        serde_json::json!({"id": "me/c", "title": "C", "idempotency_key": "deck"}),
+    );
+    assert_eq!(s, 200, "{r}");
+    let count = |sql: &str| -> u64 { ts.psql(sql).parse().unwrap() };
+    let events = || count("SELECT count(*) FROM events WHERE account_id = 'crash'");
+    let notes = || {
+        let (_, n) = api(&ts, &tok, "list_notes", serde_json::json!({"deck": "me/c"}));
+        n["total"].as_u64().unwrap()
+    };
+    ts.psql(
+        "CREATE FUNCTION crash() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'crash'; END $$",
+    );
+    // The undo entry, then the result.
+    let steps = [
+        "BEFORE INSERT ON undo_log FOR EACH ROW",
+        "BEFORE UPDATE ON idempotency FOR EACH ROW WHEN (NEW.result <> '')",
+    ];
+    for (i, step) in steps.iter().enumerate() {
+        let base = events();
+        let args = note_args("me/c", &format!("n{i}"), &format!("k{i}"));
+        ts.psql(&format!(
+            "CREATE TRIGGER crash {step} EXECUTE FUNCTION crash()"
+        ));
+        let first = api_within(&ts, &tok, "create_note", args.clone(), CLIENT_WAIT);
+        ts.psql(&format!(
+            "DROP TRIGGER crash ON {}",
+            step.split(' ').nth(3).unwrap()
+        ));
+        let (s, r) = api_within(&ts, &tok, "create_note", args, CLIENT_WAIT).expect("retry");
+        assert_eq!(s, 200, "step {step}: first {first:?}, retry {r}");
+        assert_eq!(notes(), i as u64 + 1, "step {step}");
+        assert_eq!(
+            events() - base,
+            r["changes"]["events"].as_u64().unwrap(),
+            "step {step}: the note's events were written twice"
+        );
+        assert_eq!(
+            count(
+                "SELECT count(*) FROM undo_log WHERE account_id = 'crash' AND tool = 'create_note'"
+            ),
+            i as u64 + 1,
+            "step {step}"
+        );
+    }
+
+    // An undo whose events fail: its entry stays to undo.
+    let newest = count("SELECT max(id) FROM undo_log WHERE account_id = 'crash'");
+    ts.psql(
+        "CREATE TRIGGER crash BEFORE INSERT ON events FOR EACH STATEMENT EXECUTE FUNCTION crash()",
+    );
+    ts.psql(
+        "CREATE TRIGGER give_back BEFORE UPDATE ON undo_log FOR EACH ROW WHEN (NEW.undone_at IS NULL) EXECUTE FUNCTION crash()",
+    );
+    let first = api_within(
+        &ts,
+        &tok,
+        "undo",
+        serde_json::json!({"idempotency_key": "u1"}),
+        CLIENT_WAIT,
+    );
+    assert!(first.as_ref().is_none_or(|(s, _)| *s >= 500), "{first:?}");
+    ts.psql("DROP TRIGGER crash ON events");
+    ts.psql("DROP TRIGGER give_back ON undo_log");
+    let (s, r) = api(
+        &ts,
+        &tok,
+        "undo",
+        serde_json::json!({"idempotency_key": "u2"}),
+    );
+    assert_eq!(s, 200, "{r}");
+    assert_eq!(
+        r["undo_id"], newest,
+        "the undo took back an older change: {r}"
+    );
+    assert_eq!(notes(), 1);
+    assert_eq!(
+        count("SELECT count(*) FROM undo_log WHERE account_id = 'crash' AND undone_at IS NOT NULL"),
+        1
     );
 }
 
