@@ -533,7 +533,20 @@ fn transport(acct: &Mutex<Account>) -> Result<HttpTransport<Client>, SyncError> 
 /// meanwhile).
 pub fn sync(acct: &Mutex<Account>, s: &mut Store) -> Result<bool, SyncError> {
     let mut t = transport(acct)?;
-    let rep = s.sync(&mut t).map_err(sync_error)?;
+    let rep = match s.sync(&mut t) {
+        // The server no longer takes a token that this computer's clock
+        // thinks is fresh (the clock was set back, the issuer revoked it).
+        // A refresh token gets a new one; the sync runs again with it.
+        Err(inza_core::Error::Sync(inza_core::sync::Error::Http { status: 401, .. }))
+            if lock(acct).cfg.refresh_token.is_some() =>
+        {
+            lock(acct).cfg.expires_at = Some(0);
+            t = transport(acct)?;
+            s.sync(&mut t)
+        }
+        r => r,
+    }
+    .map_err(sync_error)?;
     if rep.blocked {
         return Err(SyncError::new(
             SyncErrorKind::NeedsAction,
