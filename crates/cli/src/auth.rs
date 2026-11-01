@@ -94,12 +94,7 @@ fn read_json<T: DeserializeOwned>(
     what: &str,
     r: reqwest::Result<reqwest::blocking::Response>,
 ) -> Result<T> {
-    let r = r.map_err(|e| Error::network(format!("{what}: {}", reason(&e))))?;
-    let status = r.status();
-    let mut body = Vec::new();
-    r.take(ANSWER_LIMIT)
-        .read_to_end(&mut body)
-        .map_err(|e| Error::network(format!("{what}: {e}")))?;
+    let (status, body) = answer(r).map_err(|e| Error::network(format!("{what}: {e}")))?;
     if !status.is_success() {
         let detail = serde_json::from_slice::<OAuthError>(&body)
             .map(|e| e.to_string())
@@ -112,6 +107,21 @@ fn read_json<T: DeserializeOwned>(
     }
     serde_json::from_slice(&body)
         .map_err(|e| Error::network(format!("{what}: unexpected answer: {e}")))
+}
+
+/// The status and body of an answer to a sign-in request, at most
+/// [`ANSWER_LIMIT`] bytes of it: a broken or hostile issuer must not fill
+/// the memory.
+fn answer(
+    r: reqwest::Result<reqwest::blocking::Response>,
+) -> std::result::Result<(reqwest::StatusCode, Vec<u8>), String> {
+    let r = r.map_err(|e| reason(&e))?;
+    let status = r.status();
+    let mut body = Vec::new();
+    r.take(ANSWER_LIMIT)
+        .read_to_end(&mut body)
+        .map_err(|e| e.to_string())?;
+    Ok((status, body))
 }
 
 #[derive(Deserialize)]
@@ -352,10 +362,10 @@ fn device_flow(
             .send();
         // A transient failure does not end the sign-in: poll again later
         // (RFC 8628 §3.5), until the code expires.
-        let (status, body) = match r.and_then(|r| Ok((r.status(), r.bytes()?))) {
+        let (status, body) = match answer(r) {
             Ok(x) => x,
             Err(e) => {
-                stderr_line(format_args!("sign-in: {}; trying again", reason(&e)));
+                stderr_line(format_args!("sign-in: {e}; trying again"));
                 interval = (interval * 2).min(60);
                 continue;
             }
