@@ -56,7 +56,7 @@ impl StatsView {
             .read(cx)
             .store()
             .stats(&filter, DAYS)
-            .map_err(|e| format!("Inza could not read the stats: {e}"));
+            .map_err(|e| self.state.read(cx).problem("read the stats", &e));
         cx.notify();
     }
 

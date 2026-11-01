@@ -113,12 +113,6 @@ pub struct AppState {
     read_again: bool,
     /// A read after local changes, when they pause ([`RELOAD_AFTER`]).
     read_soon: Option<Task<()>>,
-    /// The device's next event number after this app's last change (or
-    /// at open). The core's undo takes back the newest change of the
-    /// database, whatever program made it: when this moved, another
-    /// program (another Inza window, the CLI) changed the account since,
-    /// and undo here would take back its change.
-    undo_mark: Option<u64>,
     _events: Option<Task<()>>,
 }
 
@@ -159,10 +153,8 @@ impl AppState {
             reading: None,
             read_again: false,
             read_soon: None,
-            undo_mark: None,
             _events: events,
         };
-        state.undo_mark = state.next_seq();
         // Off the main thread too: on a large store it takes seconds, and
         // the window opens at once. The deck list waits for it.
         state.reload(cx);
@@ -176,6 +168,14 @@ impl AppState {
     /// The database, for work off the main thread.
     pub fn store_handle(&self) -> Arc<Mutex<Store>> {
         self.store.clone()
+    }
+
+    /// Opens a new connection to the account database, for a long read
+    /// off the main thread that must not hold the app's connection (an
+    /// export).
+    pub fn connect(&self) -> impl FnOnce() -> Result<Store, String> + Send + 'static {
+        let acct = self.acct.clone();
+        move || lock(&acct).open_store()
     }
 
     pub fn account(&self) -> MutexGuard<'_, Account> {
@@ -217,13 +217,7 @@ impl AppState {
                 self.overview = o;
                 self.error = None;
             }
-            Err(e) => {
-                let path = self.account().store_path();
-                self.error = Some(
-                    crate::account::storage_problem(&e, &path)
-                        .unwrap_or_else(|| format!("Inza could not read the decks: {e}")),
-                );
-            }
+            Err(e) => self.error = Some(self.problem("read the decks", &e)),
         }
         if self.sync.is_some() {
             crate::status::set_due(self.overview.due());
@@ -231,24 +225,18 @@ impl AppState {
         cx.notify();
     }
 
-    fn next_seq(&self) -> Option<u64> {
-        self.store()
-            .device()
-            .state()
-            .ok()
-            .map(|s| s.next_device_seq)
-    }
-
-    /// Whether the newest change of the database is this app's, so undo
-    /// takes back the learner's own change.
-    pub fn undo_is_ours(&self) -> bool {
-        self.undo_mark.is_some() && self.next_seq() == self.undo_mark
+    /// What the learner reads when a database call fails: what to do
+    /// about a problem only they can fix (another program holds the
+    /// database, the disk is full), else what failed and why. `doing`
+    /// completes "Inza could not …".
+    pub fn problem(&self, doing: &str, e: &inza_core::Error) -> String {
+        crate::account::storage_problem(e, &self.account().store_path())
+            .unwrap_or_else(|| format!("Inza could not {doing}: {e}"))
     }
 
     /// A local change was written: refresh the numbers and sync soon
     /// (SYNC §8.7 debounce).
     pub fn changed(&mut self, cx: &mut Context<Self>) {
-        self.undo_mark = self.next_seq();
         if let Some(s) = &self.sync {
             s.changed();
         }
@@ -260,7 +248,6 @@ impl AppState {
     /// numbers refresh when the answers pause. A read per answer would
     /// hold the database while the learner answers the next card.
     pub fn answered(&mut self, cx: &mut Context<Self>) {
-        self.undo_mark = self.next_seq();
         if let Some(s) = &self.sync {
             s.changed();
         }

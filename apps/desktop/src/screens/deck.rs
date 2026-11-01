@@ -180,7 +180,7 @@ impl DeckView {
         let (deck, shared_with, preset) = match r {
             Ok(r) => r,
             Err(e) => {
-                self.error = Some(format!("Inza could not open the deck: {e}"));
+                self.error = Some(self.state.read(cx).problem("open the deck", &e));
                 return cx.notify();
             }
         };
@@ -247,7 +247,7 @@ impl DeckView {
                 .read(cx)
                 .store()
                 .set_preset(&p)
-                .map_err(|e| format!("Inza could not save the options: {e}"))
+                .map_err(|e| self.state.read(cx).problem("save the options", &e))
         });
         match r {
             Ok(()) => {
@@ -280,7 +280,11 @@ impl DeckView {
                         },
                     )
                 })
-                .map_err(|e| format!("Inza could not give the deck its own options: {e}"))
+                .map_err(|e| {
+                    self.state
+                        .read(cx)
+                        .problem("give the deck its own options", &e)
+                })
         });
         match r {
             Ok(()) => {
@@ -342,7 +346,7 @@ impl DeckView {
             .and_then(|u| u.download_dir().map(PathBuf::from))
             .unwrap_or_else(|| PathBuf::from("."));
         let path = cx.prompt_for_new_path(&dir, Some(&name));
-        let (store, id) = (self.state.read(cx).store_handle(), deck.id.clone());
+        let (connect, id) = (self.state.read(cx).connect(), deck.id.clone());
         let opts = ExportOptions {
             include_personal: self.include_personal,
         };
@@ -353,7 +357,7 @@ impl DeckView {
             };
             let write = cx
                 .background_executor()
-                .spawn(async move { export_to(&store, &id, &opts, &path).map(|()| path) });
+                .spawn(async move { export_to(&connect()?, &id, &opts, &path).map(|()| path) });
             let r = write
                 .await
                 .map_err(|e| format!("Inza could not export the deck: {e}"));
@@ -747,27 +751,40 @@ impl Render for DeckView {
     }
 }
 
-/// Writes a deck's package ZIP at `path`. It goes to a hidden file beside
-/// `path` first and is renamed into place: a full disk or a quit in the
-/// middle leaves no cut ZIP at `path`, and a file the learner chose to
-/// replace stays whole until the new one is complete.
+/// Writes a deck's package ZIP at `path`, streaming each media file from
+/// the store, so a large deck is never in memory as a whole. It goes to a
+/// hidden file beside `path` first and is renamed into place: a full disk
+/// or a quit in the middle leaves no cut ZIP at `path`, and a file the
+/// learner chose to replace stays whole until the new one is complete.
+///
+/// `store` is a connection of its own: the export reads in one read
+/// transaction for as long as the disk takes, and the app's connection
+/// stays free for study meanwhile (WAL).
 pub fn export_to(
-    store: &std::sync::Mutex<inza_core::Store>,
+    store: &inza_core::Store,
     deck_id: &str,
     opts: &ExportOptions,
     path: &Path,
 ) -> Result<(), String> {
-    let zip = lock(store)
-        .export_zip(deck_id, opts)
-        .map_err(|e| e.to_string())?;
+    use std::io::Write as _;
     let name = path.file_name().unwrap_or_default().to_string_lossy();
     let tmp = path.with_file_name(format!(".{name}.inza-export-{}", std::process::id()));
-    std::fs::write(&tmp, zip)
-        .and_then(|()| std::fs::rename(&tmp, path))
-        .map_err(|e| {
-            let _ = std::fs::remove_file(&tmp);
-            format!("{}: {e}", path.display())
-        })
+    let write = || -> Result<(), String> {
+        let file = std::fs::File::create(&tmp).map_err(|e| format!("{}: {e}", path.display()))?;
+        let mut out = std::io::BufWriter::new(file);
+        store
+            .export_zip_to(deck_id, opts, &mut out)
+            .map_err(|e| match e {
+                inza_core::Error::Io(e) => format!("{}: {e}", path.display()),
+                e => e.to_string(),
+            })?;
+        out.flush()
+            .and_then(|()| std::fs::rename(&tmp, path))
+            .map_err(|e| format!("{}: {e}", path.display()))
+    };
+    write().inspect_err(|_| {
+        let _ = std::fs::remove_file(&tmp);
+    })
 }
 
 #[cfg(test)]

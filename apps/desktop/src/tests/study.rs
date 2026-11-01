@@ -284,7 +284,9 @@ fn a_locked_store_or_a_full_disk_keeps_the_card_and_answers_again(cx: &mut TestA
     let study = h.study();
     let notice = study.read_with(h.cx, |s, _| s.notice().map(str::to_string));
     assert!(
-        notice.as_deref().is_some_and(|n| n.contains("locked")),
+        notice
+            .as_deref()
+            .is_some_and(|n| n.starts_with("Another program holds the Inza database")),
         "{notice:?}"
     );
     assert_eq!(h.card(), (card.clone(), true, [0; 4]), "the card stays");
@@ -532,6 +534,18 @@ fn undo_never_takes_back_another_programs_change(cx: &mut TestAppContext) {
     h.keys("space 3");
     assert_eq!(h.card().2, [0, 0, 2, 0]);
     h.keys("z");
-    assert_eq!(h.card(), (on_screen, false, [0, 0, 1, 0]));
+    assert_eq!(h.card(), (on_screen.clone(), false, [0, 0, 1, 0]));
     assert_eq!(h.suspended(), 1);
+
+    // The other program's change sits between the learner's two answers.
+    // Z again takes back neither it nor the first answer: both are older
+    // than a change of another program.
+    h.keys("z");
+    assert_eq!(h.suspended(), 1, "the other program's change stays");
+    assert_eq!(h.card(), (on_screen, false, [0, 0, 1, 0]));
+    let reps: u32 = h.store(|s| {
+        let rows = s.search(&Default::default()).unwrap().rows;
+        rows.iter().map(|r| r.reps).sum()
+    });
+    assert_eq!(reps, 1, "the first answer stays");
 }

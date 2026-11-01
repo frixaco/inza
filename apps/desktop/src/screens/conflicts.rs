@@ -64,8 +64,10 @@ impl ConflictsView {
                 self.rejected = rej.into_iter().map(|r| (r.reason, r.seq)).collect();
                 self.error = None;
             }
-            (Err(e), _) => self.error = Some(format!("Inza could not read the conflicts: {e}")),
-            (_, Err(e)) => self.error = Some(format!("Inza could not read the conflicts: {e}")),
+            (Err(e), _) => self.error = Some(self.state.read(cx).problem("read the conflicts", &e)),
+            (_, Err(e)) => {
+                self.error = Some(self.state.read(cx).problem("read the conflicts", &e.into()))
+            }
         }
         cx.notify();
     }
@@ -96,7 +98,7 @@ impl ConflictsView {
                 self.reload(cx);
                 self.state.update(cx, |s, cx| s.changed(cx));
             }
-            Err(e) => self.error = Some(format!("Inza could not resolve the conflict: {e}")),
+            Err(e) => self.error = Some(self.state.read(cx).problem("resolve the conflict", &e)),
         }
         cx.notify();
     }

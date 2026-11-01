@@ -330,7 +330,7 @@ impl BrowseView {
                 self.results.insert(number, page);
                 self.error = None;
             }
-            Err(e) => self.error = Some(format!("Inza could not search the cards: {e}")),
+            Err(e) => self.error = Some(self.state.read(cx).problem("search the cards", &e)),
         }
         self.reselect(fresh, cx);
         cx.notify();
@@ -458,7 +458,7 @@ impl BrowseView {
                 self.search(cx);
             }
             Err(e) => {
-                self.error = Some(format!("Inza could not change the card: {e}"));
+                self.error = Some(self.state.read(cx).problem("change the card", &e));
                 cx.notify();
             }
         }
