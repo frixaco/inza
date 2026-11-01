@@ -10,7 +10,9 @@ import androidx.test.espresso.intent.Intents
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import dev.inza.app.core.AppJson
 import dev.inza.app.core.ImportChoices
+import dev.inza.app.core.STORAGE_FULL
 import dev.inza.app.core.SearchQuery
+import dev.inza.app.core.toUserError
 import dev.inza.app.sync.OkHttpTransport
 import dev.inza.app.sync.SyncController
 import dev.inza.app.sync.SyncOutcome
@@ -281,6 +283,7 @@ class FaultTest {
         val failed = runCatching { runBlocking { core.applyImport(core.prepareImport(file.absolutePath), ImportChoices()) } }
         Log.i("InzaFault", "import on a full disk: $failed")
         assertTrue("a full disk fails the import", failed.isFailure)
+        assertEquals("the learner reads that the device is full", STORAGE_FULL, failed.exceptionOrNull()!!.toUserError().kind)
         assertTrue("nothing half-imported", runBlocking { core.decks() }.none { it.packageId == id || it.id == id })
         d.shell("rm -f /data/local/tmp/inza-fill")
         d.until("space back", 60_000) { StatFs(d.instrumentation.targetContext.filesDir.path).availableBytes > (100 shl 20) }

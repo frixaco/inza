@@ -23,11 +23,14 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.CustomAccessibilityAction
 import androidx.compose.ui.semantics.customActions
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
+import dev.inza.app.InzaApplication
+import dev.inza.app.core.DAMAGED
 import dev.inza.app.core.DeckSummary
 import dev.inza.app.core.DeckView
 import dev.inza.app.core.DueCounts
@@ -66,6 +69,10 @@ data class HomeState(
     val signedIn: Boolean = false,
     val error: UserError? = null,
 )
+
+/** What Start over does, said next to it when the account's database is damaged. */
+const val START_OVER = "Start over moves the damaged file aside, unchanged, and opens an empty account. " +
+    "Sync then brings back what this device synced; changes it had not synced stay in the old file."
 
 /** One line about sync under the day's total; [warn] lines need the learner. */
 data class SyncLine(val text: String, val warn: Boolean = false)
@@ -125,6 +132,7 @@ fun HomeScreen(ctx: ScreenContext) {
         issues = { ctx.nav.push(Route.Issues) },
         settings = { ctx.nav.push(Route.Settings) },
         sync = graph.sync::syncNow,
+        startOver = (LocalContext.current.applicationContext as InzaApplication)::startOver,
     )
     if (ctx.wide) {
         TwoPane(
@@ -164,6 +172,8 @@ class HomeActions(
     val issues: () -> Unit = {},
     val settings: () -> Unit = {},
     val sync: () -> Unit = {},
+    /** The account's database is damaged ([DAMAGED]): move it aside and open an empty one. */
+    val startOver: () -> Unit = {},
 )
 
 @Composable
@@ -209,6 +219,10 @@ fun HomeContent(state: HomeState, actions: HomeActions, selected: String?) {
                     state.error?.let {
                         Spacer(Modifier.height(4.dp))
                         ErrorText(it)
+                        if (it.kind == DAMAGED) {
+                            T(START_OVER, Type.small, c.ink2)
+                            DangerBtn("Start over", "Start over with an empty account?", actions.startOver)
+                        }
                     }
                     Spacer(Modifier.height(12.dp))
                     ButtonRow {

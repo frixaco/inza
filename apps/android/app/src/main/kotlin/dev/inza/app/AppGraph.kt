@@ -109,23 +109,54 @@ class InzaApplication : Application() {
     private val account by lazy { Account(this) }
     private val current = MutableStateFlow<Result<AppGraph>?>(null)
     private var foreground = false
+    private var watching = false
 
     override fun onCreate() {
         super.onCreate()
         NativeMemory.enable()
     }
 
-    /** The graph of the open database, or why it could not be opened (the native core failed to load, a broken database). */
+    /**
+     * The graph of the open database, or why it could not be opened (the
+     * native core failed to load, a full disk, a damaged database). A
+     * failure is not kept: the next use opens the database again, since
+     * its cause may be gone by then.
+     */
     val graph: Result<AppGraph>
-        get() = current.value ?: synchronized(this) {
-            current.value ?: open().also {
+        get() = current.value?.takeIf { it.isSuccess } ?: synchronized(this) {
+            current.value?.takeIf { it.isSuccess } ?: open().also {
                 current.value = it
-                watchSessions()
+                if (!watching) {
+                    watching = true
+                    watchSessions()
+                }
             }
         }
 
     /** The graph as it changes: a sign-in to another account opens that account's database. */
-    val graphs: StateFlow<Result<AppGraph>?> get() = graph.let { current.asStateFlow() }
+    val graphs: StateFlow<Result<AppGraph>?> = current.asStateFlow()
+
+    /** Tries again to open the database that could not be opened. */
+    fun reopen() {
+        graph
+    }
+
+    /**
+     * Moves the account's damaged database aside, unchanged, with its -wal
+     * and -shm files, and opens an empty one in its place. Sync brings back
+     * what this device synced.
+     */
+    fun startOver() = synchronized(this) {
+        val old = current.value?.getOrNull()
+        val name = old?.database ?: account.databaseName()
+        old?.close()
+        val dir = File(filesDir, "account")
+        val aside = "$name.damaged-${System.currentTimeMillis()}"
+        for (suffix in listOf("", "-wal", "-shm")) {
+            File(dir, name + suffix).takeIf { it.exists() }?.renameTo(File(dir, aside + suffix))
+        }
+        current.value = open().onSuccess { it.sync.syncNow() }
+    }
 
     /** The activity is visible (sync's foreground). */
     fun setForeground(on: Boolean) {
@@ -133,7 +164,7 @@ class InzaApplication : Application() {
         graph.getOrNull()?.sync?.setForeground(on)
     }
 
-    private fun open(): Result<AppGraph> = runCatching { AppGraph(this, account) }
+    private fun open(): Result<AppGraph> = runCatching { AppGraph(this, account) }.onSuccess { if (foreground) it.sync.setForeground(true) }
 
     private fun watchSessions() {
         MainScope().launch {
@@ -144,7 +175,6 @@ class InzaApplication : Application() {
                 next.getOrNull()?.let { g ->
                     // The learner signed in from the settings: stay there.
                     if (old.nav.top == Route.Settings) g.nav.push(Route.Settings)
-                    if (foreground) g.sync.setForeground(true)
                     g.sync.syncNow()
                 }
                 current.value = next
