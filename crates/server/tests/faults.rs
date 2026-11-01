@@ -91,6 +91,7 @@ fn short_timeouts() -> inza_server::config::Timeouts {
         ws_send: Duration::from_secs(1),
         db_query: Duration::from_secs(2),
         s3_request: Duration::from_secs(2),
+        ..Default::default()
     }
 }
 
@@ -943,4 +944,296 @@ fn a_bucket_created_by_another_instance_meanwhile_is_not_an_error() {
     });
     assert_eq!(creates.load(Ordering::SeqCst), 1);
     r.expect("a bucket that another instance created is there");
+}
+
+// ---- API writes under faults ----
+
+/// `api` with a client that gives up after `wait`. `None`: no answer in
+/// that time.
+fn api_within(
+    ts: &TestServer,
+    tok: &str,
+    tool: &str,
+    args: serde_json::Value,
+    wait: Duration,
+) -> Option<(u16, serde_json::Value)> {
+    let r = ts
+        .http
+        .post(format!("{}/v1/api/tools/{tool}", ts.url))
+        .bearer_auth(tok)
+        .timeout(wait)
+        .json(&args)
+        .send()
+        .ok()?;
+    let status = r.status().as_u16();
+    Some((status, r.json().unwrap_or_default()))
+}
+
+fn note_args(deck: &str, id: &str, key: &str) -> serde_json::Value {
+    serde_json::json!({"deck": deck, "note": {"id": id, "type": "prompt_response", "prompt": "p", "answer": "a"}, "idempotency_key": key})
+}
+
+/// A hung Postgres (a frozen host: connections stay open, nothing
+/// answers) during an API write and a snapshot request. Before, the
+/// statements of the idempotency keys, the undo log and the snapshot lock
+/// had no timeout, so the request, and every later API write of the
+/// account on that instance (they wait for its write lock), hung for ever.
+#[test]
+fn postgres_hang_during_api_write_and_snapshot() {
+    let proxy = Proxy::start(infra().pg_port.parse().unwrap());
+    let (name, _) = new_database();
+    let ts = TestServer::start_with(Options {
+        db: Some((name.clone(), proxy.pg_url(&name))),
+        timeouts: short_timeouts(),
+        ..Options::default()
+    });
+    let tok = ts.token("apihang");
+    let (s, r) = api(
+        &ts,
+        &tok,
+        "create_deck",
+        serde_json::json!({"id": "me/h", "title": "H", "idempotency_key": "deck"}),
+    );
+    assert_eq!(s, 200, "{r}");
+    proxy.pause(true);
+    let t = Instant::now();
+    let r = api_within(
+        &ts,
+        &tok,
+        "create_note",
+        note_args("me/h", "n1", "k1"),
+        CLIENT_WAIT,
+    );
+    let took = t.elapsed();
+    let snap = ts
+        .http
+        .get(format!("{}/v1/snapshot", ts.url))
+        .bearer_auth(&tok)
+        .timeout(CLIENT_WAIT)
+        .send()
+        .map(|r| r.status().as_u16());
+    let snap_took = t.elapsed() - took;
+    proxy.pause(false);
+    let (s, body) = r.expect("no answer while Postgres hangs");
+    assert!(s >= 500, "{s} {body}");
+    assert!(took < CLOSED_WITHIN, "the write took {took:?}");
+    assert!(snap.as_ref().is_ok_and(|s| *s >= 500), "{snap:?}");
+    assert!(snap_took < CLOSED_WITHIN, "the snapshot took {snap_took:?}");
+    // Back: the same key writes the note once.
+    let mut last = None;
+    assert!(
+        eventually(Duration::from_secs(60), || {
+            last = api_within(
+                &ts,
+                &tok,
+                "create_note",
+                note_args("me/h", "n1", "k1"),
+                CLIENT_WAIT,
+            );
+            last.as_ref().is_some_and(|(s, _)| *s == 200)
+        }),
+        "{last:?}"
+    );
+    let (_, notes) = api(&ts, &tok, "list_notes", serde_json::json!({"deck": "me/h"}));
+    assert_eq!(notes["total"], 1, "{notes}");
+}
+
+/// A connection that holds the account row lock of `account` (the lock
+/// that every write of the account takes, §8.3 step 2): the account's
+/// writes wait until [`release`] ends the transaction.
+fn hold_account_lock(
+    rt: &tokio::runtime::Runtime,
+    url: &str,
+    account: &str,
+) -> sqlx_postgres::PgConnection {
+    use sqlx_core::connection::Connection;
+    let mut c = rt
+        .block_on(sqlx_postgres::PgConnection::connect(url))
+        .unwrap();
+    for sql in [
+        "BEGIN",
+        "SELECT 1 FROM accounts WHERE account_id = $1 FOR UPDATE",
+    ] {
+        rt.block_on(
+            sqlx_core::query::query::<sqlx_postgres::Postgres>(sql)
+                .bind(account)
+                .execute(&mut c),
+        )
+        .unwrap();
+    }
+    c
+}
+
+fn release(rt: &tokio::runtime::Runtime, mut c: sqlx_postgres::PgConnection) {
+    rt.block_on(sqlx_core::query::query::<sqlx_postgres::Postgres>("COMMIT").execute(&mut c))
+        .unwrap();
+}
+
+/// Whether a statement of the database waits for a lock.
+fn lock_waiter(db: &str) -> bool {
+    psql(
+        db,
+        "SELECT count(*) FROM pg_stat_activity
+          WHERE datname = current_database() AND wait_event_type = 'Lock'",
+    ) != "0"
+}
+
+/// A write that takes longer than the stale time of an idempotency claim
+/// (a large import, a slow database). Before, another instance took the
+/// claim over after that time and ran the write a second time while the
+/// first still ran; and the first then stored its result over the new
+/// claim. Now the first call renews its claim while it runs, and stores
+/// its result only while it still owns the claim. The write is held at
+/// the account lock for three times the stale time.
+#[test]
+fn a_long_write_keeps_its_idempotency_claim() {
+    let timeouts = inza_server::config::Timeouts {
+        idempotency_claim: Duration::from_secs(2),
+        ..Default::default()
+    };
+    let one = TestServer::start_with(Options {
+        timeouts,
+        ..Options::default()
+    });
+    let two = TestServer::start_with(Options {
+        db: Some(one.db.clone()),
+        bucket: Some(one.bucket.clone()),
+        issuer_of: Some(one.url.clone()),
+        timeouts,
+        ..Options::default()
+    });
+    let tok = one.token("long");
+    let (s, r) = api(
+        &one,
+        &tok,
+        "create_deck",
+        serde_json::json!({"id": "me/l", "title": "L", "idempotency_key": "deck"}),
+    );
+    assert_eq!(s, 200, "{r}");
+    let events = || -> u64 {
+        one.psql("SELECT count(*) FROM events WHERE account_id = 'long'")
+            .parse()
+            .unwrap()
+    };
+    let rt = tokio::runtime::Runtime::new().unwrap();
+
+    // The second instance comes after the stale time: it waits for the
+    // first call's result instead of running the write again.
+    let base = events();
+    let lock = hold_account_lock(&rt, &one.db.1, "long");
+    let (r1, r2) = std::thread::scope(|sc| {
+        let h1 = sc.spawn(|| {
+            api_within(
+                &one,
+                &tok,
+                "create_note",
+                note_args("me/l", "n1", "k1"),
+                CLIENT_WAIT,
+            )
+        });
+        assert!(eventually(Duration::from_secs(30), || lock_waiter(
+            &one.db.0
+        )));
+        std::thread::sleep(3 * timeouts.idempotency_claim);
+        let h2 = sc.spawn(|| {
+            api_within(
+                &two,
+                &tok,
+                "create_note",
+                note_args("me/l", "n1", "k1"),
+                CLIENT_WAIT,
+            )
+        });
+        std::thread::sleep(timeouts.idempotency_claim);
+        release(&rt, lock);
+        (h1.join().unwrap(), h2.join().unwrap())
+    });
+    let (r1, r2) = (r1.expect("first call"), r2.expect("second call"));
+    assert_eq!((r1.0, r2.0), (200, 200), "{r1:?} {r2:?}");
+    assert_eq!(r1.1["replayed"], serde_json::Value::Null, "{r1:?}");
+    assert_eq!(r2.1["replayed"], true, "{r2:?}");
+    assert_eq!(events() - base, r1.1["changes"]["events"].as_u64().unwrap());
+
+    // A claim taken over while the first write runs (its instance seemed
+    // dead): the first call does not store its result over the new claim.
+    let lock = hold_account_lock(&rt, &one.db.1, "long");
+    let r = std::thread::scope(|sc| {
+        let h = sc.spawn(|| {
+            api_within(
+                &one,
+                &tok,
+                "create_note",
+                note_args("me/l", "n2", "k2"),
+                CLIENT_WAIT,
+            )
+        });
+        assert!(eventually(Duration::from_secs(30), || lock_waiter(
+            &one.db.0
+        )));
+        one.psql(&format!(
+            "UPDATE idempotency SET owner = 'other', created_at = {} WHERE account_id = 'long' AND key = 'k2'",
+            now_ms()
+        ));
+        release(&rt, lock);
+        h.join().unwrap()
+    });
+    assert_eq!(r.expect("call").0, 200);
+    assert_eq!(
+        one.psql("SELECT owner || ':' || result FROM idempotency WHERE account_id = 'long' AND key = 'k2'"),
+        "other:"
+    );
+}
+
+/// A client that goes away during a keyed write (a timeout, a lost
+/// network). Before, the handler was dropped: the events were committed
+/// anyway, but the undo entry and the result were not stored, and the
+/// key's claim stayed, so the client's retry waited the full stale time
+/// (5 minutes) and then ran the write a second time. Now the call ends in
+/// its own task, and the retry gets the stored result.
+#[test]
+fn a_client_that_goes_away_during_a_keyed_write_gets_the_result_on_retry() {
+    let ts = TestServer::start();
+    let tok = ts.token("gone");
+    let (s, r) = api(
+        &ts,
+        &tok,
+        "create_deck",
+        serde_json::json!({"id": "me/g", "title": "G", "idempotency_key": "deck"}),
+    );
+    assert_eq!(s, 200, "{r}");
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    let lock = hold_account_lock(&rt, &ts.db.1, "gone");
+    let first = std::thread::scope(|sc| {
+        let h = sc.spawn(|| {
+            api_within(
+                &ts,
+                &tok,
+                "create_note",
+                note_args("me/g", "n1", "k1"),
+                Duration::from_secs(5),
+            )
+        });
+        assert!(eventually(Duration::from_secs(30), || lock_waiter(
+            &ts.db.0
+        )));
+        h.join().unwrap()
+    });
+    assert!(first.is_none(), "{first:?}");
+    release(&rt, lock);
+    let (s, r) = api_within(
+        &ts,
+        &tok,
+        "create_note",
+        note_args("me/g", "n1", "k1"),
+        Duration::from_secs(60),
+    )
+    .expect("no answer to the retry");
+    assert_eq!(s, 200, "{r}");
+    assert_eq!(r["replayed"], true, "{r}");
+    let (_, notes) = api(&ts, &tok, "list_notes", serde_json::json!({"deck": "me/g"}));
+    assert_eq!(notes["total"], 1, "{notes}");
+    assert_eq!(
+        ts.psql("SELECT count(*) FROM undo_log WHERE account_id = 'gone' AND tool = 'create_note'"),
+        "1"
+    );
 }

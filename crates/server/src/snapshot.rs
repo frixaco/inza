@@ -170,17 +170,19 @@ pub async fn info(
     // Another instance that builds a snapshot of this account holds the
     // lock until its row is stored; then the check below reuses it. The
     // lock ends with this transaction (also when the request is dropped).
-    let mut cross = st
-        .store()
-        .pool
-        .begin()
+    let store = st.store();
+    let mut cross = store
+        .bounded(store.pool.begin())
         .await
-        .map_err(|e| ServerError::Internal(pg(e)))?;
-    query::<Postgres>("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))")
-        .bind(format!("inza-snapshot:{}", account.0))
-        .execute(&mut *cross)
+        .map_err(ServerError::Internal)?;
+    store
+        .bounded(
+            query::<Postgres>("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))")
+                .bind(format!("inza-snapshot:{}", account.0))
+                .execute(&mut *cross),
+        )
         .await
-        .map_err(|e| ServerError::Internal(pg(e)))?;
+        .map_err(ServerError::Internal)?;
     let reuse = st.sync_config().snapshot_reuse_events;
     let a = account.clone();
     let hooks = st.hooks().clone();
@@ -249,12 +251,15 @@ pub async fn size(
     account: &AccountId,
     hash: &Hash,
 ) -> std::result::Result<Option<u64>, ServerError> {
-    let r = query::<Postgres>("SELECT size FROM snapshots WHERE account_id = $1 AND hash = $2")
-        .bind(&account.0)
-        .bind(hash.to_vec())
-        .fetch_optional(&store.pool)
+    let r = store
+        .bounded(
+            query::<Postgres>("SELECT size FROM snapshots WHERE account_id = $1 AND hash = $2")
+                .bind(&account.0)
+                .bind(hash.to_vec())
+                .fetch_optional(&store.pool),
+        )
         .await
-        .map_err(|e| ServerError::Internal(pg(e)))?;
+        .map_err(ServerError::Internal)?;
     r.map(|r| r.try_get::<i64, _>(0).map(|s| s as u64))
         .transpose()
         .map_err(|e| ServerError::Internal(pg(e)))

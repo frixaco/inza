@@ -89,6 +89,11 @@ pub fn migrator() -> Migrator {
                 "idempotency created",
                 include_str!("../migrations/0007_idempotency_created.sql"),
             ),
+            m(
+                8,
+                "idempotency owner",
+                include_str!("../migrations/0008_idempotency_owner.sql"),
+            ),
         ]),
         ..Migrator::DEFAULT
     }
@@ -207,17 +212,21 @@ async fn timed<T>(timing: &Option<Arc<Timing>>, w: Wait, f: impl Future<Output =
     r
 }
 
+async fn within<T>(
+    limit: std::time::Duration,
+    f: impl Future<Output = std::result::Result<T, sqlx_core::Error>>,
+) -> Result<T> {
+    match tokio::time::timeout(limit, f).await {
+        Ok(r) => r.map_err(pg),
+        Err(_) => Err(Error::Storage(format!(
+            "postgres: no answer within {limit:?}"
+        ))),
+    }
+}
+
 fn run<T>(rt: &Rt, f: impl Future<Output = std::result::Result<T, sqlx_core::Error>>) -> Result<T> {
     let t0 = std::time::Instant::now();
-    let r = rt.handle.block_on(async {
-        match tokio::time::timeout(rt.timeout, f).await {
-            Ok(r) => r.map_err(pg),
-            Err(_) => Err(Error::Storage(format!(
-                "postgres: no answer within {:?}",
-                rt.timeout
-            ))),
-        }
-    });
+    let r = rt.handle.block_on(within(rt.timeout, f));
     if let Some(t) = &rt.timing {
         Timing::add(&t.db, t0.elapsed());
     }
@@ -416,6 +425,16 @@ impl PgStore {
         f: impl Future<Output = std::result::Result<T, sqlx_core::Error>>,
     ) -> Result<T> {
         run(&self.rt, f)
+    }
+
+    /// Runs one async query from async code, with the same timeout as
+    /// every statement of the store: a hung database must not hold the
+    /// caller for ever.
+    pub async fn bounded<T>(
+        &self,
+        f: impl Future<Output = std::result::Result<T, sqlx_core::Error>>,
+    ) -> Result<T> {
+        within(self.rt.timeout, f).await
     }
 
     /// The media tables over the same pool.

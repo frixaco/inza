@@ -162,15 +162,17 @@ async fn call_op(
         .get("idempotency-key")
         .and_then(|v| v.to_str().ok())
         .map(str::to_string);
-    let run = async {
+    let (o, account, op2) = (ops.clone(), c.account.clone(), op.clone());
+    let run = async move {
+        let (ops, op) = (o, op2);
         // The server's undo log, not the working store's (it is new for
         // every call).
         if op == "undo" {
-            return ops.undo(&c.account).await;
+            return ops.undo(&account).await;
         }
         let op2 = op.clone();
         let (v, changes) = ops
-            .write(&c.account, Source::Api, &op, move |s| {
+            .write(&account, Source::Api, &op, move |s| {
                 Ok(inza_core::api::call(s, &op2, &args)?)
             })
             .await?;

@@ -26,6 +26,9 @@ pub struct Timeouts {
     pub db_query: Duration,
     /// How long one S3 request may take (a commit reads up to 100 MiB).
     pub s3_request: Duration,
+    /// An idempotency claim that its write did not renew for this long
+    /// belongs to a dead instance and is taken over ([`crate::ops::CoreOps::once`]).
+    pub idempotency_claim: Duration,
 }
 
 impl Default for Timeouts {
@@ -38,6 +41,7 @@ impl Default for Timeouts {
             ws_send: Duration::from_secs(30),
             db_query: crate::db::DEFAULT_QUERY_TIMEOUT,
             s3_request: Duration::from_secs(300),
+            idempotency_claim: Duration::from_millis(crate::ops::CLAIM_STALE_MS as u64),
         }
     }
 }
