@@ -178,6 +178,14 @@ impl AppState {
         self.store.clone()
     }
 
+    /// Opens a new connection to the account database, for a long read
+    /// off the main thread that must not hold the app's connection (an
+    /// export).
+    pub fn connect(&self) -> impl FnOnce() -> Result<Store, String> + Send + 'static {
+        let acct = self.acct.clone();
+        move || lock(&acct).open_store()
+    }
+
     pub fn account(&self) -> MutexGuard<'_, Account> {
         lock(&self.acct)
     }

@@ -255,12 +255,8 @@ fn child() {
             }
             let out = std::path::PathBuf::from(std::env::var("INZA_CHILD_PKG").unwrap());
             let store = Account::open(dir).unwrap().open_store().unwrap();
-            let r = crate::screens::deck::export_to(
-                &std::sync::Mutex::new(store),
-                "faults/export",
-                &Default::default(),
-                &out,
-            );
+            let r =
+                crate::screens::deck::export_to(&store, "faults/export", &Default::default(), &out);
             assert!(r.is_err(), "the export fit under the limit");
         }
         _ => panic!("unknown child mode {mode}"),
