@@ -106,4 +106,32 @@ class SignInTest {
         server.shutdown()
         assertThrows(IOException::class.java) { runBlocking { signIn.accessToken() } }
     }
+
+    /**
+     * A renewal replaces the refresh token, and the provider no longer takes
+     * the old one. When the Keystore refuses to seal the new tokens, the
+     * renewal still counts, and the next renewal sends the new refresh token.
+     */
+    @Test
+    fun aRenewalTheKeystoreRefusesToStoreKeepsTheDeviceSignedIn() = runBlocking<Unit> {
+        var refuse = false
+        val keystore = object : dev.inza.app.account.Secrets {
+            override fun seal(plain: String) = if (refuse) throw java.security.ProviderException("Keystore operation failed") else plain
+            override fun open(sealed: String) = sealed
+        }
+        val account = Account(ApplicationProvider.getApplicationContext(), keystore).apply { setServerUrl(base).getOrThrow() }
+        val signIn = SignIn(account, OkHttpClient(), clientId = "")
+        val endpoint = server.url("/token").toString()
+        account.storeTokens(Tokens("old", expiresInSecs = 0, refreshToken = "r1"), account = "acct-7", tokenEndpoint = endpoint)
+
+        refuse = true
+        server.enqueue(json("""{"access_token": "a2", "expires_in": 3600, "refresh_token": "r2"}"""))
+        assertEquals("a2", signIn.accessToken())
+        assertEquals("acct-7", account.session.value?.account)
+        server.takeRequest()
+
+        server.enqueue(json("""{"access_token": "a3", "expires_in": 3600, "refresh_token": "r3"}"""))
+        assertEquals("a3", signIn.accessToken(renew = true))
+        assertEquals("grant_type=refresh_token&refresh_token=r2&client_id=", server.takeRequest().body.readUtf8())
+    }
 }

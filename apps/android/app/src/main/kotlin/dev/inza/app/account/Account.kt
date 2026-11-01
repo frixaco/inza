@@ -23,6 +23,14 @@ enum class ThemeChoice { System, Light, Dark }
 class Account(context: Context, private val secrets: Secrets = SecretBox) {
     private val prefs: SharedPreferences = context.getSharedPreferences("inza", Context.MODE_PRIVATE)
 
+    /**
+     * The secrets this process stored, in the clear. The Keystore can refuse
+     * to seal a value (or to open it again), and a renewal's refresh token
+     * replaces the old one, which then no longer works: kept here, a renewed
+     * sign-in stays good until the app quits.
+     */
+    private val stored = HashMap<String, String>()
+
     private val sessionFlow = MutableStateFlow(loadSession())
     val session: StateFlow<Session?> = sessionFlow.asStateFlow()
 
@@ -87,8 +95,21 @@ class Account(context: Context, private val secrets: Secrets = SecretBox) {
         themeFlow.value = choice
     }
 
-    internal val accessToken: String? get() = prefs.getString(ACCESS, null)?.let(secrets::open)
-    internal val refreshToken: String? get() = prefs.getString(REFRESH, null)?.let(secrets::open)
+    private fun secret(key: String): String? = synchronized(stored) { stored[key] } ?: prefs.getString(key, null)?.let(secrets::open)
+
+    /** Seals [value] for [key]; a value the Keystore refuses to seal stays only in memory, and the old one goes. */
+    private fun SharedPreferences.Editor.putSecret(key: String, value: String) {
+        synchronized(stored) { stored[key] = value }
+        runCatching { secrets.seal(value) }.fold({ putString(key, it) }, { remove(key) })
+    }
+
+    private fun SharedPreferences.Editor.removeSecret(key: String) {
+        synchronized(stored) { stored.remove(key) }
+        remove(key)
+    }
+
+    internal val accessToken: String? get() = secret(ACCESS)
+    internal val refreshToken: String? get() = secret(REFRESH)
     internal val tokenEndpoint: String? get() = prefs.getString(TOKEN_ENDPOINT, null)
 
     /** True when the access token runs out within a minute. */
@@ -99,8 +120,8 @@ class Account(context: Context, private val secrets: Secrets = SecretBox) {
     internal fun storeTokens(tokens: Tokens, account: String?, tokenEndpoint: String?) {
         val expires = tokens.expiresInSecs?.let { System.currentTimeMillis() + it * 1000 }
         prefs.edit {
-            putString(ACCESS, secrets.seal(tokens.accessToken))
-            tokens.refreshToken?.let { putString(REFRESH, secrets.seal(it)) }
+            putSecret(ACCESS, tokens.accessToken)
+            tokens.refreshToken?.let { putSecret(REFRESH, it) }
             if (tokenEndpoint != null) putString(TOKEN_ENDPOINT, tokenEndpoint)
             if (expires != null) putLong(EXPIRES, expires) else remove(EXPIRES)
             account?.let { putString(ACCOUNT, it) }
@@ -115,8 +136,8 @@ class Account(context: Context, private val secrets: Secrets = SecretBox) {
 
     fun signOut() {
         prefs.edit {
-            remove(ACCESS)
-            remove(REFRESH)
+            removeSecret(ACCESS)
+            removeSecret(REFRESH)
             remove(EXPIRES)
             remove(TOKEN_ENDPOINT)
             remove(ACCOUNT)
@@ -126,12 +147,12 @@ class Account(context: Context, private val secrets: Secrets = SecretBox) {
 
     /** The PKCE request waiting for the browser's redirect; kept here in case the process dies meanwhile. */
     internal var pendingSignIn: String?
-        get() = prefs.getString(PENDING, null)?.let(secrets::open)
-        set(value) = prefs.edit { if (value == null) remove(PENDING) else putString(PENDING, secrets.seal(value)) }
+        get() = secret(PENDING)
+        set(value) = prefs.edit { if (value == null) removeSecret(PENDING) else putSecret(PENDING, value) }
 
     private fun loadSession(): Session? {
         val account = prefs.getString(ACCOUNT, null) ?: return null
-        if (prefs.getString(ACCESS, null)?.let(secrets::open) == null) return null
+        if (secret(ACCESS) == null) return null
         return Session(account, prefs.getLong(EXPIRES, 0).takeIf { it > 0 })
     }
 
