@@ -3,14 +3,14 @@
 //! Works on the model alone, so notes built in code (the editor, the CLI, MCP)
 //! get the same checks as notes read from files.
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::HashSet;
 
 use crate::decode::{index, join};
 use crate::error::ErrorCode;
 use crate::geometry;
 use crate::html;
 use crate::ids::{self, TagError};
-use crate::image::image_info;
+use crate::package::AssetSet;
 use crate::lang;
 use crate::model::*;
 
@@ -46,7 +46,7 @@ const FRONT: Vis = Vis {
 
 pub(crate) struct Ctx<'a> {
     /// Package assets; `None` skips presence and image checks.
-    pub assets: Option<&'a BTreeMap<String, Vec<u8>>>,
+    pub assets: Option<AssetSet<'a>>,
     pub issues: Vec<Issue>,
 }
 
@@ -169,14 +169,14 @@ impl<'a> Ctx<'a> {
         true
     }
 
-    /// Asset presence. Returns the bytes when present.
-    fn asset(&mut self, path: &str, src: &str) -> Option<&'a [u8]> {
+    /// Asset presence: the assets, when the asset is there.
+    fn asset(&mut self, path: &str, src: &str) -> Option<AssetSet<'a>> {
         let assets = self.assets?;
-        if let Some(bytes) = assets.get(src) {
-            return Some(bytes.as_slice());
+        if assets.contains(src) {
+            return Some(assets);
         }
         let name = path.rsplit('.').next().unwrap_or(path);
-        let near = assets.keys().find(|k| k.eq_ignore_ascii_case(src));
+        let near = assets.near(src);
         let (message, fix) = match near {
             Some(k) => (
                 format!(
@@ -393,7 +393,7 @@ pub(crate) fn validate_manifest(m: &Manifest) -> Vec<Issue> {
     c.issues
 }
 
-pub(crate) fn validate_note(note: &Note, assets: Option<&BTreeMap<String, Vec<u8>>>) -> Vec<Issue> {
+pub(crate) fn validate_note(note: &Note, assets: Option<AssetSet>) -> Vec<Issue> {
     let mut c = Ctx {
         assets,
         issues: Vec::new(),
@@ -486,9 +486,9 @@ pub(crate) fn validate_note(note: &Note, assets: Option<&BTreeMap<String, Vec<u8
             c.text("image.alt", &o.image.alt);
             let mut size = None;
             if c.asset_path("image.src", &o.image.src)
-                && let Some(bytes) = c.asset("image.src", &o.image.src)
+                && let Some(assets) = c.asset("image.src", &o.image.src)
             {
-                match image_info(bytes) {
+                match assets.image(&o.image.src) {
                         None => c.push(
                             "image.src",
                             ErrorCode::OcclusionImageUnusable,

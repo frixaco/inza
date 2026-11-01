@@ -534,6 +534,7 @@ version = "0.1.0"
 dependencies = [
  "entities",
  "inza-html",
+ "libc",
  "saphyr-parser",
  "serde",
  "serde_json",
