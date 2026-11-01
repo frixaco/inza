@@ -45,6 +45,7 @@
 		AF5B8B37A9E4D25A3C228F3A /* BrowseViewController.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2318D69E44D7BCF88F174098 /* BrowseViewController.swift */; };
 		B2500D5EC7AF51EEEEA6FF23 /* InzaCardView in Frameworks */ = {isa = PBXBuildFile; productRef = 9C88DAF612F1664E890C0816 /* InzaCardView */; };
 		B50FDAD378BCACBB4CCEAEF4 /* SplitViewTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = B813F191F8439F51021ACFC7 /* SplitViewTests.swift */; };
+		B90CBF76AF1F6ADBE1D8D07A /* StudyViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = B0B47FE6C6AA306E2727E4E5 /* StudyViews.swift */; };
 		B98D042A3A58F2A7CF5CA884 /* LiveChannelTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = FB9339F000AEA912CCBCCAFB /* LiveChannelTests.swift */; };
 		BB5CD873F1AC0E619EADB054 /* SettingsUITests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3B47F3A5275BE6B809FD86B6 /* SettingsUITests.swift */; };
 		BD7BEBE24AF689AA9E624AD5 /* GalleryViewController.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0FBDC0880C616ABDAC4B2ED1 /* GalleryViewController.swift */; };
@@ -143,6 +144,7 @@
 		A98AE87D6BF56B25368F9188 /* Text.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Text.swift; sourceTree = "<group>"; };
 		AF44175C40543660C84694A4 /* StressTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = StressTests.swift; sourceTree = "<group>"; };
 		AF82B2702743B89C9D0C670E /* DayWatch.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DayWatch.swift; sourceTree = "<group>"; };
+		B0B47FE6C6AA306E2727E4E5 /* StudyViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = StudyViews.swift; sourceTree = "<group>"; };
 		B5EED000FC689184E8638480 /* Auth.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Auth.swift; sourceTree = "<group>"; };
 		B632153E4971C94EDBC51B5B /* HeavyCardTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HeavyCardTests.swift; sourceTree = "<group>"; };
 		B813F191F8439F51021ACFC7 /* SplitViewTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SplitViewTests.swift; sourceTree = "<group>"; };
@@ -189,6 +191,7 @@
 				228A77C059A6F441C3E66E3E /* SettingsViewController.swift */,
 				5DAC38903662A7F8497F2AD2 /* StatsViewController.swift */,
 				8ADE44628D3F7F3745CC2FBD /* StudyViewController.swift */,
+				B0B47FE6C6AA306E2727E4E5 /* StudyViews.swift */,
 				914410F2379AF8F3F1AAECEA /* SyncIssuesViewController.swift */,
 				8D8B2085DDB3EEF0C83113D5 /* TimeZonePickerViewController.swift */,
 				33785542A442DDC1975FA7EA /* Components */,
@@ -631,6 +634,7 @@
 				28284C08F59F4A0C49D17E8A /* StatsViewController.swift in Sources */,
 				0266AEA4A9786C9400661D4C /* StudySession.swift in Sources */,
 				BF3C147EAE2C3A6117B2771C /* StudyViewController.swift in Sources */,
+				B90CBF76AF1F6ADBE1D8D07A /* StudyViews.swift in Sources */,
 				D8E84967594B79F70DCFB2E0 /* SyncController.swift in Sources */,
 				FF1A87A5261D3CBAE3AE5A23 /* SyncIssuesViewController.swift in Sources */,
 				587437BEB5FCF6D454AEDB0A /* SyncSettings.swift in Sources */,

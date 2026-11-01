@@ -99,9 +99,8 @@ extension AppCore {
     }
 
     /// The card the core shows next for `decks`, if any is due.
-    func nextCard(decks: [String]) async throws -> String? {
-        let filter = try Self.json(["decks": decks])
-        return try await run { try $0.nextCard(filterJson: filter) }
+    func nextCard(decks: [String]) async throws -> QueueEntry? {
+        try await call("next_card", ["filter": ["decks": decks]])
     }
 
     func show(card: String, back: Bool) async throws -> ShownCard {
