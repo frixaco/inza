@@ -68,7 +68,7 @@ final class DeckListViewController: UITableViewController, UIDocumentPickerDeleg
         navigationItem.leftBarButtonItem = settings
 
         buildEmptyState()
-        for name in [AppCore.didChange, SyncController.didFinish] {
+        for name in [AppCore.didChange, SyncController.didFinish, DayWatch.didChange] {
             NotificationCenter.default.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
                 // Only a list on screen reloads; the other one (the app has
                 // a list for compact and one for expanded widths, and study
@@ -144,10 +144,32 @@ final class DeckListViewController: UITableViewController, UIDocumentPickerDeleg
                 show(rows)
                 updateHeader()
                 empty.isHidden = !rows.isEmpty
+            } catch StoreError.damaged {
+                offerStartOver()
             } catch {
                 showError(error, title: "Could not open the account")
             }
         }
+    }
+
+    /// A damaged database fails every call and no retry fixes it. Start
+    /// over moves it aside (it is kept) and opens an empty account.
+    private func offerStartOver() {
+        guard presentedViewController == nil else { return }
+        let alert = UIAlertController(title: "Could not open the account", message: describe(StoreError.damaged), preferredStyle: .alert)
+        alert.addAction(UIAlertAction(title: "Not now", style: .cancel))
+        alert.addAction(UIAlertAction(title: "Start over", style: .destructive) { [weak self] _ in
+            Task {
+                do {
+                    try await self?.core.moveAside()
+                    AppCore.localChange()
+                    SyncController.shared.syncSoon(after: 0)
+                } catch {
+                    self?.showError(error, title: "Could not move the database aside")
+                }
+            }
+        })
+        present(alert, animated: true)
     }
 
     private func show(_ rows: [Row]) {

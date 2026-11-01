@@ -10,9 +10,15 @@ final class SyncSettings: @unchecked Sendable {
     static let standard = SyncSettings(defaults: .standard, keychain: Keychain(service: "app.inza.ios.sync"))
 
     let defaults: UserDefaults
-    let keychain: Keychain
+    let keychain: SecretStore
+    /// The credential as last set in this process. A renewed OAuth
+    /// credential carries a new refresh token and the old one stops
+    /// working; when the keychain refuses the write (or cannot be read
+    /// while the phone is locked), this copy keeps sync signed in.
+    private var current: Credential?
+    private let lock = NSLock()
 
-    init(defaults: UserDefaults, keychain: Keychain) {
+    init(defaults: UserDefaults, keychain: SecretStore) {
         self.defaults = defaults
         self.keychain = keychain
     }
@@ -35,8 +41,20 @@ final class SyncSettings: @unchecked Sendable {
     }
 
     var credential: Credential? {
-        get { keychain.data("token").flatMap { try? JSONDecoder().decode(Credential.self, from: $0) } }
-        set { keychain.set(newValue.flatMap { try? JSONEncoder().encode($0) }, for: "token") }
+        get {
+            lock.lock()
+            defer { lock.unlock() }
+            if current == nil { current = keychain.data("token").flatMap { try? JSONDecoder().decode(Credential.self, from: $0) } }
+            return current
+        }
+        set {
+            lock.lock()
+            defer { lock.unlock() }
+            current = newValue
+            if !keychain.set(newValue.flatMap { try? JSONEncoder().encode($0) }, for: "token") {
+                NSLog("Inza: the keychain refused the sign-in; it is kept until the app quits")
+            }
+        }
     }
 
     /// `server account`: one account on one server.

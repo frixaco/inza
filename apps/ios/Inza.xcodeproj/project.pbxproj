@@ -65,6 +65,7 @@
 		EC930B7FFFC577E92C741640 /* ServerSyncTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 176126A0E491A87B13868BC6 /* ServerSyncTests.swift */; };
 		EE22C85AFA1E473F9F4D9FFE /* DeckOptionsViewController.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4F56F87E7CE3042D77170D07 /* DeckOptionsViewController.swift */; };
 		EF2D8A0E350050122E95575B /* Text.swift in Sources */ = {isa = PBXBuildFile; fileRef = A98AE87D6BF56B25368F9188 /* Text.swift */; };
+		F170D40A25F18D580AF575DC /* DayWatch.swift in Sources */ = {isa = PBXBuildFile; fileRef = AF82B2702743B89C9D0C670E /* DayWatch.swift */; };
 		F4A1CB7874B067BCB7591DC5 /* Fixture.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0FA52EFD22259DA4019E65C5 /* Fixture.swift */; };
 		F5C0979C261BBAE5BCD5422A /* PerformanceTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0F49D0BBCE836D908FF61F05 /* PerformanceTests.swift */; };
 		FA4965062F193E51DC5AEBAF /* CoreFlowTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 528033974DAE8E39DCB81748 /* CoreFlowTests.swift */; };
@@ -141,6 +142,7 @@
 		A499D211F885361293DF493A /* LiveServerTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LiveServerTests.swift; sourceTree = "<group>"; };
 		A98AE87D6BF56B25368F9188 /* Text.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Text.swift; sourceTree = "<group>"; };
 		AF44175C40543660C84694A4 /* StressTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = StressTests.swift; sourceTree = "<group>"; };
+		AF82B2702743B89C9D0C670E /* DayWatch.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DayWatch.swift; sourceTree = "<group>"; };
 		B5EED000FC689184E8638480 /* Auth.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Auth.swift; sourceTree = "<group>"; };
 		B632153E4971C94EDBC51B5B /* HeavyCardTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HeavyCardTests.swift; sourceTree = "<group>"; };
 		B813F191F8439F51021ACFC7 /* SplitViewTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SplitViewTests.swift; sourceTree = "<group>"; };
@@ -322,6 +324,7 @@
 				2EF1CCFE353CCB21146A9CE0 /* AppCore.swift */,
 				EB6573E3039463AD2AEB73E3 /* CoreAPI.swift */,
 				99F44FF6BA224042B0309D16 /* CoreModels.swift */,
+				AF82B2702743B89C9D0C670E /* DayWatch.swift */,
 				218468EFE3498C35C9DCBD5E /* JSONValue.swift */,
 				01F2E3D105FEAB632EE7A65E /* StudySession.swift */,
 			);
@@ -608,6 +611,7 @@
 				CE1AADF6645AC25E65A292DE /* CoreMathRenderer.swift in Sources */,
 				2F9F4B6FA058DEC81D1EF464 /* CoreMediaProvider.swift in Sources */,
 				11D14D86A24FB9D90D669FE6 /* CoreModels.swift in Sources */,
+				F170D40A25F18D580AF575DC /* DayWatch.swift in Sources */,
 				5C0D1CB5454082336625FA19 /* DeckListViewController.swift in Sources */,
 				EE22C85AFA1E473F9F4D9FFE /* DeckOptionsViewController.swift in Sources */,
 				4476E00B287ED6FEC62224F7 /* Feedback.swift in Sources */,
@@ -641,7 +645,7 @@
 /* Begin PBXTargetDependency section */
 		75C60E6C2A18BDB6B60C84BA /* PBXTargetDependency */ = {
 			isa = PBXTargetDependency;
-			productRef = "TEMP_6DF16E51-68F9-49E4-AA67-12FBB29C5942" /* InzaCardView */;
+			productRef = "TEMP_23BE0D8C-98B5-49C6-ADDE-F5A0C7462500" /* InzaCardView */;
 		};
 		96A46E9B55A9B880CD508EE5 /* PBXTargetDependency */ = {
 			isa = PBXTargetDependency;
@@ -956,7 +960,7 @@
 			isa = XCSwiftPackageProductDependency;
 			productName = InzaCardView;
 		};
-		"TEMP_6DF16E51-68F9-49E4-AA67-12FBB29C5942" /* InzaCardView */ = {
+		"TEMP_23BE0D8C-98B5-49C6-ADDE-F5A0C7462500" /* InzaCardView */ = {
 			isa = XCSwiftPackageProductDependency;
 			productName = InzaCardView;
 		};

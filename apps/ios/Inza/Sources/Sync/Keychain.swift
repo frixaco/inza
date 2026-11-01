@@ -3,7 +3,13 @@
 import Foundation
 import Security
 
-struct Keychain: Sendable {
+/// Where the sign-in secret is kept (the keychain; a failing store in tests).
+protocol SecretStore: Sendable {
+    func data(_ account: String) -> Data?
+    @discardableResult func set(_ data: Data?, for account: String) -> Bool
+}
+
+struct Keychain: SecretStore {
     let service: String
 
     private func query(_ account: String) -> [String: Any] {

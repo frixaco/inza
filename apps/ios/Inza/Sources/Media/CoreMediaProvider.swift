@@ -52,7 +52,9 @@ final class CoreMediaProvider: NSObject, CardMediaProvider {
         if let local = await core.media(sha256: info.sha256) { return local }
         guard let transport = await sync.transport() else { return nil }
         let sha = info.sha256
-        return (try? await core.run { try $0.fetchMedia(http: transport, sha256: sha) }) ?? nil
+        // On the transfer connection: a large file on a slow network
+        // does not hold up study.
+        return (try? await core.transfers.run { try $0.fetchMedia(http: transport, sha256: sha) }) ?? nil
     }
 
     @objc private func retryWaiting() {
