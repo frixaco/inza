@@ -4,6 +4,7 @@ import android.content.Context
 import androidx.test.core.app.ApplicationProvider
 import dev.inza.app.account.Account
 import dev.inza.app.core.Core
+import dev.inza.app.core.DueCounts
 import dev.inza.app.core.Grade
 import dev.inza.app.core.ImportChoices
 import dev.inza.app.media.MediaRepository
@@ -75,19 +76,23 @@ class StudySessionTest {
         assertEquals("the counts are the queue's", core.queue(deck).counts, session.counts)
     }
 
-    /** The app's own wiring: the deck list's counts see an answer at once. */
+    /**
+     * The app's wiring: the screens read on one connection, and sync writes
+     * on its own. The deck list's counts see what the other connection
+     * committed (an answer pulled from another device), with no restart.
+     */
     @Test
-    fun theDeckListCountsFollowAnAnswer() = runBlocking<Unit> {
+    fun theDeckListSeesAnAnswerTheSyncConnectionCommitted() = runBlocking<Unit> {
         val context = ApplicationProvider.getApplicationContext<Context>()
         val graph = AppGraph(context, Account(context))
         try {
             val core = graph.core
             val deck = core.applyImport(core.prepareImport(System.getProperty("inza.sampleDeck")!!), ImportChoices()).deckId
             val before = core.summaries().first.single { it.deck.id == deck }.counts
-            core.answer(core.next(deck).second!!.cardId, Grade.Good, 1_000, deck)
+            val other = Core(AccountStore.open(File(context.filesDir, "account/${graph.database}").absolutePath))
+            other.answer(other.next(deck).second!!.cardId, Grade.Again, 1_000, deck)
             val after = core.summaries().first.single { it.deck.id == deck }.counts
-            assertEquals(before.new - 1, after.new)
-            assertEquals(core.queue(deck).counts, after)
+            assertEquals(DueCounts(new = before.new - 1, learning = before.learning + 1, review = before.review), after)
         } finally {
             graph.close()
         }

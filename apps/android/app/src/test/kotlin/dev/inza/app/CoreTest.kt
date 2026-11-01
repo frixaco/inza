@@ -68,15 +68,17 @@ class CoreTest {
         val pkg = core.prepareImport(sample)
         val first = core.previewImport(pkg, ImportChoices())
         assertEquals(TargetMode.New, first.target.mode)
-        assertTrue(first.added.isNotEmpty())
-        assertTrue(first.cards.new.size >= first.added.size)
+        // DECK_DESIGN §13: six notes; kaishi-0002-私 has a reverse card, so seven cards.
+        assertEquals(SAMPLE_NOTES, first.added.toSet())
+        assertEquals(7, first.cards.new.size)
 
         val deckId = core.applyImport(pkg, ImportChoices()).deckId
         val again = core.previewImport(core.prepareImport(sample), ImportChoices())
         assertEquals(TargetMode.Update, again.target.mode)
         assertEquals(listOf(deckId), again.target.candidates.map { it.id })
         assertTrue(again.added.isEmpty())
-        assertEquals(first.added.size, again.unchanged.size)
+        assertEquals(SAMPLE_NOTES, again.unchanged.toSet())
+        assertEquals(7, again.cards.kept.size)
 
         // Separate keeps the stored deck and adds a second one.
         val separate = ImportChoices(target = ImportChoices.Target(TargetChoice.Separate))
@@ -95,8 +97,10 @@ class CoreTest {
 
         val front = core.show(entry.cardId, back = false)
         assertEquals(deckId, front.deckId)
-        val back = core.show(entry.cardId, back = true)
-        assertTrue(back.card.answer.isNotEmpty() || back.card.front.isNotEmpty())
+        // New cards follow the package order: the first note is oxygen, whose answer is O.
+        assertEquals("$deckId:oxygen", front.noteKey)
+        assertTrue(front.card.answer.isEmpty())
+        assertTrue(core.show(entry.cardId, back = true).card.answer.isNotEmpty())
 
         val answers = core.previewAnswers(entry.cardId)
         assertTrue(answers.easy.schedule.intervalDays >= answers.good.schedule.intervalDays)
@@ -182,12 +186,13 @@ class CoreTest {
         val row = core.search(SearchQuery(deck = deckId, text = "oxygen")).rows.first()
         val stored = core.note(row.noteKey)
         try {
-            core.editNote(row.noteKey, editedNote(stored.note, mapOf("prompt" to listOf("")), ""))
-            fail("A prompt_response note without a prompt was saved")
+            // Well-formed, but `class` is outside the HTML allowlist (DECK_DESIGN §6).
+            core.editNote(row.noteKey, editedNote(stored.note, mapOf("prompt" to listOf("<span class=\"x\">O?</span>")), ""))
+            fail("A prompt with a class attribute was saved")
         } catch (e: Exception) {
             val error = e.toUserError()
-            assertTrue("kind ${error.kind}: ${error.message}", error.kind == "deck" || error.kind == "invalid")
-            assertTrue(error.message.isNotBlank())
+            assertEquals(error.message, "deck", error.kind)
+            assertTrue("${error.problems}", error.problems.any { "prompt" in it.toString() })
         }
         assertEquals(stored.note, core.note(row.noteKey).note)
     }
@@ -217,8 +222,8 @@ class CoreTest {
 
         val stats = core.stats(deckId, 7)
         assertEquals(7, stats.forecast.size)
-        assertTrue(stats.totalCards > 0)
-        assertEquals(stats.totalCards, stats.newCards)
+        assertEquals(7, stats.totalCards)
+        assertEquals(7, stats.newCards)
     }
 
     @Test
@@ -230,11 +235,19 @@ class CoreTest {
         assertEquals(listOf(deckId), core.decks().map { it.id })
     }
 
+    /** An export keeps every ID (DECK_DESIGN §11, source of truth): imported again, it updates the same deck and changes nothing. */
     @Test
-    fun exportWritesAZip() = runBlocking<Unit> {
+    fun anExportImportsAgainAsTheSameDeckUnchanged() = runBlocking<Unit> {
         val deckId = importSample()
-        val zip = core.exportZip(deckId, includePersonal = false)
-        // A ZIP starts with the local file header signature.
-        assertEquals(listOf(0x50, 0x4B, 0x03, 0x04), zip.take(4).map { it.toInt() and 0xFF })
+        val zip = File(dir, "export.zip").apply { writeBytes(core.exportZip(deckId, includePersonal = false)) }
+        val again = core.previewImport(core.prepareImport(zip.absolutePath), ImportChoices())
+        assertEquals(TargetMode.Update, again.target.mode)
+        assertEquals(deckId, again.target.deckId)
+        assertEquals(SAMPLE_NOTES, again.unchanged.toSet())
+        assertTrue(again.added.isEmpty() && again.changed.isEmpty() && again.missing.isEmpty())
+    }
+
+    private companion object {
+        val SAMPLE_NOTES = setOf("oxygen", "kaishi-0002-私", "wa-topic", "de-tisch", "rust-move", "rust-borrow-scope")
     }
 }
