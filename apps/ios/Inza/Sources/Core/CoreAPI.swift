@@ -121,13 +121,18 @@ extension AppCore {
         return try Self.decode(AnswerResult.self, json)
     }
 
+    /// What `undo` would take back, if anything.
     func undoLabel() async -> String? {
-        try? await call("undo_label", as: String?.self)
+        try? await call("own_undo_label", as: String?.self)
     }
 
-    /// Undoes the last change; returns its label (`Answer` for a review).
+    /// Undoes this app's last change (`undo_own`); returns its label
+    /// (`Answer` for a review). Only changes of the main connection count:
+    /// sync and media run on `transfers`. When anything changed the
+    /// account after that change, nothing is undone and the error has
+    /// the kind `undo_blocked`.
     func undo() async throws -> String {
-        try await run { try $0.undo() }
+        try await run { try $0.undoOwn() }
     }
 
     // MARK: Cards and notes

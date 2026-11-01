@@ -35,6 +35,8 @@ final class StudySession {
         case buried
         case suspended
         case undone(String)
+        /// Undo refused: the account changed after this app's last change.
+        case undoBlocked
     }
 
     let core: AppCore
@@ -44,6 +46,8 @@ final class StudySession {
     /// The grades of this session's answers, oldest first. Undo removes
     /// the last one.
     private var grades: [Int] = []
+    /// Whether undo would take back a change of this app (the core's
+    /// `undo_own`); never another writer's.
     private(set) var canUndo = false
     private var busy = false
 
@@ -136,14 +140,19 @@ final class StudySession {
         }
     }
 
-    /// Undoes the last change (usually the last answer) and shows the card
-    /// the core picks next, which is the undone card.
+    /// Undoes this app's last change (usually the last answer) and shows
+    /// the card the core picks next, which is the undone card. When the
+    /// account changed after it, the core refuses and nothing changes.
     func undo() async throws {
         try await change {
-            let label = try await $0.undo()
-            // The core labels an undone review "Answer" (crates/core study.rs).
-            if label == "Answer", !self.grades.isEmpty { self.grades.removeLast() }
-            self.onNotice?(.undone(label))
+            do {
+                let label = try await $0.undo()
+                // The core labels an undone review "Answer" (crates/core study.rs).
+                if label == "Answer", !self.grades.isEmpty { self.grades.removeLast() }
+                self.onNotice?(.undone(label))
+            } catch let InzaError.Failed(kind, _, _) where kind == "undo_blocked" {
+                self.onNotice?(.undoBlocked)
+            }
             return nil
         }
     }

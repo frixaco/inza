@@ -36,6 +36,30 @@ final class StudySessionTests: XCTestCase {
         XCTAssertEqual(session.answered, 1)
     }
 
+    /// Undo takes back only this app's own change. After another writer
+    /// changed the account (here the transfer connection, which sync and
+    /// media use), the core refuses: the answer and the other change both
+    /// stay, and undo is off.
+    func testUndoRefusesAfterAnotherWriter() async throws {
+        let session = StudySession(core: core, decks: ["example/kaishi"])
+        var notices: [StudySession.Notice] = []
+        session.onNotice = { notices.append($0) }
+        try await session.start()
+        try await session.reveal(typed: [:])
+        try await session.answer(3)
+        XCTAssertTrue(session.canUndo)
+        let next = try XCTUnwrap(session.current).entry.cardId
+        let args = try AppCore.json(["cards": [next], "suspended": true])
+        _ = try await core.transfers.run { try $0.call(op: "suspend", argsJson: args) }
+
+        try await session.undo()
+        XCTAssertEqual(notices, [.undoBlocked])
+        XCTAssertEqual(session.answered, 1)
+        XCTAssertFalse(session.canUndo)
+        let counts = try await core.queue(decks: []).counts
+        XCTAssertEqual(counts.new, 5, "7 new cards: one answered, one suspended, and neither undone")
+    }
+
     /// The unit tests' host app holds no account and no sign-in of the app
     /// (the simulator keeps those of the last UI test run), shows no
     /// screen, and so never syncs or refreshes anything during a test.

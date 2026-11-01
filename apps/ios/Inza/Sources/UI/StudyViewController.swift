@@ -198,6 +198,7 @@ final class StudyViewController: UIViewController {
         case .buried: "Card buried until tomorrow."
         case .suspended: "Card suspended. Browse can unsuspend it."
         case let .undone(label): "Undone: \(label.lowercased())."
+        case .undoBlocked: "Not undone: the account changed after your last change here."
         }
         notice.show(text)
     }
