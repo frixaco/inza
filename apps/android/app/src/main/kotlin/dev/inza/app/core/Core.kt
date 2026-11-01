@@ -155,12 +155,17 @@ class Core(
         decode(AnswerResult.serializer(), answer(cardId, grade.number.toUByte(), ms, filter(deck)))
     }
 
-    /** Undoes the last operation and returns its label, such as `Answer card`. */
-    suspend fun undo(): String = write("undo") { undo() }
+    /**
+     * Undoes this connection's last operation (`undo_own`) and returns its
+     * label, such as `Answer`. Only the screens write on this connection.
+     * When another connection committed after it, nothing changes and the
+     * error has the kind [UNDO_BLOCKED].
+     */
+    suspend fun undo(): String = write("undo") { undoOwn() }
 
-    /** The label of the operation [undo] would undo, or null. */
+    /** The label of the operation [undo] would undo, or null when it would refuse. */
     suspend fun undoLabel(): String? = read("undoLabel") {
-        (AppJson.parseToJsonElement(op("undo_label")) as? JsonPrimitive)?.takeIf { it.isString }?.content
+        (AppJson.parseToJsonElement(op("own_undo_label")) as? JsonPrimitive)?.takeIf { it.isString }?.content
     }
 
     suspend fun suspendCards(ids: List<String>, suspended: Boolean) = write("suspendCards") {

@@ -30,6 +30,7 @@ import dev.inza.app.AppGraph
 import dev.inza.app.BuildConfig
 import dev.inza.app.account.ThemeChoice
 import dev.inza.app.core.AppJson
+import dev.inza.app.core.userMessage
 import dev.inza.app.ui.components.LocalHardwareKeyboard
 import dev.inza.app.ui.components.LocalNoticeSpace
 import dev.inza.app.ui.components.NoticeBar
@@ -226,8 +227,11 @@ class ScreenContext(
     /**
      * A notice for a change just made, with Undo. The undo runs in the
      * graph's scope: the screen or dialog that made the change may be gone.
+     * An undo that the core refuses says why.
      */
-    fun notifyUndoable(text: String) = notify(Notice(text, "Undo" to { graph.scope.launch { runCatching { graph.core.undo() } } }))
+    fun notifyUndoable(text: String) = notify(
+        Notice(text, "Undo" to { graph.scope.launch { runCatching { graph.core.undo() }.onFailure { notify(it.userMessage()) } } }),
+    )
 }
 
 @Composable

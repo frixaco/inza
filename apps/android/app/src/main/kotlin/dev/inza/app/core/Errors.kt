@@ -37,6 +37,9 @@ const val STORAGE_FULL = "storage_full"
 /** [UserError.kind] of an account database that is not a database or has malformed pages. */
 const val DAMAGED = "damaged"
 
+/** [UserError.kind] of an undo that the core refused: another connection changed the account after this one's last change. */
+const val UNDO_BLOCKED = "undo_blocked"
+
 private fun String.saysDiskFull() = lowercase().let { "disk is full" in it || "no space left" in it || "enospc" in it }
 
 /** The core's own message (not the binding's debug text), or the platform's. */
@@ -51,6 +54,7 @@ fun Throwable.toUserError(): UserError = when (this) {
             sqlite && message.saysDiskFull() -> UserError(STORAGE_FULL, DISK_FULL)
             sqlite && ("not a database" in message || "malformed" in message) ->
                 UserError(DAMAGED, "The account's database on this device is damaged.")
+            kind == UNDO_BLOCKED -> UserError(UNDO_BLOCKED, "Not undone: the account changed after your last change here.")
             else -> UserError(kind, message, parsed?.problems.orEmpty())
         }
     }
