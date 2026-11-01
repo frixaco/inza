@@ -259,11 +259,10 @@ fn complete_group(
     now: i64,
 ) -> SResult<Outcome> {
     let members = tx.group_members(group)?;
-    let foreign = members.iter().find(|m| !allowed.contains(&m.id.device));
     // Each member with its own server time: the clock guard (§7) compares
     // a member's device time with the time the server stored it, not with
-    // the time its group completes.
-    let mut all: Vec<(Seq, Arc<[u8]>, i64)> = Vec::new();
+    // the time its group completes. The last event comes last.
+    let mut all: Vec<Member> = Vec::with_capacity(members.len() + 1);
     for m in &members {
         let b = m.bytes.clone().ok_or_else(|| {
             ServerError::Internal(Error::Storage("pending member without body".into()))
@@ -271,76 +270,98 @@ fn complete_group(
         all.push((m.seq, b, m.server_time));
     }
     all.push((seq, Arc::from(bytes), now));
+    let foreign = members.iter().find(|m| !allowed.contains(&m.id.device));
     tx.savepoint()?;
-    let mut outs: Vec<(EventId, Outcome)> = Vec::new();
-    let mut failure = foreign.map(|m| {
-        format!(
+    let applied = match foreign {
+        Some(m) => Err(format!(
             "group member {:?} is under a device ID that the sender does not hold",
             m.id
-        )
-    });
-    for (mseq, b, stored) in all.iter().filter(|_| failure.is_none()) {
+        )),
+        None => apply_members(hooks, tx, &all, seq, now)?,
+    };
+    let mut outs = match applied {
+        Ok(outs) => {
+            tx.release_savepoint()?;
+            outs
+        }
+        Err(reason) => {
+            tx.rollback_to_savepoint()?;
+            reject_members(hooks, tx, &all, &reason, seq, now)?
+        }
+    };
+    let (_, mut end) = outs.pop().expect("the last event is a member");
+    end.group = outs
+        .into_iter()
+        .map(|(id, o)| GroupOutcome::new(id.device, env.id.device, id.seq, o))
+        .collect();
+    Ok(end)
+}
+
+/// A member of a group: its `seq`, its bytes, and the server time when it
+/// was stored.
+type Member = (Seq, Arc<[u8]>, i64);
+
+/// Decides and applies every member of a complete group, in order, at the
+/// version `seq` of its last event. `Err(reason)` at the first member that
+/// does not decode or is rejected; the caller rolls back what applied.
+fn apply_members(
+    hooks: &Hooks,
+    tx: &mut impl ServerTx,
+    all: &[Member],
+    seq: Seq,
+    now: i64,
+) -> SResult<Result<Vec<(EventId, Outcome)>, String>> {
+    let mut outs = Vec::with_capacity(all.len());
+    for (mseq, b, stored) in all {
         let ev = match Event::decode(b) {
             Ok(ev) => ev,
-            Err(e) => {
-                failure = Some(format!("malformed group member: {e}"));
-                break;
-            }
+            Err(e) => return Ok(Err(format!("malformed group member: {e}"))),
         };
         let out = decide(tx, hooks, &ev, b.len(), *stored)?;
         if let Some(r) = out.rejection() {
-            failure = Some(format!("group member {} rejected: {r}", ev.id.seq));
-            break;
+            return Ok(Err(format!("group member {} rejected: {r}", ev.id.seq)));
         }
         apply_tracked(hooks, tx, now, |t| {
             crate::state::apply_event(t, &ev, &out, Version::Seq(seq), *mseq)
         })?;
         outs.push((ev.id, out));
     }
-    let members_of = |outs: Vec<(EventId, Outcome)>| -> Vec<GroupOutcome> {
-        outs.into_iter()
-            .map(|(id, o)| GroupOutcome::new(id.device, env.id.device, id.seq, o))
-            .collect()
-    };
-    let mut end = match failure {
-        Some(reason) => {
-            tx.rollback_to_savepoint()?;
-            let mut outs = Vec::new();
-            for (mseq, b, stored) in &all {
-                // A review is never rejected (§9.5): it changes no deck,
-                // so it applies on its own.
-                if let Some(ev) = Event::decode(b).ok().filter(|ev| ev.kind() == Kind::Review) {
-                    let out = decide(tx, hooks, &ev, b.len(), *stored)?;
-                    apply_tracked(hooks, tx, now, |t| {
-                        crate::state::apply_event(t, &ev, &out, Version::Seq(seq), *mseq)
-                    })?;
-                    outs.push((ev.id, out));
-                    continue;
-                }
-                let env = Event::decode_envelope(b)?;
-                apply_tracked(hooks, tx, now, |t| {
-                    t.add_rejection(&Rejection {
-                        event: env.id,
-                        seq: *mseq,
-                        kind: env.kind,
-                        reason: reason.clone(),
-                    })
-                })?;
-                outs.push((env.id, Outcome::rejected(reason.clone())));
-            }
-            let mut end = outs
-                .pop()
-                .map_or_else(|| Outcome::rejected(reason), |(_, o)| o);
-            end.group = members_of(outs);
-            return Ok(end);
+    Ok(Ok(outs))
+}
+
+/// Rejects every member of a group for `reason` (§5.3), except its
+/// reviews: a review is never rejected (§9.5) and changes no deck, so it
+/// applies on its own.
+fn reject_members(
+    hooks: &Hooks,
+    tx: &mut impl ServerTx,
+    all: &[Member],
+    reason: &str,
+    seq: Seq,
+    now: i64,
+) -> SResult<Vec<(EventId, Outcome)>> {
+    let mut outs = Vec::with_capacity(all.len());
+    for (mseq, b, stored) in all {
+        if let Some(ev) = Event::decode(b).ok().filter(|ev| ev.kind() == Kind::Review) {
+            let out = decide(tx, hooks, &ev, b.len(), *stored)?;
+            apply_tracked(hooks, tx, now, |t| {
+                crate::state::apply_event(t, &ev, &out, Version::Seq(seq), *mseq)
+            })?;
+            outs.push((ev.id, out));
+            continue;
         }
-        None => {
-            tx.release_savepoint()?;
-            outs.pop().map(|(_, o)| o).unwrap_or_default()
-        }
-    };
-    end.group = members_of(outs);
-    Ok(end)
+        let env = Event::decode_envelope(b)?;
+        apply_tracked(hooks, tx, now, |t| {
+            t.add_rejection(&Rejection {
+                event: env.id,
+                seq: *mseq,
+                kind: env.kind,
+                reason: reason.to_string(),
+            })
+        })?;
+        outs.push((env.id, Outcome::rejected(reason)));
+    }
+    Ok(outs)
 }
 
 /// Processes one new event with the next `seq` (§8.3 step 4, last case).
