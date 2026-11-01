@@ -82,6 +82,43 @@ final class ServerSyncTests: XCTestCase {
         }
     }
 
+    /// Sync runs on the transfer connection and pulls another device's
+    /// change, which is not a change of this app: undo still takes back
+    /// the learner's last answer.
+    func testUndoAfterASyncTakesBackTheAnswer() async throws {
+        let account = "ios-undo-\(UUID().uuidString)"
+        let a = try await device("a", account: account)
+        let deck = try await importSample(into: a.core)
+        try await a.sync.sync()
+        let b = try await device("b", account: account)
+        try await b.sync.sync()
+
+        let session = StudySession(core: a.core, decks: [deck])
+        var notices: [StudySession.Notice] = []
+        session.onNotice = { notices.append($0) }
+        try await session.start()
+        try await session.reveal(typed: [:])
+        try await session.answer(3)
+        try await a.sync.sync()
+        let key = "example/kaishi:oxygen"
+        let view = try await b.core.note(key: key)
+        var note = try XCTUnwrap(view["note"])
+        note["prompt"] = [["html": "Edited on B"]]
+        try await b.core.editNote(key: key, note: note)
+        try await b.sync.sync()
+        try await a.sync.sync()
+        let pulled = try await a.core.note(key: key)
+        XCTAssertEqual(pulled["note"]?["prompt"]?.editableHTML, "Edited on B", "A pulled B's edit")
+        let label = await a.core.undoLabel()
+        XCTAssertEqual(label, "Answer", "a pulled change does not take undo away")
+
+        try await session.undo()
+        XCTAssertEqual(notices, [.undone("Answer")])
+        XCTAssertEqual(session.answered, 0)
+        let new = try await a.core.queue(decks: [deck]).counts.new
+        XCTAssertEqual(new, 7)
+    }
+
     /// SYNC §10: B has the note before A uploaded the image. The card shows
     /// a placeholder; after the next sync, the image appears.
     func testImageAppearsAfterItsBlobIsUploaded() async throws {

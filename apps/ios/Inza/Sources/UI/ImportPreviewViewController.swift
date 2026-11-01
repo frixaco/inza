@@ -24,6 +24,30 @@ final class ImportPreviewViewController: ScrollingFormViewController {
 
     required init?(coder: NSCoder) { fatalError() }
 
+    /// Reads and validates the package at `url` off the main thread, then
+    /// shows its preview over `presenter`. Nothing is written until the
+    /// learner applies it; `onApplied` gets the deck ID. `scoped`: a URL
+    /// from the document picker, readable only while it is accessed.
+    static func present(packageAt url: URL, scoped: Bool, from presenter: UIViewController,
+                        onApplied: @escaping (String) -> Void) {
+        let accessing = scoped && url.startAccessingSecurityScopedResource()
+        let reading = UIAlertController(title: "Reading the package…", message: url.lastPathComponent, preferredStyle: .alert)
+        presenter.present(reading, animated: true)
+        Task { [weak presenter] in
+            defer { if accessing { url.stopAccessingSecurityScopedResource() } }
+            do {
+                let package = try await AppCore.shared.prepareImport(path: url.path)
+                reading.dismiss(animated: true) {
+                    let nav = UINavigationController(rootViewController: ImportPreviewViewController(package: package, onApplied: onApplied))
+                    nav.modalPresentationStyle = .formSheet
+                    presenter?.present(nav, animated: true)
+                }
+            } catch {
+                reading.dismiss(animated: true) { presenter?.showError(error, title: "Could not import the package") }
+            }
+        }
+    }
+
     override func viewDidLoad() {
         super.viewDidLoad()
         navigationItem.leftBarButtonItem = UIBarButtonItem(systemItem: .cancel, primaryAction: UIAction { [weak self] _ in

@@ -35,9 +35,13 @@ final class AppCore: @unchecked Sendable {
     private let queue = DispatchQueue(label: "app.inza.core", qos: .userInitiated)
     private var opened: AccountStore?
 
-    /// Application Support/Inza/account.sqlite
+    /// Application Support/Inza/account.sqlite; in the unit tests' host
+    /// app a database of its own in the temporary folder (the app's own
+    /// one holds the account of the last UI test).
     static var databaseURL: URL {
-        let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+        let base = TestHost.isActive
+            ? FileManager.default.temporaryDirectory.appendingPathComponent("TestHost", isDirectory: true)
+            : FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
         return base.appendingPathComponent("Inza", isDirectory: true).appendingPathComponent("account.sqlite")
     }
 

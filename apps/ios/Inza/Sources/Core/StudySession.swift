@@ -28,13 +28,15 @@ final class StudySession {
         var revealed: Bool { back != nil }
     }
 
-    /// What happened to the answered card, for a short notice.
+    /// What happened, for a short notice.
     enum Notice: Equatable {
         case leechSuspended
         case leechTagged
         case buried
         case suspended
         case undone(String)
+        /// Undo refused: the account changed after this app's last change.
+        case undoBlocked
     }
 
     let core: AppCore
@@ -44,6 +46,8 @@ final class StudySession {
     /// The grades of this session's answers, oldest first. Undo removes
     /// the last one.
     private var grades: [Int] = []
+    /// Whether undo would take back a change of this app (the core's
+    /// `undo_own`); never another writer's.
     private(set) var canUndo = false
     private var busy = false
 
@@ -70,23 +74,21 @@ final class StudySession {
     }
 
     /// Shows the next card. `answered`: the result of an answer, which
-    /// already holds the next card and the counts; the queue (which reads
-    /// every card of the filter) is read again only when it has none.
+    /// already holds the next card and the counts. Without one (or when it
+    /// has no next card, to know when a learning card comes back) the
+    /// queue is read.
     private func load(after answered: AnswerResult? = nil) async throws {
         canUndo = await core.undoLabel() != nil
         if let answered, let next = answered.next {
             counts = answered.counts
-            let front = try await core.show(card: next.cardId, back: false)
-            state = .card(Current(entry: next, front: front, shownAt: Date()))
-            onChange?()
-            return
+            return try await show(next)
         }
         let queue = try await core.queue(decks: decks)
         counts = queue.counts
-        let id = try await core.nextCard(decks: decks)
-        let entry = id.flatMap { id in (queue.learning + queue.main).first { $0.cardId == id } }
-            ?? id.map { QueueEntry(cardId: $0, noteId: "", deckId: "", kind: .review, dueMs: nil) }
-        guard let entry else {
+        // The core picks the next card from this queue; with no card in it
+        // there is none, and one call less.
+        let next = queue.learning.isEmpty && queue.main.isEmpty ? nil : try await core.nextCard(decks: decks)
+        guard let next else {
             let soonest = queue.learning.compactMap(\.dueMs).min()
             state = .done(nextLearningAt: soonest.map {
                 Date(timeIntervalSince1970: TimeInterval($0) / 1000 - TimeInterval(queue.learnAheadSecs))
@@ -94,6 +96,10 @@ final class StudySession {
             onChange?()
             return
         }
+        try await show(next)
+    }
+
+    private func show(_ entry: QueueEntry) async throws {
         let front = try await core.show(card: entry.cardId, back: false)
         state = .card(Current(entry: entry, front: front, shownAt: Date()))
         onChange?()
@@ -123,57 +129,69 @@ final class StudySession {
 
     /// Grades the revealed card (1 Again … 4 Easy) and moves on.
     func answer(_ grade: Int) async throws {
-        guard let c = current, c.revealed, !busy, (1...4).contains(grade) else { return }
-        busy = true
-        defer { busy = false }
-        // A long pause (the learner left the phone) is not answer time.
-        let duration = min(Int(Date().timeIntervalSince(c.shownAt) * 1000), 60_000)
-        let result = try await core.answer(card: c.entry.cardId, grade: grade, durationMs: duration, decks: decks)
-        grades.append(grade)
-        if result.leeched { onNotice?(result.suspended ? .leechSuspended : .leechTagged) }
-        AppCore.localChange()
-        try await load(after: result)
+        guard let c = current, c.revealed, (1...4).contains(grade) else { return }
+        try await change {
+            // A long pause (the learner left the phone) is not answer time.
+            let duration = min(Int(Date().timeIntervalSince(c.shownAt) * 1000), 60_000)
+            let result = try await $0.answer(card: c.entry.cardId, grade: grade, durationMs: duration, decks: self.decks)
+            self.grades.append(grade)
+            if result.leeched { self.onNotice?(result.suspended ? .leechSuspended : .leechTagged) }
+            return result
+        }
     }
 
-    /// Undoes the last change (usually the last answer) and shows the card
-    /// the core picks next, which is the undone card.
+    /// Undoes this app's last change (usually the last answer) and shows
+    /// the card the core picks next, which is the undone card. When the
+    /// account changed after it, the core refuses and nothing changes.
     func undo() async throws {
-        guard !busy else { return }
-        busy = true
-        defer { busy = false }
-        let label = try await core.undo()
-        // The core labels an undone review "Answer" (crates/core study.rs).
-        if label == "Answer", !grades.isEmpty { grades.removeLast() }
-        onNotice?(.undone(label))
-        AppCore.localChange()
-        try await load()
+        try await change {
+            do {
+                let label = try await $0.undo()
+                // The core labels an undone review "Answer" (crates/core study.rs).
+                if label == "Answer", !self.grades.isEmpty { self.grades.removeLast() }
+                self.onNotice?(.undone(label))
+            } catch let InzaError.Failed(kind, _, _) where kind == "undo_blocked" {
+                self.onNotice?(.undoBlocked)
+            }
+            return nil
+        }
     }
 
     /// Buries the card on screen until tomorrow.
     func buryCurrent() async throws {
         guard let card = current?.entry.cardId else { return }
-        try await change(notice: .buried) { try await $0.bury(cards: [card]) }
+        try await change {
+            try await $0.bury(cards: [card])
+            self.onNotice?(.buried)
+            return nil
+        }
     }
 
     /// Suspends the card on screen.
     func suspendCurrent() async throws {
         guard let card = current?.entry.cardId else { return }
-        try await change(notice: .suspended) { try await $0.suspend(cards: [card]) }
+        try await change {
+            try await $0.suspend(cards: [card])
+            self.onNotice?(.suspended)
+            return nil
+        }
     }
 
-    private func change(notice: Notice, _ body: (AppCore) async throws -> Void) async throws {
+    /// One change at a time: runs `body`, tells the screens and sync, and
+    /// shows the next card (from the answer result, if `body` answered).
+    private func change(_ body: (AppCore) async throws -> AnswerResult?) async throws {
         guard !busy else { return }
         busy = true
         defer { busy = false }
-        try await body(core)
-        onNotice?(notice)
+        let answered = try await body(core)
         AppCore.localChange()
-        try await load()
+        try await load(after: answered)
     }
 
-    /// After a sync or an edit elsewhere: new counts, the card again with
-    /// new content when it is still on its front, or the next card when the
-    /// session was done. A revealed card is left alone.
+    /// After a sync, an edit elsewhere, or a new study day: new counts and
+    /// the same card while it is still due or revealed (what the learner
+    /// typed stays), else the next card; when the session was done, the
+    /// next card if one is due now.
     func refresh() async throws {
         guard !busy else { return }
         switch state {

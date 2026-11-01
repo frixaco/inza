@@ -271,10 +271,9 @@ final class DeckOptionsViewController: ScrollingFormViewController {
         let deck = deck
         Task {
             do {
-                let data = try await AppCore.shared.exportZip(deck: deck.id, includePersonal: personal)
                 let name = (deck.packageId ?? deck.id).replacingOccurrences(of: "/", with: "-")
                 let url = FileManager.default.temporaryDirectory.appendingPathComponent("\(name).zip")
-                try data.write(to: url, options: .atomic)
+                try await AppCore.shared.exportZip(deck: deck.id, includePersonal: personal, to: url)
                 let share = UIActivityViewController(activityItems: [url], applicationActivities: nil)
                 share.popoverPresentationController?.sourceView = view
                 share.popoverPresentationController?.sourceRect = CGRect(x: view.bounds.midX, y: view.bounds.midY, width: 1, height: 1)

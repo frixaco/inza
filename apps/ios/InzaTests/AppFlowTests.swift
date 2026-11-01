@@ -178,7 +178,7 @@ final class AppFlowTests: XCTestCase {
 
         for personal in [false, true] {
             let zip = dir.appendingPathComponent("export-\(personal).zip")
-            try await core.exportZip(deck: "example/kaishi", includePersonal: personal).write(to: zip)
+            try await core.exportZip(deck: "example/kaishi", includePersonal: personal, to: zip)
             let other = makeCore(in: dir, name: "other-\(personal).sqlite")
             let deck = try await other.applyImport(try prepareImport(path: zip.path))
             XCTAssertEqual(deck, "example/kaishi")
@@ -188,6 +188,15 @@ final class AppFlowTests: XCTestCase {
             XCTAssertEqual(saved?["prompt"]?.editableHTML, "Edited before the export?", "the stored deck, not the package")
             XCTAssertEqual(saved?["personal"]?.editableHTML, personal ? "O as in oxygen" : nil)
         }
+
+        // A failed export leaves no file behind, also not a partial one.
+        let failed = dir.appendingPathComponent("missing.zip")
+        do {
+            try await core.exportZip(deck: "no/such-deck", includePersonal: false, to: failed)
+            XCTFail("exported a deck that does not exist")
+        } catch {}
+        let left = try FileManager.default.contentsOfDirectory(atPath: dir.path).filter { $0.hasPrefix("missing") }
+        XCTAssertEqual(left, [])
     }
 
     func testNotePreviewStripsMarkup() {

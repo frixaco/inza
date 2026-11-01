@@ -66,9 +66,20 @@ extension AppCore {
         return all.filter { $0["status"]?.string == "archived" }
     }
 
-    /// The deck as a ZIP package with every ID kept.
-    func exportZip(deck: String, includePersonal: Bool) async throws -> Data {
-        try await run { try $0.exportZip(deckId: deck, includePersonal: includePersonal) }
+    /// Writes the deck as a ZIP package with every ID kept to `url`. The
+    /// core streams it to the file, media blob by blob, so a large deck is
+    /// never whole in memory; on the transfer connection, so a long export
+    /// does not hold up study. A failed export leaves no file at `url`.
+    func exportZip(deck: String, includePersonal: Bool, to url: URL) async throws {
+        let partial = url.appendingPathExtension("partial")
+        do {
+            try await transfers.run { _ = try $0.exportZipFile(deckId: deck, includePersonal: includePersonal, path: partial.path) }
+            try? FileManager.default.removeItem(at: url)
+            try FileManager.default.moveItem(at: partial, to: url)
+        } catch {
+            try? FileManager.default.removeItem(at: partial)
+            throw error
+        }
     }
 
     // MARK: Import
@@ -99,9 +110,8 @@ extension AppCore {
     }
 
     /// The card the core shows next for `decks`, if any is due.
-    func nextCard(decks: [String]) async throws -> String? {
-        let filter = try Self.json(["decks": decks])
-        return try await run { try $0.nextCard(filterJson: filter) }
+    func nextCard(decks: [String]) async throws -> QueueEntry? {
+        try await call("next_card", ["filter": ["decks": decks]])
     }
 
     func show(card: String, back: Bool) async throws -> ShownCard {
@@ -122,13 +132,18 @@ extension AppCore {
         return try Self.decode(AnswerResult.self, json)
     }
 
+    /// What `undo` would take back, if anything.
     func undoLabel() async -> String? {
-        try? await call("undo_label", as: String?.self)
+        try? await call("own_undo_label", as: String?.self)
     }
 
-    /// Undoes the last change; returns its label (`Answer` for a review).
+    /// Undoes this app's last change (`undo_own`); returns its label
+    /// (`Answer` for a review). Only changes of the main connection count:
+    /// sync and media run on `transfers`. When anything changed the
+    /// account after that change, nothing is undone and the error has
+    /// the kind `undo_blocked`.
     func undo() async throws -> String {
-        try await run { try $0.undo() }
+        try await run { try $0.undoOwn() }
     }
 
     // MARK: Cards and notes
