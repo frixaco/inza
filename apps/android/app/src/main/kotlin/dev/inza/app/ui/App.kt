@@ -116,8 +116,13 @@ class Nav {
     fun <T : Any> retain(key: Any, create: () -> T): T =
         retained.getOrPut(stack.lastIndex to key, create) as T
 
+    /** Drops the retained state of routes that left; state that holds resources ([AutoCloseable]) is closed. */
     private fun forgetAbove(size: Int) {
-        retained.keys.removeAll { it.first >= size }
+        val gone = retained.entries.filter { it.key.first >= size }
+        for ((key, value) in gone) {
+            retained.remove(key)
+            (value as? AutoCloseable)?.close()
+        }
     }
 
     /** The routes, for the activity's saved state; an import of a picked file is left out (its file grant ends with the process). */
