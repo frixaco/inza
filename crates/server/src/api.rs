@@ -239,12 +239,10 @@ async fn call_op(
             return ops.undo(&account).await;
         }
         let op2 = op.clone();
-        let (v, changes) = ops
-            .write(&account, Source::Api, &op, move |s| {
-                Ok(inza_core::api::call(s, &op2, &args)?)
-            })
-            .await?;
-        Ok(json!({"result": v, "changes": changes}))
+        ops.write(&account, Source::Api, &op, move |s| {
+            Ok(inza_core::api::call(s, &op2, &args)?)
+        })
+        .await
     };
     match ops.once(&c.account, key.as_deref(), &op, run).await {
         Ok(v) => Json(v).into_response(),

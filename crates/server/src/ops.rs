@@ -23,9 +23,16 @@
 //!   per account and key, and a repeated call returns it unchanged;
 //! - **confirmation tokens** (`confirm_tokens`) for actions that destroy
 //!   review history: a dry run returns a token that the real call passes.
+//!
+//! A write's undo entry, the undone mark of the entry that it undoes, and
+//! its idempotency result go into the transaction of its events
+//! ([`AppState::write`]): they commit together or not at all, so a crash
+//! never leaves events without their entry or result (a retry would write
+//! them again), nor an entry marked undone without the events that undo it.
 
 use std::collections::HashMap;
 use std::future::Future;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
@@ -41,9 +48,10 @@ use inza_sync::types::{AccountId, Seq, blake3_hash, hex};
 use serde_json::{Value, json};
 use sqlx_core::query::query;
 use sqlx_core::row::Row;
-use sqlx_postgres::Postgres;
+use sqlx_postgres::{PgRow, Postgres};
 
 use crate::app::{AppState, parse_hash};
+use crate::db::PgQuery;
 use crate::now_ms;
 
 /// Working stores kept in memory (accounts). Older ones are dropped.
@@ -54,6 +62,10 @@ pub const CONFIRM_TTL_MS: i64 = 10 * 60 * 1000;
 /// A claim on an idempotency key that was not renewed for this long
 /// belongs to an instance that died during the write; another call takes
 /// it over. The default of [`Timeouts::idempotency_claim`](crate::config::Timeouts).
+///
+/// Claim times (`idempotency.created_at`) come from the database clock,
+/// `(extract(epoch FROM now()) * 1000)::bigint` in a statement of its own,
+/// so instances whose clocks differ agree on when a claim is stale.
 pub const CLAIM_STALE_MS: i64 = 5 * 60 * 1000;
 
 /// How long the result of a write stays stored for its idempotency key.
@@ -65,28 +77,29 @@ pub const IDEMPOTENCY_KEEP_MS: i64 = 7 * 24 * 3600 * 1000;
 /// a large table is never locked for long.
 const IDEMPOTENCY_DELETE_BATCH: i64 = 1000;
 
-/// Deletes the idempotency rows made before `before`, in batches. Returns
-/// how many.
+/// Deletes the idempotency rows made more than `keep_ms` ago by the
+/// database clock, in batches. Returns how many.
 ///
 /// A claim in progress is never older than [`CLAIM_STALE_MS`] (its call
 /// renews it; after that, another call takes it over and moves
-/// `created_at` to its own time), so
-/// with `before` at least that far back, an old claim is a dead one. Rows
-/// that another statement holds are skipped, and each row is checked
-/// again when it is deleted, so a claim taken over meanwhile stays.
+/// `created_at` to its own time), so with `keep_ms` longer than that, an
+/// old claim is a dead one. Rows that another statement holds are
+/// skipped, and each row is checked again when it is deleted, so a claim
+/// taken over meanwhile stays.
 pub async fn delete_old_idempotency(
     pool: &sqlx_postgres::PgPool,
-    before: i64,
+    keep_ms: i64,
 ) -> Result<u64, sqlx_core::Error> {
     let mut n = 0;
     loop {
         let deleted = query::<Postgres>(
             "DELETE FROM idempotency WHERE (account_id, key) IN (
-               SELECT account_id, key FROM idempotency WHERE created_at < $1
+               SELECT account_id, key FROM idempotency
+               WHERE created_at < (extract(epoch FROM now()) * 1000)::bigint - $1
                LIMIT $2 FOR UPDATE SKIP LOCKED)
-             AND created_at < $1",
+             AND created_at < (extract(epoch FROM now()) * 1000)::bigint - $1",
         )
-        .bind(before)
+        .bind(keep_ms)
         .bind(IDEMPOTENCY_DELETE_BATCH)
         .execute(pool)
         .await?
@@ -106,6 +119,55 @@ enum Claim {
     Running(String),
     /// A stored result: `(tool, result)`.
     Done(String, Value),
+}
+
+/// The claim that a keyed call holds on its key ([`CoreOps::once`]).
+struct Held {
+    key: String,
+    owner: String,
+    /// The call's write stored the result with its events.
+    stored: AtomicBool,
+}
+
+impl Held {
+    /// `sql` on this claim's row: `$1` account, `$2` key, `$3` owner.
+    fn bind(&self, account: &AccountId, sql: &'static str) -> PgQuery<'static> {
+        query::<Postgres>(sql)
+            .bind(account.0.clone())
+            .bind(self.key.clone())
+            .bind(self.owner.clone())
+    }
+
+    /// Stores `result` while this call holds the claim (1 row, else 0).
+    fn store_result(&self, account: &AccountId, result: &Value) -> PgQuery<'static> {
+        self.bind(
+            account,
+            "UPDATE idempotency SET result = $4
+             WHERE account_id = $1 AND key = $2 AND owner = $3 AND result = ''",
+        )
+        .bind(result.to_string())
+    }
+}
+
+tokio::task_local! {
+    /// The claim of the keyed call that runs in this task, for
+    /// [`CoreOps::commit_rows`].
+    static CLAIM: Arc<Held>;
+}
+
+/// Why [`CoreOps::commit_rows`] rolled its write back.
+enum Abort {
+    /// Another call undid the entry first.
+    UndoTaken,
+    /// The idempotency claim is no longer this call's.
+    ClaimLost,
+}
+
+/// Marks the undo entry `id` undone.
+fn mark_undone(id: i64) -> crate::db::PgQuery<'static> {
+    query::<Postgres>("UPDATE undo_log SET undone_at = $2 WHERE id = $1 AND undone_at IS NULL")
+        .bind(id)
+        .bind(now_ms())
 }
 
 fn used_for_other(key: &str, used_for: &str) -> OpError {
@@ -139,6 +201,9 @@ pub enum OpError {
     Invalid(String),
     /// The server rejected the events (§9.5), with the reasons.
     Rejected(Vec<String>),
+    /// Another call took over this call's idempotency claim while it ran;
+    /// nothing was written. A retry with the key gets that call's result.
+    ClaimLost,
     Server(ServerError),
 }
 
@@ -189,6 +254,9 @@ impl OpError {
             OpError::Rejected(r) => {
                 json!({"kind": "rejected", "message": format!("the server rejected the change: {}", r.join("; ")), "reasons": r})
             }
+            OpError::ClaimLost => {
+                json!({"kind": "retry", "message": "another call with this idempotency key took over; nothing was written: call again with the same key for its result"})
+            }
             OpError::Server(ServerError::TooManyRequests { retry_after_ms }) => {
                 json!({"kind": "rate_limited", "message": "too many requests", "retry_after_ms": retry_after_ms})
             }
@@ -206,7 +274,7 @@ impl OpError {
                 CoreError::Invalid(_) | CoreError::Deck(_) | CoreError::NothingToUndo,
             )
             | OpError::Invalid(_) => StatusCode::UNPROCESSABLE_ENTITY,
-            OpError::Rejected(_) => StatusCode::CONFLICT,
+            OpError::Rejected(_) | OpError::ClaimLost => StatusCode::CONFLICT,
             OpError::Server(ServerError::TooManyRequests { .. }) => StatusCode::TOO_MANY_REQUESTS,
             _ => StatusCode::INTERNAL_SERVER_ERROR,
         }
@@ -282,6 +350,23 @@ impl CoreOps {
 
     pub fn state(&self) -> &AppState {
         &self.st
+    }
+
+    /// One statement on the pool, with the store's statement timeout.
+    /// Returns the rows affected.
+    async fn exec(&self, q: PgQuery<'_>) -> OpResult<u64> {
+        let store = self.st.store();
+        let r = store.bounded(q.execute(&store.pool)).await;
+        Ok(r.map_err(internal)?.rows_affected())
+    }
+
+    /// [`CoreOps::exec`] for a statement that returns at most one row.
+    async fn fetch(&self, q: PgQuery<'_>) -> OpResult<Option<PgRow>> {
+        let store = self.st.store();
+        store
+            .bounded(q.fetch_optional(&store.pool))
+            .await
+            .map_err(internal)
     }
 
     /// The write lock of an account (held across the idempotency check,
@@ -403,113 +488,175 @@ impl CoreOps {
         Ok(r.value)
     }
 
-    /// Writes the bodies of a run as the server device and records the
-    /// undo entry. Returns `None` when the run wrote nothing.
-    pub async fn commit<T>(
+    /// Writes the bodies of a run as the server device, with its undo
+    /// entry and the call's idempotency result in the same transaction
+    /// ([`CoreOps::commit_rows`]). Returns `{"result": value, "changes":
+    /// info}`; `changes` is null when the run wrote nothing.
+    pub async fn commit<T: serde::Serialize>(
         &self,
         account: &AccountId,
         source: Source,
         tool: &str,
-        ran: &mut Ran<T>,
-    ) -> OpResult<Option<WriteInfo>> {
-        let bodies = std::mem::take(&mut ran.bodies);
-        if bodies.is_empty() {
-            return Ok(None);
-        }
-        let n = bodies.len();
-        let out = self.st.write(account.clone(), bodies, n > 1).await?;
-        let mut info = WriteInfo {
-            events: n,
-            ..WriteInfo::default()
-        };
-        let mut applied = 0;
-        for (id, o) in &out {
-            let members = std::iter::once((*id, o))
-                .chain(o.group.iter().map(|g| (g.id(id.device), &g.outcome)));
-            for (eid, m) in members {
-                match &m.status {
-                    OutcomeStatus::Rejected(r) => info.rejected.push(r.clone()),
-                    OutcomeStatus::Applied => applied += 1,
-                    OutcomeStatus::Pending => {}
-                }
-                for c in &m.conflicts {
-                    info.conflicts.push(hex(&conflict_id(&eid, c.index).0));
-                }
-            }
-        }
-        if applied == 0 && !info.rejected.is_empty() {
-            return Err(OpError::Rejected(info.rejected));
-        }
-        if let Some((label, ops)) = ran.undo.take() {
-            let store = self.st.store();
-            let id: i64 = store
-                .bounded(
-                    query::<Postgres>(
-                        "INSERT INTO undo_log (account_id, label, ops, source, tool, created_at) VALUES ($1, $2, $3, $4, $5, $6) RETURNING id",
-                    )
-                    .bind(account.0.clone())
-                    .bind(label)
-                    .bind(ops)
-                    .bind(source.as_str())
-                    .bind(tool.to_string())
-                    .bind(now_ms())
-                    .fetch_one(&store.pool),
-                )
-                .await
-                .map_err(internal)?
-                .try_get(0)
-                .map_err(storage)?;
-            info.undo_id = Some(id);
-        }
-        Ok(Some(info))
+        ran: Ran<T>,
+    ) -> OpResult<Value> {
+        let value = serde_json::to_value(&ran.value)
+            .map_err(|e| OpError::Core(CoreError::Decode(e.to_string())))?;
+        let wrap = move |info| json!({"result": value, "changes": info});
+        let done = self
+            .commit_rows(account, source, tool, ran.bodies, ran.undo, None, wrap)
+            .await?;
+        Ok(done.expect("only an undo can find its entry taken"))
     }
 
-    /// Runs an operation and writes what it committed. The result is the
-    /// operation's value, with `changes` when it wrote.
+    /// Runs an operation and writes what it committed
+    /// ([`CoreOps::commit`]).
     pub async fn write<T: serde::Serialize + Send + 'static>(
         &self,
         account: &AccountId,
         source: Source,
         tool: &str,
         f: impl FnOnce(&mut Store) -> OpResult<T> + Send + 'static,
-    ) -> OpResult<(T, Option<WriteInfo>)> {
-        let mut ran = self.run(account, f).await?;
-        let info = self.commit(account, source, tool, &mut ran).await?;
-        Ok((ran.value, info))
+    ) -> OpResult<Value> {
+        let ran = self.run(account, f).await?;
+        self.commit(account, source, tool, ran).await
+    }
+
+    /// Writes `bodies` as the server device and, in the same transaction
+    /// ([`AppState::write`]): the undo entry `undo`, the undone mark of the
+    /// entry `undoes`, and the result of the call for its idempotency key
+    /// ([`CLAIM`]). `wrap` makes the result from what the write changed
+    /// (`None`: no bodies, nothing written).
+    ///
+    /// `Ok(None)`: another call undid the entry `undoes` first, and
+    /// nothing was written. When every event is rejected (§9.5), the
+    /// events are stored, and nothing else.
+    #[allow(clippy::too_many_arguments)]
+    async fn commit_rows(
+        &self,
+        account: &AccountId,
+        source: Source,
+        tool: &str,
+        bodies: Vec<Body>,
+        undo: Option<(String, Vec<u8>)>,
+        undoes: Option<i64>,
+        wrap: impl FnOnce(Option<WriteInfo>) -> Value + Send + 'static,
+    ) -> OpResult<Option<Value>> {
+        let claim = CLAIM.try_with(Arc::clone).ok();
+        if bodies.is_empty() {
+            // No events to commit with: the undone mark is enough.
+            if let Some(id) = undoes
+                && self.exec(mark_undone(id)).await? == 0
+            {
+                return Ok(None);
+            }
+            return Ok(Some(wrap(None)));
+        }
+        let n = bodies.len();
+        let (acc, tool, held) = (account.clone(), tool.to_string(), claim.clone());
+        let done = self
+            .st
+            .write(account.clone(), bodies, n > 1, move |tx, out| {
+                let mut info = WriteInfo {
+                    events: n,
+                    ..WriteInfo::default()
+                };
+                let mut applied = 0;
+                for (id, o) in out {
+                    let members = std::iter::once((*id, o))
+                        .chain(o.group.iter().map(|g| (g.id(id.device), &g.outcome)));
+                    for (eid, m) in members {
+                        match &m.status {
+                            OutcomeStatus::Rejected(r) => info.rejected.push(r.clone()),
+                            OutcomeStatus::Applied => applied += 1,
+                            OutcomeStatus::Pending => {}
+                        }
+                        for c in &m.conflicts {
+                            info.conflicts.push(hex(&conflict_id(&eid, c.index).0));
+                        }
+                    }
+                }
+                if let Some(id) = undoes {
+                    let open = tx.fetch_optional(
+                        query::<Postgres>(
+                            "SELECT 1 FROM undo_log WHERE id = $1 AND undone_at IS NULL FOR UPDATE",
+                        )
+                        .bind(id),
+                    )?;
+                    if open.is_none() {
+                        return Ok(Err(Abort::UndoTaken));
+                    }
+                }
+                if applied == 0 && !info.rejected.is_empty() {
+                    return Ok(Ok(Err(OpError::Rejected(info.rejected))));
+                }
+                if let Some(id) = undoes {
+                    tx.execute(mark_undone(id))?;
+                }
+                if let Some((label, ops)) = undo {
+                    let row = tx.fetch_optional(
+                        query::<Postgres>(
+                            "INSERT INTO undo_log (account_id, label, ops, source, tool, created_at) VALUES ($1, $2, $3, $4, $5, $6) RETURNING id",
+                        )
+                        .bind(acc.0.clone())
+                        .bind(label)
+                        .bind(ops)
+                        .bind(source.as_str())
+                        .bind(tool)
+                        .bind(now_ms()),
+                    )?;
+                    let id = row.map(|r| r.try_get::<i64, _>(0)).transpose();
+                    info.undo_id = id.map_err(crate::db::pg)?;
+                }
+                let result = wrap(Some(info));
+                if let Some(c) = &held
+                    && tx.execute(c.store_result(&acc, &result))? == 0
+                {
+                    return Ok(Err(Abort::ClaimLost));
+                }
+                Ok(Ok(Ok(result)))
+            })
+            .await?;
+        match done {
+            Ok((_, result)) => {
+                let result = result?;
+                if let Some(c) = claim {
+                    c.stored.store(true, Ordering::SeqCst);
+                }
+                Ok(Some(result))
+            }
+            Err(Abort::UndoTaken) => Ok(None),
+            Err(Abort::ClaimLost) => Err(OpError::ClaimLost),
+        }
     }
 
     /// Undoes the newest change through the API or MCP that is not undone
     /// yet. Returns its label and tool.
     ///
-    /// The entry is claimed in one statement (`FOR UPDATE SKIP LOCKED`),
-    /// so two server instances never undo the same change; if the undo
-    /// fails, the claim is given back.
+    /// The entry is marked undone in the transaction of the events that
+    /// undo it ([`CoreOps::commit_rows`]), which checks that it is not
+    /// undone yet. So two server instances never undo the same change: the
+    /// second one finds the entry taken, writes nothing, and undoes the
+    /// next entry.
     pub async fn undo(&self, account: &AccountId) -> OpResult<Value> {
-        let store = self.st.store();
-        let row = store
-            .bounded(
-                query::<Postgres>(
-                    "UPDATE undo_log SET undone_at = $2 WHERE id = (
-                       SELECT id FROM undo_log WHERE account_id = $1 AND undone_at IS NULL
-                       ORDER BY id DESC LIMIT 1 FOR UPDATE SKIP LOCKED)
-                     RETURNING id, label, ops, tool",
+        loop {
+            let row = self
+                .fetch(
+                    query::<Postgres>(
+                        "SELECT id, label, ops, tool FROM undo_log
+                         WHERE account_id = $1 AND undone_at IS NULL ORDER BY id DESC LIMIT 1",
+                    )
+                    .bind(account.0.clone()),
                 )
-                .bind(account.0.clone())
-                .bind(now_ms())
-                .fetch_optional(&store.pool),
-            )
-            .await
-            .map_err(internal)?;
-        let Some(row) = row else {
-            return Err(OpError::Core(CoreError::NothingToUndo));
-        };
-        let id: i64 = row.try_get(0).map_err(storage)?;
-        let label: String = row.try_get(1).map_err(storage)?;
-        let ops: Vec<u8> = row.try_get(2).map_err(storage)?;
-        let tool: String = row.try_get(3).map_err(storage)?;
-        let l2 = label.clone();
-        let done = async {
-            let mut ran = self
+                .await?;
+            let Some(row) = row else {
+                return Err(OpError::Core(CoreError::NothingToUndo));
+            };
+            let id: i64 = row.try_get(0).map_err(storage)?;
+            let label: String = row.try_get(1).map_err(storage)?;
+            let ops: Vec<u8> = row.try_get(2).map_err(storage)?;
+            let tool: String = row.try_get(3).map_err(storage)?;
+            let l2 = label.clone();
+            let ran = self
                 .run(account, move |s| {
                     s.device()
                         .connection()
@@ -521,27 +668,23 @@ impl CoreOps {
                     Ok(s.undo()?)
                 })
                 .await?;
-            ran.undo = None;
-            self.commit(account, Source::Api, "undo", &mut ran).await
-        }
-        .await;
-        let info = match done {
-            Ok(i) => i,
-            Err(e) => {
-                let r = store
-                    .bounded(
-                        query::<Postgres>("UPDATE undo_log SET undone_at = NULL WHERE id = $1")
-                            .bind(id)
-                            .execute(&store.pool),
-                    )
-                    .await;
-                if let Err(x) = r {
-                    tracing::warn!("undo: could not give back the claim of {id}: {x}");
-                }
-                return Err(e);
+            let wrap =
+                move |info| json!({"undone": label, "tool": tool, "undo_id": id, "changes": info});
+            let done = self
+                .commit_rows(
+                    account,
+                    Source::Api,
+                    "undo",
+                    ran.bodies,
+                    None,
+                    Some(id),
+                    wrap,
+                )
+                .await?;
+            if let Some(v) = done {
+                return Ok(v);
             }
-        };
-        Ok(json!({"undone": label, "tool": tool, "undo_id": id, "changes": info}))
+        }
     }
 
     // ---- idempotency ----
@@ -559,12 +702,17 @@ impl CoreOps {
     /// While the write runs, its claim is renewed every quarter of
     /// [`Timeouts::idempotency_claim`](crate::config::Timeouts); a claim
     /// that was not renewed for that long belongs to an instance that
-    /// died, and another call takes it over. The result is stored, and the
-    /// claim given back, only by the call that still owns it.
+    /// died, and another call takes it over.
+    ///
+    /// The result is stored in the transaction of the write's events
+    /// ([`CoreOps::commit_rows`]), only while this call still owns the
+    /// claim; else the write rolls back. So the events of a key are written
+    /// once, whatever crashes. A call that wrote no events stores its
+    /// result (or gives the claim back) after it ends.
     ///
     /// The call runs in its own task: a client that goes away does not
-    /// stop a write in the middle, so its result is still stored (and its
-    /// undo entry written) for the client's retry.
+    /// stop a write in the middle, so its result is still stored for the
+    /// client's retry.
     pub async fn once<F>(
         &self,
         account: &AccountId,
@@ -612,15 +760,21 @@ impl CoreOps {
                 }
             }
         };
+        let held = Arc::new(Held {
+            key: key.to_string(),
+            owner,
+            stored: AtomicBool::new(false),
+        });
         let stale = self.st.timeouts().idempotency_claim;
         let renew = async {
             let mut every = tokio::time::interval(stale / 4);
             every.tick().await;
             loop {
                 every.tick().await;
-                match self.renew_claim(account, key, &owner).await {
+                match self.renew_claim(account, &held).await {
                     Ok(true) => {}
-                    Ok(false) => tracing::error!(
+                    // The write fails at its commit ([`OpError::ClaimLost`]).
+                    Ok(false) => tracing::warn!(
                         "idempotency key {key}: the claim was taken over while its write runs"
                     ),
                     Err(e) => tracing::warn!("idempotency key {key}: renew: {e:?}"),
@@ -628,76 +782,61 @@ impl CoreOps {
             }
         };
         let result = tokio::select! {
-            r = f => r,
+            r = CLAIM.scope(held.clone(), f) => r,
             () = renew => unreachable!(),
         };
-        let stored = match &result {
+        if held.stored.load(Ordering::SeqCst) {
+            return result;
+        }
+        let done = match &result {
             Ok(r) if r.get("changes").is_some_and(|c| !c.is_null()) => {
-                self.store_result(account, key, &owner, r).await
+                self.store_result(account, &held, r).await
             }
-            _ => self.release_claim(account, key, &owner).await,
+            _ => self.release_claim(account, &held).await,
         };
-        if let Err(e) = stored {
+        if let Err(e) = done {
             tracing::warn!("idempotency key {key}: {e:?}");
         }
         result
     }
 
-    /// Claims a key, or reports the result or claim that holds it.
+    /// Claims a key, or reports the result or claim that holds it. A
+    /// claim that was not renewed for [`Timeouts::idempotency_claim`] by
+    /// the database clock is taken over.
+    ///
+    /// [`Timeouts::idempotency_claim`]: crate::config::Timeouts
     async fn claim(&self, account: &AccountId, key: &str, tool: &str) -> OpResult<Claim> {
-        let store = self.st.store();
-        let pool = &store.pool;
-        let now = now_ms();
         let owner = uuid::Uuid::new_v4().simple().to_string();
-        let mine = store
-            .bounded(
+        let stale = self.st.timeouts().idempotency_claim.as_millis() as i64;
+        let mine = self
+            .fetch(
                 query::<Postgres>(
                     "INSERT INTO idempotency (account_id, key, tool, result, created_at, owner)
-                     VALUES ($1, $2, $3, '', $4, $5) ON CONFLICT DO NOTHING",
+                     VALUES ($1, $2, $3, '', (extract(epoch FROM now()) * 1000)::bigint, $4)
+                     ON CONFLICT (account_id, key) DO UPDATE
+                       SET tool = EXCLUDED.tool, created_at = EXCLUDED.created_at, owner = EXCLUDED.owner
+                       WHERE idempotency.result = '' AND idempotency.created_at < EXCLUDED.created_at - $5
+                     RETURNING 1",
                 )
                 .bind(account.0.clone())
                 .bind(key.to_string())
                 .bind(tool.to_string())
-                .bind(now)
-                .bind(owner.to_string())
-                .execute(pool),
+                .bind(owner.clone())
+                .bind(stale),
             )
-            .await
-            .map_err(internal)?;
-        if mine.rows_affected() == 1 {
+            .await?;
+        if mine.is_some() {
             return Ok(Claim::Mine(owner));
         }
-        let stale = self.st.timeouts().idempotency_claim.as_millis() as i64;
-        let taken = store
-            .bounded(
-                query::<Postgres>(
-                    "UPDATE idempotency SET tool = $3, created_at = $4, owner = $6
-                     WHERE account_id = $1 AND key = $2 AND result = '' AND created_at < $5",
-                )
-                .bind(account.0.clone())
-                .bind(key.to_string())
-                .bind(tool.to_string())
-                .bind(now)
-                .bind(now - stale)
-                .bind(owner.to_string())
-                .execute(pool),
-            )
-            .await
-            .map_err(internal)?;
-        if taken.rows_affected() == 1 {
-            return Ok(Claim::Mine(owner));
-        }
-        let row = store
-            .bounded(
+        let row = self
+            .fetch(
                 query::<Postgres>(
                     "SELECT tool, result FROM idempotency WHERE account_id = $1 AND key = $2",
                 )
                 .bind(account.0.clone())
-                .bind(key.to_string())
-                .fetch_optional(pool),
+                .bind(key.to_string()),
             )
-            .await
-            .map_err(internal)?;
+            .await?;
         // Released between the statements: try again.
         let Some(row) = row else {
             return Ok(Claim::Running(tool.to_string()));
@@ -712,87 +851,33 @@ impl CoreOps {
         Ok(Claim::Done(used_for, result))
     }
 
-    /// Renews a claim that `owner` still holds. `false`: it does not.
-    async fn renew_claim(&self, account: &AccountId, key: &str, owner: &str) -> OpResult<bool> {
-        let store = self.st.store();
-        let r = store
-            .bounded(
-                query::<Postgres>(
-                    "UPDATE idempotency SET created_at = $4
-                     WHERE account_id = $1 AND key = $2 AND owner = $3 AND result = ''",
-                )
-                .bind(account.0.clone())
-                .bind(key.to_string())
-                .bind(owner.to_string())
-                .bind(now_ms())
-                .execute(&store.pool),
-            )
-            .await
-            .map_err(internal)?;
-        Ok(r.rows_affected() == 1)
+    /// Renews a claim that this call still holds. `false`: it does not.
+    async fn renew_claim(&self, account: &AccountId, held: &Held) -> OpResult<bool> {
+        let n = self
+            .exec(held.bind(
+                account,
+                "UPDATE idempotency SET created_at = (extract(epoch FROM now()) * 1000)::bigint
+                 WHERE account_id = $1 AND key = $2 AND owner = $3 AND result = ''",
+            ))
+            .await?;
+        Ok(n == 1)
     }
 
-    /// Stores the result of a write, if `owner` still holds the key's
-    /// claim. A Postgres that is briefly away (a restart) gets a few more
-    /// tries, while the claim is still fresh: without the result, a retry
-    /// would run the write again.
-    async fn store_result(
-        &self,
-        account: &AccountId,
-        key: &str,
-        owner: &str,
-        result: &Value,
-    ) -> OpResult<()> {
-        let store = self.st.store();
-        let stale = self.st.timeouts().idempotency_claim;
-        let start = tokio::time::Instant::now();
-        let mut wait = std::time::Duration::from_millis(100);
-        loop {
-            let r = store
-                .bounded(
-                    query::<Postgres>(
-                        "UPDATE idempotency SET result = $4
-                         WHERE account_id = $1 AND key = $2 AND owner = $3 AND result = ''",
-                    )
-                    .bind(account.0.clone())
-                    .bind(key.to_string())
-                    .bind(owner.to_string())
-                    .bind(result.to_string())
-                    .execute(&store.pool),
-                )
-                .await;
-            match r {
-                Ok(r) if r.rows_affected() == 1 => return Ok(()),
-                Ok(_) => {
-                    return Err(invalid(
-                        "the claim was taken over during the write; its result is not stored",
-                    ));
-                }
-                Err(e) if start.elapsed() + wait >= stale / 2 => return Err(internal(e)),
-                Err(e) => {
-                    tracing::warn!("idempotency key {key}: storing the result: {e:?}");
-                    tokio::time::sleep(wait).await;
-                    wait = (wait * 2).min(std::time::Duration::from_secs(5));
-                }
-            }
-        }
+    /// Stores the result of a call that wrote no events, if it still holds
+    /// the claim. One try is enough: without the result, a retry runs the
+    /// call again, which writes nothing either.
+    async fn store_result(&self, account: &AccountId, held: &Held, result: &Value) -> OpResult<()> {
+        self.exec(held.store_result(account, result)).await?;
+        Ok(())
     }
 
-    async fn release_claim(&self, account: &AccountId, key: &str, owner: &str) -> OpResult<()> {
-        let store = self.st.store();
-        store
-            .bounded(
-                query::<Postgres>(
-                    "DELETE FROM idempotency
-                     WHERE account_id = $1 AND key = $2 AND owner = $3 AND result = ''",
-                )
-                .bind(account.0.clone())
-                .bind(key.to_string())
-                .bind(owner.to_string())
-                .execute(&store.pool),
-            )
-            .await
-            .map_err(internal)?;
+    async fn release_claim(&self, account: &AccountId, held: &Held) -> OpResult<()> {
+        self.exec(held.bind(
+            account,
+            "DELETE FROM idempotency
+             WHERE account_id = $1 AND key = $2 AND owner = $3 AND result = ''",
+        ))
+        .await?;
         Ok(())
     }
 
@@ -807,29 +892,19 @@ impl CoreOps {
     ) -> OpResult<String> {
         let token = format!("confirm-{}", uuid::Uuid::new_v4().simple());
         let now = now_ms();
-        let store = self.st.store();
-        store
-            .bounded(
-                query::<Postgres>("DELETE FROM confirm_tokens WHERE expires_at < $1")
-                    .bind(now)
-                    .execute(&store.pool),
+        self.exec(query::<Postgres>("DELETE FROM confirm_tokens WHERE expires_at < $1").bind(now))
+            .await?;
+        self.exec(
+            query::<Postgres>(
+                "INSERT INTO confirm_tokens (account_id, token, action, args_hash, expires_at) VALUES ($1, $2, $3, $4, $5)",
             )
-            .await
-            .map_err(internal)?;
-        store
-            .bounded(
-                query::<Postgres>(
-                    "INSERT INTO confirm_tokens (account_id, token, action, args_hash, expires_at) VALUES ($1, $2, $3, $4, $5)",
-                )
-                .bind(account.0.clone())
-                .bind(token.clone())
-                .bind(action.to_string())
-                .bind(args_hash.to_string())
-                .bind(now + CONFIRM_TTL_MS)
-                .execute(&store.pool),
-            )
-            .await
-            .map_err(internal)?;
+            .bind(account.0.clone())
+            .bind(token.clone())
+            .bind(action.to_string())
+            .bind(args_hash.to_string())
+            .bind(now + CONFIRM_TTL_MS),
+        )
+        .await?;
         Ok(token)
     }
 
@@ -842,9 +917,8 @@ impl CoreOps {
         action: &str,
         args_hash: &str,
     ) -> OpResult<()> {
-        let store = self.st.store();
-        let r = store
-            .bounded(
+        let used = self
+            .exec(
                 query::<Postgres>(
                     "DELETE FROM confirm_tokens WHERE account_id = $1 AND token = $2 AND action = $3 AND args_hash = $4 AND expires_at >= $5",
                 )
@@ -852,12 +926,10 @@ impl CoreOps {
                 .bind(token.to_string())
                 .bind(action.to_string())
                 .bind(args_hash.to_string())
-                .bind(now_ms())
-                .execute(&store.pool),
+                .bind(now_ms()),
             )
-            .await
-            .map_err(internal)?;
-        if r.rows_affected() == 0 {
+            .await?;
+        if used == 0 {
             return Err(invalid(
                 "the confirmation token is unknown, expired, or was made for other arguments, or what the call would delete changed since the dry run: call again without `confirm` for a new dry run",
             ));
