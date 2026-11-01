@@ -12,7 +12,7 @@ use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::*;
 use inza_core::render::{Side, TypedComparison};
 use inza_core::sched::{AllAnswers, DueCounts, Grade, QueueEntry, QueueEntryKind};
-use inza_core::{ShownCard, StudyFilter};
+use inza_core::{ShownCard, Store, StudyFilter};
 
 use crate::app::{Navigate, Route};
 use crate::card::{self, Ctx};
@@ -76,8 +76,26 @@ struct Revealed {
 enum Wait {
     /// The reveal waits for the back, read ahead.
     Back,
-    /// The answer is being saved, and the next card read.
-    Answer,
+    /// A store call runs ([`StudyView::run`]): an answer, a bury, an
+    /// undo, or the read of the card to show.
+    Store,
+}
+
+/// Which card a store call shows after it.
+enum Pick {
+    /// The next card of the queue.
+    Next,
+    /// This card (an undone card, the card on screen after an edit).
+    Card(QueueEntry),
+}
+
+/// The card a store call read for the screen.
+struct Next {
+    entry: Option<QueueEntry>,
+    front: Option<ShownCard>,
+    counts: DueCounts,
+    /// What undo takes back now (the core's `own_undo_label`).
+    undo: Option<String>,
 }
 
 /// A study key that came while the screen waited. Keys apply after the
@@ -120,11 +138,16 @@ pub struct StudyView {
     /// A change that failed (the disk is full, another program holds the
     /// database): the card stays, and the learner can try again.
     notice: Option<String>,
-    /// Reads of the core run off the main thread; meanwhile keys wait.
+    /// Store calls run off the main thread; meanwhile keys wait.
     wait: Option<Wait>,
     keys: Vec<Key>,
-    /// The answer being saved.
-    answering: Option<Task<()>>,
+    /// The store call in progress.
+    work: Option<Task<()>>,
+    /// A read of the queue counts after a sync.
+    counting: Option<Task<()>>,
+    /// False until the first card was read: the screen is blank, not
+    /// "Done for now".
+    loaded: bool,
     _subs: Vec<Subscription>,
 }
 
@@ -169,10 +192,12 @@ impl StudyView {
             notice: None,
             wait: None,
             keys: Vec::new(),
-            answering: None,
+            work: None,
+            counting: None,
+            loaded: false,
             _subs: subs,
         };
-        view.next(window, cx);
+        view.load(Pick::Next, window, cx);
         view
     }
 
@@ -283,78 +308,94 @@ impl StudyView {
         cx.notify();
     }
 
-    /// Shows the next card of the queue, or the end of the session. One
-    /// read of the queue gives both the card and the counts.
-    fn next(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let queue = self.state.read(cx).store().queue(&self.filter);
-        match queue {
-            Ok(q) => {
-                let entry = inza_core::sched::next_card(&q, format::now_ms());
-                self.show(entry, Some(q.counts), window, cx)
-            }
-            Err(e) => self.error = Some(format!("Inza could not read the queue: {e}")),
-        }
-    }
-
-    /// Shows a card. `counts`: the queue counts, when the caller has them
-    /// (each read of the queue reads every card).
-    fn show(
+    /// Runs a store call off the main thread, then shows the card it read.
+    /// Keys that come meanwhile wait and apply after it, in order. When
+    /// the call fails, the card stays and `fail` says why; when only the
+    /// read of the next card fails, the screen shows that error.
+    fn run<T: Send + 'static>(
         &mut self,
-        entry: Option<QueueEntry>,
-        counts: Option<DueCounts>,
+        work: impl FnOnce(&mut Store, &StudyFilter) -> inza_core::Result<(T, inza_core::Result<Next>)>
+        + Send
+        + 'static,
+        done: impl FnOnce(&mut Self, T, &mut Context<Self>) + 'static,
+        fail: impl FnOnce(&mut Self, inza_core::Error, &App) + 'static,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let read = {
-            let state = self.state.read(cx);
-            let mut store = state.store();
-            let counts = match counts {
-                Some(c) => Ok(c),
-                None => store.queue(&self.filter).map(|q| q.counts),
-            };
-            counts.and_then(|counts| {
-                let front = read_front(&mut store, entry.as_ref())?;
-                Ok((counts, front, store.undo_label().ok().flatten()))
+        let (store, filter) = (self.state.read(cx).store_handle(), self.filter.clone());
+        let job = cx
+            .background_executor()
+            .spawn(async move { work(&mut lock(&store), &filter) });
+        self.wait = Some(Wait::Store);
+        self.work = Some(cx.spawn_in(window, async move |this, cx| {
+            let r = job.await;
+            this.update_in(cx, |this, window, cx| {
+                this.work = None;
+                this.wait = None;
+                match r {
+                    Ok((t, next)) => {
+                        this.notice = None;
+                        done(this, t, cx);
+                        this.present(next, window, cx);
+                    }
+                    Err(e) => {
+                        fail(this, e, cx);
+                        cx.notify();
+                    }
+                }
+                this.replay_keys(window, cx);
             })
-        };
-        self.present(entry, read, window, cx);
+            .ok();
+        }));
+        cx.notify();
     }
 
-    /// Puts a card read from the store on screen: (counts, front, undo
-    /// label).
+    /// Shows a card, or the end of the session.
+    /// While a store call runs, nothing: it shows a card after it.
+    fn load(&mut self, pick: Pick, window: &mut Window, cx: &mut Context<Self>) {
+        if self.wait == Some(Wait::Store) {
+            return;
+        }
+        self.run(
+            move |store, filter| Ok(((), read_card(store, filter, pick))),
+            |_, (), _| {},
+            |_, _, _| {},
+            window,
+            cx,
+        );
+    }
+
+    /// Puts a card read from the store on screen.
     fn present(
         &mut self,
-        entry: Option<QueueEntry>,
-        read: inza_core::Result<(DueCounts, Option<ShownCard>, Option<String>)>,
+        next: inza_core::Result<Next>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         self.hint_open = false;
+        self.loaded = true;
         if self.wait == Some(Wait::Back) {
             // The card it waited for is gone (an edit, an undo).
             self.wait = None;
             self.keys.clear();
         }
-        let ours = self.state.read(cx).undo_is_ours();
-        let shown = read.map(|(counts, front, undo)| {
-            self.undo_label = undo.filter(|_| ours);
-            let images = self.state.update(cx, |state, cx| {
-                front
-                    .as_ref()
-                    .map(|f| state.card_images(f, cx))
-                    .unwrap_or_default()
-            });
-            (counts, front, images)
-        });
-        let (counts, front, images) = match shown {
-            Ok(x) => x,
+        let next = match next {
+            Ok(n) => n,
             Err(e) => {
-                self.error = Some(format!("Inza could not show the card: {e}"));
+                self.error = Some(self.state.read(cx).problem("show the card", &e));
                 return cx.notify();
             }
         };
-        self.counts = counts;
-        self.card = entry.zip(front).map(|(entry, front)| Shown {
+        self.error = None;
+        self.undo_label = next.undo;
+        self.counts = next.counts;
+        let images = self.state.update(cx, |state, cx| {
+            next.front
+                .as_ref()
+                .map(|f| state.card_images(f, cx))
+                .unwrap_or_default()
+        });
+        self.card = next.entry.zip(next.front).map(|(entry, front)| Shown {
             entry,
             front,
             front_images: images,
@@ -506,7 +547,7 @@ impl StudyView {
                     card.back = Some(back);
                 }
             }
-            Err(e) => self.notice = Some(format!("Inza could not show the answer: {e}")),
+            Err(e) => self.notice = Some(self.state.read(cx).problem("show the answer", &e)),
         }
         self.focus.focus(window, cx);
         cx.notify();
@@ -557,45 +598,27 @@ impl StudyView {
         };
         let ms = card.shown_at.elapsed().as_millis().min(MAX_ANSWER_MS) as u32;
         let entry = card.entry.clone();
-        let store = self.state.read(cx).store_handle();
-        let (id, filter) = (entry.card_id.clone(), self.filter.clone());
-        let work = cx.background_executor().spawn(async move {
-            let mut store = lock(&store);
-            let res = store.answer(&id, grade, ms, &filter)?;
-            // The answer is saved; a failure to read the next card is the
-            // screen's error, not the answer's.
-            let front = read_front(&mut store, res.next.as_ref())
-                .map(|front| (res.counts, front, store.undo_label().ok().flatten()));
-            Ok::<_, inza_core::Error>((res.next, front))
-        });
-        self.wait = Some(Wait::Answer);
-        self.answering = Some(cx.spawn_in(window, async move |this, cx| {
-            let r = work.await;
-            this.update_in(cx, |this, window, cx| {
-                this.answering = None;
-                this.wait = None;
-                match r {
-                    Ok((next, read)) => {
-                        this.notice = None;
-                        this.tally[grade.as_number() as usize - 1] += 1;
-                        this.steps.push(Step {
-                            label: "Answer",
-                            entry,
-                            grade: Some(grade),
-                        });
-                        this.state.update(cx, |s, cx| s.answered(cx));
-                        this.present(next, read, window, cx);
-                    }
-                    Err(e) => {
-                        this.notice = Some(format!("Inza could not save the answer: {e}"));
-                        cx.notify();
-                    }
-                }
-                this.replay_keys(window, cx);
-            })
-            .ok();
-        }));
-        cx.notify();
+        let id = entry.card_id.clone();
+        self.run(
+            move |store, filter| {
+                let res = store.answer(&id, grade, ms, filter)?;
+                // The answer is saved; a failure to read the next card is
+                // the screen's error, not the answer's.
+                Ok(((), finish(store, res.next, res.counts)))
+            },
+            move |this, (), cx| {
+                this.tally[grade.as_number() as usize - 1] += 1;
+                this.steps.push(Step {
+                    label: "Answer",
+                    entry,
+                    grade: Some(grade),
+                });
+                this.state.update(cx, |s, cx| s.answered(cx));
+            },
+            |this, e, cx| this.notice = Some(this.state.read(cx).problem("save the answer", &e)),
+            window,
+            cx,
+        );
     }
 
     /// Buries or suspends the card on screen, then shows the next one.
@@ -607,84 +630,85 @@ impl StudyView {
             return;
         };
         let ids = [entry.card_id.clone()];
-        let r = {
-            let state = self.state.read(cx);
-            let mut store = state.store();
-            if suspend {
-                store.suspend(&ids, true)
-            } else {
-                store.bury(&ids)
-            }
-        };
-        match r {
-            Ok(()) => {
-                self.notice = None;
-                self.steps.push(Step {
+        self.run(
+            move |store, filter| {
+                if suspend {
+                    store.suspend(&ids, true)?;
+                } else {
+                    store.bury(&ids)?;
+                }
+                Ok(((), read_card(store, filter, Pick::Next)))
+            },
+            move |this, (), cx| {
+                this.steps.push(Step {
                     label: if suspend { "Suspend" } else { "Bury" },
                     entry,
                     grade: None,
                 });
-                self.state.update(cx, |s, cx| s.changed(cx));
-                self.next(window, cx);
-            }
-            Err(e) => {
-                self.notice = Some(format!("Inza could not set the card aside: {e}"));
-                cx.notify();
-            }
-        }
+                this.state.update(cx, |s, cx| s.changed(cx));
+            },
+            |this, e, cx| this.notice = Some(this.state.read(cx).problem("set the card aside", &e)),
+            window,
+            cx,
+        );
     }
 
-    /// Undoes the last change. When it was this session's answer, bury, or
-    /// suspension, that card comes back.
+    /// Undoes the learner's last change in this app (the core's
+    /// `undo_own`). When it was this session's answer, bury, or
+    /// suspension, that card comes back; after another change, such as a
+    /// note edit, the card on screen shows as it is now. A change of
+    /// another program (another Inza window, the CLI) after it blocks
+    /// undo, so Z never takes back that change.
     pub fn undo(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.hold(Key::Undo) {
             return;
         }
-        if !self.state.read(cx).undo_is_ours() {
-            self.undo_label = None;
-            let theirs = self.state.read(cx).store().undo_label();
-            if !matches!(theirs, Ok(Some(_))) {
-                return;
-            }
-            self.notice = Some(
-                "Not undone: another program changed this account after your last change here, and undo takes back the newest change."
-                    .into(),
-            );
-            return cx.notify();
-        }
-        let r = self.state.read(cx).store().undo();
-        match r {
-            Ok(label) => {
-                self.notice = None;
-                self.state.update(cx, |s, cx| s.changed(cx));
-                match self.steps.pop_if(|s| s.label == label) {
-                    Some(step) => {
-                        if let Some(g) = step.grade {
-                            let n = &mut self.tally[g.as_number() as usize - 1];
-                            *n = n.saturating_sub(1);
-                        }
-                        self.show(Some(step.entry), None, window, cx);
-                    }
-                    // Another change, such as a note edit: show the card
-                    // as it is now.
-                    None => self.refresh_card(window, cx),
+        let step = self.steps.last().map(|s| (s.label, s.entry.clone()));
+        let shown = self.card.as_ref().map(|c| c.entry.clone());
+        self.run(
+            move |store, filter| {
+                let label = store.undo_own()?;
+                let pick = match step {
+                    Some((l, entry)) if l == label => Pick::Card(entry),
+                    _ => shown.map_or(Pick::Next, Pick::Card),
+                };
+                Ok((label, read_card(store, filter, pick)))
+            },
+            |this, label, cx| {
+                this.state.update(cx, |s, cx| s.changed(cx));
+                if let Some(step) = this.steps.pop_if(|s| s.label == label)
+                    && let Some(g) = step.grade
+                {
+                    let n = &mut this.tally[g.as_number() as usize - 1];
+                    *n = n.saturating_sub(1);
                 }
-            }
-            Err(inza_core::Error::NothingToUndo) => {}
-            Err(e) => {
-                self.notice = Some(format!("Inza could not undo: {e}"));
-                cx.notify();
-            }
-        }
+            },
+            |this, e, cx| {
+                this.undo_label = None;
+                match e {
+                    inza_core::Error::NothingToUndo => {}
+                    inza_core::Error::UndoBlocked => {
+                        this.notice = Some(
+                            "Not undone: another program changed this account after your last change here. Undo takes back only your own last change."
+                                .into(),
+                        )
+                    }
+                    e => this.notice = Some(this.state.read(cx).problem("undo", &e)),
+                }
+            },
+            window,
+            cx,
+        );
     }
 
     /// Shows the current card again from its front (after an edit or an
     /// undo); with no card, the next one.
     pub fn refresh_card(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        match self.card.as_ref().map(|c| c.entry.clone()) {
-            Some(entry) => self.show(Some(entry), None, window, cx),
-            None => self.next(window, cx),
-        }
+        let pick = self
+            .card
+            .as_ref()
+            .map_or(Pick::Next, |c| Pick::Card(c.entry.clone()));
+        self.load(pick, window, cx);
     }
 
     fn shown_side(&self) -> Option<&ShownCard> {
@@ -730,15 +754,32 @@ impl StudyView {
     }
 
     /// After a sync: a card may be due now, and the counts may differ.
+    /// The counts are read off the main thread: a read of the queue reads
+    /// every card, and a sync follows each push of another device.
     fn after_sync(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.wait == Some(Wait::Store) {
+            // The call in progress reads the card and the counts after it.
+            return;
+        }
         if self.card.is_none() {
-            return self.next(window, cx);
+            return self.load(Pick::Next, window, cx);
         }
-        let queue = self.state.read(cx).store().queue(&self.filter);
-        if let Ok(q) = queue {
-            self.counts = q.counts;
-            cx.notify();
-        }
+        let (store, filter) = (self.state.read(cx).store_handle(), self.filter.clone());
+        let read = cx
+            .background_executor()
+            .spawn(async move { lock(&store).queue(&filter).map(|q| q.counts) });
+        self.counting = Some(cx.spawn(async move |this, cx| {
+            let counts = read.await;
+            this.update(cx, |this, cx| {
+                this.counting = None;
+                // A store call that started meanwhile brings newer counts.
+                if let (Ok(c), None) = (counts, this.wait) {
+                    this.counts = c;
+                    cx.notify();
+                }
+            })
+            .ok();
+        }));
         // The note may have changed: read the back again.
         self.read_ahead(window, cx);
     }
@@ -796,9 +837,34 @@ impl StudyView {
     }
 }
 
+/// Reads the card a store call shows after it, with the queue counts.
+fn read_card(store: &mut Store, filter: &StudyFilter, pick: Pick) -> inza_core::Result<Next> {
+    let q = store.queue(filter)?;
+    let entry = match pick {
+        Pick::Next => inza_core::sched::next_card(&q, format::now_ms()),
+        Pick::Card(e) => Some(e),
+    };
+    finish(store, entry, q.counts)
+}
+
+/// The front of `entry` and the undo label, with counts the caller read.
+fn finish(
+    store: &mut Store,
+    entry: Option<QueueEntry>,
+    counts: DueCounts,
+) -> inza_core::Result<Next> {
+    let front = read_front(store, entry.as_ref())?;
+    Ok(Next {
+        entry,
+        front,
+        counts,
+        undo: store.own_undo_label().ok().flatten(),
+    })
+}
+
 /// The front of a card, if there is one.
 fn read_front(
-    store: &mut inza_core::Store,
+    store: &mut Store,
     entry: Option<&QueueEntry>,
 ) -> inza_core::Result<Option<ShownCard>> {
     entry
@@ -995,6 +1061,10 @@ impl Render for StudyView {
             ));
         }
         let Some(card) = &self.card else {
+            if !self.loaded {
+                // The first card is being read: no "Done for now" flash.
+                return root;
+            }
             return root.child(self.done_view(&p, cx));
         };
 
