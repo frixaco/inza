@@ -6,11 +6,16 @@
 //   changes, every 5 minutes while no live socket is open.
 // - Failures back off exponentially with full jitter (1 s base, 5 min cap),
 //   or as long as the server's Retry-After says.
+// - A sync round is a request the core makes and an answer the core
+//   applies (the live message, §8.7); the request itself runs here, so a
+//   slow or stuck server never holds up the database. Only what needs
+//   more (a snapshot, a repair, a new device ID) runs the core's own sync,
+//   whose requests block the worker (core.worker.ts).
 // - After a sync that reaches the head: media sync, then the live socket
 //   (`/v1/sync/live`). While it is open, every sync round (local changes
 //   included) is a socket message, and the core applies the server's
 //   pushes when they follow the device cursor. Anything the socket cannot
-//   finish falls back to one POST.
+//   finish falls back to `POST /v1/sync`.
 
 import { config, getToken, session } from './auth'
 import type { CoreFailure, SyncStatus, WorkerResponse } from './protocol'
@@ -20,8 +25,14 @@ const DEBOUNCE_MS = 2_000
 const PERIOD_MS = 5 * 60_000
 /** A live request without an answer in this time falls back to POST. */
 const LIVE_REPLY_MS = 15_000
+/** A `POST /v1/sync` (at most 1 MiB each way, §8.6) without an answer in
+ *  this time: the server counts as not reachable. */
+const POST_REPLY_MS = 30_000
 /** Socket rounds in a row that do not finish before a POST takes over. */
 const MAX_LIVE_ROUNDS = 3
+/** POST rounds in a row that do not finish before the core's own sync
+ *  takes over. */
+const MAX_POST_ROUNDS = 16
 /** A socket that brought nothing for this long gets a round of its own: a
  *  half-open socket (nothing comes back) then falls back to POST, so the
  *  device does not wait for pushes that never arrive. */
@@ -172,9 +183,12 @@ export class SyncLoop {
       const r = await this.overSocket()
       if (r !== null) return r
     }
-    let r = await this.sync(false)
-    // A token the server refuses: renew it once and try again.
-    if (!r.ok && r.error.status === 401) r = await this.sync(true)
+    let r = await this.overHttp()
+    if (!r) {
+      r = await this.sync(false)
+      // A token the server refuses: renew it once and try again.
+      if (!r.ok && r.error.status === 401) r = await this.sync(true)
+    }
     if (!r.ok) {
       this.failures++
       this.set(failedStatus(r.error, this.status))
@@ -250,6 +264,59 @@ export class SyncLoop {
     return null
   }
 
+  /** Sync rounds over `POST /v1/sync` that do not block the worker: the
+   *  core makes each request and applies its answer, as on the socket.
+   *  Null when the answer needs the core's own sync (a snapshot, a repair,
+   *  a new device ID), or after several rounds that did not finish. */
+  private async overHttp(): Promise<WorkerResponse | null> {
+    for (let round = 0; round < MAX_POST_ROUNDS; round++) {
+      const req = await this.worker('liveRequest')
+      if (!req.ok) return req
+      const body = req.value as ArrayBuffer
+      let res = await this.post(body, false)
+      // A token the server refuses: renew it once and try again.
+      if (!res.ok && res.error.status === 401) res = await this.post(body, true)
+      if (!res.ok) return { id: 0, ok: false, error: res.error }
+      const m = await this.worker('liveMessage', { bytes: res.body }, [res.body])
+      if (!m.ok) return m
+      const next = String(m.value)
+      if (next === 'done' || next === 'again') this.onChanged(['sync'])
+      if (next === 'again') continue
+      if (next !== 'done' && next !== 'backoff' && next !== 'blocked') return null
+      const report: Partial<SyncReport> = { done: next === 'done', backoff: next === 'backoff', blocked: next === 'blocked', unacked: next === 'done' ? 0 : this.status.unacked }
+      return { id: 0, ok: true, value: report }
+    }
+    return null
+  }
+
+  /** One `POST /v1/sync` with a body the core made (§12: zstd or plain
+   *  CBOR, told by the first bytes). */
+  private async post(body: ArrayBuffer, renew: boolean): Promise<{ ok: true; body: ArrayBuffer } | { ok: false; error: CoreFailure }> {
+    const token = await getToken(renew)
+    if (!token) return { ok: false, error: { kind: 'auth', message: 'Sign in again.', status: 401 } }
+    const b = new Uint8Array(body)
+    const zstd = b[0] === 0x28 && b[1] === 0xb5 && b[2] === 0x2f && b[3] === 0xfd
+    const stop = new AbortController()
+    const timer = setTimeout(() => stop.abort(new Error(`no answer in ${POST_REPLY_MS / 1000} s`)), POST_REPLY_MS)
+    try {
+      const r = await fetch(`${config.server}/v1/sync`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${token}`, 'Content-Type': `application/vnd.inza.sync+cbor${zstd ? '+zstd' : ''}` },
+        body,
+        signal: stop.signal,
+      })
+      const answer = await r.arrayBuffer()
+      if (r.status === 200) return { ok: true, body: answer }
+      const retry = r.headers.get('Retry-After')
+      const retryAfterMs = retry && /^\d+$/.test(retry) ? Number(retry) * 1000 : undefined
+      return { ok: false, error: { kind: 'http', message: `The server answered HTTP ${r.status}.`, status: r.status, retryAfterMs } }
+    } catch (e) {
+      return { ok: false, error: { kind: 'network', message: `The server cannot be reached: ${e instanceof Error ? e.message : String(e)}`, status: 0 } }
+    } finally {
+      clearTimeout(timer)
+    }
+  }
+
   private async sync(renew: boolean): Promise<WorkerResponse> {
     const token = await getToken(renew)
     if (!token) return { id: 0, ok: false, error: { kind: 'auth', message: 'Sign in again.', status: 401 } }
@@ -262,6 +329,8 @@ export class SyncLoop {
   private async media() {
     const c = (navigator as Navigator & { connection?: { type?: string; saveData?: boolean } }).connection
     const download = c && (c.saveData || c.type === 'cellular') ? 'none' : 'due_soon'
+    // The worker's requests carry the token it was given last.
+    if (!(await this.authorize())) return
     const r = await this.worker('syncMedia', { download })
     if (!r.ok) {
       console.warn('inza: media sync failed:', r.error.message)

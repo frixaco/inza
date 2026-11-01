@@ -47,15 +47,23 @@ interface HttpResult {
   retryAfterMs?: number
 }
 
+/** How long one blocking request may take: the worker, and so every
+ *  page, waits for it. Server requests carry at most 1 MiB (SYNC §8.6);
+ *  media files go to the object store and can be large. */
+const SERVER_TIMEOUT_MS = 30_000
+const MEDIA_TIMEOUT_MS = 120_000
+
 /** One blocking HTTP request for the core (crates/wasm, crate docs). An
  *  absolute URL is a presigned object-store URL (SYNC §10): it is sent as it
  *  is, without the JWT, and a PUT body has no `Content-Type`, which the
- *  signature does not cover. */
+ *  signature does not cover. A server that does not answer in time counts
+ *  as one that cannot be reached. */
 function request(method: string, path: string, contentType: string | null, range: string | null, body: Uint8Array): HttpResult {
   const absolute = path.startsWith('https://') || path.startsWith('http://')
   const xhr = new XMLHttpRequest()
   xhr.open(method, absolute ? path : server.base + path, false)
   xhr.responseType = 'arraybuffer'
+  xhr.timeout = absolute ? MEDIA_TIMEOUT_MS : SERVER_TIMEOUT_MS
   if (!absolute && server.token) xhr.setRequestHeader('Authorization', `Bearer ${server.token}`)
   if (!absolute && contentType) xhr.setRequestHeader('Content-Type', contentType)
   if (range) xhr.setRequestHeader('Range', range)

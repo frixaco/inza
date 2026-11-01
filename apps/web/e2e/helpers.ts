@@ -7,6 +7,14 @@ import { dirname, join, relative } from 'node:path'
 import { crc32, deflateSync } from 'node:zlib'
 import { type Browser, type BrowserContext, type Page, expect } from '@playwright/test'
 
+/** A promise a test settles when it wants: a route handler that awaits
+ *  `wait` is a server that does not answer until `release()`. */
+export function hang(): { wait: Promise<void>; release: () => void } {
+  let release!: () => void
+  const wait = new Promise<void>((ok) => (release = ok))
+  return { wait, release }
+}
+
 /** A unique account name per test, so tests share one server. */
 export function account(prefix: string): string {
   return `${prefix}-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 7)}`
