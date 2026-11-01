@@ -9,7 +9,7 @@ as they are; `src/styles.css` only adds app layout.
 
 | Path | What |
 |---|---|
-| `src/core/core.worker.ts` | The worker: `InzaStore.openOpfs` and every core operation. The core's media transfers and its own sync (snapshots, repairs) call a blocking `request`, done with synchronous XHR; every page waits for it, so it gives up after 30 s (server) or 120 s (object store). Absolute `http(s)://` paths are presigned media URLs: sent unchanged, without `Authorization`, `PUT` bodies without `Content-Type`. |
+| `src/core/core.worker.ts` | The worker: `InzaStore.openOpfs` and every core operation. Media runs in steps (`mediaSync`, `mediaFetch`): each step's requests go out with `fetch` (30 s to the server, 120 s to the object store), and the worker answers other operations while they wait. Only the core's own sync (a snapshot, a repair, a new device ID) uses a blocking `request`, done with synchronous XHR with the same timeouts. Absolute `http(s)://` paths are presigned media URLs: sent unchanged, without `Authorization`, `PUT` bodies without `Content-Type`. |
 | `src/core/client.ts` | One tab per origin holds the database (Web Lock `inza-db`); other tabs send operations to it over the `inza` BroadcastChannel (SYNC §9.4). A write whose holder closed before it answered fails with a message and is never sent again. A worker script that does not load is started again. |
 | `src/core/sync.ts` | When sync runs (SYNC §8.7, §8.8, §9.7): start, foreground, network back, 2 s after a change, every 5 min without a live socket, backoff with jitter or `Retry-After`. After a sync: media (`none` on cellular or Save-Data), then the WebSocket live channel `/v1/sync/live`. While the socket is open, sync rounds (local changes too) are socket messages; a snapshot, repair, new device ID, backoff or a missing answer falls back to `POST /v1/sync`. A `POST /v1/sync` round is the same core-made message sent with `fetch` from the tab (30 s timeout), so a slow server does not hold the database; only a snapshot, repair or new device ID runs the core's blocking sync. Waits use the monotonic clock. |
 | `src/sw.js` | The service worker: precaches the build (fonts on first use), so the app opens and changes screens offline. The build writes it to `dist/client/sw.js`. |
@@ -17,7 +17,7 @@ as they are; `src/styles.css` only adds app layout.
 | `src/core/storage.ts` | One OPFS database per account, persistent storage (SYNC §9.8), and the full-storage check. |
 | `src/core/errors.ts` | `CoreCallError` and the text each failure shows; `src/components/Notice.tsx` shows an error that stops a page or an action, with the core's problems. |
 | `src/core/perf.ts` | Worker call timings for `e2e/perf.spec.ts`, only with localStorage `inza.perf`. |
-| `src/lib/media.ts` | Media for a card: local blob first, else `fetchMedia` (one presigned GET), shown when it arrives. |
+| `src/lib/media.ts` | Media for a card: local blob first, else `fetchMedia` (the core's `mediaFetch` steps: one presigned GET), shown when it arrives. |
 | `src/components/CardView.tsx` | Draws the card tree (`crates/render/src/tree.rs`) as DOM. Math is the tree's sanitized MathML, drawn by the browser. |
 | `src/routes/` | Decks, study, import, browse (rows load 200 at a time as the list scrolls), note editor, conflicts, settings, deck options and export (`deck.$id.tsx`), stats. `⌘K` palette in `src/components/Palette.tsx`. |
 
