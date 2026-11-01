@@ -66,9 +66,20 @@ extension AppCore {
         return all.filter { $0["status"]?.string == "archived" }
     }
 
-    /// The deck as a ZIP package with every ID kept.
-    func exportZip(deck: String, includePersonal: Bool) async throws -> Data {
-        try await run { try $0.exportZip(deckId: deck, includePersonal: includePersonal) }
+    /// Writes the deck as a ZIP package with every ID kept to `url`. The
+    /// core streams it to the file, media blob by blob, so a large deck is
+    /// never whole in memory; on the transfer connection, so a long export
+    /// does not hold up study. A failed export leaves no file at `url`.
+    func exportZip(deck: String, includePersonal: Bool, to url: URL) async throws {
+        let partial = url.appendingPathExtension("partial")
+        do {
+            try await transfers.run { _ = try $0.exportZipFile(deckId: deck, includePersonal: includePersonal, path: partial.path) }
+            try? FileManager.default.removeItem(at: url)
+            try FileManager.default.moveItem(at: partial, to: url)
+        } catch {
+            try? FileManager.default.removeItem(at: partial)
+            throw error
+        }
     }
 
     // MARK: Import
