@@ -68,7 +68,7 @@ final class DeckListViewController: UITableViewController, UIDocumentPickerDeleg
         navigationItem.leftBarButtonItem = settings
 
         buildEmptyState()
-        for name in [AppCore.didChange, SyncController.didFinish] {
+        for name in [AppCore.didChange, SyncController.didFinish, DayWatch.didChange] {
             NotificationCenter.default.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
                 // Only a list on screen reloads; the other one (the app has
                 // a list for compact and one for expanded widths, and study

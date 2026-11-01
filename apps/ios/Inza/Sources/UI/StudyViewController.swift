@@ -112,9 +112,13 @@ final class StudyViewController: UIViewController {
         session.onChange = { [weak self] in self?.render() }
         session.onNotice = { [weak self] in self?.show($0) }
         let center = NotificationCenter.default
-        observers.append(center.addObserver(forName: SyncController.didFinish, object: nil, queue: .main) { [weak self] _ in
-            MainActor.assumeIsolated { self?.run("Could not show the next card") { try await $0.refresh() } }
-        })
+        // After a sync, and when a new study day starts (cards due
+        // tomorrow are due now; a finished session has more).
+        for name in [SyncController.didFinish, DayWatch.didChange] {
+            observers.append(center.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated { self?.run("Could not show the next card") { try await $0.refresh() } }
+            })
+        }
         observers.append(center.addObserver(forName: UITextField.textDidBeginEditingNotification, object: nil, queue: .main) { [weak self] _ in
             MainActor.assumeIsolated { self?.isTyping = true }
         })

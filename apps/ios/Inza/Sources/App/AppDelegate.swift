@@ -31,6 +31,7 @@ final class AppDelegate: UIResponder, UIApplicationDelegate {
                 }
             }
         }
+        DayWatch.shared.start()
         CardFonts.register()
         let title = CardFonts.ui(17, weight: 600)
         let large = CardFonts.ui(34, weight: 600)

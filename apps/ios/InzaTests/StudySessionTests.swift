@@ -143,6 +143,15 @@ final class StudySessionTests: XCTestCase {
         var preset = try await core.preset(deck: "example/kaishi")
         preset["learning_steps_mins"] = [120]
         try await core.setPreset(preset)
+        // The day starts an hour ago, so the 2-hour step stays in today
+        // at any time of day (between 02:00 and 04:00 UTC it crossed the
+        // default 04:00 day start and the card was rightly not due today).
+        var settings = try await core.userSettings()
+        settings.timezone = "UTC"
+        var utc = Calendar(identifier: .gregorian)
+        utc.timeZone = TimeZone(identifier: "UTC")!
+        settings.dayStartHour = (utc.component(.hour, from: Date()) + 23) % 24
+        try await core.setUserSettings(settings)
         let session = StudySession(core: core, decks: ["example/kaishi"])
         try await session.start()
         try await session.reveal(typed: [:])
@@ -201,5 +210,98 @@ final class StudySessionTests: XCTestCase {
         XCTAssertTrue(args.contains(#""n":4,"#), args)
         let back = try JSONDecoder().decode(JSONValue.self, from: Data(args.utf8))
         XCTAssertEqual(back["v"]?["r"]?.double, 0.9)
+    }
+
+    // MARK: Day changes
+
+    /// The next day start is the next time the clock in the account's
+    /// time zone shows the start hour, also across a daylight saving
+    /// change (then it is 25 hours after the last one).
+    func testNextDayStart() throws {
+        let tashkent = try XCTUnwrap(TimeZone(identifier: "Asia/Tashkent"))
+        let iso = ISO8601DateFormatter()
+        func next(_ at: String, _ zone: TimeZone, _ hour: Int = 4) -> String {
+            iso.string(from: DayWatch.nextDayStart(after: iso.date(from: at)!, hour: hour, timeZone: zone))
+        }
+        // 03:00 in Tashkent (UTC+5): today at 04:00; 05:00: tomorrow.
+        XCTAssertEqual(next("2026-11-01T22:00:00Z", tashkent), "2026-11-01T23:00:00Z")
+        XCTAssertEqual(next("2026-11-01T00:00:00Z", tashkent), "2026-11-01T23:00:00Z")
+        // New York leaves daylight saving time at 02:00 on 1 November 2026.
+        let newYork = try XCTUnwrap(TimeZone(identifier: "America/New_York"))
+        XCTAssertEqual(next("2026-10-31T09:00:00Z", newYork), "2026-11-01T09:00:00Z")
+    }
+
+    /// The watch waits until the next day start of the account's setting
+    /// and then tells the screens; a time zone or clock change of the
+    /// phone tells them at once.
+    func testDayWatchTellsTheScreens() async throws {
+        var settings = try await core.userSettings()
+        settings.timezone = "Asia/Tashkent"
+        settings.dayStartHour = 4
+        try await core.setUserSettings(settings)
+        let clock = ManualClock()
+        let watch = DayWatch(core: core)
+        watch.sleep = { try await clock.sleep($0) }
+        watch.now = { ISO8601DateFormatter().date(from: "2026-11-01T10:00:00Z")! }
+        var posts = 0
+        let observer = NotificationCenter.default.addObserver(forName: DayWatch.didChange, object: nil, queue: .main) { _ in
+            MainActor.assumeIsolated { posts += 1 }
+        }
+        defer { NotificationCenter.default.removeObserver(observer) }
+        watch.start()
+        // 23:00Z is 04:00 in Tashkent: 13 hours and the extra second.
+        await eventually("the watch waits for the day start") { clock.pending == [13 * 3600 + 1] }
+        XCTAssertEqual(posts, 0)
+        clock.fire()
+        await eventually("the new day was posted") { posts >= 1 }
+
+        let before = posts
+        NotificationCenter.default.post(name: UIApplication.significantTimeChangeNotification, object: nil)
+        await eventually("a clock change was posted") { posts > before }
+    }
+
+    /// The study screen is done for today. A new study day starts (here
+    /// the cards are made due while it shows "done"): the day change
+    /// brings the card on screen without leaving the screen.
+    func testStudyScreenShowsCardsOfANewDay() async throws {
+        // The host app may still be signed in from a UI test: its syncs
+        // post `didFinish`, which also refreshes the screen. Stop them, so
+        // only the day change can bring the card.
+        let shared = SyncController.shared
+        shared.stopPeriodic()
+        shared.closeLive()
+        SyncSettings.standard.signOut()
+        await eventually("the host app's sync ended", timeout: 30) { !shared.isSyncing }
+        await settle()
+        let cards = try await core.queue(decks: []).main.map(\.cardId)
+        XCTAssertEqual(cards.count, 7)
+        try await core.setDue(cards: cards, spec: "5")
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let window = UIWindow(windowScene: scene)
+        window.frame = CGRect(x: 0, y: 0, width: 402, height: 874)
+        let study = StudyViewController(deck: nil, core: core)
+        window.rootViewController = UINavigationController(rootViewController: study)
+        window.isHidden = false
+        defer { window.isHidden = true }
+        func showAnswer(in v: UIView) -> InzaButton? {
+            if let b = v as? InzaButton, b.configuration?.title == "Show answer" { return b }
+            return v.subviews.lazy.compactMap(showAnswer(in:)).first
+        }
+        func visible(_ v: UIView?) -> Bool {
+            guard let v else { return false }
+            var view: UIView? = v
+            while let u = view { if u.isHidden { return false }; view = u.superview }
+            return true
+        }
+        func doneTitle(in v: UIView) -> UILabel? {
+            if let l = v as? UILabel, l.text == "Done for now" { return l }
+            return v.subviews.lazy.compactMap(doneTitle(in:)).first
+        }
+        await eventually("the done state shows", timeout: 20) { visible(doneTitle(in: study.view)) }
+        XCTAssertFalse(visible(showAnswer(in: study.view)), "nothing is due")
+
+        try await core.setDue(cards: cards, spec: "0")
+        NotificationCenter.default.post(name: DayWatch.didChange, object: nil)
+        await eventually("the new day's card shows", timeout: 20) { visible(showAnswer(in: study.view)) }
     }
 }
