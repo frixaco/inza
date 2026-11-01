@@ -1,9 +1,11 @@
-// Tabs and browser storage (pass 3, SYNC §9.4, §9.8): many tabs at once,
-// the tab that holds the database closes during a write, the storage quota
-// is full, and an old tab blocks the database files.
+// Tabs and browser storage (SYNC §9.4, §9.8): many tabs at once, the tab
+// that holds the database closes after it ran another tab's write, a new
+// tab opens during a write, the storage quota is full, an old tab blocks
+// the database files, the app's files or OPFS are not there, and the tab
+// goes away during an import.
 
 import { type Page, expect, test } from '@playwright/test'
-import { deckCounts, device, exactly, front, go, importFolder, manifest, notePath, slowCore, writeDeck } from './helpers'
+import { account, bigDeck, control, deckCounts, device, expectSynced, front, go, importFolder, manifest, notePath, signIn, slowCore, syncBadge, writeDeck } from './helpers'
 
 const NOTES = Array.from({ length: 8 }, (_, i) => `  - {id: n${i}, type: prompt_response, prompt: Prompt ${i}, answer: Answer ${i}}`).join('\n')
 const DECK = writeDeck({ 'deck.yaml': manifest('e2e/tabs', 'Tabs deck'), 'notes/a.yaml': `notes:\n${NOTES}\n` })
@@ -29,35 +31,69 @@ test('six tabs write at once through the one that holds the database', async ({ 
   }
 })
 
-test('the tab that holds the database closes during a write: the other tab says so, then works', async ({ browser }) => {
+test('the tab that holds the database runs an answer for another tab, then closes: the answer counts once', async ({ browser }) => {
   const ctx = await browser.newContext()
   await slowCore(ctx, 0)
   const leader = await ctx.newPage()
   await leader.goto('/')
   await expect(leader.getByRole('heading', { name: 'Decks' })).toBeVisible()
   await importFolder(leader, DECK)
-  // From now on every answer of the core takes a second, so the close falls
-  // inside the write.
-  await leader.evaluate(() => ((window as unknown as { slowCoreMs: number }).slowCoreMs = 1_000))
+  const other = await ctx.newPage()
+  await other.goto('/study')
+  await expect(front(other)).toHaveText('Prompt 0')
+  await other.keyboard.press('Space')
+  await expect(other.locator('.card .cf-back')).toHaveText('Answer 0')
+  // The holder's worker runs the answer (a write that is not idempotent:
+  // each run adds a review), but the result never leaves the holder.
+  await control(leader, (c) => (c.coreHold = true))
+  await other.keyboard.press('1')
+  await expect.poll(() => control(leader, (c) => c.coreAnswered.filter((op) => op === 'answer').length)).toBe(1)
+  await leader.close()
+  // The other tab takes the database. It cannot know whether the answer
+  // ran, so it says so, and it never runs it again.
+  await expect(other.getByText('The Inza tab that held the database closed.')).toBeVisible({ timeout: 15_000 })
+  await other.goto('/stats')
+  await expect(other.locator('.stat', { hasText: 'Reviews' }).first().locator('.stat__value')).toHaveText('1')
+  await other.goto('/study')
+  await expect(other.locator('.study .counts__row > span')).toHaveText(['7', '1', '0'])
+  // And it works on: the next answer counts once too.
+  await expect(front(other)).toHaveText('Prompt 1')
+  await other.keyboard.press('Space')
+  await other.keyboard.press('1')
+  await expect(other.locator('.study .counts__row > span')).toHaveText(['6', '2', '0'])
+  await other.goto('/stats')
+  await expect(other.locator('.stat', { hasText: 'Reviews' }).first().locator('.stat__value')).toHaveText('2')
+  await ctx.close()
+})
+
+test('a new tab opens while another tab saves: the save still says Saved', async ({ browser }) => {
+  const ctx = await browser.newContext()
+  await slowCore(ctx, 0)
+  const leader = await ctx.newPage()
+  await leader.goto('/')
+  await expect(leader.getByRole('heading', { name: 'Decks' })).toBeVisible()
+  await importFolder(leader, DECK)
   const other = await ctx.newPage()
   await other.goto(note(0))
   await expect(other.getByLabel('Answer', { exact: true })).toHaveValue('Answer 0')
-  await other.getByLabel('Answer', { exact: true }).fill('Written during the close')
+  await control(leader, (c) => (c.coreHold = true))
+  await other.getByLabel('Answer', { exact: true }).fill('Saved across a new tab')
   await other.getByRole('button', { name: 'Save' }).click()
-  await leader.close()
-  // Either the write ran before the close (Saved) or the tab says it may
-  // not have: never a silent hang.
-  const saved = other.getByRole('status').filter({ hasText: exactly('Saved.') })
-  await expect(saved.or(other.getByText('The Inza tab that held the database closed.'))).toBeVisible({ timeout: 15_000 })
-  const wasSaved = await saved.isVisible()
-  // The other tab now holds the database; a write it saw saved is there.
+  await expect.poll(() => control(leader, (c) => c.coreAnswered.includes('call:edit_note'))).toBe(true)
+  // A new tab asks who holds the database, and the holder answers, while
+  // the save waits for its result. The holder did not change.
+  const fresh = await ctx.newPage()
+  await fresh.goto('/favicon.svg')
+  await fresh.evaluate(() => new Promise<void>((ok) => {
+    const bc = new BroadcastChannel('inza')
+    bc.onmessage = (e) => e.data.type === 'leader' && ok()
+    bc.postMessage({ type: 'hello' })
+  }))
+  await control(leader, (c) => c.releaseCore())
+  await expect(other.getByRole('status')).toHaveText('Saved.')
+  await expect(other.getByText('The Inza tab that held the database closed.')).toHaveCount(0)
   await other.reload()
-  if (wasSaved) await expect(other.getByLabel('Answer', { exact: true })).toHaveValue('Written during the close')
-  await other.getByLabel('Answer', { exact: true }).fill('Written after the close')
-  await other.getByRole('button', { name: 'Save' }).click()
-  await expect(other.getByRole('status')).toHaveText('Saved.', { timeout: 15_000 })
-  await go(other, 'Decks')
-  expect(await deckCounts(other, 'Tabs deck')).toEqual([8, 0, 0])
+  await expect(other.getByLabel('Answer', { exact: true })).toHaveValue('Saved across a new tab')
   await ctx.close()
 })
 
@@ -128,4 +164,108 @@ test('an old tab holds the database files: the app says so, and opens when they 
   })
   await expect(tab.getByRole('alert')).toHaveCount(0, { timeout: 30_000 })
   expect(await deckCounts(tab, 'Tabs deck')).toEqual([8, 0, 0])
+})
+
+// ---- the app files, the database files, a crash during a write ----
+
+for (const [what, files] of [['core worker script', /\/assets\/core\.worker-[^/]+\.js$/], ['core wasm', /\/assets\/inza_wasm_bg-[^/]+\.wasm$/]] as const) {
+  test(`the ${what} does not load: the app says so, and opens by itself when it loads again`, async ({ browser }) => {
+    const ctx = await browser.newContext()
+    let blocked = true
+    await ctx.route(files, (route) => (blocked ? route.abort('internetdisconnected') : route.continue()))
+    const page = await ctx.newPage()
+    await page.goto('/')
+    await expect(page.getByRole('alert')).toContainText('Inza could not load its files', { timeout: 30_000 })
+    console.log(`[numbers] ${what} not loaded: ${await page.getByRole('alert').innerText()}`)
+    blocked = false
+    await expect(page.getByRole('alert')).toHaveCount(0, { timeout: 30_000 })
+    await expect(page.getByText('No decks yet.')).toBeVisible()
+    await importFolder(page, DECK)
+    await go(page, 'Decks')
+    expect(await deckCounts(page, 'Tabs deck')).toEqual([8, 0, 0])
+    await ctx.close()
+  })
+}
+
+test('the browser gives no storage (OPFS refused): the app says why', async ({ browser }) => {
+  const ctx = await browser.newContext()
+  // The worker's OPFS root is refused, as in a private window of some
+  // browsers.
+  await ctx.route(/\/assets\/core\.worker-[^/]+\.js$/, async (route) => {
+    const r = await route.fetch()
+    const refuse = "navigator.storage.getDirectory = () => Promise.reject(new DOMException('The operation is insecure.', 'SecurityError'));\n"
+    await route.fulfill({ response: r, body: refuse + (await r.text()) })
+  })
+  const page = await ctx.newPage()
+  await page.goto('/')
+  await expect(page.getByRole('alert')).toContainText('which does not allow storage here', { timeout: 30_000 })
+  console.log(`[numbers] OPFS refused: ${await page.getByRole('alert').innerText()}`)
+  await ctx.close()
+})
+
+const BIG = bigDeck(4_000)
+
+for (const how of ['closes', 'reloads'] as const) {
+  test(`the tab ${how} while an import writes: the deck is whole or absent, and the database works`, async ({ browser }) => {
+    test.setTimeout(180_000)
+    const ctx = await browser.newContext()
+    await slowCore(ctx, 0)
+    let page = await ctx.newPage()
+    await page.goto('/import')
+    await page.locator('input[webkitdirectory]').setInputFiles(BIG)
+    await page.getByRole('button', { name: 'Import deck' }).click({ timeout: 120_000 })
+    await expect.poll(() => control(page, (c) => c.coreAsked.includes('applyImport'))).toBe(true)
+    const midway = !(await control(page, (c) => c.coreAnswered.includes('applyImport')))
+    if (how === 'closes') {
+      await page.close()
+      page = await ctx.newPage()
+      await page.goto('/')
+    } else {
+      await page.reload()
+      await expect(page.getByRole('heading', { name: 'Import' })).toBeVisible()
+      await go(page, 'Decks')
+    }
+    console.log(`[numbers] import ${how}: the tab went away ${midway ? 'during' : 'after'} the write`)
+    await expect(page.getByRole('heading', { name: 'Decks' })).toBeVisible()
+    await expect(page.getByText('No decks yet.').or(page.locator('.deck-row'))).toBeVisible({ timeout: 30_000 })
+    const present = await page.locator('.deck-row').count()
+    // A second import shows the state: a new deck, or every note there.
+    await page.goto('/import')
+    await page.locator('input[webkitdirectory]').setInputFiles(BIG)
+    await expect(page.getByRole('button', { name: /^(Import|Update) deck$/ })).toBeVisible({ timeout: 120_000 })
+    if (present) {
+      await expect(page.getByText('You already have this deck.')).toBeVisible()
+      await expect(page.locator('.sum .stat__value').first()).toHaveText('0')
+    } else {
+      await expect(page.getByText('A new deck.')).toBeVisible()
+      await expect(page.locator('.sum .stat__value').first()).toHaveText('4,000')
+    }
+    await expect(page.getByRole('alert')).toHaveCount(0)
+    await page.getByRole('button', { name: /^(Import|Update) deck$/ }).click()
+    await expect(page.getByText(/^Imported /)).toBeVisible({ timeout: 120_000 })
+    await ctx.close()
+  })
+}
+
+test('the storage quota is full while another device sends changes: the badge says so, and sync catches up', async ({ browser }) => {
+  test.setTimeout(180_000)
+  const name = account('quota-sync')
+  const a = await device(browser)
+  const b = await device(browser)
+  await signIn(a.page, name)
+  await signIn(b.page, name)
+  const cdp = await b.ctx.newCDPSession(b.page)
+  const origin = new URL(b.page.url()).origin
+  await cdp.send('Storage.overrideQuotaForOrigin', { origin, quotaSize: 1 })
+  const lines = Array.from({ length: 3_000 }, (_, i) => `  - {id: q${i}, type: prompt_response, prompt: '${'Long prompt '.repeat(20)}${i}', answer: A${i}}`).join('\n')
+  await importFolder(a.page, writeDeck({ 'deck.yaml': manifest('e2e/quota-sync', 'Arrives later'), 'notes/a.yaml': `notes:\n${lines}\n` }))
+  await expectSynced(a.page, 60_000)
+  const full = syncBadge(b.page).and(b.page.locator(`[title^="This browser's storage is full"]`))
+  await expect(full).toHaveText('Not synced', { timeout: 60_000 })
+  console.log(`[numbers] quota full during sync: ${await full.getAttribute('title')}`)
+  // Space again: sync catches up by itself.
+  await cdp.send('Storage.overrideQuotaForOrigin', { origin })
+  await expectSynced(b.page, 90_000)
+  await go(b.page, 'Decks')
+  await expect(b.page.locator('.deck-row')).toHaveCount(1)
 })

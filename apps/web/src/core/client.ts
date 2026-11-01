@@ -31,6 +31,8 @@ class Core {
 
   private started = false
   private bc: BroadcastChannel | null = null
+  /** The tab that holds the database, as it last announced itself. */
+  private leaderTab: string | null = null
   private worker: Worker | null = null
   private ready: Promise<void> | null = null
   private workerSeq = 1
@@ -66,12 +68,7 @@ class Core {
 
   private async lead(): Promise<void> {
     this.leader = true
-    this.worker = new Worker(new URL('./core.worker.ts', import.meta.url), { type: 'module', name: 'inza-core' })
-    this.worker.onmessage = (e: MessageEvent<WorkerResponse>) => {
-      const done = this.workerWaiting.get(e.data.id)
-      this.workerWaiting.delete(e.data.id)
-      done?.(e.data)
-    }
+    this.leaderTab = TAB
     // The account this database belongs to (null: opened signed out).
     const account = session()?.account ?? null
     this.ready = this.open(databaseName())
@@ -144,8 +141,35 @@ class Core {
     this.post({ type: 'leader', tab: TAB, status: this.status, fatal: this.fatal })
   }
 
+  /** Starts the core worker. If its script does not load (the network,
+   *  or a new version of Inza replaced the files), every waiting call fails
+   *  with `load` and the next call starts a new worker. */
+  private spawn(): Worker {
+    const w = new Worker(new URL('./core.worker.ts', import.meta.url), { type: 'module', name: 'inza-core' })
+    w.onmessage = (e: MessageEvent<WorkerResponse>) => {
+      const done = this.workerWaiting.get(e.data.id)
+      this.workerWaiting.delete(e.data.id)
+      done?.(e.data)
+    }
+    let answered = false
+    w.addEventListener('message', () => (answered = true))
+    w.onerror = (e) => {
+      // Only a script that never ran: a worker that answers keeps its
+      // database open and reports its own errors.
+      if (answered || this.worker !== w) return
+      e.preventDefault()
+      w.terminate()
+      this.worker = null
+      const error: CoreFailure = { kind: 'load', message: e.message || 'the core worker script did not load' }
+      for (const [id, done] of this.workerWaiting) done({ id, ok: false, error })
+      this.workerWaiting.clear()
+    }
+    return w
+  }
+
   private toWorker(op: string, args: Record<string, unknown> = {}, transfer: Transferable[] = []): Promise<WorkerResponse> {
     const id = this.workerSeq++
+    this.worker ??= this.spawn()
     return new Promise((resolve) => {
       const at = performance.now()
       this.workerWaiting.set(id, PERF ? (r) => (recordOp(opName(op, args), at, r), resolve(r)) : resolve)
@@ -222,10 +246,15 @@ class Core {
         else w.reject(new CoreCallError(m.response.error))
         return
       }
-      case 'leader':
+      case 'leader': {
         this.status = m.status
         this.fatal = m.fatal
         this.notifyStatus()
+        // The same tab announces itself again (to a new tab, or after its
+        // database opened late): it still runs what it was sent.
+        const same = m.tab === this.leaderTab
+        this.leaderTab = m.tab
+        if (same) return
         for (const [id, w] of this.waiting) {
           if (!isWrite(w.op, w.args)) {
             this.post({ type: 'req', tab: TAB, id, op: w.op, args: w.args })
@@ -236,6 +265,7 @@ class Core {
           w.reject(lostWrite())
         }
         return
+      }
       case 'changed':
         for (const l of this.changeListeners) l(m.ops)
         return

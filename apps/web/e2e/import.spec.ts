@@ -2,6 +2,8 @@
 // drag and drop, validation errors, and re-import with per-field merge,
 // conflicts and missing notes.
 
+import { closeSync, ftruncateSync, mkdirSync, openSync } from 'node:fs'
+import { dirname, join } from 'node:path'
 import { type Page, expect, test } from '@playwright/test'
 import { deckCounts, device, front, importFolder, manifest, writeDeck, zipFolder } from './helpers'
 
@@ -151,4 +153,94 @@ test('re-import: package edits apply, learner edits stay, conflicts and missing 
   await page.goto('/import')
   await page.locator('input[webkitdirectory]').setInputFiles(v2)
   await expect(page.locator('.list__item', { hasText: 'gone2' })).toContainText('Kept earlier')
+})
+
+test('a note you deleted comes back only when you restore it, and the choice can be taken back', async ({ browser }) => {
+  const dir = writeDeck({
+    'deck.yaml': manifest('e2e/restore', 'Restore deck'),
+    'notes/a.yaml': `notes:
+  - {id: kept, type: prompt_response, prompt: Kept prompt, answer: Kept}
+  - {id: gone, type: prompt_response, prompt: Deleted prompt, answer: Deleted}
+`,
+  })
+  const { page } = await device(browser)
+  await importFolder(page, dir)
+  await page.goto(`/edit/${encodeURIComponent('e2e/restore:gone')}`)
+  await page.getByRole('button', { name: 'Delete note' }).click()
+  await page.getByRole('button', { name: 'Delete this note?' }).click()
+  await expect(page).not.toHaveURL(/\/edit\//)
+  await page.goto('/')
+  expect(await deckCounts(page, 'Restore deck')).toEqual([1, 0, 0])
+
+  await page.goto('/import')
+  await page.locator('input[webkitdirectory]').setInputFiles(dir)
+  const row = page.getByRole('group', { name: 'Deleted note gone', exact: true })
+  const cards = page.getByText(/^\d+ new cards? · \d+ kept/)
+  await expect(row.getByRole('button', { name: 'Skip' })).toHaveAttribute('aria-pressed', 'true')
+  await expect(cards).toHaveText('0 new cards · 1 kept · 1 notes unchanged')
+  // Restore: the row stays, with Restore chosen, and the note's card comes back.
+  await row.getByRole('button', { name: 'Restore' }).click()
+  await expect(row.getByRole('button', { name: 'Restore' })).toHaveAttribute('aria-pressed', 'true')
+  await expect(cards).toHaveText('0 new cards · 1 kept · 1 restored · 1 notes unchanged')
+  // Taken back: as before.
+  await row.getByRole('button', { name: 'Skip' }).click()
+  await expect(row.getByRole('button', { name: 'Skip' })).toHaveAttribute('aria-pressed', 'true')
+  await expect(cards).toHaveText('0 new cards · 1 kept · 1 notes unchanged')
+  await row.getByRole('button', { name: 'Restore' }).click()
+  await expect(cards).toHaveText('0 new cards · 1 kept · 1 restored · 1 notes unchanged')
+  await page.getByRole('button', { name: 'Update deck' }).click()
+  await expect(page.getByText(/^Imported /)).toBeVisible()
+  await page.goto('/')
+  expect(await deckCounts(page, 'Restore deck')).toEqual([2, 0, 0])
+})
+
+test('a package with no note file says what is missing and how to fix it', async ({ browser }) => {
+  const dir = writeDeck({ 'deck.yaml': manifest('e2e/no-notes', 'No notes') })
+  const { page } = await device(browser)
+  await page.goto('/import')
+  await page.locator('input[webkitdirectory]').setInputFiles(dir)
+  const alert = page.getByRole('alert')
+  await expect(alert).toContainText('The package has 1 problem. Nothing was imported.')
+  const problem = alert.locator('li')
+  await expect(problem).toHaveCount(1)
+  await expect(problem).toContainText('notes/notes.yaml')
+  await expect(problem).toContainText('The package has no note file.')
+  await expect(problem.locator('.c-good')).toHaveText('notes: []')
+})
+
+/** A file of `bytes` zero bytes that takes no disk space (sparse). */
+function sparse(path: string, bytes: number) {
+  mkdirSync(dirname(path), { recursive: true })
+  const fd = openSync(path, 'w')
+  ftruncateSync(fd, bytes)
+  closeSync(fd)
+}
+
+test('a package over the size limits is refused before it is read, with the file named', async ({ browser }) => {
+  // A file over 100 MiB, the largest media file sync accepts (SYNC §10).
+  const dir = writeDeck({
+    'deck.yaml': manifest('e2e/huge', 'Huge media'),
+    'notes/a.yaml': `notes:
+  - id: talk
+    type: prompt_response
+    prompt:
+      - html: Listen
+        media: [{kind: audio, src: assets/audio/talk.mp3}]
+    answer: A long talk
+`,
+  })
+  sparse(join(dir, 'assets/audio/talk.mp3'), 100 * 2 ** 20 + 1)
+  const { page } = await device(browser)
+  await page.goto('/import')
+  await page.locator('input[webkitdirectory]').setInputFiles(dir)
+  const alert = page.getByRole('alert')
+  await expect(alert).toContainText('The package has 1 problem. Nothing was imported.', { timeout: 30_000 })
+  await expect(alert.locator('li')).toContainText('`assets/audio/talk.mp3` is larger than 100 MiB.')
+  // A ZIP over the 1 GiB a package may unpack to.
+  const zip = join(dirname(dir), 'huge.zip')
+  sparse(zip, 2 ** 30 + 1)
+  await page.locator('input[type=file]:not([webkitdirectory])').setInputFiles(zip)
+  await expect(alert.locator('li')).toContainText('`huge.zip` is larger than 1024 MiB.', { timeout: 30_000 })
+  await page.goto('/')
+  await expect(page.getByText('No decks yet.')).toBeVisible()
 })

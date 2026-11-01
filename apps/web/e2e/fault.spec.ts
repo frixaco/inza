@@ -1,11 +1,12 @@
-// Faults (pass 3): the network drops in the middle of a sync, the server
-// answers 429, 5xx or 426, the live socket closes or goes half-open. The
-// app must lose nothing, tell the learner what happens, and recover by
-// itself (SYNC §8.5, §8.7, §9.6, §9.7).
+// Faults: the network drops in the middle of a sync, the server answers
+// 429, 5xx or 426 or never answers, the live socket closes or goes
+// half-open, the tab closes during a sync, the clock jumps. The app must
+// lose nothing, tell the learner what happens, and recover by itself
+// (SYNC §8.5, §8.7, §9.6, §9.7).
 
 import { type ChildProcess, spawn } from 'node:child_process'
 import { type BrowserContext, type Page, type Route, expect, test } from '@playwright/test'
-import { account, device, expectSynced, front, imageSize, importFolder, manifest, notePath, offlineReady, png, saveField, signIn, syncBadge, writeDeck } from './helpers'
+import { account, device, expectSynced, front, go, hang, imageSize, importFolder, manifest, notePath, offlineReady, png, saveField, signIn, syncBadge, writeDeck } from './helpers'
 
 const DECK = writeDeck({
   'deck.yaml': manifest('e2e/fault', 'Fault deck'),
@@ -89,6 +90,10 @@ test('a slow network: answers that take seconds still sync, in order', async ({ 
 for (const [status, text] of [[429, 'The server is busy'], [503, 'The server failed (HTTP 503)']] as const) {
   test(`HTTP ${status}: the badge says why, and sync tries again by itself`, async ({ browser }) => {
     const { a, b } = await pair(browser)
+    // The note page's own first sync is done: every request the route sees
+    // comes from this page (a page load would start a sync of its own).
+    await a.page.goto(NOTE)
+    await expectSynced(a.page)
     let served = 0
     const at: number[] = []
     await onSync(a.ctx, async (route) => {
@@ -99,7 +104,7 @@ for (const [status, text] of [[429, 'The server is busy'], [503, 'The server fai
       }
       return route.continue()
     })
-    await setAnswer(a.page, `After ${status}`)
+    await saveField(a.page, 'Answer', `After ${status}`)
     await expect(badge(a.page).and(a.page.locator(`[title^="${text}"]`))).toBeVisible({ timeout: 15_000 })
     await expectSynced(a.page, 30_000)
     if (status === 429) {
@@ -379,4 +384,166 @@ test('offline: a change survives closing every tab, and goes out when a tab open
   await again.evaluate(() => window.dispatchEvent(new Event('online')))
   await expectSynced(again, 30_000)
   await expectAnswer(b.page, 'Kept across a closed tab')
+})
+
+// ---- servers that do not answer, the tab closes in a sync, clock jumps ----
+
+/** A device of a new account with the fault deck, without a live socket
+ *  and with a fake clock (it runs at real speed until the test moves it),
+ *  and a second device B of the same account. */
+async function pairWithClock(browser: import('@playwright/test').Browser, prefix: string) {
+  const name = account(prefix)
+  const a = await device(browser, { clock: true })
+  const b = await device(browser)
+  await a.ctx.routeWebSocket(/\/v1\/sync\/live/, (ws) => ws.close({ code: 4000, reason: 'test: no socket' }))
+  await signIn(a.page, name)
+  await importFolder(a.page, DECK)
+  await expectSynced(a.page)
+  await signIn(b.page, name)
+  return { a, b }
+}
+
+test('the sync server never answers: the app keeps working, says so after 30 s, and syncs when the server answers', async ({ browser }) => {
+  const { a, b } = await pairWithClock(browser, 'stuck')
+  await a.page.goto(NOTE)
+  await expectSynced(a.page)
+  const server = hang()
+  let asked = 0
+  await onSync(a.ctx, async (route) => {
+    asked++
+    await server.wait
+    await route.abort('timedout').catch(() => {})
+  })
+  // The change goes out 2 s later, and the server does not answer.
+  await saveField(a.page, 'Answer', 'Before the server hung')
+  await expect.poll(() => asked, { timeout: 15_000 }).toBe(1)
+  // The sync waits for an answer; the database does not wait for the sync.
+  const t = Date.now()
+  await a.page.goto(notePath('e2e/fault', 'two'))
+  await saveField(a.page, 'Answer', 'While the server hangs')
+  await a.page.goto('/study')
+  await expect(front(a.page)).toHaveText('First prompt')
+  console.log(`[numbers] stuck sync server: a note opened and saved, and study opened, in ${Date.now() - t} ms`)
+  await expect(badge(a.page)).toHaveText(/Syncing…|Not synced/)
+  // 30 s without an answer: the server counts as not reachable.
+  await a.page.clock.fastForward('00:31')
+  await expect(badge(a.page).and(a.page.locator('[title^="The server cannot be reached"]'))).toHaveText('Offline')
+  await a.ctx.unroute('**/v1/sync')
+  server.release()
+  await a.page.clock.fastForward('05:00') // past any backoff
+  await expectSynced(a.page, 20_000)
+  await expectAnswer(b.page, 'Before the server hung')
+  await b.page.goto(notePath('e2e/fault', 'two'))
+  await expect(b.page.getByLabel('Answer', { exact: true })).toHaveValue('While the server hangs')
+})
+
+test('the sign-in server never answers a token renewal: sync goes on with the token it has', async ({ browser }) => {
+  const { a, b } = await pairWithClock(browser, 'stuck-token')
+  // The sync server refuses the token once, so the app renews it; the
+  // renewal never gets an answer.
+  let refused = 0
+  await onSync(a.ctx, async (route) => (refused++ === 0 ? route.fulfill({ status: 401, body: 'expired' }) : route.continue()))
+  const issuer = hang()
+  let renewals = 0
+  await a.ctx.route('**/dev-issuer/token', async (route) => {
+    renewals++
+    await issuer.wait
+    await route.abort('timedout').catch(() => {})
+  })
+  await setAnswer(a.page, 'After a stuck renewal')
+  await expect.poll(() => renewals, { timeout: 15_000 }).toBe(1)
+  await a.page.clock.fastForward('00:31')
+  await expectSynced(a.page, 20_000)
+  await expectAnswer(b.page, 'After a stuck renewal')
+  issuer.release()
+})
+
+test('a media request that never gets an answer holds the app 30 s at most', async ({ browser }) => {
+  test.setTimeout(150_000)
+  const name = account('stuck-media')
+  const a = await device(browser)
+  await signIn(a.page, name)
+  await importFolder(a.page, MEDIA)
+  await expectSynced(a.page)
+  // B's media requests to the server hang. The core makes them with a
+  // blocking request in its worker, so every page waits for it.
+  const b = await device(browser)
+  const server = hang()
+  let asked = 0
+  await b.ctx.route('**/v1/media/urls', async (route) => {
+    asked++
+    await server.wait
+    await route.abort('timedout').catch(() => {})
+  })
+  await signIn(b.page, name)
+  // After the sync, the prefetch of due media asks the server, and waits.
+  await expect.poll(() => asked, { timeout: 15_000 }).toBeGreaterThan(0)
+  const t = Date.now()
+  await go(b.page, 'Browse')
+  await expect(b.page.getByRole('row', { name: /Which colour/ })).toBeVisible({ timeout: 70_000 })
+  console.log(`[numbers] stuck media request: Browse showed its rows ${Date.now() - t} ms after it was opened`)
+  await b.ctx.unroute('**/v1/media/urls')
+  server.release()
+  await b.page.goto('/study')
+  expect(await imageSize(b.page, 'A red square', 70_000)).toEqual([40, 30, true])
+})
+
+test('the tab closes while the server answers a sync: the change goes again and counts once', async ({ browser }) => {
+  const { a, b } = await pair(browser)
+  await a.page.goto(NOTE)
+  await expectSynced(a.page)
+  const answer = hang()
+  let stored = 0
+  await onSync(a.ctx, async (route) => {
+    if (stored > 0) return route.continue()
+    await route.fetch()
+    stored++
+    await answer.wait
+    await route.abort('connectionreset').catch(() => {})
+  })
+  // The next sync carries the change.
+  await saveField(a.page, 'Answer', 'Stored, then the tab closed')
+  await expect.poll(() => stored, { timeout: 15_000 }).toBe(1)
+  // The server stored the change; the tab closes before the answer.
+  await a.page.close()
+  answer.release()
+  const again = await a.ctx.newPage()
+  await again.goto('/')
+  await expectSynced(again, 30_000)
+  await expectAnswer(b.page, 'Stored, then the tab closed')
+  await b.page.goto('/conflicts')
+  await expect(b.page.getByText('No open conflicts.')).toBeVisible()
+})
+
+test('the clock jumps back during a backoff: sync runs when the wait is over', async ({ browser }) => {
+  const { a, b } = await pairWithClock(browser, 'clock-back')
+  let refused = 0
+  await onSync(a.ctx, async (route) =>
+    refused++ === 0 ? route.fulfill({ status: 429, headers: { 'Retry-After': '20' }, body: 'slow down' }) : route.continue())
+  await setAnswer(a.page, 'Before the clock jump')
+  await expect.poll(() => refused, { timeout: 15_000 }).toBe(1)
+  await expect(badge(a.page).and(a.page.locator('[title^="The server is busy"]'))).toBeVisible()
+  // The device clock goes back an hour (a time zone or NTP fix), and
+  // another change asks for a sync. The server's 20 s still count.
+  await a.page.clock.setSystemTime(Date.now() - 3_600_000)
+  await saveField(a.page, 'Answer', 'After the clock jump')
+  await a.page.clock.fastForward('00:21')
+  await expectSynced(a.page, 15_000)
+  await expectAnswer(b.page, 'After the clock jump')
+})
+
+test('the clock jumps back while a card is shown: the answer records a real time', async ({ browser }) => {
+  const { page } = await device(browser, { clock: true })
+  await importFolder(page, DECK)
+  await page.goto('/study')
+  await expect(front(page)).toHaveText('First prompt')
+  await page.clock.setSystemTime(Date.now() - 120_000)
+  await page.keyboard.press('Space')
+  await expect(page.locator('.card .cf-back')).toHaveText('First answer')
+  await page.keyboard.press('3')
+  await expect(front(page)).toHaveText('Second prompt')
+  await page.goto('/stats')
+  const today = (label: string) => page.locator('.stat', { has: page.getByText(label, { exact: true }) }).first().locator('.stat__value')
+  await expect(today('Reviews')).toHaveText('1')
+  await expect(today('Time')).toHaveText('0 min')
 })

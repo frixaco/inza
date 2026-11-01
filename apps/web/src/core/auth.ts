@@ -56,14 +56,24 @@ function save(s: Session | null) {
   else localStorage.removeItem(SESSION)
 }
 
+/** A request to the server or the issuer without an answer in this time
+ *  fails: a stuck issuer must not hold the token lock, and so sync, for
+ *  ever. */
+const ANSWER_MS = 30_000
+
 async function getJson(url: string, init?: RequestInit): Promise<any> {
+  const stop = new AbortController()
+  const timer = setTimeout(() => stop.abort(), ANSWER_MS)
   let r: Response
+  let body: any
   try {
-    r = await fetch(url, init)
+    r = await fetch(url, { ...init, signal: stop.signal })
+    body = await r.json().catch(() => null)
   } catch {
     throw new Error(`${new URL(url, location.href).host} cannot be reached.`)
+  } finally {
+    clearTimeout(timer)
   }
-  const body = await r.json().catch(() => null)
   if (!r.ok) {
     const why = body?.error_description ?? body?.error ?? `HTTP ${r.status}`
     throw new Error(`${new URL(url, location.href).pathname}: ${why}`)

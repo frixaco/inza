@@ -4,7 +4,7 @@ import { core } from '../core/client'
 import { coreError } from '../core/errors'
 import type { CoreError, ImportChoices, ImportPreview, MissingChoice, Pick, PreparedInfo } from '../core/types'
 import { contentText, fmtBytes, fmtInt } from '../lib/format'
-import { type PathFile, entryFiles, packageFiles } from '../lib/package-files'
+import { type PathFile, checkZipSize, entryFiles, packageFiles } from '../lib/package-files'
 import { ErrorNotice } from '../components/Notice'
 import { Segmented } from '../components/Segmented'
 
@@ -66,7 +66,10 @@ function Import() {
     }
   }
 
-  const onZip = (f: File) => prepare(f.name, 'prepareZip', async () => ({ bytes: await f.arrayBuffer() }))
+  const onZip = (f: File) => prepare(f.name, 'prepareZip', async () => {
+    checkZipSize(f)
+    return { bytes: await f.arrayBuffer() }
+  })
   const onFolder = (name: string, files: () => Promise<PathFile[]>) => prepare(name, 'prepareFiles', async () => ({ files: await packageFiles(await files()) }))
 
   const onDrop = async (data: DataTransfer) => {

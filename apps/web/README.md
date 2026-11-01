@@ -9,9 +9,9 @@ as they are; `src/styles.css` only adds app layout.
 
 | Path | What |
 |---|---|
-| `src/core/core.worker.ts` | The worker: `InzaStore.openOpfs` and every core operation. The core's sync calls a blocking `request`, done with synchronous XHR. Absolute `http(s)://` paths are presigned media URLs: sent unchanged, without `Authorization`, `PUT` bodies without `Content-Type`. |
-| `src/core/client.ts` | One tab per origin holds the database (Web Lock `inza-db`); other tabs send operations to it over the `inza` BroadcastChannel (SYNC §9.4). |
-| `src/core/sync.ts` | When sync runs (SYNC §8.7, §8.8, §9.7): start, foreground, network back, 2 s after a change, every 5 min without a live socket, backoff with jitter or `Retry-After`. After a sync: media (`none` on cellular or Save-Data), then the WebSocket live channel `/v1/sync/live`. While the socket is open, sync rounds (local changes too) are socket messages; a snapshot, repair, new device ID, backoff or a missing answer falls back to `POST /v1/sync`. |
+| `src/core/core.worker.ts` | The worker: `InzaStore.openOpfs` and every core operation. The core's media transfers and its own sync (snapshots, repairs) call a blocking `request`, done with synchronous XHR; every page waits for it, so it gives up after 30 s (server) or 120 s (object store). Absolute `http(s)://` paths are presigned media URLs: sent unchanged, without `Authorization`, `PUT` bodies without `Content-Type`. |
+| `src/core/client.ts` | One tab per origin holds the database (Web Lock `inza-db`); other tabs send operations to it over the `inza` BroadcastChannel (SYNC §9.4). A write whose holder closed before it answered fails with a message and is never sent again. A worker script that does not load is started again. |
+| `src/core/sync.ts` | When sync runs (SYNC §8.7, §8.8, §9.7): start, foreground, network back, 2 s after a change, every 5 min without a live socket, backoff with jitter or `Retry-After`. After a sync: media (`none` on cellular or Save-Data), then the WebSocket live channel `/v1/sync/live`. While the socket is open, sync rounds (local changes too) are socket messages; a snapshot, repair, new device ID, backoff or a missing answer falls back to `POST /v1/sync`. A `POST /v1/sync` round is the same core-made message sent with `fetch` from the tab (30 s timeout), so a slow server does not hold the database; only a snapshot, repair or new device ID runs the core's blocking sync. Waits use the monotonic clock. |
 | `src/sw.js` | The service worker: precaches the build (fonts on first use), so the app opens and changes screens offline. The build writes it to `dist/client/sw.js`. |
 | `src/core/auth.ts` | Sign-in as the desktop app and the CLI do it: the server's protected resource metadata names the issuer. The server's dev issuer: a token for a typed name. Any other issuer (WorkOS AuthKit or any OIDC provider): authorization code with PKCE, back to `/auth/callback`; refresh tokens renew the session. |
 | `src/core/storage.ts` | One OPFS database per account, persistent storage (SYNC §9.8), and the full-storage check. |
@@ -49,8 +49,8 @@ Ports and the server binary are variables; see `playwright.config.ts`.
 
 | Spec | Covers |
 |---|---|
-| `fault.spec.ts` | The network drops after the server stored a push, a slow network, HTTP 429, 503 and 426, the live socket closes or goes half-open (both ways), the server restarts (the test starts its own server on `18320 +` worker index), uploads and downloads cut in transit or with wrong bytes, offline across a closed tab. |
-| `storage.spec.ts` | Six tabs at once, the tab that holds the database closes during a write, the storage quota is full (CDP `Storage.overrideQuotaForOrigin`), an old tab holds the database files. |
+| `fault.spec.ts` | The network drops after the server stored a push, a slow network, HTTP 429, 503 and 426, the live socket closes or goes half-open (both ways), the server restarts (the test starts its own server on `18320 +` worker index), uploads and downloads cut in transit or with wrong bytes, offline across a closed tab, a sync server, token renewal or media request that never answers, the tab closes while the server answers a sync, the clock jumps back during a backoff and while a card is shown. |
+| `storage.spec.ts` | Six tabs at once, the tab that holds the database closes after it ran another tab's answer (it must count once), a new tab opens during another tab's write, the storage quota is full during an import and during a sync (CDP `Storage.overrideQuotaForOrigin`), an old tab holds the database files, the worker script or the wasm does not load, OPFS is refused, the tab closes or reloads during an import. `slowCore` (e2e/helpers.ts) holds a tab's worker answers and lists the operations it ran. |
 | `stress.spec.ts` | 30 decks; heavy cards (big and deep HTML and MathML, odd Unicode). Numbers print as `[numbers]` lines. |
 | `perf.spec.ts` | Performance numbers (project `perf`, after `stress`): first load, import, browse scrolling and search, time to the first card, reveal and answer latency, long tasks, worker traffic, React commits, memory over 200 answers, OPFS size and writes, with 20 000 notes. Writes `perf-results/*.json`; variables in the file. The app records worker calls only with localStorage `inza.perf` set. |
 | `fuzz.spec.ts` | Broken packages through the ZIP picker (`FUZZ_SEED`, `FUZZ_CASES`); a note over the 512 KiB event limit. |
@@ -69,19 +69,16 @@ dev issuer (`DEV_ISSUER=1`, binary built with `--features dev-issuer`;
 bun run build         # static files in apps/web/dist/client (index.html is the SPA shell)
 ```
 
-Point the server at that directory:
+The Rust server serves the web app's static files (ABOUT.md, Deployment). A
+server you run yourself serves the directory that `WEB_DIR` names:
 
 ```sh
 WEB_DIR=$PWD/apps/web/dist/client inza-server
 ```
 
-With docker compose, mount it and set the variable on the `server` service:
-
-```yaml
-    volumes: ["./apps/web/dist/client:/web:ro"]
-    environment:
-      WEB_DIR: /web
-```
+The server image (the root `Dockerfile`, which Railway builds, and `docker
+compose up --build`) builds the core as WASM and this app itself, and serves
+it from `/web` (`WEB_DIR=/web`); nothing needs to be mounted.
 
 The server falls back to `index.html` for unknown paths, so client routes such
 as `/study` load directly.
