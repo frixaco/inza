@@ -26,6 +26,9 @@ pub struct Timeouts {
     pub db_query: Duration,
     /// How long one S3 request may take (a commit reads up to 100 MiB).
     pub s3_request: Duration,
+    /// An idempotency claim that its write did not renew for this long
+    /// belongs to a dead instance and is taken over ([`crate::ops::CoreOps::once`]).
+    pub idempotency_claim: Duration,
 }
 
 impl Default for Timeouts {
@@ -38,6 +41,7 @@ impl Default for Timeouts {
             ws_send: Duration::from_secs(30),
             db_query: crate::db::DEFAULT_QUERY_TIMEOUT,
             s3_request: Duration::from_secs(300),
+            idempotency_claim: Duration::from_millis(crate::ops::CLAIM_STALE_MS as u64),
         }
     }
 }
@@ -94,6 +98,9 @@ pub struct Config {
     pub rate_per_second: f64,
     pub rate_burst: f64,
     pub timeouts: Timeouts,
+    /// Memory budget of the API and MCP requests with a large body, in
+    /// bytes of body ([`crate::api::large_bodies`]).
+    pub large_body_budget: usize,
 }
 
 fn var(names: &[&str]) -> Option<String> {
@@ -223,6 +230,7 @@ impl Config {
             rate_per_second: num("RATE_PER_SECOND", 20.0),
             rate_burst: num("RATE_BURST", 100.0),
             timeouts: Timeouts::default(),
+            large_body_budget: crate::api::LARGE_BODY_BUDGET,
         })
     }
 }

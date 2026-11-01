@@ -64,7 +64,6 @@ services:
       S3_REGION: us-east-1
       S3_CREATE_BUCKET: "1"
       DEV_ISSUER: "1"
-      # WEB_DIR: /web   # mount the built web app here to serve it
       RUST_LOG: info
 
 volumes:

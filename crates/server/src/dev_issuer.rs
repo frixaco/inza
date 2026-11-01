@@ -116,12 +116,26 @@ impl DevIssuer {
         use sqlx_core::query::query;
         use sqlx_core::query_scalar::query_scalar;
         let e = |e: sqlx_core::Error| format!("dev issuer key: {e}");
-        query::<sqlx_postgres::Postgres>(
-            "CREATE TABLE IF NOT EXISTS dev_issuer_key (id int PRIMARY KEY CHECK (id = 1), pkcs8 bytea NOT NULL)",
-        )
-        .execute(pool)
-        .await
-        .map_err(e)?;
+        // Two instances starting at once on a new database: while one
+        // creates the table, the other's CREATE waits, and fails with a
+        // unique violation in the catalog when the first commits. The
+        // table exists then, so a second try succeeds.
+        for attempt in 0.. {
+            let r = query::<sqlx_postgres::Postgres>(
+                "CREATE TABLE IF NOT EXISTS dev_issuer_key (id int PRIMARY KEY CHECK (id = 1), pkcs8 bytea NOT NULL)",
+            )
+            .execute(pool)
+            .await;
+            match r {
+                Ok(_) => break,
+                Err(x)
+                    if attempt == 0
+                        && x.as_database_error()
+                            .and_then(|d| d.code())
+                            .is_some_and(|c| c == "23505" || c == "42P07") => {}
+                Err(x) => return Err(e(x)),
+            }
+        }
         // Two instances starting at once: one insert wins, both read it.
         query::<sqlx_postgres::Postgres>(
             "INSERT INTO dev_issuer_key (id, pkcs8) VALUES (1, $1) ON CONFLICT DO NOTHING",

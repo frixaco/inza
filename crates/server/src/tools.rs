@@ -679,12 +679,10 @@ pub async fn call(
         return read(ops, account, name, args).await;
     }
     let key = req_str(&args, "idempotency_key")?;
-    ops.once(
-        account,
-        Some(&key),
-        name,
-        write(ops, account, source, name, args),
-    )
+    let (o, a, n) = (ops.clone(), account.clone(), name.to_string());
+    ops.once(account, Some(&key), name, async move {
+        write(&o, &a, source, &n, args).await
+    })
     .await
 }
 

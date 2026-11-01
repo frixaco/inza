@@ -89,6 +89,11 @@ pub fn migrator() -> Migrator {
                 "idempotency created",
                 include_str!("../migrations/0007_idempotency_created.sql"),
             ),
+            m(
+                8,
+                "idempotency owner",
+                include_str!("../migrations/0008_idempotency_owner.sql"),
+            ),
         ]),
         ..Migrator::DEFAULT
     }
@@ -207,17 +212,21 @@ async fn timed<T>(timing: &Option<Arc<Timing>>, w: Wait, f: impl Future<Output =
     r
 }
 
+async fn within<T>(
+    limit: std::time::Duration,
+    f: impl Future<Output = std::result::Result<T, sqlx_core::Error>>,
+) -> Result<T> {
+    match tokio::time::timeout(limit, f).await {
+        Ok(r) => r.map_err(pg),
+        Err(_) => Err(Error::Storage(format!(
+            "postgres: no answer within {limit:?}"
+        ))),
+    }
+}
+
 fn run<T>(rt: &Rt, f: impl Future<Output = std::result::Result<T, sqlx_core::Error>>) -> Result<T> {
     let t0 = std::time::Instant::now();
-    let r = rt.handle.block_on(async {
-        match tokio::time::timeout(rt.timeout, f).await {
-            Ok(r) => r.map_err(pg),
-            Err(_) => Err(Error::Storage(format!(
-                "postgres: no answer within {:?}",
-                rt.timeout
-            ))),
-        }
-    });
+    let r = rt.handle.block_on(within(rt.timeout, f));
     if let Some(t) = &rt.timing {
         Timing::add(&t.db, t0.elapsed());
     }
@@ -416,6 +425,16 @@ impl PgStore {
         f: impl Future<Output = std::result::Result<T, sqlx_core::Error>>,
     ) -> Result<T> {
         run(&self.rt, f)
+    }
+
+    /// Runs one async query from async code, with the same timeout as
+    /// every statement of the store: a hung database must not hold the
+    /// caller for ever.
+    pub async fn bounded<T>(
+        &self,
+        f: impl Future<Output = std::result::Result<T, sqlx_core::Error>>,
+    ) -> Result<T> {
+        within(self.rt.timeout, f).await
     }
 
     /// The media tables over the same pool.
@@ -2054,19 +2073,37 @@ impl ServerTx for PgTx {
         Ok(row.is_some())
     }
 
+    /// The open groups first, one index probe per group, then the members
+    /// of those only. In one statement, the planner joined every member
+    /// of every group (members stay `pending` after their group ends) and
+    /// only then dropped those of closed groups: the time grew with all
+    /// grouped events of the account.
     fn open_group_members(&mut self) -> Result<Vec<StoredEvent>> {
         self.flush()?;
+        let open: Vec<Vec<u8>> = self
+            .q_all(
+                query::<Postgres>(AssertSqlSafe(format!(
+                    "{GROUP_IDS} SELECT g.id FROM groups g
+                     WHERE g.id IS NOT NULL
+                       AND NOT EXISTS (SELECT 1 FROM events x WHERE x.account_id = $1
+                                       AND x.group_id = g.id AND x.group_end)"
+                )))
+                .bind(self.account.clone()),
+            )?
+            .iter()
+            .map(|r| r.try_get(0).map_err(pg))
+            .collect::<Result<_>>()?;
+        if open.is_empty() {
+            return Ok(Vec::new());
+        }
         let rows = self.q_all(
             query::<Postgres>(AssertSqlSafe(format!(
-                "{GROUP_IDS} SELECT m.* FROM groups g CROSS JOIN LATERAL (
-                   SELECT {EVENT_COLS} FROM events e
-                   WHERE e.account_id = $1 AND e.group_id = g.id AND e.pending) m
-                 WHERE g.id IS NOT NULL
-                   AND NOT EXISTS (SELECT 1 FROM events x WHERE x.account_id = $1
-                                   AND x.group_id = g.id AND x.group_end)
-                 ORDER BY m.seq"
+                "SELECT {EVENT_COLS} FROM events
+                 WHERE account_id = $1 AND group_id = ANY($2) AND pending
+                 ORDER BY seq"
             )))
-            .bind(self.account.clone()),
+            .bind(self.account.clone())
+            .bind(open),
         )?;
         rows.iter().map(stored_event_from).collect()
     }

@@ -2237,6 +2237,12 @@ fn push_token_is_removed_when_the_platform_says_unregistered() {
 
 /// A snapshot carries the members of a group that is still open (§5.3,
 /// §11), and no member of a complete group.
+///
+/// Members stay `pending` in the log after their group ends. The query for
+/// the open groups' members joined every member of every group and only
+/// then dropped the closed ones, so its work grew with every import the
+/// account ever made (a 5000-note import: over 10 000 buffers read for no
+/// row). It now reads the open groups first.
 #[test]
 fn snapshot_keeps_the_open_group_pending() {
     let ts = TestServer::start();
@@ -2254,6 +2260,8 @@ fn snapshot_keeps_the_open_group_pending() {
             .collect();
         a.commit(bodies, true).unwrap();
     };
+    let big: Vec<String> = (0..5000).map(|i| format!("big{i}")).collect();
+    group(&mut a, &big.iter().map(String::as_str).collect::<Vec<_>>());
     group(&mut a, &["c1", "c2"]);
     sync_done(&mut a, &mut ta);
     // Only the first member of the second group reaches the server.
@@ -2263,8 +2271,19 @@ fn snapshot_keeps_the_open_group_pending() {
     let r: SyncResponse = ts.call(&tok, "/v1/sync", &req).unwrap();
     assert!(matches!(r, SyncResponse::Ok(_)));
 
+    ts.psql("CREATE EXTENSION IF NOT EXISTS pg_stat_statements");
+    let this_db = "(SELECT oid FROM pg_database WHERE datname = current_database())";
+    ts.psql(&format!("SELECT pg_stat_statements_reset(0, {this_db}, 0)"));
     let mut b = device(hooks(), 12);
     b.fetch_snapshot(&mut ts.transport(&tok)).unwrap();
+    let buffers: u64 = ts
+        .psql(&format!(
+            "SELECT coalesce(sum(shared_blks_hit + shared_blks_read), 0) FROM pg_stat_statements
+              WHERE dbid = {this_db} AND query LIKE '%group_id%'"
+        ))
+        .parse()
+        .unwrap();
+    assert!(buffers < 1000, "the open group members: {buffers} buffers");
     let id = |n: &str| RecordKey::new(NOTE, n);
     assert!(b.record(&id("c1")).unwrap().is_some());
     assert!(
