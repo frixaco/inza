@@ -488,3 +488,82 @@ fn a_full_disk_during_an_export_keeps_the_old_file() {
         .collect();
     assert_eq!(left, ["export.zip"]);
 }
+
+/// Two app instances on one data directory (or the app and the CLI with
+/// --data-dir): both write and both sync workers push the one outbox at
+/// once. Every change reaches the server once, and a second device gets
+/// every card and every answer.
+#[test]
+fn two_instances_on_one_data_directory_sync_at_once() {
+    let Some(srv) = Server::start(&[]) else {
+        return;
+    };
+    let u = user("twice");
+    let mut a = Device::new(&srv.proxy.url, &srv.token(&u));
+    assert!(a.synced(15.0));
+    let acct = Account::open(a.dir.0.clone()).unwrap();
+    let (other, mut other_events) =
+        crate::sync::start(std::sync::Arc::new(std::sync::Mutex::new(acct)));
+    let writers: Vec<_> = [("twice/one", "one"), ("twice/two", "two")]
+        .into_iter()
+        .enumerate()
+        .map(|(i, (id, prefix))| {
+            let pkg = plain_deck(id, "Twice", prefix, 200).write(&a.dir.0.join(format!("p{i}")));
+            let dir = a.dir.0.clone();
+            let handle = if i == 0 {
+                a.sync.clone()
+            } else {
+                other.clone()
+            };
+            std::thread::spawn(move || {
+                let mut s = Account::open(dir).unwrap().open_store().unwrap();
+                let prepared = inza_core::import::prepare_path(pkg).unwrap();
+                s.apply_import(&prepared, &Default::default()).unwrap();
+                handle.now();
+                let filter = inza_core::StudyFilter {
+                    decks: vec![id.to_string()],
+                    tags: Vec::new(),
+                };
+                // The default limit is 20 new cards a day per deck.
+                for n in 0..20 {
+                    let q = s.queue(&filter).unwrap();
+                    let card =
+                        inza_core::sched::next_card(&q, crate::format::now_ms()).expect("a card");
+                    s.answer(&card.card_id, inza_core::sched::Grade::Good, 1000, &filter)
+                        .unwrap();
+                    if n % 5 == 0 {
+                        handle.now();
+                    }
+                }
+                handle.now();
+            })
+        })
+        .collect();
+    for w in writers {
+        w.join().unwrap();
+    }
+    assert!(
+        a.wait(120.0, |s| unacked(s) == 0),
+        "unacked: {}",
+        unacked(&a.store())
+    );
+    while other_events.try_recv().is_ok() {}
+    drop(other);
+    assert!(integrity_ok(&a.store()));
+    let mut b = Device::new(&srv.proxy.url, &srv.token(&u));
+    let answers = |s: &mut Store| -> u32 {
+        s.deck_counts()
+            .unwrap()
+            .iter()
+            .map(|d| d.reviews_today)
+            .sum()
+    };
+    assert!(
+        b.wait(120.0, |s| s.search(&Default::default()).unwrap().rows.len()
+            == 400
+            && answers(s) == 40),
+        "{:?}",
+        b.log
+    );
+    assert_eq!(answers(&mut a.store()), 40);
+}
