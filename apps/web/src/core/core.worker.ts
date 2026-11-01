@@ -152,6 +152,7 @@ const handlers: Record<string, (a: Args) => unknown> = {
     }
     const t0 = performance.now()
     opening ??= loadWasm()
+      .catch((e) => fail('load', `the core did not load: ${e instanceof Error ? e.message : String(e)}`))
       .then(async (wasm) => {
         const t1 = performance.now()
         store = await InzaStore.openOpfs('inza', a.name)

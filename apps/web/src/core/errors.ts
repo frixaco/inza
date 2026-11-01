@@ -36,7 +36,12 @@ export function storageFullError(e: CoreFailure): CoreFailure {
 }
 
 /** What the learner can do when the database does not open. */
-export function fatalText(message: string): string {
+export function fatalText({ kind, message }: CoreFailure): string {
+  // The app's own files (the core worker or its wasm): the network, or a
+  // new version of Inza replaced them.
+  if (kind === 'load') {
+    return `Inza could not load its files (${message}). Inza tries again; if a new version was installed, reload the page.`
+  }
   // OPFS allows one open access handle per file: another tab has it.
   if (/NoModificationAllowedError|Access Handle/i.test(message)) {
     return 'Another Inza tab in this browser still uses the database, perhaps one of an older version. Close it; Inza opens the database as soon as it is free.'

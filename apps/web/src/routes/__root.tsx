@@ -173,7 +173,7 @@ function Fatal() {
   if (!core.fatal) return null
   return (
     <div className="main" style={{ flex: 'none', paddingBottom: 0 }}>
-      <ErrorNotice error={fatalText(core.fatal.message)} />
+      <ErrorNotice error={fatalText(core.fatal)} />
     </div>
   )
 }

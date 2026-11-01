@@ -163,3 +163,40 @@ test('an old tab holds the database files: the app says so, and opens when they 
   await expect(tab.getByRole('alert')).toHaveCount(0, { timeout: 30_000 })
   expect(await deckCounts(tab, 'Tabs deck')).toEqual([8, 0, 0])
 })
+
+// ---- the app files, the database files, a crash during a write ----
+
+for (const [what, files] of [['core worker script', /\/assets\/core\.worker-[^/]+\.js$/], ['core wasm', /\/assets\/inza_wasm_bg-[^/]+\.wasm$/]] as const) {
+  test(`the ${what} does not load: the app says so, and opens by itself when it loads again`, async ({ browser }) => {
+    const ctx = await browser.newContext()
+    let blocked = true
+    await ctx.route(files, (route) => (blocked ? route.abort('internetdisconnected') : route.continue()))
+    const page = await ctx.newPage()
+    await page.goto('/')
+    await expect(page.getByRole('alert')).toContainText('Inza could not load its files', { timeout: 30_000 })
+    console.log(`[numbers] ${what} not loaded: ${await page.getByRole('alert').innerText()}`)
+    blocked = false
+    await expect(page.getByRole('alert')).toHaveCount(0, { timeout: 30_000 })
+    await expect(page.getByText('No decks yet.')).toBeVisible()
+    await importFolder(page, DECK)
+    await go(page, 'Decks')
+    expect(await deckCounts(page, 'Tabs deck')).toEqual([8, 0, 0])
+    await ctx.close()
+  })
+}
+
+test('the browser gives no storage (OPFS refused): the app says why', async ({ browser }) => {
+  const ctx = await browser.newContext()
+  // The worker's OPFS root is refused, as in a private window of some
+  // browsers.
+  await ctx.route(/\/assets\/core\.worker-[^/]+\.js$/, async (route) => {
+    const r = await route.fetch()
+    const refuse = "navigator.storage.getDirectory = () => Promise.reject(new DOMException('The operation is insecure.', 'SecurityError'));\n"
+    await route.fulfill({ response: r, body: refuse + (await r.text()) })
+  })
+  const page = await ctx.newPage()
+  await page.goto('/')
+  await expect(page.getByRole('alert')).toContainText('which does not allow storage here', { timeout: 30_000 })
+  console.log(`[numbers] OPFS refused: ${await page.getByRole('alert').innerText()}`)
+  await ctx.close()
+})
