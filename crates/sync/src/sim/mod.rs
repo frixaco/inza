@@ -1446,8 +1446,8 @@ pub fn check_replicas(
         }
     }
     // Every final outcome with its event: (id, bytes, outcome, the server
-    // time of the decision). A member is decided when its group completes,
-    // at the time of the last event.
+    // time of the event). A member is decided when its group completes,
+    // but the clock guard uses the time the server stored the member.
     let mut finals: Vec<(EventId, Option<&[u8]>, &Outcome, i64)> = Vec::new();
     for e in &events {
         if !e.outcome.is_pending() {
@@ -1455,11 +1455,10 @@ pub fn check_replicas(
         }
         for g in &e.outcome.group {
             let id = g.id(e.id.device);
-            let bytes = events
-                .iter()
-                .find(|m| m.id == id)
-                .and_then(|m| m.bytes.as_deref());
-            finals.push((id, bytes, &g.outcome, e.server_time));
+            let m = events.iter().find(|m| m.id == id);
+            let bytes = m.and_then(|m| m.bytes.as_deref());
+            let stored = m.map_or(e.server_time, |m| m.server_time);
+            finals.push((id, bytes, &g.outcome, stored));
         }
     }
     let mut rejected = BTreeSet::new();
