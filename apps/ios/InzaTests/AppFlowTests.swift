@@ -211,6 +211,10 @@ final class AppFlowTests: XCTestCase {
 
         var choices = ImportChoices()
         choices.restoreDeleted.insert("oxygen")
+        // The preview screen draws the Skip/Restore row from `deleted`:
+        // after Restore it must still be there to switch back to Skip.
+        let chosen = try await core.previewImport(package, choices: choices)
+        XCTAssertEqual(chosen.deleted, ["oxygen"])
         _ = try await core.applyImport(package, choices: choices)
         let restored = try await core.queue(decks: ["example/kaishi"]).counts.new
         XCTAssertEqual(restored, 7)
