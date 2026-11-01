@@ -308,6 +308,35 @@ fn personal_is_exported_only_when_asked() {
     assert_eq!(read_package(&with).unwrap(), p);
 }
 
+/// DECK §1: `notes/` holds one or more `.yaml` files, so a package
+/// without one is missing a required file (§11 Validation). An empty list
+/// in one file is a valid deck with no notes.
+#[test]
+fn a_package_needs_a_note_file() {
+    let deck = b"format: open-deck\nid: me/empty\ntitle: Empty\n".to_vec();
+    let mut files = Files::new();
+    files.insert("deck.yaml".into(), deck.clone());
+    // A hidden file is not a note file.
+    files.insert("notes/.DS_Store".into(), vec![0]);
+    let r = check_package(&files);
+    assert_eq!(r.problems.len(), 1, "{r}");
+    let p = &r.problems[0];
+    assert_eq!(p.code, ErrorCode::PackageNoNoteFile);
+    assert_eq!(p.file.as_deref(), Some("notes/notes.yaml"));
+    assert_eq!(p.fix.as_deref(), Some("notes: []"));
+    files.insert("notes/notes.yaml".into(), b"notes: []\n".to_vec());
+    let pkg = read_package(&files).unwrap();
+    assert!(pkg.note_files[0].notes.is_empty());
+    // The model check agrees.
+    let mut none = pkg.clone();
+    none.note_files.clear();
+    assert_eq!(
+        validate_package(&none).problems[0].code,
+        ErrorCode::PackageNoNoteFile
+    );
+    assert!(validate_package(&pkg).is_ok());
+}
+
 #[test]
 fn zip_root_or_one_top_level_directory() {
     let files = fixture();

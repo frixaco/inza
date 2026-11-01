@@ -35,6 +35,7 @@ codes! {
     PackageZipInvalid = "package.zip_invalid",
     PackageZipLayout = "package.zip_layout",
     PackageNoteFileExtension = "package.note_file_extension",
+    PackageNoNoteFile = "package.no_note_file",
     PackageNotUtf8 = "package.not_utf8",
     PackageUnreadable = "package.unreadable",
     // YAML rules (§1).

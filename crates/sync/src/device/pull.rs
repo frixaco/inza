@@ -8,7 +8,9 @@ use rusqlite::{Connection, params};
 use super::local::rebuild_local;
 use super::outbox::{OUTBOX_COLS, mark_acked, outbox_from, outbox_row, outbox_rows, set_confirmed};
 use super::sqlite::SqliteState;
-use super::{Device, MAX_ROUNDS, Next, SyncReport, SyncState, Transport, load_state, save_state};
+use super::{
+    Device, MAX_ROUNDS, Next, SyncReport, SyncState, Transport, load_state, save_state, write_tx,
+};
 use crate::check::touched_keys;
 use crate::error::{Error, Result, decode_err};
 use crate::event::{Event, Kind};
@@ -117,7 +119,7 @@ impl Device {
                 Ok(Next::Snapshot)
             }
             SyncResponse::SnapshotRequired { .. } => {
-                let tx = self.conn.unchecked_transaction()?;
+                let tx = write_tx(&self.conn)?;
                 let mut st = load_state(&tx)?;
                 st.needs_snapshot = true;
                 save_state(&tx, &st)?;
@@ -145,7 +147,7 @@ impl Device {
     fn handle_ok(&mut self, ok: SyncOk, in_flight: Option<InFlight>) -> Result<Next> {
         let now = self.env.now_ms();
         let hooks = self.hooks.clone();
-        let tx = self.conn.unchecked_transaction()?;
+        let tx = write_tx(&self.conn)?;
         let mut st = load_state(&tx)?;
         if st.needs_snapshot
             || st.epoch.is_some_and(|e| e != ok.epoch)

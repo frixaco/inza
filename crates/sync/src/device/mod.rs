@@ -213,6 +213,18 @@ pub struct Device {
     snapshot_part: Option<(Hash, Vec<u8>)>,
 }
 
+/// A write transaction that takes the write lock at once (`BEGIN
+/// IMMEDIATE`). A deferred one reads first; when another connection (the
+/// app's other connection, another process) commits before its first
+/// write, SQLite fails that write with "database is locked" at once,
+/// without the busy timeout. Rolled back on drop unless committed.
+fn write_tx(c: &Connection) -> Result<rusqlite::Transaction<'_>> {
+    Ok(rusqlite::Transaction::new_unchecked(
+        c,
+        rusqlite::TransactionBehavior::Immediate,
+    )?)
+}
+
 fn load_state(c: &Connection) -> Result<SyncState> {
     let r = c.query_row(
         "SELECT device_id, epoch, cursor, cursor_hash, next_device_seq, need_bodies, needs_snapshot, blocked_kind FROM sync_state WHERE id=1",

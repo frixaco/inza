@@ -22,7 +22,8 @@ unicode-normalization = "0.1.26"
 # Benchmarks of a large generated collection: `cargo bench -p inza-core`.
 [target.'cfg(not(target_family = "wasm"))'.dev-dependencies]
 criterion = { version = "0.8", default-features = false }
-rusqlite = "0.41"
+# `hooks`: tests run another connection's work from a progress handler.
+rusqlite = { version = "0.41", features = ["hooks"] }
 
 [[bench]]
 name = "large"

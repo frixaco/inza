@@ -510,6 +510,56 @@ fn clock_guard() {
     }
 }
 
+/// §7: the clock guard compares a group member's `device_time` with its
+/// own `server_time`, the time the server stored it, also when the group
+/// completes in a later request.
+#[test]
+fn clock_guard_of_a_group_member_uses_its_own_server_time() {
+    let mut s = server();
+    let ahead = CLOCK_GUARD_MS + 60_000;
+    let clock = Arc::new(AtomicI64::new(T0 + ahead));
+    let mut d = device_at(3, &clock);
+    let ids = d
+        .commit(
+            vec![
+                Body::Review {
+                    card: "c".into(),
+                    grade: 1,
+                    duration_ms: 0,
+                    state_before: vec![],
+                    state_after: vec![],
+                },
+                Body::RecordCreate {
+                    key: RecordKey::new(NOTE, "n1"),
+                    fields: vec![(1, b"x".to_vec())],
+                    tags: vec![],
+                },
+            ],
+            true,
+        )
+        .unwrap();
+    let req = d.build_request().unwrap();
+    assert_eq!(req.batch.len(), 2);
+    // The first member arrives alone at T0; the group ends 10 minutes
+    // later, when the device's clock is no longer ahead.
+    let mut first = req.clone();
+    first.batch.truncate(1);
+    s.handle_sync(&acct(), &first, T0).unwrap();
+    let SyncResponse::Ok(o) = s.handle_sync(&acct(), &req, T0 + 600_000).unwrap() else {
+        panic!()
+    };
+    let EventResult::Stored { outcome: end, .. } = &o.results[1].1 else {
+        panic!()
+    };
+    let member = end
+        .group
+        .iter()
+        .find(|g| g.id(ids[1].device) == ids[0])
+        .unwrap();
+    assert_eq!(member.outcome.device_time, Some(T0), "stored at T0");
+    assert_eq!(end.device_time, None, "stored at T0 + 10 min");
+}
+
 #[test]
 fn groups_apply_together_and_reject_together() {
     let mut s = server();

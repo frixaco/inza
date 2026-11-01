@@ -503,83 +503,87 @@ impl Store {
         choices: &BTreeMap<u32, FieldChoice>,
         restore: bool,
     ) -> Result<()> {
-        let id = RecordId(unhex_vec(conflict_id).ok_or_else(|| invalid("conflict ID is hex"))?);
-        let view = self
-            .device
-            .conflicts(false)?
-            .into_iter()
-            .find(|c| c.id == id)
-            .ok_or_else(|| not_found(format!("conflict {conflict_id}")))?;
-        let mut vals = Vec::new();
-        for f in &view.fields {
-            let v = match choices.get(&f.field).unwrap_or(&FieldChoice::Current) {
-                FieldChoice::Current => f.current.clone().unwrap_or_else(|| codec::NULL.to_vec()),
-                FieldChoice::Proposed => f.proposed.clone(),
-                FieldChoice::Value { value } => typed_value(view.target.rtype, f.field, value)?,
-            };
-            vals.push((f.field, v));
-        }
-        let keep_delete = !restore
-            && matches!(
-                view.kind,
-                ConflictKind::EditOnDeleted | ConflictKind::StaleDelete
-            );
-        if keep_delete {
-            // The edit is discarded; a value for a deleted record would be
-            // a new "edited while deleted" conflict (SYNC §6.1).
-            vals.clear();
-        }
-        let mut bodies = vec![self.device.resolve_body(&id, vals.clone(), restore)?];
-        let rec = self.record(&view.target)?;
-        let live = rec.as_ref().is_some_and(|r| r.status != Status::Deleted);
-        match (view.target.rtype, rec) {
-            (NOTE, Some(rec)) => {
-                let Some((deck_id, note_id)) = schema::parse_note_id(&view.target.id) else {
-                    return Err(invalid("note key"));
-                };
-                if keep_delete && live {
-                    // Keep the delete: the server did not apply the stale one.
-                    self.plan_removed_cards(&deck_id, &note_id, &mut bodies)?;
-                    bodies.push(inza_sync::builder::delete(&view.target, &rec));
-                } else if (restore || live) && rec.status != Status::Archived {
-                    // The note is live after the resolve: its cards follow
-                    // the chosen content (DECK §11 Cards), so a restored note
-                    // comes back with its cards and their history.
-                    let changes = vals.iter().map(|(f, v)| (*f, v.as_slice())).collect();
-                    let src = model::Overlay {
-                        base: Some(&rec),
-                        changes,
-                    };
-                    let n = model::note_from_fields(&note_id, &src, &rec.tags)?;
-                    if !live {
-                        bodies.extend(self.clear_deleted_with_deck(&view.target, &rec)?);
+        self.atomically(|store| {
+            let id = RecordId(unhex_vec(conflict_id).ok_or_else(|| invalid("conflict ID is hex"))?);
+            let view = store
+                .device
+                .conflicts(false)?
+                .into_iter()
+                .find(|c| c.id == id)
+                .ok_or_else(|| not_found(format!("conflict {conflict_id}")))?;
+            let mut vals = Vec::new();
+            for f in &view.fields {
+                let v = match choices.get(&f.field).unwrap_or(&FieldChoice::Current) {
+                    FieldChoice::Current => {
+                        f.current.clone().unwrap_or_else(|| codec::NULL.to_vec())
                     }
-                    self.plan_note_cards(
-                        &deck_id,
-                        &note_id,
-                        n.variant_ids(),
-                        BTreeMap::new(),
-                        &mut bodies,
-                    )?;
+                    FieldChoice::Proposed => f.proposed.clone(),
+                    FieldChoice::Value { value } => typed_value(view.target.rtype, f.field, value)?,
+                };
+                vals.push((f.field, v));
+            }
+            let keep_delete = !restore
+                && matches!(
+                    view.kind,
+                    ConflictKind::EditOnDeleted | ConflictKind::StaleDelete
+                );
+            if keep_delete {
+                // The edit is discarded; a value for a deleted record would be
+                // a new "edited while deleted" conflict (SYNC §6.1).
+                vals.clear();
+            }
+            let mut bodies = vec![store.device.resolve_body(&id, vals.clone(), restore)?];
+            let rec = store.record(&view.target)?;
+            let live = rec.as_ref().is_some_and(|r| r.status != Status::Deleted);
+            match (view.target.rtype, rec) {
+                (NOTE, Some(rec)) => {
+                    let Some((deck_id, note_id)) = schema::parse_note_id(&view.target.id) else {
+                        return Err(invalid("note key"));
+                    };
+                    if keep_delete && live {
+                        // Keep the delete: the server did not apply the stale one.
+                        store.plan_removed_cards(&deck_id, &note_id, &mut bodies)?;
+                        bodies.push(inza_sync::builder::delete(&view.target, &rec));
+                    } else if (restore || live) && rec.status != Status::Archived {
+                        // The note is live after the resolve: its cards follow
+                        // the chosen content (DECK §11 Cards), so a restored note
+                        // comes back with its cards and their history.
+                        let changes = vals.iter().map(|(f, v)| (*f, v.as_slice())).collect();
+                        let src = model::Overlay {
+                            base: Some(&rec),
+                            changes,
+                        };
+                        let n = model::note_from_fields(&note_id, &src, &rec.tags)?;
+                        if !live {
+                            bodies.extend(store.clear_deleted_with_deck(&view.target, &rec)?);
+                        }
+                        store.plan_note_cards(
+                            &deck_id,
+                            &note_id,
+                            n.variant_ids(),
+                            BTreeMap::new(),
+                            &mut bodies,
+                        )?;
+                    }
                 }
-            }
-            (DECK, Some(_)) => {
-                let deck_id = schema::id_str(&view.target.id);
-                if keep_delete && live {
-                    bodies.extend(self.delete_deck_bodies(&deck_id)?);
-                } else if restore {
-                    // The notes that the deck's delete removed come back.
-                    self.restore_deck_notes(&deck_id, &mut bodies)?;
+                (DECK, Some(_)) => {
+                    let deck_id = schema::id_str(&view.target.id);
+                    if keep_delete && live {
+                        bodies.extend(store.delete_deck_bodies(&deck_id)?);
+                    } else if restore {
+                        // The notes that the deck's delete removed come back.
+                        store.restore_deck_notes(&deck_id, &mut bodies)?;
+                    }
                 }
+                (_, Some(rec)) if keep_delete && live => {
+                    bodies.push(inza_sync::builder::delete(&view.target, &rec));
+                }
+                _ => {}
             }
-            (_, Some(rec)) if keep_delete && live => {
-                bodies.push(inza_sync::builder::delete(&view.target, &rec));
-            }
-            _ => {}
-        }
-        let group = bodies.len() > 1;
-        self.commit(bodies, group)?;
-        Ok(())
+            let group = bodies.len() > 1;
+            store.commit(bodies, group)?;
+            Ok(())
+        })
     }
 
     // ---- FSRS optimizer ----

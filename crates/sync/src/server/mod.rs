@@ -257,14 +257,17 @@ fn complete_group(
 ) -> SResult<Outcome> {
     let members = tx.group_members(group)?;
     let foreign = members.iter().find(|m| !allowed.contains(&m.id.device));
-    let mut all: Vec<(Seq, Arc<[u8]>)> = Vec::new();
+    // Each member with its own server time: the clock guard (§7) compares
+    // a member's device time with the time the server stored it, not with
+    // the time its group completes.
+    let mut all: Vec<(Seq, Arc<[u8]>, i64)> = Vec::new();
     for m in &members {
         let b = m.bytes.clone().ok_or_else(|| {
             ServerError::Internal(Error::Storage("pending member without body".into()))
         })?;
-        all.push((m.seq, b));
+        all.push((m.seq, b, m.server_time));
     }
-    all.push((seq, Arc::from(bytes)));
+    all.push((seq, Arc::from(bytes), now));
     tx.savepoint()?;
     let mut outs: Vec<(EventId, Outcome)> = Vec::new();
     let mut failure = foreign.map(|m| {
@@ -273,7 +276,7 @@ fn complete_group(
             m.id
         )
     });
-    for (mseq, b) in all.iter().filter(|_| failure.is_none()) {
+    for (mseq, b, stored) in all.iter().filter(|_| failure.is_none()) {
         let ev = match Event::decode(b) {
             Ok(ev) => ev,
             Err(e) => {
@@ -281,7 +284,7 @@ fn complete_group(
                 break;
             }
         };
-        let out = decide(tx, hooks, &ev, b.len(), now)?;
+        let out = decide(tx, hooks, &ev, b.len(), *stored)?;
         if let Some(r) = out.rejection() {
             failure = Some(format!("group member {} rejected: {r}", ev.id.seq));
             break;
@@ -300,11 +303,11 @@ fn complete_group(
         Some(reason) => {
             tx.rollback_to_savepoint()?;
             let mut outs = Vec::new();
-            for (mseq, b) in &all {
+            for (mseq, b, stored) in &all {
                 // A review is never rejected (§9.5): it changes no deck,
                 // so it applies on its own.
                 if let Some(ev) = Event::decode(b).ok().filter(|ev| ev.kind() == Kind::Review) {
-                    let out = decide(tx, hooks, &ev, b.len(), now)?;
+                    let out = decide(tx, hooks, &ev, b.len(), *stored)?;
                     apply_tracked(hooks, tx, now, |t| {
                         crate::state::apply_event(t, &ev, &out, Version::Seq(seq), *mseq)
                     })?;

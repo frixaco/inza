@@ -9,7 +9,7 @@ use super::local::rebuild_local;
 use super::outbox::outbox_rows;
 use super::pull::PullResult;
 use super::sqlite::{STATE_TABLES, SqliteState};
-use super::{Device, SNAPSHOT_CHUNK_BYTES, Transport, load_state, save_state};
+use super::{Device, SNAPSHOT_CHUNK_BYTES, Transport, load_state, save_state, write_tx};
 use crate::digest::Digest;
 use crate::error::{Error, Result};
 use crate::event::{Event, body_hash};
@@ -23,7 +23,7 @@ impl Device {
     /// (the server deduplicates what it has), and a snapshot is installed
     /// before the next request.
     pub(super) fn restore_actions(&mut self) -> Result<()> {
-        let tx = self.conn.unchecked_transaction()?;
+        let tx = write_tx(&self.conn)?;
         tx.execute(
             "UPDATE outbox SET acked_at=NULL, acked_epoch=NULL, seq=NULL, outcome=NULL, in_confirmed=0, unsupported_at=NULL",
             [],
@@ -61,7 +61,7 @@ impl Device {
                 "snapshot does not match its description".into(),
             ));
         }
-        let tx = self.conn.unchecked_transaction()?;
+        let tx = write_tx(&self.conn)?;
         for t in STATE_TABLES {
             tx.execute(&format!("DELETE FROM c_{t}"), [])?;
         }
@@ -145,7 +145,7 @@ impl Device {
         rand[..8].copy_from_slice(&self.env.random_u64().to_le_bytes());
         rand[8..].copy_from_slice(&self.env.random_u64().to_le_bytes()[..2]);
         let new_dev = DeviceId::new_v7(now, rand);
-        let tx = self.conn.unchecked_transaction()?;
+        let tx = write_tx(&self.conn)?;
         let mut st = load_state(&tx)?;
         // Acked members of an incomplete group keep the old ID: the server
         // has them, and completes the group with the members that come
@@ -263,7 +263,7 @@ impl Device {
             return Ok(None);
         }
         let ct = self.ct();
-        let tx = self.conn.unchecked_transaction()?;
+        let tx = write_tx(&self.conn)?;
         let mut keys = BTreeSet::new();
         {
             let mut c = SqliteState::new(&tx, "c_", ct);

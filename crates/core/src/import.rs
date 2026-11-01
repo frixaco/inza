@@ -287,7 +287,9 @@ pub struct ImportPreview {
     /// conflict each.
     pub learner_created: Vec<NoteUpdate>,
     pub missing: Vec<MissingNote>,
-    /// Notes the learner deleted that the package contains again.
+    /// Notes the learner deleted that the package contains again, whatever
+    /// the choice: those in `ImportChoices::restore_deleted` are also in
+    /// `added`.
     pub deleted: Vec<String>,
     pub renames: Vec<Rename>,
     pub cards: CardChanges,
@@ -407,6 +409,17 @@ impl Store {
         prepared: &PreparedImport,
         choices: &ImportChoices,
     ) -> Result<ImportReport> {
+        // Plan in the write transaction, so that no commit of another
+        // connection (a second import, an edit) falls between the plan and
+        // its commit.
+        self.atomically(|s| s.apply_planned(prepared, choices))
+    }
+
+    fn apply_planned(
+        &mut self,
+        prepared: &PreparedImport,
+        choices: &ImportChoices,
+    ) -> Result<ImportReport> {
         let (preview, bodies) = self.plan_import(prepared, choices)?;
         let mut used = BTreeSet::new();
         for b in &bodies {
@@ -431,14 +444,12 @@ impl Store {
                 );
             }
         }
-        self.atomically(|s| {
-            for a in prepared.assets.values() {
-                if used.contains(&a.sha256) {
-                    s.store_blob(&a.bytes, MEDIA_PRESENT)?;
-                }
+        for a in prepared.assets.values() {
+            if used.contains(&a.sha256) {
+                self.store_blob(&a.bytes, MEDIA_PRESENT)?;
             }
-            s.commit(bodies, true)
-        })?;
+        }
+        self.commit(bodies, true)?;
         Ok(ImportReport {
             deck_id: preview.target.deck_id.clone(),
             preview,
@@ -780,12 +791,16 @@ impl Store {
                 }
                 Some(s) if s.rec.status == Status::Deleted => {
                     // A note that a deck delete removed comes back with its
-                    // deck; one the learner deleted only when asked.
-                    if !choices.restore_deleted.contains(nid)
-                        && !crate::ops::deleted_with_deck(&s.rec)
-                    {
+                    // deck; one the learner deleted only when asked. The
+                    // preview lists every note the learner deleted, also
+                    // one chosen for restore (then it is added too), so a
+                    // client keeps its row and the restore can be taken
+                    // back (DECK §11 Preview).
+                    if !crate::ops::deleted_with_deck(&s.rec) {
                         pv.deleted.push(nid.to_string());
-                        continue;
+                        if !choices.restore_deleted.contains(nid) {
+                            continue;
+                        }
                     }
                     // Restore with the package version.
                     bodies.push(inza_sync::builder::restore(&nkey, &s.rec));
