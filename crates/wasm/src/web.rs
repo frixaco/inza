@@ -1,6 +1,7 @@
 use inza_core::http::{HttpClient, HttpRequest, HttpResponse, HttpTransport};
 use inza_core::import::{self, PreparedImport};
 use inza_core::render::Side;
+use inza_core::media::MediaSync;
 use inza_core::{ExportOptions, ImportChoices, MediaSyncOptions, Store, StudyFilter, api};
 use inza_sync::device::Env;
 use js_sys::{Function, Object, Reflect, Uint8Array};
@@ -58,24 +59,46 @@ impl HttpClient for JsHttp {
             .0
             .apply(&JsValue::NULL, &args)
             .map_err(|e| e.as_string().unwrap_or_else(|| format!("{e:?}")))?;
-        let get = |k: &str| Reflect::get(&r, &JsValue::from_str(k)).unwrap_or(JsValue::UNDEFINED);
-        let status = get("status")
-            .as_f64()
-            .ok_or("request() result needs `status`")? as u16;
-        let content_type = get("contentType").as_string().unwrap_or_default();
-        let body = get("body");
-        let body = if body.is_undefined() || body.is_null() {
-            Vec::new()
-        } else {
-            Uint8Array::new(&body).to_vec()
-        };
-        let retry_after_ms = get("retryAfterMs").as_f64().map(|v| v as u64);
-        Ok(HttpResponse {
-            status,
-            content_type,
-            body,
-            retry_after_ms,
-        })
+        response(&r)
+    }
+}
+
+/// `{status, contentType, body, retryAfterMs?}` as an `HttpResponse`.
+fn response(r: &JsValue) -> Result<HttpResponse, String> {
+    let get = |k: &str| Reflect::get(r, &JsValue::from_str(k)).unwrap_or(JsValue::UNDEFINED);
+    let status = get("status")
+        .as_f64()
+        .ok_or("request() result needs `status`")? as u16;
+    let content_type = get("contentType").as_string().unwrap_or_default();
+    let body = get("body");
+    let body = if body.is_undefined() || body.is_null() {
+        Vec::new()
+    } else {
+        Uint8Array::new(&body).to_vec()
+    };
+    let retry_after_ms = get("retryAfterMs").as_f64().map(|v| v as u64);
+    Ok(HttpResponse {
+        status,
+        content_type,
+        body,
+        retry_after_ms,
+    })
+}
+
+/// A media sync in steps (`InzaStore.mediaSync`, `mediaFetch`).
+#[wasm_bindgen]
+pub struct MediaJob(MediaSync);
+
+#[wasm_bindgen]
+impl MediaJob {
+    /// `MediaSyncReport` JSON of what the job did so far.
+    pub fn report(&self) -> String {
+        to_json(self.0.report())
+    }
+
+    #[wasm_bindgen(js_name = isDone)]
+    pub fn is_done(&self) -> bool {
+        self.0.is_done()
     }
 }
 
@@ -235,6 +258,69 @@ impl InzaStore {
         self.store
             .fetch_media(&mut JsHttp(request), sha256)
             .map_err(err)
+    }
+
+    /// Starts a media sync in steps (no synchronous XHR): as `syncMedia`,
+    /// but the worker stays free between steps. Loop: `mediaNext(job)`
+    /// gives the requests to send now (`[{method, path, contentType,
+    /// range, body}]`, same rules as `request`; when there are several they
+    /// are presigned transfers to send in parallel); send them with
+    /// `fetch` and pass the results in the same order to
+    /// `mediaAnswer(job, results)`, each `{status, contentType, body,
+    /// retryAfterMs?}` or `{error: string}` when the network failed. Stop
+    /// when `mediaNext` returns an empty array; `job.report()` is the
+    /// `MediaSyncReport` JSON. Other calls of the store may run between
+    /// steps. Run one job at a time.
+    #[wasm_bindgen(js_name = mediaSync)]
+    pub fn media_sync(&mut self, options_json: &str) -> R<MediaJob> {
+        let o: MediaSyncOptions = parse(options_json)?;
+        Ok(MediaJob(self.store.media_sync(&o).map_err(err)?))
+    }
+
+    /// Starts the download of one blob on demand in steps, as
+    /// `mediaSync`. When it is done, `getMedia(sha256)` has the blob unless
+    /// the report lists it as `unavailable` or `download_failed`.
+    #[wasm_bindgen(js_name = mediaFetch)]
+    pub fn media_fetch(&mut self, sha256: &str) -> R<MediaJob> {
+        Ok(MediaJob(self.store.media_fetch(sha256).map_err(err)?))
+    }
+
+    /// The requests of the next step of `job`; empty when it is done.
+    #[wasm_bindgen(js_name = mediaNext)]
+    pub fn media_next(&mut self, job: &mut MediaJob) -> R<js_sys::Array> {
+        let out = js_sys::Array::new();
+        for r in job.0.next(&mut self.store).map_err(err)? {
+            let o = Object::new();
+            let set = |k: &str, v: &JsValue| {
+                Reflect::set(&o, &JsValue::from_str(k), v).expect("plain object");
+            };
+            let opt = |v: Option<&str>| v.map(JsValue::from_str).unwrap_or(JsValue::NULL);
+            set("method", &JsValue::from_str(r.method));
+            set("path", &JsValue::from_str(&r.path));
+            set("contentType", &opt(r.content_type));
+            set("range", &opt(r.range.as_deref()));
+            set("body", &Uint8Array::from(r.body.as_slice()).into());
+            out.push(&o);
+        }
+        Ok(out)
+    }
+
+    /// The results of the requests of the last `mediaNext(job)`, in order.
+    #[wasm_bindgen(js_name = mediaAnswer)]
+    pub fn media_answer(&mut self, job: &mut MediaJob, results: js_sys::Array) -> R<()> {
+        let rs = results
+            .iter()
+            .map(|r| {
+                match Reflect::get(&r, &JsValue::from_str("error"))
+                    .ok()
+                    .and_then(|e| e.as_string())
+                {
+                    Some(e) => Err(e),
+                    None => response(&r),
+                }
+            })
+            .collect();
+        job.0.answer(&mut self.store, rs).map_err(err)
     }
 
     /// The next sync request as one live-channel message (§8.7, §12 wire

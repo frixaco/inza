@@ -22,6 +22,12 @@
 //! store must allow the app origin in its CORS rules for `GET` and `PUT`.
 //! The calls are sequential (one worker thread).
 //!
+//! `mediaSync(options)` and `mediaFetch(sha256)` do the same media work in
+//! steps with no synchronous request: they return a `MediaJob`, and the
+//! worker sends the requests of `mediaNext(job)` with `fetch` and passes
+//! the results to `mediaAnswer(job, results)`. A slow object store then
+//! holds up only that job, not the other calls of the worker.
+//!
 //! Only `wasm32-unknown-unknown` has the API; other targets build an empty
 //! crate.
 
