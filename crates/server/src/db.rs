@@ -2073,19 +2073,37 @@ impl ServerTx for PgTx {
         Ok(row.is_some())
     }
 
+    /// The open groups first, one index probe per group, then the members
+    /// of those only. In one statement, the planner joined every member
+    /// of every group (members stay `pending` after their group ends) and
+    /// only then dropped those of closed groups: the time grew with all
+    /// grouped events of the account.
     fn open_group_members(&mut self) -> Result<Vec<StoredEvent>> {
         self.flush()?;
+        let open: Vec<Vec<u8>> = self
+            .q_all(
+                query::<Postgres>(AssertSqlSafe(format!(
+                    "{GROUP_IDS} SELECT g.id FROM groups g
+                     WHERE g.id IS NOT NULL
+                       AND NOT EXISTS (SELECT 1 FROM events x WHERE x.account_id = $1
+                                       AND x.group_id = g.id AND x.group_end)"
+                )))
+                .bind(self.account.clone()),
+            )?
+            .iter()
+            .map(|r| r.try_get(0).map_err(pg))
+            .collect::<Result<_>>()?;
+        if open.is_empty() {
+            return Ok(Vec::new());
+        }
         let rows = self.q_all(
             query::<Postgres>(AssertSqlSafe(format!(
-                "{GROUP_IDS} SELECT m.* FROM groups g CROSS JOIN LATERAL (
-                   SELECT {EVENT_COLS} FROM events e
-                   WHERE e.account_id = $1 AND e.group_id = g.id AND e.pending) m
-                 WHERE g.id IS NOT NULL
-                   AND NOT EXISTS (SELECT 1 FROM events x WHERE x.account_id = $1
-                                   AND x.group_id = g.id AND x.group_end)
-                 ORDER BY m.seq"
+                "SELECT {EVENT_COLS} FROM events
+                 WHERE account_id = $1 AND group_id = ANY($2) AND pending
+                 ORDER BY seq"
             )))
-            .bind(self.account.clone()),
+            .bind(self.account.clone())
+            .bind(open),
         )?;
         rows.iter().map(stored_event_from).collect()
     }
