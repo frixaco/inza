@@ -41,6 +41,8 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.io.IOException
+import java.io.OutputStream
 
 class MainActivity : ComponentActivity(), Host {
     /**
@@ -145,7 +147,11 @@ class MainActivity : ComponentActivity(), Host {
         graph.scope.launch {
             notices.value = try {
                 val bytes = graph.core.exportZip(deckId, personal)
-                withContext(Dispatchers.IO) { resolver.openOutputStream(uri)!!.use { it.write(bytes) } }
+                withContext(Dispatchers.IO) {
+                    writeWhole(bytes, { resolver.openOutputStream(uri, "wt") ?: throw IOException("The file could not be opened.") }) {
+                        resolver.delete(uri, null, null)
+                    }
+                }
                 Notice("Exported $title.")
             } catch (e: Exception) {
                 Notice("Could not export $title: ${e.userMessage()}")
@@ -164,6 +170,20 @@ class MainActivity : ComponentActivity(), Host {
     override fun setDarkBars(dark: Boolean) {
         val style = if (dark) SystemBarStyle.dark(Color.TRANSPARENT) else SystemBarStyle.light(Color.TRANSPARENT, Color.TRANSPARENT)
         enableEdgeToEdge(style, style)
+    }
+}
+
+/**
+ * Writes [bytes] to a stream from [open]. When the write fails (a full disk,
+ * a provider that goes away), [delete] removes the file, so no cut ZIP that
+ * looks like a package stays behind.
+ */
+internal fun writeWhole(bytes: ByteArray, open: () -> OutputStream, delete: () -> Unit) {
+    try {
+        open().use { it.write(bytes) }
+    } catch (e: Exception) {
+        runCatching(delete)
+        throw e
     }
 }
 
