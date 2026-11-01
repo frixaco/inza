@@ -8,6 +8,7 @@
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
+use inza_core::sync::device::SystemEnv;
 use serde::{Deserialize, Serialize};
 
 use crate::error::{Error, Result};
@@ -127,7 +128,26 @@ impl Profile {
     pub fn store(&self) -> Result<inza_core::Store> {
         std::fs::create_dir_all(&self.dir).map_err(|e| Error::io(&self.dir, e))?;
         let path = self.dir.join("inza.sqlite");
-        let s = inza_core::Store::open_path(&path).map_err(|e| match &e {
+        // Another inza command can hold the write lock for a while (a large
+        // import, a sync): wait for it rather than fail at once.
+        let open = || -> inza_core::Result<inza_core::Store> {
+            let conn = rusqlite::Connection::open(&path)?;
+            conn.busy_timeout(BUSY_TIMEOUT)?;
+            // A new store turns to WAL with an exclusive lock, and SQLite
+            // does not wait for that lock: two first commands on a profile
+            // would fail at once.
+            let deadline = std::time::Instant::now() + BUSY_TIMEOUT;
+            while let Err(e) = conn.pragma_update(None, "journal_mode", "WAL") {
+                if e.sqlite_error_code() != Some(rusqlite::ErrorCode::DatabaseBusy)
+                    || std::time::Instant::now() > deadline
+                {
+                    return Err(e.into());
+                }
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+            inza_core::Store::open(conn, Box::new(SystemEnv::default()))
+        };
+        open().map_err(|e| match &e {
             inza_core::Error::Sqlite(sq)
             | inza_core::Error::Sync(inza_core::sync::Error::Sqlite(sq))
                 if sq
@@ -137,14 +157,7 @@ impl Profile {
                 crate::error::storage(sq).context(path.display())
             }
             _ => Error::io(&path, format!("cannot open the local store: {e}")),
-        })?;
-        // Another inza command can hold the write lock for a while (a large
-        // import, a sync): wait for it rather than fail at once.
-        s.device()
-            .connection()
-            .busy_timeout(BUSY_TIMEOUT)
-            .map_err(|e| crate::error::storage(&e))?;
-        Ok(s)
+        })
     }
 
     /// Saves a sign-in, with the server of this run.

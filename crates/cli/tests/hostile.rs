@@ -146,6 +146,33 @@ fn a_command_waits_for_another_commands_write() {
     assert!(started.elapsed().as_secs() >= 6);
 }
 
+#[test]
+fn first_commands_on_a_new_profile_at_once() {
+    // Each one turns the new store to WAL. Two that try at once take the
+    // same lock in turn, so SQLite fails one at once rather than wait. Three
+    // rounds of 8, since the race is not certain in one.
+    for _ in 0..3 {
+        let e = Env::new();
+        let runs: Vec<_> = (0..8)
+            .map(|i| {
+                e.command(
+                    "profile",
+                    &["deck", "create", &format!("me/d{i}"), "D", "--json"],
+                )
+                .stdout(std::process::Stdio::piped())
+                .stderr(std::process::Stdio::piped())
+                .spawn()
+                .unwrap()
+            })
+            .collect();
+        for r in runs {
+            let o = r.wait_with_output().unwrap();
+            assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stdout));
+        }
+        assert_eq!(e.ok(&["deck", "list"]).as_array().unwrap().len(), 8);
+    }
+}
+
 #[cfg(unix)]
 #[test]
 fn a_read_only_profile_says_so() {
