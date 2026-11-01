@@ -8,5 +8,6 @@ pub mod decks;
 pub mod edit;
 pub mod import;
 pub mod settings;
+pub mod startup;
 pub mod stats;
 pub mod study;

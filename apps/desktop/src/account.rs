@@ -7,7 +7,7 @@
 //! `~/Library/Application Support/app.Inza.inza/desktop`; the CLI uses
 //! `.../profiles/<name>` under the same root).
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -182,7 +182,12 @@ impl Account {
                 {
                     std::thread::sleep(Duration::from_millis(50));
                 }
-                r => return r.map_err(|e| format!("open {}: {e}", path.display())),
+                r => {
+                    return r.map_err(|e| {
+                        storage_problem(&e, &path)
+                            .unwrap_or_else(|| format!("open {}: {e}", path.display()))
+                    });
+                }
             }
         }
     }
@@ -213,6 +218,35 @@ impl Account {
         }
         std::fs::rename(&tmp, &p).map_err(|e| format!("{}: {e}", p.display()))
     }
+}
+
+/// What the learner can do about a database error that no retry fixes:
+/// a file that is not a database or is damaged, another program holding
+/// it, missing permissions, a full disk. `None` for other errors.
+pub fn storage_problem(e: &inza_core::Error, path: &Path) -> Option<String> {
+    use rusqlite::ErrorCode as C;
+    let inza_core::Error::Sqlite(e) = e else {
+        return None;
+    };
+    let path = path.display();
+    Some(match e.sqlite_error_code()? {
+        C::NotADatabase => format!(
+            "{path} is not an Inza database. Quit Inza, move the file away, and open Inza again: it starts with an empty account, and signing in brings back what this computer synced."
+        ),
+        C::DatabaseCorrupt => format!(
+            "{path} is damaged. Quit Inza, move it away together with the -wal and -shm files beside it, and open Inza again: signing in brings back what this computer synced. Changes that were not synced stay in the moved file."
+        ),
+        C::DatabaseBusy | C::DatabaseLocked => format!(
+            "Another program holds the Inza database ({path}): another Inza window, or the inza CLI with this data directory. Close it and try again."
+        ),
+        C::CannotOpen | C::PermissionDenied | C::ReadOnly | C::AuthorizationForStatementDenied => {
+            format!(
+                "Inza cannot read and write {path}. Check that your user may read and write this file and its folder, then open Inza again."
+            )
+        }
+        C::DiskFull => "The disk is full. Free some space and try again.".to_string(),
+        _ => return None,
+    })
 }
 
 impl Config {
@@ -303,5 +337,78 @@ mod tests {
         assert_eq!(on_disk.cfg.theme, ThemeChoice::Dark);
         assert_eq!(on_disk.server(), "http://127.0.0.1:18600");
         assert!(two.signed_in(), "the second instance sees the sign-in");
+    }
+
+    fn store_message(acct: &Account) -> String {
+        match acct.open_store() {
+            Err(m) => m,
+            Ok(mut s) => {
+                let e = s.deck_counts().expect_err("a read fails");
+                storage_problem(&e, &acct.store_path()).unwrap_or_else(|| e.to_string())
+            }
+        }
+    }
+
+    /// A store that cannot open says what to do, not SQLite's words.
+    #[test]
+    fn a_store_that_cannot_open_says_what_to_do() {
+        let dir = TempDir::new();
+        let acct = Account::open(dir.0.clone()).unwrap();
+        std::fs::write(acct.store_path(), vec![b'x'; 8192]).unwrap();
+        let m = store_message(&acct);
+        assert!(
+            m.contains("is not an Inza database") && m.contains("move the file away"),
+            "{m}"
+        );
+
+        // Damaged pages in the middle of a real store.
+        let dir = TempDir::new();
+        let acct = Account::open(dir.0.clone()).unwrap();
+        let mut s = acct.open_store().unwrap();
+        let pkg = crate::tests::plain_deck("t/d", "D", "d", 400).write(&dir.0.join("p"));
+        let prepared = inza_core::import::prepare_path(pkg).unwrap();
+        s.apply_import(&prepared, &Default::default()).unwrap();
+        s.device()
+            .connection()
+            .execute_batch("PRAGMA wal_checkpoint(TRUNCATE)")
+            .unwrap();
+        drop(s);
+        let mut b = std::fs::read(acct.store_path()).unwrap();
+        assert!(b.len() > 40 * 4096, "{}", b.len());
+        let end = b.len() - 4096;
+        b[4 * 4096..end].fill(0x5a);
+        std::fs::write(acct.store_path(), b).unwrap();
+        let m = store_message(&acct);
+        assert!(
+            m.contains("is damaged") && m.contains("-wal and -shm"),
+            "{m}"
+        );
+
+        // A file this user may not read.
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let dir = TempDir::new();
+            let acct = Account::open(dir.0.clone()).unwrap();
+            drop(acct.open_store().unwrap());
+            let path = acct.store_path();
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o000)).unwrap();
+            let m = store_message(&acct);
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
+            assert!(m.contains("cannot read and write"), "{m}");
+        }
+    }
+
+    /// Another program holds the database for longer than the open waits.
+    #[test]
+    fn a_store_another_program_holds_says_so() {
+        let dir = TempDir::new();
+        let acct = Account::open(dir.0.clone()).unwrap();
+        let other = rusqlite::Connection::open(acct.store_path()).unwrap();
+        other
+            .execute_batch("BEGIN EXCLUSIVE; CREATE TABLE x(y);")
+            .unwrap();
+        let m = store_message(&acct);
+        assert!(m.contains("Another program holds the Inza database"), "{m}");
     }
 }

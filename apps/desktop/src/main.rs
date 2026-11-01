@@ -140,6 +140,88 @@ fn open_gallery_at(fixture: Option<&str>, revealed: bool, cx: &mut App) {
     }
 }
 
+/// Opens the account's window, or, when the account cannot open, a
+/// window that says why. `services`: the sync worker, audio, and the menu
+/// bar item (off in tests).
+fn open_account(
+    data_dir: Option<PathBuf>,
+    import: Option<PathBuf>,
+    dark: bool,
+    services: bool,
+    cx: &mut App,
+) {
+    let dir = data_dir.map_or_else(Account::default_dir, Ok);
+    let opened = dir.clone().and_then(|dir| {
+        let acct = Account::open(dir)?;
+        let store = acct.open_store()?;
+        Ok((acct, store))
+    });
+    let (acct, store) = match opened {
+        Ok(x) => x,
+        Err(message) => {
+            eprintln!("inza-desktop: {message}");
+            open_startup_error(message, dir.ok(), cx);
+            return;
+        }
+    };
+    let options = WindowOptions {
+        window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
+            None,
+            size(px(1180.0), px(880.0)),
+            cx,
+        ))),
+        // The app's top bar draws the title bar area in the page colour.
+        titlebar: Some(TitlebarOptions {
+            title: Some("Inza".into()),
+            appears_transparent: true,
+            traffic_light_position: Some(point(px(20.0), px(23.0))),
+        }),
+        window_min_size: Some(size(px(720.0), px(560.0))),
+        ..Default::default()
+    };
+    let opened = gpui_kit::open_window(options, cx, move |window, cx| {
+        let state = cx.new(|cx| {
+            let mut s = AppState::new(store, acct, services, cx);
+            s.dark_for_run = dark;
+            s
+        });
+        cx.new(|cx| {
+            let mut app = InzaApp::new(state, window, cx);
+            if let Some(path) = import {
+                app.navigate(Route::Import(Some(path)), window, cx);
+            }
+            app
+        })
+    });
+    if let Err(err) = opened {
+        eprintln!("inza-desktop: cannot open the window: {err}");
+        std::process::exit(1);
+    }
+}
+
+/// The window that says why the account cannot open, instead of the app.
+fn open_startup_error(message: String, dir: Option<PathBuf>, cx: &mut App) {
+    let options = WindowOptions {
+        window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
+            None,
+            size(px(760.0), px(420.0)),
+            cx,
+        ))),
+        titlebar: Some(TitlebarOptions {
+            title: Some("Inza".into()),
+            ..Default::default()
+        }),
+        ..Default::default()
+    };
+    let opened = gpui_kit::open_window(options, cx, move |_, cx| {
+        cx.new(|_| screens::startup::StartupError { message, dir })
+    });
+    if let Err(err) = opened {
+        eprintln!("inza-desktop: cannot open the window: {err}");
+        std::process::exit(1);
+    }
+}
+
 actions!(
     inza,
     [
@@ -335,58 +417,15 @@ fn main() {
             cx.activate(true);
             return;
         }
-        let opened = (|| -> Result<(Account, inza_core::Store), String> {
-            let dir = match args.data_dir.clone() {
-                Some(d) => d,
-                None => Account::default_dir()?,
-            };
-            let acct = Account::open(dir)?;
-            let store = acct.open_store()?;
-            Ok((acct, store))
-        })();
-        let (acct, store) = match opened {
-            Ok(x) => x,
-            Err(e) => {
-                eprintln!("inza-desktop: {e}");
-                std::process::exit(1);
-            }
-        };
         bind_keys(cx);
         menus(cx);
-        let options = WindowOptions {
-            window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
-                None,
-                size(px(1180.0), px(880.0)),
-                cx,
-            ))),
-            // The app's top bar draws the title bar area in the page colour.
-            titlebar: Some(TitlebarOptions {
-                title: Some("Inza".into()),
-                appears_transparent: true,
-                traffic_light_position: Some(point(px(20.0), px(23.0))),
-            }),
-            window_min_size: Some(size(px(720.0), px(560.0))),
-            ..Default::default()
-        };
-        let import = args.import.clone();
-        let opened = gpui_kit::open_window(options, cx, move |window, cx| {
-            let state = cx.new(|cx| {
-                let mut s = AppState::new(store, acct, true, cx);
-                s.dark_for_run = args.dark;
-                s
-            });
-            cx.new(|cx| {
-                let mut app = InzaApp::new(state, window, cx);
-                if let Some(path) = import {
-                    app.navigate(Route::Import(Some(path)), window, cx);
-                }
-                app
-            })
-        });
-        if let Err(err) = opened {
-            eprintln!("inza-desktop: cannot open the window: {err}");
-            std::process::exit(1);
-        }
+        open_account(
+            args.data_dir.clone(),
+            args.import.clone(),
+            args.dark,
+            true,
+            cx,
+        );
         cx.activate(true);
     });
 }

@@ -209,7 +209,13 @@ impl AppState {
                 self.overview = o;
                 self.error = None;
             }
-            Err(e) => self.error = Some(format!("Inza could not read the decks: {e}")),
+            Err(e) => {
+                let path = self.account().store_path();
+                self.error = Some(
+                    crate::account::storage_problem(&e, &path)
+                        .unwrap_or_else(|| format!("Inza could not read the decks: {e}")),
+                );
+            }
         }
         if self.sync.is_some() {
             crate::status::set_due(self.overview.due());

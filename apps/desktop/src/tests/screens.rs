@@ -539,6 +539,29 @@ fn the_tabs_scroll_in_a_narrow_window(cx: &mut TestAppContext) {
     );
 }
 
+/// The account cannot open (here its database is not one): the app opens
+/// a window that says why and what to do, with Quit, instead of exiting
+/// with a line on stderr that a learner never sees.
+#[gpui_kit::test]
+fn an_account_that_cannot_open_gets_a_window_that_says_why(cx: &mut TestAppContext) {
+    let dir = super::TempDir::new();
+    std::fs::write(dir.0.join("inza.sqlite"), vec![b'x'; 8192]).unwrap();
+    cx.update(|cx| {
+        gpui_kit::init(cx);
+        crate::theme::AppTheme::set(false, cx);
+        crate::open_account(Some(dir.0.clone()), None, false, false, cx);
+    });
+    cx.run_until_parked();
+    let windows = cx.windows();
+    assert_eq!(windows.len(), 1);
+    let mut cx = gpui_kit::VisualTestContext::from_window(windows[0], cx);
+    cx.run_until_parked();
+    for button in ["button quit", "button reveal"] {
+        assert!(cx.debug_bounds(button).is_some(), "{button}");
+    }
+    assert!(cx.debug_bounds("button study-all").is_none());
+}
+
 /// A package error longer than a line (here a package with no note file)
 /// wraps inside its box. It ran past the box and the window, cut off in
 /// the middle of the sentence.
