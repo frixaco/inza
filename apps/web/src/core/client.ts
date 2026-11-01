@@ -31,6 +31,8 @@ class Core {
 
   private started = false
   private bc: BroadcastChannel | null = null
+  /** The tab that holds the database, as it last announced itself. */
+  private leaderTab: string | null = null
   private worker: Worker | null = null
   private ready: Promise<void> | null = null
   private workerSeq = 1
@@ -66,6 +68,7 @@ class Core {
 
   private async lead(): Promise<void> {
     this.leader = true
+    this.leaderTab = TAB
     this.worker = new Worker(new URL('./core.worker.ts', import.meta.url), { type: 'module', name: 'inza-core' })
     this.worker.onmessage = (e: MessageEvent<WorkerResponse>) => {
       const done = this.workerWaiting.get(e.data.id)
@@ -222,10 +225,15 @@ class Core {
         else w.reject(new CoreCallError(m.response.error))
         return
       }
-      case 'leader':
+      case 'leader': {
         this.status = m.status
         this.fatal = m.fatal
         this.notifyStatus()
+        // The same tab announces itself again (to a new tab, or after its
+        // database opened late): it still runs what it was sent.
+        const same = m.tab === this.leaderTab
+        this.leaderTab = m.tab
+        if (same) return
         for (const [id, w] of this.waiting) {
           if (!isWrite(w.op, w.args)) {
             this.post({ type: 'req', tab: TAB, id, op: w.op, args: w.args })
@@ -236,6 +244,7 @@ class Core {
           w.reject(lostWrite())
         }
         return
+      }
       case 'changed':
         for (const l of this.changeListeners) l(m.ops)
         return

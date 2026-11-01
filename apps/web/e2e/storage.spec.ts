@@ -3,7 +3,7 @@
 // is full, and an old tab blocks the database files.
 
 import { type Page, expect, test } from '@playwright/test'
-import { deckCounts, device, exactly, front, go, importFolder, manifest, notePath, slowCore, writeDeck } from './helpers'
+import { control, deckCounts, device, front, go, importFolder, manifest, notePath, slowCore, writeDeck } from './helpers'
 
 const NOTES = Array.from({ length: 8 }, (_, i) => `  - {id: n${i}, type: prompt_response, prompt: Prompt ${i}, answer: Answer ${i}}`).join('\n')
 const DECK = writeDeck({ 'deck.yaml': manifest('e2e/tabs', 'Tabs deck'), 'notes/a.yaml': `notes:\n${NOTES}\n` })
@@ -29,35 +29,69 @@ test('six tabs write at once through the one that holds the database', async ({ 
   }
 })
 
-test('the tab that holds the database closes during a write: the other tab says so, then works', async ({ browser }) => {
+test('the tab that holds the database runs an answer for another tab, then closes: the answer counts once', async ({ browser }) => {
   const ctx = await browser.newContext()
   await slowCore(ctx, 0)
   const leader = await ctx.newPage()
   await leader.goto('/')
   await expect(leader.getByRole('heading', { name: 'Decks' })).toBeVisible()
   await importFolder(leader, DECK)
-  // From now on every answer of the core takes a second, so the close falls
-  // inside the write.
-  await leader.evaluate(() => ((window as unknown as { slowCoreMs: number }).slowCoreMs = 1_000))
+  const other = await ctx.newPage()
+  await other.goto('/study')
+  await expect(front(other)).toHaveText('Prompt 0')
+  await other.keyboard.press('Space')
+  await expect(other.locator('.card .cf-back')).toHaveText('Answer 0')
+  // The holder's worker runs the answer (a write that is not idempotent:
+  // each run adds a review), but the result never leaves the holder.
+  await control(leader, (c) => (c.coreHold = true))
+  await other.keyboard.press('1')
+  await expect.poll(() => control(leader, (c) => c.coreAnswered.filter((op) => op === 'answer').length)).toBe(1)
+  await leader.close()
+  // The other tab takes the database. It cannot know whether the answer
+  // ran, so it says so, and it never runs it again.
+  await expect(other.getByText('The Inza tab that held the database closed.')).toBeVisible({ timeout: 15_000 })
+  await other.goto('/stats')
+  await expect(other.locator('.stat', { hasText: 'Reviews' }).first().locator('.stat__value')).toHaveText('1')
+  await other.goto('/study')
+  await expect(other.locator('.study .counts__row > span')).toHaveText(['7', '1', '0'])
+  // And it works on: the next answer counts once too.
+  await expect(front(other)).toHaveText('Prompt 1')
+  await other.keyboard.press('Space')
+  await other.keyboard.press('1')
+  await expect(other.locator('.study .counts__row > span')).toHaveText(['6', '2', '0'])
+  await other.goto('/stats')
+  await expect(other.locator('.stat', { hasText: 'Reviews' }).first().locator('.stat__value')).toHaveText('2')
+  await ctx.close()
+})
+
+test('a new tab opens while another tab saves: the save still says Saved', async ({ browser }) => {
+  const ctx = await browser.newContext()
+  await slowCore(ctx, 0)
+  const leader = await ctx.newPage()
+  await leader.goto('/')
+  await expect(leader.getByRole('heading', { name: 'Decks' })).toBeVisible()
+  await importFolder(leader, DECK)
   const other = await ctx.newPage()
   await other.goto(note(0))
   await expect(other.getByLabel('Answer', { exact: true })).toHaveValue('Answer 0')
-  await other.getByLabel('Answer', { exact: true }).fill('Written during the close')
+  await control(leader, (c) => (c.coreHold = true))
+  await other.getByLabel('Answer', { exact: true }).fill('Saved across a new tab')
   await other.getByRole('button', { name: 'Save' }).click()
-  await leader.close()
-  // Either the write ran before the close (Saved) or the tab says it may
-  // not have: never a silent hang.
-  const saved = other.getByRole('status').filter({ hasText: exactly('Saved.') })
-  await expect(saved.or(other.getByText('The Inza tab that held the database closed.'))).toBeVisible({ timeout: 15_000 })
-  const wasSaved = await saved.isVisible()
-  // The other tab now holds the database; a write it saw saved is there.
+  await expect.poll(() => control(leader, (c) => c.coreAnswered.includes('call:edit_note'))).toBe(true)
+  // A new tab asks who holds the database, and the holder answers, while
+  // the save waits for its result. The holder did not change.
+  const fresh = await ctx.newPage()
+  await fresh.goto('/favicon.svg')
+  await fresh.evaluate(() => new Promise<void>((ok) => {
+    const bc = new BroadcastChannel('inza')
+    bc.onmessage = (e) => e.data.type === 'leader' && ok()
+    bc.postMessage({ type: 'hello' })
+  }))
+  await control(leader, (c) => c.releaseCore())
+  await expect(other.getByRole('status')).toHaveText('Saved.')
+  await expect(other.getByText('The Inza tab that held the database closed.')).toHaveCount(0)
   await other.reload()
-  if (wasSaved) await expect(other.getByLabel('Answer', { exact: true })).toHaveValue('Written during the close')
-  await other.getByLabel('Answer', { exact: true }).fill('Written after the close')
-  await other.getByRole('button', { name: 'Save' }).click()
-  await expect(other.getByRole('status')).toHaveText('Saved.', { timeout: 15_000 })
-  await go(other, 'Decks')
-  expect(await deckCounts(other, 'Tabs deck')).toEqual([8, 0, 0])
+  await expect(other.getByLabel('Answer', { exact: true })).toHaveValue('Saved across a new tab')
   await ctx.close()
 })
 

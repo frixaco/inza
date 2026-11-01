@@ -156,22 +156,66 @@ export async function device(browser: Browser, opts: { slowCoreMs?: number; base
   return { ctx, page }
 }
 
+/** The control `slowCore` puts on each page's `window`. */
+export interface CoreControl {
+  /** Delay of every answer of the page's core worker. */
+  slowCoreMs: number
+  /** While true, answers wait until `releaseCore()`. */
+  coreHold: boolean
+  releaseCore: () => void
+  /** Operations sent to the worker, in order, as `answer`,
+   *  `call:edit_note`, ... */
+  coreAsked: string[]
+  /** Operations the worker has answered (it ran them), in order; held
+   *  answers included. */
+  coreAnswered: string[]
+}
+
 /** Delays every answer of the core worker by `ms` in all tabs of `ctx`
  *  (order is kept), so input that arrives while the app waits for the core
  *  is not a race the test can lose. Call before the first page opens; a
- *  page's `window.slowCoreMs` changes the delay of its worker later. */
+ *  page's `window.slowCoreMs` changes the delay of its worker later, and
+ *  `coreHold` keeps answers from the page until `releaseCore()`
+ *  (`CoreControl`). */
 export async function slowCore(ctx: BrowserContext, ms: number) {
   await ctx.addInitScript((ms: number) => {
-    const w = window as unknown as { slowCoreMs: number }
+    const w = window as unknown as CoreControl
     w.slowCoreMs = ms
+    w.coreHold = false
+    w.coreAsked = []
+    w.coreAnswered = []
+    const held: (() => void)[] = []
+    w.releaseCore = () => {
+      w.coreHold = false
+      for (const f of held.splice(0)) f()
+    }
     const Base = window.Worker
     window.Worker = class extends Base {
+      private ops = new Map<number, string>()
+      postMessage(m: unknown, t?: Transferable[] | StructuredSerializeOptions) {
+        const r = m as { id?: unknown; op?: string; args?: { op?: string } }
+        if (typeof r?.id === 'number') {
+          const op = r.op === 'call' ? `call:${r.args?.op}` : String(r.op)
+          this.ops.set(r.id, op)
+          w.coreAsked.push(op)
+        }
+        super.postMessage(m, t as Transferable[])
+      }
       set onmessage(f: ((e: MessageEvent) => void) | null) {
-        super.onmessage = f && ((e: MessageEvent) => setTimeout(() => f.call(this, e), w.slowCoreMs))
+        super.onmessage = f && ((e: MessageEvent) => {
+          w.coreAnswered.push(this.ops.get(e.data?.id) ?? '?')
+          const deliver = () => f.call(this, e)
+          if (w.coreHold) held.push(deliver)
+          else setTimeout(deliver, w.slowCoreMs)
+        })
       }
     }
   }, ms)
 }
+
+/** Runs `f` in a page with its `CoreControl`. */
+export const control = <T>(page: Page, f: (c: CoreControl) => T) =>
+  page.evaluate(`(${f.toString()})(window)`) as Promise<T>
 
 /** Signs in with the dev issuer (Settings → Account and sync). Every tab
  *  reloads and opens the account's database. */
