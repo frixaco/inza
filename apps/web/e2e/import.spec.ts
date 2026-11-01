@@ -2,6 +2,8 @@
 // drag and drop, validation errors, and re-import with per-field merge,
 // conflicts and missing notes.
 
+import { closeSync, ftruncateSync, mkdirSync, openSync } from 'node:fs'
+import { dirname, join } from 'node:path'
 import { type Page, expect, test } from '@playwright/test'
 import { deckCounts, device, front, importFolder, manifest, writeDeck, zipFolder } from './helpers'
 
@@ -151,4 +153,41 @@ test('re-import: package edits apply, learner edits stay, conflicts and missing 
   await page.goto('/import')
   await page.locator('input[webkitdirectory]').setInputFiles(v2)
   await expect(page.locator('.list__item', { hasText: 'gone2' })).toContainText('Kept earlier')
+})
+
+/** A file of `bytes` zero bytes that takes no disk space (sparse). */
+function sparse(path: string, bytes: number) {
+  mkdirSync(dirname(path), { recursive: true })
+  const fd = openSync(path, 'w')
+  ftruncateSync(fd, bytes)
+  closeSync(fd)
+}
+
+test('a package over the size limits is refused before it is read, with the file named', async ({ browser }) => {
+  // A file over 100 MiB, the largest media file sync accepts (SYNC §10).
+  const dir = writeDeck({
+    'deck.yaml': manifest('e2e/huge', 'Huge media'),
+    'notes/a.yaml': `notes:
+  - id: talk
+    type: prompt_response
+    prompt:
+      - html: Listen
+        media: [{kind: audio, src: assets/audio/talk.mp3}]
+    answer: A long talk
+`,
+  })
+  sparse(join(dir, 'assets/audio/talk.mp3'), 100 * 2 ** 20 + 1)
+  const { page } = await device(browser)
+  await page.goto('/import')
+  await page.locator('input[webkitdirectory]').setInputFiles(dir)
+  const alert = page.getByRole('alert')
+  await expect(alert).toContainText('The package has 1 problem. Nothing was imported.', { timeout: 30_000 })
+  await expect(alert.locator('li')).toContainText('`assets/audio/talk.mp3` is larger than 100 MiB.')
+  // A ZIP over the 1 GiB a package may unpack to.
+  const zip = join(dirname(dir), 'huge.zip')
+  sparse(zip, 2 ** 30 + 1)
+  await page.locator('input[type=file]:not([webkitdirectory])').setInputFiles(zip)
+  await expect(alert.locator('li')).toContainText('`huge.zip` is larger than 1024 MiB.', { timeout: 30_000 })
+  await page.goto('/')
+  await expect(page.getByText('No decks yet.')).toBeVisible()
 })
