@@ -116,18 +116,19 @@ class SyncController(
     /** The socket client: pings find a socket whose peer went away without a word. */
     private val liveHttp = http.newBuilder().pingInterval(PING_MS, TimeUnit.MILLISECONDS).readTimeout(0, TimeUnit.MILLISECONDS).build()
 
-    // Worker state.
+    // The worker's schedule: only the worker reads and writes it.
     private var foreground = false
-    @Volatile private var socket: WebSocket? = null
-    private var socketOpen = false
-    private var liveFailures = 0
-    private var liveNotBefore = 0L
+
+    /** When a sync was asked for ([NOT_DUE]: none). */
+    private var due = NOT_DUE
+
+    /** The next 5-minute poll, while in the foreground. */
+    private var periodic = NOT_DUE
+
+    /** The retry that the last sync set; a debounced change does not sync before it. */
+    private var retryAt: Long? = null
     private var backoffStep = 0
-
-    /** A request on the socket that waits for its answer. Set by the worker, completed by the socket's thread. */
-    private class Pending(val socket: WebSocket, val reply: CompletableDeferred<ByteArray?>)
-
-    @Volatile private var pending: Pending? = null
+    private val socket = LiveSocket()
 
     fun start() {
         core.onLocalChange = { triggers.trySend(Trigger.Changed) }
@@ -143,69 +144,65 @@ class SyncController(
         triggers.trySend(Trigger.Foreground(on))
     }
 
+    /** Waits for a trigger or the next due time, then syncs when one is due. */
     private suspend fun loop() {
-        var due = NOT_DUE
-        var periodic = Long.MAX_VALUE
-        var retryAt: Long? = null
         while (true) {
             val wake = minOf(due, periodic)
-            val trigger = if (wake == Long.MAX_VALUE) {
+            val trigger = if (wake == NOT_DUE) {
                 triggers.receive()
             } else {
                 withTimeoutOrNull((wake - clock()).coerceAtLeast(0)) { triggers.receive() }
             }
+            if (trigger != null) on(trigger, clock())
             val now = clock()
-            when (trigger) {
-                Trigger.Now -> due = now
-                // Debounce: 2 s after the last change, but never before a pending retry.
-                Trigger.Changed -> due = maxOf(now + DEBOUNCE_MS, retryAt ?: 0)
-                is Trigger.Foreground -> {
-                    foreground = trigger.on
-                    due = now
-                    periodic = if (foreground) now + PERIOD_MS else Long.MAX_VALUE
-                }
-                is Trigger.LiveOpened -> if (trigger.socket === socket) {
-                    Log.i(TAG, "live socket open")
-                    socketOpen = true
-                    liveState.value = true
-                    // The first request registers the socket; then the server pushes.
-                    due = now
-                }
-                is Trigger.LivePush -> if (trigger.socket === socket) {
-                    Log.i(TAG, "live push: ${trigger.bytes.size} bytes")
-                    liveFailures = 0
-                    // A push that does not follow this device's cursor needs one POST (§8.5).
-                    if (!applyPush(trigger.bytes)) due = now
-                }
-                is Trigger.LiveClosed -> if (trigger.socket === socket) {
-                    Log.i(TAG, "live socket closed: ${trigger.code}")
-                    dropSocket()
-                    // 4001: the token ran out; a new one opens the socket at once (§8.1).
-                    // Else a POST first, with backoff; it opens the socket again when it succeeds.
-                    liveNotBefore = if (trigger.code == CLOSE_TOKEN_EXPIRED) now else now + backoff(liveFailures++)
-                    if (foreground) due = minOf(due, maxOf(liveNotBefore, retryAt ?: 0))
-                }
-                null -> {}
-            }
-            val at = clock()
-            if (periodic <= at && socketOpen && due > at) {
-                // The socket keeps the device up to date: no poll.
-                periodic = at + PERIOD_MS
+            if (minOf(due, periodic) > now) continue
+            if (due > now && socket.isOpen) {
+                // Only the poll is due, and the socket keeps the device up to date.
+                periodic = now + PERIOD_MS
                 continue
             }
-            if (minOf(due, periodic) > at) continue
             due = NOT_DUE
-            if (foreground) periodic = clock() + PERIOD_MS
-            val outcome = syncOnce()
-            retryAt = (outcome as? SyncOutcome.WillRetry)?.atMs
-            if (retryAt != null) due = retryAt
-            if (!foreground || outcome == null) {
-                // The app is not open (its changes went just now), or signed out.
-                closeSocket()
-            } else if (outcome is SyncOutcome.Synced && socket == null && liveNotBefore > clock()) {
-                // The socket opens after its backoff, with one more POST.
-                due = minOf(due, liveNotBefore)
+            if (foreground) periodic = now + PERIOD_MS
+            after(syncOnce())
+        }
+    }
+
+    /** What a trigger asks for. */
+    private suspend fun on(trigger: Trigger, now: Long) {
+        when (trigger) {
+            Trigger.Now -> due = now
+            // Debounce: 2 s after the last change, but never before a pending retry.
+            Trigger.Changed -> due = maxOf(now + DEBOUNCE_MS, retryAt ?: 0)
+            is Trigger.Foreground -> {
+                foreground = trigger.on
+                due = now
+                periodic = if (foreground) now + PERIOD_MS else NOT_DUE
             }
+            // The first request registers the socket; then the server pushes.
+            is Trigger.LiveOpened -> if (socket.opened(trigger.socket)) due = now
+            is Trigger.LivePush -> if (socket.owns(trigger.socket)) {
+                Log.i(TAG, "live push: ${trigger.bytes.size} bytes")
+                socket.failures = 0
+                // A push that does not follow this device's cursor needs one POST (§8.5).
+                if (!applyPush(trigger.bytes)) due = now
+            }
+            // A POST first, after the socket's backoff (none for a token that ran out); it opens the socket again.
+            is Trigger.LiveClosed -> if (socket.closed(trigger.socket, trigger.code, now) && foreground) {
+                due = minOf(due, maxOf(socket.notBefore, retryAt ?: 0))
+            }
+        }
+    }
+
+    /** What a sync's outcome asks for: a retry, the socket closed, or opened after its backoff. */
+    private fun after(outcome: SyncOutcome?) {
+        retryAt = (outcome as? SyncOutcome.WillRetry)?.atMs
+        retryAt?.let { due = it }
+        if (!foreground || outcome == null) {
+            // The app is not open (its changes went just now), or signed out.
+            socket.close()
+        } else if (outcome is SyncOutcome.Synced && !socket.exists && socket.notBefore > clock()) {
+            // The socket opens after its backoff, with one more POST.
+            due = minOf(due, socket.notBefore)
         }
     }
 
@@ -249,7 +246,7 @@ class SyncController(
             summary.blocked -> SyncOutcome.UpdateRequired(serverTooNew = true)
             summary.backoff -> retry("The server cannot take these changes yet.")
             else -> {
-                if (summary.done && foreground && socket == null && clock() >= liveNotBefore) openSocket(token)
+                if (summary.done && foreground && !socket.exists && clock() >= socket.notBefore) socket.connect(token)
                 syncMedia(http)
                 SyncOutcome.Synced(summary.unacked.toInt())
             }
@@ -299,27 +296,16 @@ class SyncController(
      * [MAX_LIVE_ROUNDS] rounds did not finish.
      */
     private suspend fun overSocket(token: String): SyncOutcome? {
-        val ws = socket?.takeIf { socketOpen } ?: return null
+        if (!socket.isOpen) return null
         val store = syncStore.value
         repeat(MAX_LIVE_ROUNDS) {
-            val reply = CompletableDeferred<ByteArray?>()
-            pending = Pending(ws, reply)
-            val bytes = try {
-                if (!ws.send(store.liveRequest().toByteString())) null else withTimeoutOrNull(LIVE_REPLY_MS) { reply.await() }
-            } finally {
-                pending = null
-            }
-            if (bytes == null) {
-                // No answer: the socket may be half-open. Closing it reports LiveClosed, which backs off.
-                ws.cancel()
-                return null
-            }
+            val bytes = socket.request(store.liveRequest()) ?: return null
             val next = try {
                 store.liveMessage(bytes)
             } catch (e: InzaException) {
                 return null
             }
-            liveFailures = 0
+            socket.failures = 0
             when (next) {
                 "done" -> {
                     core.remoteChanged()
@@ -351,52 +337,121 @@ class SyncController(
         false
     }
 
-    private fun openSocket(token: String) {
-        val request = Request.Builder()
-            .url(account.serverUrl + "/v1/sync/live")
-            .header("Authorization", "Bearer $token")
-            .build()
-        socket = liveHttp.newWebSocket(request, object : WebSocketListener() {
-            override fun onOpen(webSocket: WebSocket, response: Response) {
-                triggers.trySend(Trigger.LiveOpened(webSocket))
+    /**
+     * The live socket (§8.7). The worker opens, uses, and drops it; OkHttp's
+     * threads report its events as [Trigger]s and complete the request in
+     * flight. A socket that is not [owns]ed any more (a closed one) is
+     * ignored.
+     */
+    private inner class LiveSocket {
+        @Volatile private var ws: WebSocket? = null
+
+        /** A request on the socket that waits for its answer. */
+        private inner class Pending(val ws: WebSocket, val reply: CompletableDeferred<ByteArray?>)
+
+        @Volatile private var pending: Pending? = null
+
+        /** The server accepted the socket. */
+        var isOpen = false
+            private set
+
+        /** Socket failures in a row: the backoff before the next socket. */
+        var failures = 0
+
+        /** No new socket before this time. */
+        var notBefore = 0L
+            private set
+
+        val exists: Boolean get() = ws != null
+
+        fun owns(w: WebSocket) = w === ws
+
+        fun connect(token: String) {
+            val request = Request.Builder()
+                .url(account.serverUrl + "/v1/sync/live")
+                .header("Authorization", "Bearer $token")
+                .build()
+            ws = liveHttp.newWebSocket(request, object : WebSocketListener() {
+                override fun onOpen(webSocket: WebSocket, response: Response) {
+                    triggers.trySend(Trigger.LiveOpened(webSocket))
+                }
+
+                override fun onMessage(webSocket: WebSocket, bytes: ByteString) {
+                    val b = bytes.toByteArray()
+                    val p = pending
+                    // The answer to the request in flight, or else a push for the worker.
+                    if (p != null && p.ws === webSocket && isLiveReply(b) != false && p.reply.complete(b)) return
+                    triggers.trySend(Trigger.LivePush(webSocket, b))
+                }
+
+                override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {
+                    webSocket.close(1000, null)
+                    lost(webSocket, code)
+                }
+
+                override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
+                    lost(webSocket, response?.code ?: 0)
+                }
+            })
+        }
+
+        /** On the socket's thread. */
+        private fun lost(webSocket: WebSocket, code: Int) {
+            // At once: the worker may be in a long HTTP call before it reads the close.
+            if (owns(webSocket)) liveState.value = false
+            pending?.takeIf { it.ws === webSocket }?.reply?.complete(null)
+            triggers.trySend(Trigger.LiveClosed(webSocket, code))
+        }
+
+        /** The server accepted [w]; false when it is not this socket. */
+        fun opened(w: WebSocket): Boolean {
+            if (!owns(w)) return false
+            Log.i(TAG, "live socket open")
+            isOpen = true
+            liveState.value = true
+            return true
+        }
+
+        /**
+         * [w] closed; false when it is not this socket. A token that ran out
+         * (4001) may open a new socket at once (§8.1); else after a backoff.
+         */
+        fun closed(w: WebSocket, code: Int, now: Long): Boolean {
+            if (!owns(w)) return false
+            Log.i(TAG, "live socket closed: $code")
+            drop()
+            notBefore = if (code == CLOSE_TOKEN_EXPIRED) now else now + backoff(failures++)
+            return true
+        }
+
+        /**
+         * Sends one request and waits for its answer; null without one in
+         * [LIVE_REPLY_MS]. The socket may then be half-open: it is cancelled,
+         * which reports [Trigger.LiveClosed] and backs off.
+         */
+        suspend fun request(bytes: ByteArray): ByteArray? {
+            val w = ws?.takeIf { isOpen } ?: return null
+            val reply = CompletableDeferred<ByteArray?>()
+            pending = Pending(w, reply)
+            val answer = try {
+                if (w.send(bytes.toByteString())) withTimeoutOrNull(LIVE_REPLY_MS) { reply.await() } else null
+            } finally {
+                pending = null
             }
+            if (answer == null) w.cancel()
+            return answer
+        }
 
-            override fun onMessage(webSocket: WebSocket, bytes: ByteString) {
-                val b = bytes.toByteArray()
-                val p = pending
-                // The answer to the request in flight, or else a push for the worker.
-                if (p != null && p.socket === webSocket && isLiveReply(b) != false && p.reply.complete(b)) return
-                triggers.trySend(Trigger.LivePush(webSocket, b))
-            }
+        fun close() {
+            ws?.close(1000, null)
+            drop()
+        }
 
-            override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {
-                webSocket.close(1000, null)
-                closed(webSocket, code)
-            }
-
-            override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
-                closed(webSocket, response?.code ?: 0)
-            }
-        })
-    }
-
-    /** Called from the socket's thread. */
-    private fun closed(webSocket: WebSocket, code: Int) {
-        // At once: the worker may be in a long HTTP call before it reads the close.
-        if (webSocket === socket) liveState.value = false
-        pending?.takeIf { it.socket === webSocket }?.reply?.complete(null)
-        triggers.trySend(Trigger.LiveClosed(webSocket, code))
-    }
-
-    private fun closeSocket() {
-        socket?.close(1000, null)
-        dropSocket()
-    }
-
-    private fun dropSocket() {
-        socket = null
-        socketOpen = false
-        liveState.value = false
+        private fun drop() {
+            ws = null
+            isOpen = false
+            liveState.value = false
+        }
     }
 
     /** A retry after the server's `Retry-After`, else with full jitter. */

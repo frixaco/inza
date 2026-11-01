@@ -1,6 +1,5 @@
 package dev.inza.app.ui
 
-import android.content.Context
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -16,17 +15,16 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
+import dev.inza.app.core.Core
 import dev.inza.app.core.FieldConflict
 import dev.inza.app.core.ImportChoices
 import dev.inza.app.core.ImportPreview
@@ -57,116 +55,154 @@ import dev.inza.cardview.theme.InzaTokens
 import dev.inza.cardview.theme.LocalInzaColors
 import dev.inza.ffi.PreparedPackage
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
+import java.io.InputStream
 
 /** One change of the learner's import choices, applied to the latest choices. */
 typealias ChoiceChange = ImportChoices.() -> ImportChoices
 
-private sealed interface ImportPhase {
+sealed interface ImportPhase {
     data object Reading : ImportPhase
-    data class Preview(val pkg: PreparedPackage, val preview: ImportPreview, val choices: ImportChoices) : ImportPhase
+    data class Preview(val preview: ImportPreview, val choices: ImportChoices) : ImportPhase
     data class Applying(val title: String) : ImportPhase
+    data object Done : ImportPhase
     data class Failed(val error: UserError) : ImportPhase
 }
 
 /**
- * Copies the package to a private file, so the core reads it from disk
- * instead of from one large byte array, and so a picked document stays
- * readable after the picker's grant ends.
+ * One import (DECK_DESIGN §11): reads a package, previews it under the
+ * learner's choices, and applies it. It lives on the navigation stack, so a
+ * recreated activity keeps the phase, the choices, and an apply in
+ * progress; [Nav] closes it when its route leaves.
+ *
+ * The package is copied to a private file first, so a picked document
+ * stays readable after the picker's grant ends. The core reads the assets
+ * from that file again when it applies, so the file stays until the import
+ * ends. All state changes run on the main thread.
  */
-private suspend fun stage(context: Context, source: ImportSource, into: File): File = withContext(Dispatchers.IO) {
-    // Copies a killed process left behind (a package can be hundreds of MB).
-    into.parentFile?.listFiles()?.forEach { it.delete() }
-    into.parentFile?.mkdirs()
-    val input = when (source) {
-        is ImportSource.Document -> context.contentResolver.openInputStream(source.uri) ?: error("The file could not be opened.")
-        ImportSource.Sample -> context.assets.open("sample/kaishi.zip")
-    }
-    input.use { from -> into.outputStream().use { from.copyTo(it) } }
-    into
-}
-
-/** The import's phase; on the navigation stack, so a recreated activity keeps it (an apply in progress, the choices). */
-private class ImportState {
+@Stable
+class ImportModel(
+    private val core: Core,
+    /** Lives longer than the screen: the apply runs here and finishes when the learner leaves. */
+    private val appScope: CoroutineScope,
+    private val dir: File,
+    open: () -> InputStream,
+) : AutoCloseable {
     var phase by mutableStateOf<ImportPhase>(ImportPhase.Reading)
+        private set
+
+    /** Reading and previews; they end with the screen. */
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    private val file = File(dir, "${System.nanoTime()}.zip")
+    private var pkg: PreparedPackage? = null
+    private var applying = false
+    private var closed = false
+
+    init {
+        scope.launch {
+            phase = failsAs {
+                val pkg = withContext(Dispatchers.IO) {
+                    // Copies that a killed process left behind (a package can be hundreds of MB).
+                    dir.listFiles()?.forEach { it.delete() }
+                    dir.mkdirs()
+                    open().use { from -> file.outputStream().use { from.copyTo(it) } }
+                    core.prepareImport(file.absolutePath)
+                }.also { pkg = it }
+                val choices = ImportChoices()
+                ImportPhase.Preview(core.previewImport(pkg, choices), choices)
+            }
+        }
+    }
+
+    private suspend fun failsAs(block: suspend () -> ImportPhase): ImportPhase = try {
+        block()
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        ImportPhase.Failed(e.toUserError())
+    }
+
+    /**
+     * Applies [change] to the latest choices at once, so two quick taps both
+     * count even before the first one's preview is back, then previews them.
+     */
+    fun choose(change: ChoiceChange) {
+        val current = phase as? ImportPhase.Preview ?: return
+        val pkg = pkg ?: return
+        val next = current.choices.change()
+        phase = current.copy(choices = next)
+        scope.launch {
+            val preview = failsAs { ImportPhase.Preview(core.previewImport(pkg, next), next) }
+            // A later change overtook this one: its own preview follows.
+            val now = phase as? ImportPhase.Preview ?: return@launch
+            if (preview is ImportPhase.Failed) phase = preview else if (now.choices == next) phase = preview
+        }
+    }
+
+    /** Applies the import under the latest choices, even when their preview is not back yet, then runs [done]. */
+    fun apply(done: (title: String) -> Unit) {
+        val current = phase as? ImportPhase.Preview ?: return
+        val pkg = pkg ?: return
+        val title = current.preview.title
+        phase = ImportPhase.Applying(title)
+        applying = true
+        appScope.launch {
+            phase = failsAs {
+                core.applyImport(pkg, current.choices)
+                ImportPhase.Done
+            }
+            applying = false
+            if (closed) release()
+            if (phase == ImportPhase.Done) done(title)
+        }
+    }
+
+    /** The route left: stops reading and previews; the staged file goes once an apply in progress ends. */
+    override fun close() {
+        closed = true
+        scope.cancel()
+        if (!applying) release()
+    }
+
+    private fun release() {
+        pkg?.destroy()
+        pkg = null
+        appScope.launch(Dispatchers.IO) { file.delete() }
+    }
 }
 
 /** Reads a package, previews it with the learner's choices, then applies it (DECK_DESIGN §11). */
 @Composable
 fun ImportScreen(ctx: ScreenContext, source: ImportSource) {
-    val core = ctx.graph.core
-    val context = LocalContext.current
-    val scope = rememberCoroutineScope()
-    val state = ctx.nav.retain("import") { ImportState() }
-    var phase by state::phase
-    LaunchedEffect(source) {
-        if (phase != ImportPhase.Reading) return@LaunchedEffect
-        val staged = File(context.cacheDir, "import/${System.nanoTime()}.zip")
-        phase = try {
-            // The core reads the whole package into memory: the copy can go at once.
-            val pkg = try {
-                core.prepareImport(stage(context, source, staged).absolutePath)
-            } finally {
-                staged.delete()
+    val graph = ctx.graph
+    val app = LocalContext.current.applicationContext
+    val model = ctx.nav.retain("import") {
+        ImportModel(graph.core, graph.scope, File(app.cacheDir, "import")) {
+            when (source) {
+                is ImportSource.Document -> app.contentResolver.openInputStream(source.uri) ?: error("The file could not be opened.")
+                ImportSource.Sample -> app.assets.open("sample/kaishi.zip")
             }
-            val choices = ImportChoices()
-            ImportPhase.Preview(pkg, core.previewImport(pkg, choices), choices)
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            ImportPhase.Failed(e.toUserError())
         }
     }
     Screen("Import", ctx.nav::pop, "import") {
-        when (val p = phase) {
+        when (val p = model.phase) {
             ImportPhase.Reading -> EmptyState("Reading the package…")
             is ImportPhase.Applying -> EmptyState("Importing ${p.title}…")
+            ImportPhase.Done -> {}
             is ImportPhase.Failed -> FailedContent(p.error, ctx.nav::pop)
-            is ImportPhase.Preview -> ImportPreviewContent(
-                p.preview,
-                p.choices,
-                onChoices = { change ->
-                    // Each change applies to the latest choices at once, so two quick
-                    // taps both count, even before the first one's preview is back.
-                    val current = phase as? ImportPhase.Preview
-                    if (current != null) {
-                        val next = current.choices.change()
-                        phase = current.copy(choices = next)
-                        scope.launch {
-                            try {
-                                val preview = core.previewImport(current.pkg, next)
-                                // A later change overtook this one: its own preview follows.
-                                val now = phase as? ImportPhase.Preview
-                                if (now?.choices == next) phase = now.copy(preview = preview)
-                            } catch (e: CancellationException) {
-                                throw e
-                            } catch (e: Exception) {
-                                phase = ImportPhase.Failed(e.toUserError())
-                            }
-                        }
-                    }
-                },
-                onApply = {
-                    // The latest choices, even when their preview is not back yet.
-                    val choices = (phase as? ImportPhase.Preview)?.choices ?: p.choices
-                    // In the graph's scope: the apply and its end outlive a recreated activity.
-                    ctx.graph.scope.launch {
-                        phase = ImportPhase.Applying(p.preview.title)
-                        try {
-                            core.applyImport(p.pkg, choices)
-                            ctx.notify("Imported ${p.preview.title}.")
-                            ctx.nav.pop()
-                        } catch (e: CancellationException) {
-                            throw e
-                        } catch (e: Exception) {
-                            phase = ImportPhase.Failed(e.toUserError())
-                        }
-                    }
-                },
-            )
+            is ImportPhase.Preview -> ImportPreviewContent(p.preview, p.choices, model::choose) {
+                model.apply { title ->
+                    ctx.notify("Imported $title.")
+                    // The learner may have gone back meanwhile.
+                    if (ctx.nav.top is Route.Import) ctx.nav.pop()
+                }
+            }
         }
     }
 }

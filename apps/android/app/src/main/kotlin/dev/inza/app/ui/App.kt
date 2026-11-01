@@ -30,6 +30,7 @@ import dev.inza.app.AppGraph
 import dev.inza.app.BuildConfig
 import dev.inza.app.account.ThemeChoice
 import dev.inza.app.core.AppJson
+import dev.inza.app.core.userMessage
 import dev.inza.app.ui.components.LocalHardwareKeyboard
 import dev.inza.app.ui.components.LocalNoticeSpace
 import dev.inza.app.ui.components.NoticeBar
@@ -115,8 +116,13 @@ class Nav {
     fun <T : Any> retain(key: Any, create: () -> T): T =
         retained.getOrPut(stack.lastIndex to key, create) as T
 
+    /** Drops the retained state of routes that left; state that holds resources ([AutoCloseable]) is closed. */
     private fun forgetAbove(size: Int) {
-        retained.keys.removeAll { it.first >= size }
+        val gone = retained.entries.filter { it.key.first >= size }
+        for ((key, value) in gone) {
+            retained.remove(key)
+            (value as? AutoCloseable)?.close()
+        }
     }
 
     /** The routes, for the activity's saved state; an import of a picked file is left out (its file grant ends with the process). */
@@ -226,8 +232,11 @@ class ScreenContext(
     /**
      * A notice for a change just made, with Undo. The undo runs in the
      * graph's scope: the screen or dialog that made the change may be gone.
+     * An undo that the core refuses says why.
      */
-    fun notifyUndoable(text: String) = notify(Notice(text, "Undo" to { graph.scope.launch { runCatching { graph.core.undo() } } }))
+    fun notifyUndoable(text: String) = notify(
+        Notice(text, "Undo" to { graph.scope.launch { runCatching { graph.core.undo() }.onFailure { notify(it.userMessage()) } } }),
+    )
 }
 
 @Composable

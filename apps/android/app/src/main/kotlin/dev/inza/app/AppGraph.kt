@@ -26,13 +26,16 @@ import dev.inza.cardview.CardViewHooks
 import dev.inza.cardview.GlyphMathPainter
 import dev.inza.cardview.MathPainter
 import dev.inza.ffi.AccountStore
+import androidx.tracing.trace
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.MainScope
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.io.File
 
 /**
@@ -53,8 +56,9 @@ class AppGraph(context: Context, val account: Account) {
 
     private fun open() = AccountStore.open(file.absolutePath).also { synchronized(stores) { stores += it } }
 
-    // The screens share one connection, so the core's study index is in memory once. Sync and
-    // media downloads have their own; the index reads the account again after their commits.
+    // The screens share one connection, so the core's study index is in memory once. Sync has its
+    // own, and so do transfers (media downloads, exports); the index reads the account again after
+    // their commits. Only the screens' connection writes undoable changes (Core.undo).
     val core = Core(open(), afterSlowCall = NativeMemory::release)
     val signIn = SignIn(account, SharedHttp, BuildConfig.OAUTH_CLIENT_ID)
     val sync = SyncController(
@@ -66,10 +70,11 @@ class AppGraph(context: Context, val account: Account) {
         unmetered = { unmetered(context) },
         scope = scope,
     )
-    private val mediaStore by lazy { open() }
+    private val transfers by lazy { open() }
+    private val cacheDir = context.cacheDir
     val media = MediaRepository(
         core = core,
-        download = { sha256 -> signIn.accessToken()?.let { mediaStore.fetchMedia(OkHttpTransport(account.serverUrl, it), sha256) } },
+        download = { sha256 -> signIn.accessToken()?.let { transfers.fetchMedia(OkHttpTransport(account.serverUrl, it), sha256) } },
         scope = scope,
         cacheDir = context.cacheDir,
     )
@@ -108,6 +113,21 @@ class AppGraph(context: Context, val account: Account) {
             addAction(Intent.ACTION_DATE_CHANGED)
         }
         appContext.registerReceiver(time, times)
+    }
+
+    /**
+     * Writes the deck's package to a temporary file, streaming its media
+     * from the store, hands the file to [deliver], and deletes it. It runs
+     * on the transfer connection, so study goes on during a large export.
+     */
+    suspend fun export(deckId: String, includePersonal: Boolean, deliver: (File) -> Unit) = withContext(Dispatchers.IO) {
+        val file = File(cacheDir, "export/${System.nanoTime()}.zip").apply { parentFile?.mkdirs() }
+        try {
+            trace("core.exportZipFile") { transfers.exportZipFile(deckId, includePersonal, file.absolutePath) }
+            deliver(file)
+        } finally {
+            file.delete()
+        }
     }
 
     /** Stops sync and playback and closes the database. */

@@ -37,10 +37,9 @@ import dev.inza.app.ui.components.T
 import dev.inza.app.ui.components.Type
 import dev.inza.cardview.theme.InzaTheme
 import dev.inza.cardview.theme.LocalInzaColors
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
+import java.io.File
 import java.io.IOException
 import java.io.OutputStream
 
@@ -146,9 +145,8 @@ class MainActivity : ComponentActivity(), Host {
         val resolver = applicationContext.contentResolver
         graph.scope.launch {
             notices.value = try {
-                val bytes = graph.core.exportZip(deckId, personal)
-                withContext(Dispatchers.IO) {
-                    writeWhole(bytes, { resolver.openOutputStream(uri, "wt") ?: throw IOException("The file could not be opened.") }) {
+                graph.export(deckId, personal) { file ->
+                    writeWhole(file, { resolver.openOutputStream(uri, "wt") ?: throw IOException("The file could not be opened.") }) {
                         resolver.delete(uri, null, null)
                     }
                 }
@@ -174,13 +172,13 @@ class MainActivity : ComponentActivity(), Host {
 }
 
 /**
- * Writes [bytes] to a stream from [open]. When the write fails (a full disk,
+ * Copies [file] to a stream from [open]. When the write fails (a full disk,
  * a provider that goes away), [delete] removes the file, so no cut ZIP that
  * looks like a package stays behind.
  */
-internal fun writeWhole(bytes: ByteArray, open: () -> OutputStream, delete: () -> Unit) {
+internal fun writeWhole(file: File, open: () -> OutputStream, delete: () -> Unit) {
     try {
-        open().use { it.write(bytes) }
+        file.inputStream().use { from -> open().use { from.copyTo(it) } }
     } catch (e: Exception) {
         runCatching(delete)
         throw e

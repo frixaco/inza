@@ -7,6 +7,7 @@ import dev.inza.app.core.Core
 import dev.inza.app.core.DueCounts
 import dev.inza.app.core.Grade
 import dev.inza.app.core.ImportChoices
+import dev.inza.app.core.UNDO_BLOCKED
 import dev.inza.app.media.MediaRepository
 import dev.inza.app.media.Playback
 import dev.inza.app.ui.StudySession
@@ -17,7 +18,9 @@ import kotlinx.coroutines.MainScope
 import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -96,6 +99,30 @@ class StudySessionTest {
         } finally {
             graph.close()
         }
+    }
+
+    /**
+     * Undo takes back only the screens' own change (`undo_own`). After a
+     * commit on another connection, the session's undo changes nothing and
+     * says why, and both changes stay; `undo` took back the other change.
+     */
+    @Test
+    fun aWriteOnAnotherConnectionBlocksUndo() = runBlocking<Unit> {
+        val (core, session, deck) = sessionOn(real)
+        session.start()
+        session.reveal()
+        session.grade(Grade.Good)
+        assertTrue(session.canUndo)
+
+        AccountStore.open(File(dir, "inza.sqlite").absolutePath).use { store ->
+            val other = Core(store)
+            other.bury(listOf(other.next(deck).second!!.cardId))
+        }
+        val both = core.queue(deck).counts
+        assertNull(session.undo())
+        assertEquals(UNDO_BLOCKED, session.error?.kind)
+        assertFalse(session.canUndo)
+        assertEquals("the answer and the other connection's change stay", both, core.queue(deck).counts)
     }
 
     @Test

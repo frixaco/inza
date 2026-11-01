@@ -17,18 +17,23 @@ import dev.inza.app.account.Account
 import dev.inza.app.core.ImportChoices
 import dev.inza.app.core.SearchQuery
 import dev.inza.app.ui.Host
+import dev.inza.app.ui.ImportModel
+import dev.inza.app.ui.ImportPhase
 import dev.inza.app.ui.ImportScreen
 import dev.inza.app.ui.ImportSource
+import dev.inza.app.ui.Route
 import dev.inza.app.ui.ScreenContext
 import dev.inza.cardview.theme.InzaTheme
 import kotlinx.coroutines.runBlocking
 import org.junit.After
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
+import java.io.File
 
 /** The import screen against the real core: the learner's choices before Apply (DECK_DESIGN §11). */
 @RunWith(RobolectricTestRunner::class)
@@ -56,6 +61,36 @@ class ImportScreenTest {
     private fun restored(id: String) =
         compose.onNodeWithContentDescription("Restore $id").fetchSemanticsNode().config.getOrNull(SemanticsProperties.StateDescription) == "On"
 
+    private fun until(what: String, done: () -> Boolean) {
+        val end = System.nanoTime() + 20_000_000_000
+        while (!done()) {
+            check(System.nanoTime() < end) { "timed out: $what" }
+            mainIdle()
+            Thread.sleep(5)
+        }
+    }
+
+    /**
+     * The core reads a new deck's media from the staged copy of the package
+     * when it applies, so the copy stays until the import ends, and goes
+     * when the import's route leaves.
+     */
+    @Test
+    fun aNewDeckReadsItsMediaFromTheStagedCopy() {
+        val staged = File(context.cacheDir, "import")
+        graph.nav.push(Route.Import(ImportSource.Sample))
+        val model = graph.nav.retain("import") { ImportModel(graph.core, graph.scope, staged) { context.assets.open("sample/kaishi.zip") } }
+        until("the preview") { model.phase is ImportPhase.Preview }
+        var imported: String? = null
+        model.apply { imported = it }
+        until("the apply") { imported != null || model.phase is ImportPhase.Failed }
+        assertEquals(ImportPhase.Done, model.phase)
+        assertTrue("the media are stored", runBlocking { graph.core.mediaStatus() }.local > 0)
+
+        graph.nav.pop()
+        until("the staged copy goes") { staged.list().isNullOrEmpty() }
+    }
+
     /** Two taps in one frame, before either preview is back: both count, in the screen and in the import. */
     @Test
     fun twoQuickChoicesBothCount() {
@@ -66,6 +101,7 @@ class ImportScreenTest {
             core.deleteNote("$deck:de-tisch")
             deck
         }
+        graph.nav.push(Route.Import(ImportSource.Sample))
         compose.setContent { InzaTheme(false) { ImportScreen(ScreenContext(graph, graph.nav, NoHost, wide = false) {}, ImportSource.Sample) } }
         compose.waitUntil(20_000) { compose.onAllNodes(hasContentDescription("Restore de-tisch")).fetchSemanticsNodes().isNotEmpty() }
 
@@ -78,5 +114,7 @@ class ImportScreenTest {
 
         compose.onNodeWithTag("apply").performScrollTo().performClick()
         compose.waitUntil(20_000) { mainIdle(); runBlocking { core.search(SearchQuery(deck = deck)).rows.size } == 7 }
+        // The core read the media from the staged copy while it applied; the copy goes with the screen.
+        compose.waitUntil(20_000) { mainIdle(); graph.nav.top == Route.Home && File(context.cacheDir, "import").list().isNullOrEmpty() }
     }
 }

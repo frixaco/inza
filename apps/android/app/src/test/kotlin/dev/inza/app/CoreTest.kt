@@ -250,7 +250,9 @@ class CoreTest {
     @Test
     fun anExportImportsAgainAsTheSameDeckUnchanged() = runBlocking<Unit> {
         val deckId = importSample()
-        val zip = File(dir, "export.zip").apply { writeBytes(core.exportZip(deckId, includePersonal = false)) }
+        // As the app exports: on its transfer connection, into a file.
+        val zip = File(dir, "export.zip")
+        AccountStore.open(File(dir, "inza.sqlite").absolutePath).use { it.exportZipFile(deckId, false, zip.absolutePath) }
         val again = core.previewImport(core.prepareImport(zip.absolutePath), ImportChoices())
         assertEquals(TargetMode.Update, again.target.mode)
         assertEquals(deckId, again.target.deckId)
