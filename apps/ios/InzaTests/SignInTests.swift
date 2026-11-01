@@ -245,6 +245,39 @@ final class SignInTests: XCTestCase {
         XCTAssertNil(controller.retryWait)
     }
 
+    /// A keychain that refuses every write and has nothing to read
+    /// (full, or locked).
+    private struct RefusingKeychain: SecretStore {
+        func data(_ account: String) -> Data? { nil }
+        func set(_ data: Data?, for account: String) -> Bool { false }
+    }
+
+    /// The keychain refuses to store the renewed credential. Each renewal
+    /// gives a new refresh token and the old one stops working, so the
+    /// app keeps the new one and the next renewal uses it.
+    func testRenewedTokenSurvivesARefusingKeychain() async throws {
+        var sent: [String] = []
+        oauthServer { r in
+            let refresh = r.formFields["refresh_token"] ?? ""
+            sent.append(refresh)
+            let next = refresh == "refresh-1" ? 2 : 3
+            return .json(["access_token": "access-\(next)", "refresh_token": "refresh-\(next)", "expires_in": 0])
+        }
+        let id = "inza-test-\(UUID().uuidString)"
+        let settings = SyncSettings(defaults: UserDefaults(suiteName: id)!, keychain: RefusingKeychain())
+        defer { settings.destroy() }
+        let controller = SyncController(core: makeCore(in: dir), settings: settings, configuration: StubProtocol.configuration())
+        settings.serverURL = server
+        settings.account = "user_01"
+        settings.method = .oauth
+        settings.credential = Credential(accessToken: "access-1", expires: Date().addingTimeInterval(-10), refreshToken: "refresh-1",
+                                         tokenEndpoint: "\(issuer)/oauth2/token", clientID: "client_123")
+        _ = await controller.transport()
+        _ = await controller.transport()
+        XCTAssertEqual(sent, ["refresh-1", "refresh-2"])
+        XCTAssertEqual(settings.credential?.accessToken, "access-3")
+    }
+
     func testFormBodyKeepsReservedCharacters() {
         XCTAssertEqual(Auth.formBody(["b": "x+y&z=1", "a": "a b/c"]), "a=a%20b%2Fc&b=x%2By%26z%3D1")
     }
