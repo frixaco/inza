@@ -228,6 +228,7 @@ pub fn error_json(e: &Error) -> Value {
         Error::Sched(_) => "scheduler",
         Error::Render(_) => "render",
         Error::Sqlite(_) => "storage",
+        Error::Io(_) => "io",
         Error::NothingToUndo => "nothing_to_undo",
         Error::UndoBlocked => "undo_blocked",
     };

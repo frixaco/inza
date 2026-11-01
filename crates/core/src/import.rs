@@ -24,7 +24,7 @@ use crate::error::{Error, Result, invalid, not_found};
 use crate::model::{self, AssetRef, Assets, CardRecordView, DeckView};
 use crate::ops::{CardChanges, CardPlan, note_media_srcs};
 use crate::schema::{self, CARD, DECK, NOTE, deck as df, note as nf};
-use crate::store::{MEDIA_PRESENT, Records, Store};
+use crate::store::{Records, Store};
 
 /// One asset of a prepared package.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -35,8 +35,10 @@ pub struct PreparedAsset {
     pub width: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub height: Option<u32>,
+    /// Where the bytes are: [`Store::apply_import`] streams them from
+    /// there into the store. `None` only for an asset built by hand.
     #[serde(skip)]
-    pub bytes: Vec<u8>,
+    pub source: Option<deck::AssetSource>,
 }
 
 /// A note of a prepared package.
@@ -61,9 +63,41 @@ pub struct PreparedImport {
 }
 
 /// Prepare: reads the whole package, validates every note and asset, and
-/// hashes note content and asset bytes. Problems are all listed.
+/// hashes note content and asset bytes. Problems are all listed. The
+/// files are copied; [`prepare_files`] takes them.
 pub fn prepare(files: &deck::Files) -> Result<PreparedImport> {
-    let package = deck::read_package(files)?;
+    prepare_files(files.clone())
+}
+
+/// [`prepare`] of files that it takes, so asset bytes are not copied.
+/// The package has the size limits of a ZIP
+/// ([`deck::MAX_FILE_BYTES`], [`deck::MAX_PACKAGE_BYTES`]).
+pub fn prepare_files(files: deck::Files) -> Result<PreparedImport> {
+    Ok(prepared(deck::scan_files(files)?))
+}
+
+/// Prepare from a ZIP file in memory. The bytes are copied;
+/// [`prepare_zip_bytes`] takes them.
+pub fn prepare_zip(bytes: &[u8]) -> Result<PreparedImport> {
+    prepare_zip_bytes(bytes.to_vec())
+}
+
+/// Prepare from a ZIP file in memory that it takes. Assets stay compressed
+/// in it until [`Store::apply_import`] streams them into the store.
+pub fn prepare_zip_bytes(bytes: Vec<u8>) -> Result<PreparedImport> {
+    Ok(prepared(deck::scan_zip(bytes)?))
+}
+
+/// Prepare from a directory or ZIP path. Assets are read once here (for
+/// their hash and size) and again by [`Store::apply_import`], which checks
+/// that they did not change; they are never all in memory.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn prepare_path(path: impl AsRef<std::path::Path>) -> Result<PreparedImport> {
+    Ok(prepared(deck::scan_path(path)?))
+}
+
+fn prepared(scan: deck::ScannedPackage) -> PreparedImport {
+    let package = scan.package;
     let mut positions = BTreeMap::new();
     for (i, c) in package.cards().into_iter().enumerate() {
         positions.insert((c.note_id, c.variant_id), i as u32);
@@ -76,40 +110,28 @@ pub fn prepare(files: &deck::Files) -> Result<PreparedImport> {
             note: n.clone(),
         })
         .collect();
-    let assets = package
+    let assets = scan
         .assets
-        .iter()
-        .map(|(p, b)| {
-            let info = deck::image_info(b);
+        .into_iter()
+        .map(|(p, a)| {
             (
-                p.clone(),
+                p,
                 PreparedAsset {
-                    sha256: deck::asset_hash(b),
-                    size: b.len() as u64,
-                    width: info.map(|i| i.width),
-                    height: info.map(|i| i.height),
-                    bytes: b.clone(),
+                    sha256: a.info.sha256,
+                    size: a.info.size,
+                    width: a.info.image.map(|i| i.width),
+                    height: a.info.image.map(|i| i.height),
+                    source: Some(a.source),
                 },
             )
         })
         .collect();
-    Ok(PreparedImport {
+    PreparedImport {
         manifest: package.manifest,
         notes,
         assets,
         positions,
-    })
-}
-
-/// Prepare from a ZIP file.
-pub fn prepare_zip(bytes: &[u8]) -> Result<PreparedImport> {
-    prepare(&deck::files_from_zip(bytes)?)
-}
-
-/// Prepare from a directory or ZIP path.
-#[cfg(not(target_arch = "wasm32"))]
-pub fn prepare_path(path: impl AsRef<std::path::Path>) -> Result<PreparedImport> {
-    prepare(&deck::load_path(path)?)
+    }
 }
 
 /// Which stored deck the package goes to (DECK §11 Deck matching).
@@ -444,9 +466,9 @@ impl Store {
                 );
             }
         }
-        for a in prepared.assets.values() {
-            if used.contains(&a.sha256) {
-                self.store_blob(&a.bytes, MEDIA_PRESENT)?;
+        for (path, a) in &prepared.assets {
+            if used.remove(&a.sha256) {
+                self.store_asset(path, a)?;
             }
         }
         self.commit(bodies, true)?;

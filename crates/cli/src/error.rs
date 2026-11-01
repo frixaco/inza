@@ -82,6 +82,7 @@ impl From<inza_core::Error> for Error {
             E::Sync(_) => "sync",
             E::Sched(_) => "scheduler",
             E::Render(_) => "render",
+            E::Io(_) => "io",
             E::NothingToUndo => "nothing_to_undo",
             E::UndoBlocked => "undo_blocked",
         };
