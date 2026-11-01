@@ -53,17 +53,42 @@ const MAX_LIVE_ROUNDS: u32 = 3;
 /// Signed in, the worker looks at least this often whether the computer
 /// slept ([`woke`]).
 const WAKE_CHECK: Duration = Duration::from_secs(5);
-/// The wall clock moved this much more than the monotonic clock: the
+/// The wall clock moved this much more than the awake time: the
 /// computer slept (or the clock was set ahead).
 const SLEPT: Duration = Duration::from_secs(30);
 
-/// Whether the computer slept between two looks at the clocks. The
-/// monotonic clock (`Instant`) stops while macOS and Linux sleep; the wall
-/// clock does not. After a sleep the live socket is likely dead without a
-/// close (the server or a router dropped it meanwhile), and a pending
-/// timer counts only the time awake.
-fn woke(mono: Duration, wall: Option<Duration>) -> bool {
-    wall.is_some_and(|w| w > mono + SLEPT)
+/// Whether the computer slept between two looks at the clocks: the wall
+/// clock moved more than the awake time ([`awake_time`]). After a sleep
+/// the live socket is likely dead without a close (the server or a router
+/// dropped it meanwhile), and a pending timer may count only the time
+/// awake.
+fn woke(awake: Duration, wall: Option<Duration>) -> bool {
+    wall.is_some_and(|w| w > awake + SLEPT)
+}
+
+/// The time the computer was awake, from a fixed start: a clock that
+/// stops while the computer sleeps. On macOS (`CLOCK_UPTIME_RAW`) and
+/// Linux (`CLOCK_MONOTONIC`) that is `Instant`. On Windows `Instant` is
+/// `QueryPerformanceCounter`, which counts sleep and hibernation too
+/// (Microsoft, "Acquiring high-resolution time stamps"), so a sleep would
+/// go unnoticed; `QueryUnbiasedInterruptTime` counts only the working
+/// state, in units of 100 ns.
+#[cfg(windows)]
+fn awake_time() -> Duration {
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn QueryUnbiasedInterruptTime(unbiased_time: *mut u64) -> i32;
+    }
+    let mut t = 0u64;
+    // SAFETY: the function writes one u64 to the pointer it is given.
+    unsafe { QueryUnbiasedInterruptTime(&mut t) };
+    Duration::from_nanos(t.saturating_mul(100))
+}
+
+#[cfg(not(windows))]
+fn awake_time() -> Duration {
+    static START: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
+    START.get_or_init(Instant::now).elapsed()
 }
 
 /// Why a sync failed, for the learner.
@@ -279,8 +304,9 @@ struct Worker {
     live_failures: u32,
     /// The socket opens again after a successful sync from this time.
     live_after: Instant,
-    /// Both clocks at the last look, to notice a sleep ([`woke`]).
-    clocks: (Instant, SystemTime),
+    /// The awake time and the wall clock at the last look, to notice a
+    /// sleep ([`woke`]).
+    clocks: (Duration, SystemTime),
 }
 
 /// The open live socket and the request it waits for.
@@ -308,27 +334,27 @@ impl Worker {
             live: None,
             live_failures: 0,
             live_after: Instant::now(),
-            clocks: (Instant::now(), SystemTime::now()),
+            clocks: (awake_time(), SystemTime::now()),
         }
     }
 
     /// After a sleep: the socket goes (it is likely dead, and a dead one
     /// is noticed only after `DEAD_AFTER` awake), and a sync runs at once
     /// (SYNC §8.8: the network is likely back).
-    fn check_wake(&mut self, timer: &mut Timer, now: (Instant, SystemTime)) {
-        let (mono, wall) = (
-            now.0.saturating_duration_since(self.clocks.0),
-            now.1.duration_since(self.clocks.1).ok(),
+    fn check_wake(&mut self, timer: &mut Timer, now: Instant, clocks: (Duration, SystemTime)) {
+        let (awake, wall) = (
+            clocks.0.saturating_sub(self.clocks.0),
+            clocks.1.duration_since(self.clocks.1).ok(),
         );
-        self.clocks = now;
-        if !woke(mono, wall) {
+        self.clocks = clocks;
+        if !woke(awake, wall) {
             return;
         }
         if let Some(s) = self.live.take() {
             s.live.close();
         }
-        self.live_after = now.0;
-        timer.now(now.0);
+        self.live_after = now;
+        timer.now(now);
     }
 
     fn signed_in(&self) -> bool {
@@ -392,7 +418,11 @@ impl Worker {
                 }
                 continue;
             }
-            self.check_wake(&mut timer, (Instant::now(), SystemTime::now()));
+            self.check_wake(
+                &mut timer,
+                Instant::now(),
+                (awake_time(), SystemTime::now()),
+            );
             if !self.poll_live(&mut timer) {
                 return;
             }
@@ -707,17 +737,17 @@ mod tests {
             tx,
             Arc::new(AtomicU64::new(0)),
         );
-        let (t0, s0) = (Instant::now(), SystemTime::now());
-        w.clocks = (t0, s0);
+        let (t0, a0, s0) = (Instant::now(), secs(100), SystemTime::now());
+        w.clocks = (a0, s0);
         let mut t = Timer::new(t0);
         assert!(t.take(t0));
         t.finished(Ok(()), t0, 0.0);
         // Five seconds on both clocks; then the clock set back an hour.
-        w.check_wake(&mut t, (t0 + secs(5), s0 + secs(5)));
-        w.check_wake(&mut t, (t0 + secs(10), s0 - secs(3600)));
+        w.check_wake(&mut t, t0 + secs(5), (a0 + secs(5), s0 + secs(5)));
+        w.check_wake(&mut t, t0 + secs(10), (a0 + secs(10), s0 - secs(3600)));
         assert!(!t.take(t0 + secs(10)));
-        // Eight hours asleep: five seconds on the monotonic clock.
-        w.check_wake(&mut t, (t0 + secs(15), s0 + secs(8 * 3600)));
+        // Eight hours asleep: five seconds awake.
+        w.check_wake(&mut t, t0 + secs(15), (a0 + secs(15), s0 + secs(8 * 3600)));
         assert!(t.take(t0 + secs(15)));
     }
 
