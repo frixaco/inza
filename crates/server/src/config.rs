@@ -98,6 +98,9 @@ pub struct Config {
     pub rate_per_second: f64,
     pub rate_burst: f64,
     pub timeouts: Timeouts,
+    /// Memory budget of the API and MCP requests with a large body, in
+    /// bytes of body ([`crate::api::large_bodies`]).
+    pub large_body_budget: usize,
 }
 
 fn var(names: &[&str]) -> Option<String> {
@@ -227,6 +230,7 @@ impl Config {
             rate_per_second: num("RATE_PER_SECOND", 20.0),
             rate_burst: num("RATE_BURST", 100.0),
             timeouts: Timeouts::default(),
+            large_body_budget: crate::api::LARGE_BODY_BUDGET,
         })
     }
 }

@@ -262,6 +262,7 @@ pub struct Options {
     /// Trust the tokens of this test server's dev issuer instead of its
     /// own (a second instance of the same deployment).
     pub issuer_of: Option<String>,
+    pub large_body_budget: usize,
 }
 
 impl Default for Options {
@@ -276,6 +277,7 @@ impl Default for Options {
             timeouts: Default::default(),
             s3_endpoint: None,
             issuer_of: None,
+            large_body_budget: inza_server::api::LARGE_BODY_BUDGET,
         }
     }
 }
@@ -342,6 +344,7 @@ impl TestServer {
             rate_per_second: o.rate.0,
             rate_burst: o.rate.1,
             timeouts: o.timeouts,
+            large_body_budget: o.large_body_budget,
         };
         let (router, state) = rt
             .block_on(inza_server::build(&cfg, o.push))

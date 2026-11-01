@@ -110,6 +110,7 @@ pub async fn build(cfg: &Config, push: Arc<dyn PushSender>) -> Result<(Router, A
         push,
         rate: (cfg.rate_per_second, cfg.rate_burst),
         timeouts: cfg.timeouts,
+        large_body_budget: cfg.large_body_budget,
     });
     st.blocking(|mut s| epoch_jump(&mut s).map_err(ServerError::Internal))
         .await

@@ -31,8 +31,75 @@ use crate::tools;
 /// The largest API and MCP request body: packages with media in base64.
 pub const MAX_BODY_BYTES: usize = 64 * 1024 * 1024;
 
+pub const MIB: usize = 1024 * 1024;
+
+/// The default of [`Config::large_body_budget`](crate::config::Config):
+/// four bodies of the largest size at once.
+pub const LARGE_BODY_BUDGET: usize = 4 * MAX_BODY_BYTES;
+
+/// The large body budget of the API and MCP: one permit per MiB.
+pub struct BodyBudget {
+    permits: tokio::sync::Semaphore,
+    total: usize,
+}
+
+impl BodyBudget {
+    pub fn new(bytes: usize) -> BodyBudget {
+        let total = bytes.div_ceil(MIB).max(1);
+        BodyBudget {
+            permits: tokio::sync::Semaphore::new(total),
+            total,
+        }
+    }
+}
+
+/// API and MCP requests with a body over 1 MiB (packages with media) take
+/// a share of the large body budget, one permit per MiB of body, while they
+/// run. Handling one costs several times its size: the JSON, the decoded
+/// media, the package, the working store; a body of 64 MiB, about 450 MiB.
+/// Without the budget, a few such requests at once could take all the
+/// server's memory, and the server would stop for every account. A request
+/// over the budget waits; smaller requests never wait.
+///
+/// The body is read first, so a slow upload does not hold a share. A body
+/// without a length, or over [`MAX_BODY_BYTES`], is left to the body limit
+/// of the route.
+pub async fn large_bodies(
+    axum::extract::State(budget): axum::extract::State<std::sync::Arc<BodyBudget>>,
+    req: axum::extract::Request,
+    next: axum::middleware::Next,
+) -> Response {
+    let len = req
+        .headers()
+        .get(axum::http::header::CONTENT_LENGTH)
+        .and_then(|v| v.to_str().ok()?.parse::<usize>().ok())
+        .unwrap_or(0);
+    if len <= MIB || len > MAX_BODY_BYTES {
+        return next.run(req).await;
+    }
+    let (parts, body) = req.into_parts();
+    let bytes = match axum::body::to_bytes(body, MAX_BODY_BYTES).await {
+        Ok(b) => b,
+        Err(e) => {
+            return (
+                axum::http::StatusCode::BAD_REQUEST,
+                format!("the body could not be read: {e}"),
+            )
+                .into_response();
+        }
+    };
+    let share = bytes.len().div_ceil(MIB).min(budget.total) as u32;
+    let _share = budget.permits.acquire_many(share).await;
+    next.run(axum::extract::Request::from_parts(
+        parts,
+        axum::body::Body::from(bytes),
+    ))
+    .await
+}
+
 /// The API routes.
 pub fn routes(ops: CoreOps) -> Router {
+    let budget = ops.state().large_bodies().clone();
     Router::new()
         .route("/v1/api/me", get(me))
         .route("/v1/api/tools", get(list_tools))
@@ -45,6 +112,7 @@ pub fn routes(ops: CoreOps) -> Router {
             axum::routing::any(|| async { axum::http::StatusCode::NOT_FOUND }),
         )
         .layer(axum::extract::DefaultBodyLimit::max(MAX_BODY_BYTES))
+        .layer(axum::middleware::from_fn_with_state(budget, large_bodies))
         .layer(axum::middleware::map_response(json_errors))
         .with_state(ops)
 }

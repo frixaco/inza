@@ -46,6 +46,7 @@ const INSTRUCTIONS: &str = "Inza: spaced repetition. These tools read and change
 /// [`guard`].
 pub fn routes(ops: CoreOps) -> Router {
     let auth = ops.state().auth().clone();
+    let budget = ops.state().large_bodies().clone();
     // DNS rebinding protection: only the public host and loopback.
     let mut hosts: Vec<String> = vec!["localhost".into(), "127.0.0.1".into(), "::1".into()];
     if let Some(h) = host_of(&auth.public_url) {
@@ -63,6 +64,10 @@ pub fn routes(ops: CoreOps) -> Router {
     );
     Router::new()
         .nest_service(MCP_PATH, service)
+        .layer(axum::middleware::from_fn_with_state(
+            budget,
+            crate::api::large_bodies,
+        ))
         .layer(axum::middleware::from_fn_with_state(auth, guard))
 }
 

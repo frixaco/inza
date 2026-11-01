@@ -87,6 +87,8 @@ struct Inner {
     timeouts: crate::config::Timeouts,
     /// Live messages being read at once ([`AppState::live_message`]).
     live_reads: tokio::sync::Semaphore,
+    /// MiB of large API and MCP bodies being handled ([`api::large_bodies`]).
+    large_bodies: Arc<api::BodyBudget>,
 }
 
 impl FromRef<AppState> for AuthContext {
@@ -107,6 +109,8 @@ pub struct StateParts {
     /// turns the limit off.
     pub rate: (f64, f64),
     pub timeouts: crate::config::Timeouts,
+    /// Bytes of large API and MCP bodies handled at once.
+    pub large_body_budget: usize,
 }
 
 impl AppState {
@@ -125,6 +129,7 @@ impl AppState {
                 snapshot_builds: snapshot::Builds::default(),
                 timeouts: p.timeouts,
                 live_reads: tokio::sync::Semaphore::new(live_reads),
+                large_bodies: Arc::new(api::BodyBudget::new(p.large_body_budget)),
             }),
         }
     }
@@ -155,6 +160,10 @@ impl AppState {
 
     pub fn timeouts(&self) -> crate::config::Timeouts {
         self.inner.timeouts
+    }
+
+    pub(crate) fn large_bodies(&self) -> &Arc<api::BodyBudget> {
+        &self.inner.large_bodies
     }
 
     pub(crate) fn snapshot_builds(&self) -> &snapshot::Builds {

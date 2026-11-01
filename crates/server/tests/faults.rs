@@ -1237,3 +1237,69 @@ fn a_client_that_goes_away_during_a_keyed_write_gets_the_result_on_retry() {
         "1"
     );
 }
+
+/// Large API bodies (packages with media) at once. Handling one costs
+/// several times its size (a 64 MiB body, about 450 MiB), and nothing
+/// bounded how many ran at once: a few clients could take all the
+/// server's memory. Now they share a budget; one over it waits, and small
+/// requests never wait. Here the budget takes one 1.5 MiB package, and the
+/// first one is held at its account's lock.
+#[test]
+fn large_api_bodies_wait_for_the_memory_budget() {
+    use base64::Engine;
+    let ts = TestServer::start_with(Options {
+        large_body_budget: 2 * 1024 * 1024,
+        ..Options::default()
+    });
+    let package = |deck: &str, seed: u32| {
+        let audio: Vec<u8> = (0..1536 * 1024u32)
+            .map(|i| (i.wrapping_mul(2654435761).wrapping_add(seed) >> 13) as u8)
+            .collect();
+        serde_json::json!({"files": {
+            "deck.yaml": format!("format: open-deck\nid: {deck}\ntitle: Big\n"),
+            "notes/a.yaml": "notes:\n  - id: talk\n    type: prompt_response\n    prompt:\n      - html: Listen\n        media:\n          - {kind: audio, src: assets/audio/a.mp3}\n    answer: A\n",
+            "assets/audio/a.mp3": {"base64": base64::engine::general_purpose::STANDARD.encode(&audio)},
+        }, "idempotency_key": "pkg"})
+    };
+    let (ta, tb) = (ts.token("held"), ts.token("other"));
+    let (s, r) = api(
+        &ts,
+        &ta,
+        "create_deck",
+        serde_json::json!({"id": "me/first", "title": "F", "idempotency_key": "deck"}),
+    );
+    assert_eq!(s, 200, "{r}");
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    let lock = hold_account_lock(&rt, &ts.db.1, "held");
+    std::thread::scope(|sc| {
+        let held =
+            sc.spawn(|| api_within(&ts, &ta, "import_package", package("me/a", 1), CLIENT_WAIT));
+        assert!(eventually(Duration::from_secs(30), || lock_waiter(
+            &ts.db.0
+        )));
+        // Another account's small call does not wait.
+        let small = api_within(
+            &ts,
+            &tb,
+            "create_deck",
+            serde_json::json!({"id": "me/s", "title": "S", "idempotency_key": "s"}),
+            Duration::from_secs(20),
+        );
+        assert_eq!(small.map(|r| r.0), Some(200));
+        // Another account's large call waits for the budget.
+        let waited = api_within(
+            &ts,
+            &tb,
+            "import_package",
+            package("me/b", 2),
+            Duration::from_secs(8),
+        );
+        assert!(waited.is_none(), "ran next to the held one: {waited:?}");
+        release(&rt, lock);
+        let (s, r) = held.join().unwrap().expect("the held call");
+        assert_eq!(s, 200, "{r}");
+    });
+    let (s, r) = api_within(&ts, &tb, "import_package", package("me/b", 2), CLIENT_WAIT)
+        .expect("after the budget is free");
+    assert_eq!(s, 200, "{r}");
+}
