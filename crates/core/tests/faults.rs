@@ -362,3 +362,43 @@ fn a_sync_survives_an_answer_in_another_process() {
     sync(&mut p.a, &mut server, T0);
     assert_eq!(p.a.device().unacked().unwrap(), 0);
 }
+
+/// Two processes import the same new package at once. The second import
+/// must plan against the deck that the first one wrote: one deck, each
+/// note once. With the plan outside the write transaction, a commit of the
+/// other import between plan and commit gave a second deck.
+#[test]
+fn two_imports_of_one_package_make_one_deck() {
+    let mut p = Pair::new("import");
+    let files = |round: u32| {
+        package(
+            &format!("me/d{round}"),
+            "D",
+            "  - {id: n1, type: prompt_response, prompt: Q, answer: A}\n  - {id: n2, type: prompt_response, prompt: Q2, answer: A2}\n",
+        )
+    };
+    let decks = |s: &mut Store, round: u32| {
+        let id = format!("me/d{round}");
+        s.decks()
+            .unwrap()
+            .into_iter()
+            .filter(|d| d.package_id.as_deref() == Some(id.as_str()))
+            .collect::<Vec<_>>()
+    };
+    p.race_everywhere(
+        move |s, round| {
+            s.apply_import(&prepare(&files(round)), &Default::default())
+                .map(|_| ())
+        },
+        move |s, round| {
+            // Busy while the import holds the write lock: no import.
+            let _ = s.apply_import(&prepare(&files(round)), &Default::default());
+            Ok(())
+        },
+        move |s, round| {
+            let d = decks(s, round);
+            assert_eq!(d.len(), 1, "round {round}: {d:?}");
+            assert_eq!(s.deck_notes(&d[0].id, false).unwrap().len(), 2);
+        },
+    );
+}
