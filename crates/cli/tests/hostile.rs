@@ -173,6 +173,37 @@ fn first_commands_on_a_new_profile_at_once() {
     }
 }
 
+#[test]
+fn parallel_answers_of_one_card_are_all_kept() {
+    let e = Env::new();
+    package(&e, "pkg");
+    e.ok(&["deck", "import", "pkg", "--yes"]);
+    let runs: Vec<_> = (0..8)
+        .map(|_| {
+            e.command(
+                "profile",
+                &["study", "--card", "me/h:a:", "--grade", "good", "--json"],
+            )
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .unwrap()
+        })
+        .collect();
+    for r in runs {
+        let o = r.wait_with_output().unwrap();
+        assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stdout));
+    }
+    assert_eq!(e.ok(&["card", "list"])[0]["reps"], 8);
+    assert_eq!(
+        e.ok(&["card", "history", "me/h:a:"])
+            .as_array()
+            .unwrap()
+            .len(),
+        8
+    );
+}
+
 #[cfg(unix)]
 #[test]
 fn a_read_only_profile_says_so() {
