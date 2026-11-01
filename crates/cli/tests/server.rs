@@ -575,7 +575,8 @@ fn commands_on_one_profile_at_once() {
     sync(&e, "b");
     // Syncs, answers, and new notes at the same time on one profile: one
     // sync runs at a time, and each command waits for the others' writes.
-    const ROUNDS: usize = 4;
+    // 8 processes at once: the most the test machines allow.
+    const ROUNDS: usize = 2;
     std::thread::scope(|s| {
         let mut runs = Vec::new();
         for i in 0..ROUNDS {
