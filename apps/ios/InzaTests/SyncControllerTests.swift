@@ -147,6 +147,50 @@ final class SyncControllerTests: XCTestCase {
         XCTAssertEqual(fake.cancelledAtEnd, [false])
     }
 
+    /// SYNC §8.7: leaving the foreground during a sync. The background
+    /// task begins at once and ends only after that sync and one more
+    /// (for changes made during it) have finished.
+    func testBackgroundTaskHoldsUntilNoSyncRuns() async throws {
+        var log: [String] = []
+        controller.beginBackgroundTask = { [fake] _ in
+            log.append("begin after \(fake!.calls) syncs")
+            return { log.append("end after \(fake!.calls) syncs") }
+        }
+        let gate = Gate()
+        fake.behavior = { _ in await gate.wait(); return doneSummary() }
+        let inFlight = Task { try await controller.sync() }
+        await eventually("a sync runs") { gate.waiters == 1 }
+        controller.syncInBackground()
+        XCTAssertEqual(log, ["begin after 1 syncs"])
+        await settle()
+        XCTAssertEqual(log.count, 1, "the task holds while the sync runs")
+        gate.open()
+        _ = try await inFlight.value
+        await eventually("the task ends", timeout: 10) { log.count == 2 }
+        XCTAssertEqual(log, ["begin after 1 syncs", "end after 2 syncs"])
+    }
+
+    /// When iOS ends the background time first, the task ends then, and
+    /// not a second time when the sync finishes.
+    func testExpiredBackgroundTaskEndsOnce() async throws {
+        var ends = 0
+        var expire: (@MainActor @Sendable () -> Void)?
+        controller.beginBackgroundTask = { expired in
+            expire = expired
+            return { ends += 1 }
+        }
+        let gate = Gate()
+        fake.behavior = { _ in await gate.wait(); return doneSummary() }
+        controller.syncInBackground()
+        await eventually("the sync runs") { gate.waiters == 1 }
+        expire?()
+        XCTAssertEqual(ends, 1)
+        gate.open()
+        await eventually("the sync ends") { fake.cancelledAtEnd.count == 1 }
+        await settle()
+        XCTAssertEqual(ends, 1)
+    }
+
     func testNetworkReturnSyncsAtOnce() async {
         NotificationCenter.default.post(name: NetworkStatus.didConnect, object: nil)
         await eventually("a sync") { fake.calls == 1 }

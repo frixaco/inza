@@ -3,7 +3,7 @@
 // (Auth.swift), and decides when to sync and when to use the live socket
 // (LiveSocket.swift).
 
-import Foundation
+import UIKit
 
 enum SyncError: LocalizedError, Equatable {
     case notSignedIn
@@ -185,14 +185,37 @@ final class SyncController {
         }
     }
 
-    /// For the background task: waits for a sync in flight, syncs once
-    /// more (changes made during it), and returns when no sync runs. A
-    /// plain `sync()` returns at once while one runs, which ended the
-    /// background task in the middle of that sync.
-    func syncUntilIdle() async {
-        while isSyncing { try? await Task.sleep(for: .milliseconds(100)) }
-        _ = try? await sync()
-        while isSyncing { try? await Task.sleep(for: .milliseconds(100)) }
+    /// Begins a background task, so iOS lets the app run after it leaves
+    /// the foreground; returns the function that ends it. `expired` runs
+    /// when iOS ends the time first. (A fake in tests: a simulator never
+    /// suspends an app, so only a test can tell that the task holds.)
+    var beginBackgroundTask: @MainActor (_ expired: @escaping @MainActor @Sendable () -> Void) -> @MainActor () -> Void = { expired in
+        let app = UIApplication.shared
+        let id = app.beginBackgroundTask(withName: "sync") { MainActor.assumeIsolated { expired() } }
+        return { app.endBackgroundTask(id) }
+    }
+    private var endBackgroundTask: (@MainActor () -> Void)?
+
+    /// SYNC §8.7: when the app leaves the foreground, the changes still
+    /// waiting go at once. A background task keeps the app running until
+    /// no sync runs: the one in flight, then one more (changes made during
+    /// it). A plain `sync()` returns at once while one runs, which would
+    /// end the task in the middle of that sync.
+    func syncInBackground() {
+        guard settings.isSignedIn, endBackgroundTask == nil else { return }
+        endBackgroundTask = beginBackgroundTask { [weak self] in self?.backgroundTaskDone() }
+        Task {
+            while isSyncing { try? await Task.sleep(for: .milliseconds(100)) }
+            _ = try? await sync()
+            while isSyncing { try? await Task.sleep(for: .milliseconds(100)) }
+            backgroundTaskDone()
+        }
+    }
+
+    /// Ends the background task, once.
+    private func backgroundTaskDone() {
+        endBackgroundTask?()
+        endBackgroundTask = nil
     }
 
     /// Starts a sync in its own task, so cancelling a timer never cancels

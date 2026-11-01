@@ -109,11 +109,6 @@ final class SceneDelegate: UIResponder, UIWindowSceneDelegate {
         guard !TestHost.isActive else { return }
         SyncController.shared.stopPeriodic()
         SyncController.shared.enterBackground()
-        guard SyncSettings.standard.isSignedIn else { return }
-        let task = UIApplication.shared.beginBackgroundTask(withName: "sync")
-        Task {
-            await SyncController.shared.syncUntilIdle()
-            UIApplication.shared.endBackgroundTask(task)
-        }
+        SyncController.shared.syncInBackground()
     }
 }
