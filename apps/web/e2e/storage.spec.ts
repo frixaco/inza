@@ -1,9 +1,11 @@
-// Tabs and browser storage (pass 3, SYNC §9.4, §9.8): many tabs at once,
-// the tab that holds the database closes during a write, the storage quota
-// is full, and an old tab blocks the database files.
+// Tabs and browser storage (SYNC §9.4, §9.8): many tabs at once, the tab
+// that holds the database closes after it ran another tab's write, a new
+// tab opens during a write, the storage quota is full, an old tab blocks
+// the database files, the app's files or OPFS are not there, and the tab
+// goes away during an import.
 
 import { type Page, expect, test } from '@playwright/test'
-import { account, control, deckCounts, device, expectSynced, front, go, importFolder, manifest, notePath, signIn, slowCore, syncBadge, writeDeck } from './helpers'
+import { account, bigDeck, control, deckCounts, device, expectSynced, front, go, importFolder, manifest, notePath, signIn, slowCore, syncBadge, writeDeck } from './helpers'
 
 const NOTES = Array.from({ length: 8 }, (_, i) => `  - {id: n${i}, type: prompt_response, prompt: Prompt ${i}, answer: Answer ${i}}`).join('\n')
 const DECK = writeDeck({ 'deck.yaml': manifest('e2e/tabs', 'Tabs deck'), 'notes/a.yaml': `notes:\n${NOTES}\n` })
@@ -200,6 +202,50 @@ test('the browser gives no storage (OPFS refused): the app says why', async ({ b
   console.log(`[numbers] OPFS refused: ${await page.getByRole('alert').innerText()}`)
   await ctx.close()
 })
+
+const BIG = bigDeck(4_000)
+
+for (const how of ['closes', 'reloads'] as const) {
+  test(`the tab ${how} while an import writes: the deck is whole or absent, and the database works`, async ({ browser }) => {
+    test.setTimeout(180_000)
+    const ctx = await browser.newContext()
+    await slowCore(ctx, 0)
+    let page = await ctx.newPage()
+    await page.goto('/import')
+    await page.locator('input[webkitdirectory]').setInputFiles(BIG)
+    await page.getByRole('button', { name: 'Import deck' }).click({ timeout: 120_000 })
+    await expect.poll(() => control(page, (c) => c.coreAsked.includes('applyImport'))).toBe(true)
+    const midway = !(await control(page, (c) => c.coreAnswered.includes('applyImport')))
+    if (how === 'closes') {
+      await page.close()
+      page = await ctx.newPage()
+      await page.goto('/')
+    } else {
+      await page.reload()
+      await expect(page.getByRole('heading', { name: 'Import' })).toBeVisible()
+      await go(page, 'Decks')
+    }
+    console.log(`[numbers] import ${how}: the tab went away ${midway ? 'during' : 'after'} the write`)
+    await expect(page.getByRole('heading', { name: 'Decks' })).toBeVisible()
+    await expect(page.getByText('No decks yet.').or(page.locator('.deck-row'))).toBeVisible({ timeout: 30_000 })
+    const present = await page.locator('.deck-row').count()
+    // A second import shows the state: a new deck, or every note there.
+    await page.goto('/import')
+    await page.locator('input[webkitdirectory]').setInputFiles(BIG)
+    await expect(page.getByRole('button', { name: /^(Import|Update) deck$/ })).toBeVisible({ timeout: 120_000 })
+    if (present) {
+      await expect(page.getByText('You already have this deck.')).toBeVisible()
+      await expect(page.locator('.sum .stat__value').first()).toHaveText('0')
+    } else {
+      await expect(page.getByText('A new deck.')).toBeVisible()
+      await expect(page.locator('.sum .stat__value').first()).toHaveText('4,000')
+    }
+    await expect(page.getByRole('alert')).toHaveCount(0)
+    await page.getByRole('button', { name: /^(Import|Update) deck$/ }).click()
+    await expect(page.getByText(/^Imported /)).toBeVisible({ timeout: 120_000 })
+    await ctx.close()
+  })
+}
 
 test('the storage quota is full while another device sends changes: the badge says so, and sync catches up', async ({ browser }) => {
   test.setTimeout(180_000)
