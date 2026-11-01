@@ -17,6 +17,7 @@
 		24A61E24956A16EBA422FD7E /* NoteEditorViewController.swift in Sources */ = {isa = PBXBuildFile; fileRef = C2BBDC59093BB6CD58CC3B89 /* NoteEditorViewController.swift */; };
 		28284C08F59F4A0C49D17E8A /* StatsViewController.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5DAC38903662A7F8497F2AD2 /* StatsViewController.swift */; };
 		2F9F4B6FA058DEC81D1EF464 /* CoreMediaProvider.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2A2E283A5FDEAD3150DAF1CE /* CoreMediaProvider.swift */; };
+		2FA215492F512A9D4EEA63A1 /* DeckRows.swift in Sources */ = {isa = PBXBuildFile; fileRef = 844A226EED73893047FD23AE /* DeckRows.swift */; };
 		2FC7A70AAA68815403C6F508 /* AppFlowTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7AA8FF7B6452B1560ED1EB44 /* AppFlowTests.swift */; };
 		31AB3D35E427A745C9490BA7 /* LiveSocket.swift in Sources */ = {isa = PBXBuildFile; fileRef = 48D90644CBAF90444D9BDC0F /* LiveSocket.swift */; };
 		4476E00B287ED6FEC62224F7 /* Feedback.swift in Sources */ = {isa = PBXBuildFile; fileRef = 93C1C1DE26BA50F1E7D7067A /* Feedback.swift */; };
@@ -131,6 +132,7 @@
 		70D433D728F16410FE6C21AD /* DynamicTypeTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DynamicTypeTests.swift; sourceTree = "<group>"; };
 		7AA8FF7B6452B1560ED1EB44 /* AppFlowTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppFlowTests.swift; sourceTree = "<group>"; };
 		8362DDA1F0E2BC2F6FD1F3D8 /* ProcessFaultUITests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ProcessFaultUITests.swift; sourceTree = "<group>"; };
+		844A226EED73893047FD23AE /* DeckRows.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DeckRows.swift; sourceTree = "<group>"; };
 		867A12DBE4C6254CD760A8C3 /* StressUITests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = StressUITests.swift; sourceTree = "<group>"; };
 		88021B8B7091CFB952975BB9 /* StudySessionTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = StudySessionTests.swift; sourceTree = "<group>"; };
 		8ADE44628D3F7F3745CC2FBD /* StudyViewController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = StudyViewController.swift; sourceTree = "<group>"; };
@@ -186,6 +188,7 @@
 				E236B38A092C88DAA9AC59BB /* CardPreviewViewController.swift */,
 				CB7D8FF45D8DAA108F0BDD16 /* DeckListViewController.swift */,
 				4F56F87E7CE3042D77170D07 /* DeckOptionsViewController.swift */,
+				844A226EED73893047FD23AE /* DeckRows.swift */,
 				C7D2DE684C6B7678F6F284EC /* ImportPreviewViewController.swift */,
 				C2BBDC59093BB6CD58CC3B89 /* NoteEditorViewController.swift */,
 				228A77C059A6F441C3E66E3E /* SettingsViewController.swift */,
@@ -617,6 +620,7 @@
 				F170D40A25F18D580AF575DC /* DayWatch.swift in Sources */,
 				5C0D1CB5454082336625FA19 /* DeckListViewController.swift in Sources */,
 				EE22C85AFA1E473F9F4D9FFE /* DeckOptionsViewController.swift in Sources */,
+				2FA215492F512A9D4EEA63A1 /* DeckRows.swift in Sources */,
 				4476E00B287ED6FEC62224F7 /* Feedback.swift in Sources */,
 				F4A1CB7874B067BCB7591DC5 /* Fixture.swift in Sources */,
 				8CA6DA70C43BE8523ADE7E3A /* FixtureViewController.swift in Sources */,

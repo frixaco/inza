@@ -17,12 +17,18 @@ final class DeckListViewController: UITableViewController, UIDocumentPickerDeleg
         var cards: Int
     }
 
-    private(set) var rows: [Row] = []
-    private var all = DueCounts.zero
-    private var openConflicts = 0
-    private let empty = UIStackView()
     /// The account store (another one in tests).
     var core: AppCore = .shared
+    /// The rows on screen, in order.
+    private(set) var rows: [Row] = []
+    /// The rows by deck ID: the items of `dataSource`.
+    private var rowsByID: [String: Row] = [:]
+    private lazy var dataSource = UITableViewDiffableDataSource<Int, String>(tableView: tableView) { [weak self] table, path, id in
+        let cell = table.dequeueReusableCell(withIdentifier: DeckCell.id, for: path) as! DeckCell
+        if let row = self?.rowsByID[id] { cell.configure(row) }
+        return cell
+    }
+    private let empty = UIStackView()
 
     init() {
         super.init(style: .plain)
@@ -37,6 +43,9 @@ final class DeckListViewController: UITableViewController, UIDocumentPickerDeleg
         tableView.separatorStyle = .none
         tableView.register(DeckCell.self, forCellReuseIdentifier: DeckCell.id)
         tableView.contentInset.bottom = 16
+        var snapshot = NSDiffableDataSourceSnapshot<Int, String>()
+        snapshot.appendSections([0])
+        dataSource.applySnapshotUsingReloadData(snapshot)
         refreshControl = UIRefreshControl()
         refreshControl?.addAction(UIAction { [weak self] _ in self?.pullToRefresh() }, for: .valueChanged)
 
@@ -46,18 +55,10 @@ final class DeckListViewController: UITableViewController, UIDocumentPickerDeleg
         ]))
         add.accessibilityLabel = "Import"
         let more = UIBarButtonItem(image: UIImage(systemName: "ellipsis"), menu: UIMenu(children: [
-            UIAction(title: "Browse cards", image: UIImage(systemName: "rectangle.stack")) { [weak self] _ in
-                self?.push(BrowseViewController(deckId: nil))
-            },
-            UIAction(title: "Stats", image: UIImage(systemName: "chart.bar")) { [weak self] _ in
-                self?.push(StatsViewController(deckId: nil))
-            },
-            UIAction(title: "Sync issues", image: UIImage(systemName: "arrow.triangle.branch")) { [weak self] _ in
-                self?.push(SyncIssuesViewController())
-            },
-            UIAction(title: "Archive", image: UIImage(systemName: "archivebox")) { [weak self] _ in
-                self?.push(ArchiveViewController())
-            },
+            screen("Browse cards", "rectangle.stack") { BrowseViewController(deckId: nil) },
+            screen("Stats", "chart.bar") { StatsViewController(deckId: nil) },
+            screen("Sync issues", "arrow.triangle.branch") { SyncIssuesViewController() },
+            screen("Archive", "archivebox") { ArchiveViewController() },
         ]))
         more.accessibilityLabel = "More"
         let settings = UIBarButtonItem(image: UIImage(systemName: "gearshape"), primaryAction: UIAction { [weak self] _ in
@@ -99,6 +100,12 @@ final class DeckListViewController: UITableViewController, UIDocumentPickerDeleg
         }
     }
 
+    /// A menu action that shows the screen `make` makes.
+    private func screen(_ title: String, _ symbol: String, attributes: UIMenuElement.Attributes = [],
+                        _ make: @escaping () -> UIViewController) -> UIAction {
+        UIAction(title: title, image: UIImage(systemName: symbol), attributes: attributes) { [weak self] _ in self?.push(make()) }
+    }
+
     // MARK: Data
 
     /// The rows of the live decks, by title, with their counts, answers
@@ -118,9 +125,9 @@ final class DeckListViewController: UITableViewController, UIDocumentPickerDeleg
     private(set) var loading = false
     private var reloadAgain = false
 
-    /// Reloads the rows. The core runs one call at a time, so a reload asked for during one
-    /// runs once after it, however often it was asked (a push, an
-    /// answer); a long queue of reloads would hold up study.
+    /// Reloads the rows. The core runs one call at a time, so a reload
+    /// asked for during one runs once after it, however often it was asked
+    /// (a push, an answer); a long queue of reloads would hold up study.
     func reload() {
         guard !loading else {
             reloadAgain = true
@@ -137,12 +144,10 @@ final class DeckListViewController: UITableViewController, UIDocumentPickerDeleg
             }
             do {
                 let rows = try await Self.rows(core)
-                let all = rows.isEmpty ? .zero : try await core.queue(decks: []).counts
+                let due = rows.isEmpty ? 0 : try await core.queue(decks: []).counts.total
                 let conflicts = try await core.openConflictCount()
-                self.all = all
-                openConflicts = conflicts
                 show(rows)
-                updateHeader()
+                showHeader(conflicts: conflicts, due: due)
                 empty.isHidden = !rows.isEmpty
             } catch StoreError.damaged {
                 offerStartOver()
@@ -172,20 +177,20 @@ final class DeckListViewController: UITableViewController, UIDocumentPickerDeleg
         present(alert, animated: true)
     }
 
+    /// Puts `rows` on screen: new, gone and moved decks change rows, and a
+    /// deck whose numbers changed has its row configured again (and
+    /// measured again: the progress can take more lines at accessibility
+    /// text sizes).
     private func show(_ rows: [Row]) {
         guard rows != self.rows else { return }
-        let sameDecks = rows.map(\.deck.id) == self.rows.map(\.deck.id)
+        let old = rowsByID
         self.rows = rows
-        if sameDecks, let visible = tableView.indexPathsForVisibleRows {
-            for path in visible {
-                (tableView.cellForRow(at: path) as? DeckCell)?.configure(rows[path.row])
-            }
-            // The progress text can take more lines (accessibility sizes):
-            // measure the rows again, or the counts get squeezed to nothing.
-            UIView.performWithoutAnimation { tableView.performBatchUpdates(nil) }
-        } else {
-            tableView.reloadData()
-        }
+        rowsByID = Dictionary(rows.map { ($0.deck.id, $0) }, uniquingKeysWith: { a, _ in a })
+        var snapshot = dataSource.snapshot()
+        snapshot.deleteItems(snapshot.itemIdentifiers)
+        snapshot.appendItems(rows.map(\.deck.id))
+        snapshot.reconfigureItems(rows.filter { row in old[row.deck.id].map { $0 != row } ?? false }.map(\.deck.id))
+        UIView.performWithoutAnimation { dataSource.apply(snapshot, animatingDifferences: false) }
     }
 
     private func pullToRefresh() {
@@ -198,24 +203,31 @@ final class DeckListViewController: UITableViewController, UIDocumentPickerDeleg
 
     /// Above the rows: a sync-issues notice, Study all, and the column
     /// legend (`.counts__row--head`).
-    private func updateHeader() {
+    private func showHeader(conflicts: Int, due: Int) {
         guard !rows.isEmpty else {
             tableView.tableHeaderView = nil
             return
         }
-        let header = DeckListHeader(conflicts: openConflicts, due: all.total, decks: rows.count)
+        let header = DeckListHeader(conflicts: conflicts, due: due, decks: rows.count)
         header.onConflicts = { [weak self] in self?.push(SyncIssuesViewController()) }
         header.onStudyAll = { [weak self] in self?.open(nil) }
-        let size = header.systemLayoutSizeFitting(CGSize(width: tableView.bounds.width, height: 0),
+        fit(header)
+    }
+
+    /// Sets `header` as the table's header, as wide as the table and as
+    /// tall as it needs.
+    private func fit(_ header: UIView) {
+        let width = tableView.bounds.width
+        let size = header.systemLayoutSizeFitting(CGSize(width: width, height: 0),
                                                   withHorizontalFittingPriority: .required,
                                                   verticalFittingPriority: .fittingSizeLevel)
-        header.frame = CGRect(x: 0, y: 0, width: tableView.bounds.width, height: size.height)
+        header.frame = CGRect(x: 0, y: 0, width: width, height: size.height)
         tableView.tableHeaderView = header
     }
 
     override func viewDidLayoutSubviews() {
         super.viewDidLayoutSubviews()
-        if let header = tableView.tableHeaderView, header.frame.width != tableView.bounds.width { updateHeader() }
+        if let header = tableView.tableHeaderView, header.frame.width != tableView.bounds.width { fit(header) }
     }
 
     // MARK: Empty state
@@ -258,55 +270,31 @@ final class DeckListViewController: UITableViewController, UIDocumentPickerDeleg
 
     func documentPicker(_ controller: UIDocumentPickerViewController, didPickDocumentsAt urls: [URL]) {
         guard let url = urls.first else { return }
-        prepare(url: url, scoped: true)
+        importPackage(at: url, scoped: true)
     }
 
     private func importSample() {
         guard let url = Bundle.main.resourceURL?.appendingPathComponent("SampleDeck/kaishi", isDirectory: true) else { return }
-        prepare(url: url, scoped: false)
+        importPackage(at: url, scoped: false)
     }
 
-    /// Reads and validates the whole package off the main thread, then
-    /// shows the preview. Nothing is written until the learner applies it.
-    func prepare(url: URL, scoped: Bool) {
-        let accessing = scoped && url.startAccessingSecurityScopedResource()
-        let loading = UIAlertController(title: "Reading the package…", message: url.lastPathComponent, preferredStyle: .alert)
-        present(loading, animated: true)
-        Task { [weak self] in
-            defer { if accessing { url.stopAccessingSecurityScopedResource() } }
-            do {
-                let package = try await AppCore.shared.prepareImport(path: url.path)
-                loading.dismiss(animated: true) {
-                    let preview = ImportPreviewViewController(package: package) { deckId in
-                        self?.reload()
-                        self?.openDeck(id: deckId)
-                    }
-                    let nav = UINavigationController(rootViewController: preview)
-                    nav.modalPresentationStyle = .formSheet
-                    self?.present(nav, animated: true)
-                }
-            } catch {
-                loading.dismiss(animated: true) { self?.showError(error, title: "Could not import the package") }
-            }
+    /// The import preview of the package at `url`; after the import, its
+    /// deck opens.
+    func importPackage(at url: URL, scoped: Bool) {
+        ImportPreviewViewController.present(packageAt: url, scoped: scoped, from: self) { [weak self] deckId in
+            self?.reload()
+            self?.openDeck(id: deckId)
         }
     }
 
     private func openDeck(id: String) {
         Task {
-            guard let deck = try? await AppCore.shared.decks().first(where: { $0.id == id }) else { return }
+            guard let deck = try? await core.decks().first(where: { $0.id == id }) else { return }
             open(deck)
         }
     }
 
     // MARK: Table
-
-    override func tableView(_ tableView: UITableView, numberOfRowsInSection section: Int) -> Int { rows.count }
-
-    override func tableView(_ tableView: UITableView, cellForRowAt indexPath: IndexPath) -> UITableViewCell {
-        let cell = tableView.dequeueReusableCell(withIdentifier: DeckCell.id, for: indexPath) as! DeckCell
-        cell.configure(rows[indexPath.row])
-        return cell
-    }
 
     override func tableView(_ tableView: UITableView, didSelectRowAt indexPath: IndexPath) {
         tableView.deselectRow(at: indexPath, animated: true)
@@ -316,28 +304,23 @@ final class DeckListViewController: UITableViewController, UIDocumentPickerDeleg
     /// Opens study for `deck`, or for every deck. On iPad the study screen
     /// fills the secondary column.
     private func open(_ deck: DeckInfo?) {
-        push(StudyViewController(deck: deck))
+        push(StudyViewController(deck: deck, core: core))
     }
 
     override func tableView(_ tableView: UITableView, contextMenuConfigurationForRowAt indexPath: IndexPath, point: CGPoint) -> UIContextMenuConfiguration? {
         let deck = rows[indexPath.row].deck
         return UIContextMenuConfiguration(identifier: nil, previewProvider: nil) { [weak self] _ in
-            UIMenu(children: [
-                UIAction(title: "Study", image: UIImage(systemName: "play")) { _ in self?.open(deck) },
-                UIAction(title: "Options", image: UIImage(systemName: "slider.horizontal.3")) { _ in
-                    self?.push(DeckOptionsViewController(deck: deck))
-                },
-                UIAction(title: "Browse", image: UIImage(systemName: "rectangle.stack")) { _ in
-                    self?.push(BrowseViewController(deckId: deck.id))
-                },
-                UIAction(title: "Stats", image: UIImage(systemName: "chart.bar")) { _ in
-                    self?.push(StatsViewController(deckId: deck.id))
-                },
+            guard let self else { return nil }
+            return UIMenu(children: [
+                UIAction(title: "Study", image: UIImage(systemName: "play")) { [weak self] _ in self?.open(deck) },
+                screen("Options", "slider.horizontal.3") { DeckOptionsViewController(deck: deck) },
+                screen("Browse", "rectangle.stack") { BrowseViewController(deckId: deck.id) },
+                screen("Stats", "chart.bar") { StatsViewController(deckId: deck.id) },
                 UIMenu(options: .displayInline, children: [
-                    UIAction(title: "Archive deck", image: UIImage(systemName: "archivebox")) { _ in
-                        self?.archive(deck)
+                    UIAction(title: "Archive deck", image: UIImage(systemName: "archivebox")) { [weak self] _ in
+                        self?.change("Could not archive the deck") { try await $0.archiveDeck(deck.id) }
                     },
-                    UIAction(title: "Delete deck…", image: UIImage(systemName: "trash"), attributes: .destructive) { _ in
+                    UIAction(title: "Delete deck…", image: UIImage(systemName: "trash"), attributes: .destructive) { [weak self] _ in
                         self?.confirmDelete(deck)
                     },
                 ]),
@@ -355,16 +338,19 @@ final class DeckListViewController: UITableViewController, UIDocumentPickerDeleg
         return UISwipeActionsConfiguration(actions: [options])
     }
 
-    /// Takes the deck out of study and counts; Archive restores it.
-    private func archive(_ deck: DeckInfo) {
+    /// Runs a change of the account; it syncs, and the screens show it.
+    private func change(_ failure: String, _ body: @escaping (AppCore) async throws -> Void) {
         Task {
             do {
-                try await AppCore.shared.archiveDeck(deck.id)
+                try await body(core)
                 AppCore.localChange()
-            } catch { showError(error, title: "Could not archive the deck") }
+            } catch { showError(error, title: failure) }
         }
     }
 
+    /// Archive keeps the deck out of study and counts until it is
+    /// restored; delete archives its answered cards with their history and
+    /// deletes the cards never answered.
     private func confirmDelete(_ deck: DeckInfo) {
         let alert = UIAlertController(
             title: "Delete \(deck.title)?",
@@ -372,150 +358,8 @@ final class DeckListViewController: UITableViewController, UIDocumentPickerDeleg
             preferredStyle: .alert)
         alert.addAction(UIAlertAction(title: "Cancel", style: .cancel))
         alert.addAction(UIAlertAction(title: "Delete", style: .destructive) { [weak self] _ in
-            Task {
-                do {
-                    try await AppCore.shared.deleteDeck(deck.id)
-                    AppCore.localChange()
-                } catch { self?.showError(error, title: "Could not delete the deck") }
-            }
+            self?.change("Could not delete the deck") { try await $0.deleteDeck(deck.id) }
         })
         present(alert, animated: true)
-    }
-}
-
-/// The deck list header: open sync issues, Study all, and the column legend.
-private final class DeckListHeader: UIStackView {
-    var onConflicts: (() -> Void)?
-    var onStudyAll: (() -> Void)?
-
-    init(conflicts: Int, due: Int, decks: Int) {
-        super.init(frame: .zero)
-        axis = .vertical
-        spacing = 12
-        isLayoutMarginsRelativeArrangement = true
-        insetsLayoutMarginsFromSafeArea = false
-        directionalLayoutMargins = NSDirectionalEdgeInsets(top: 4, leading: 0, bottom: 4, trailing: 0)
-        if conflicts > 0 {
-            let button = InzaButton("\(conflicts) sync issue\(conflicts == 1 ? "" : "s") to resolve", kind: .normal, size: .sm,
-                                    image: "exclamationmark.triangle") { [weak self] in self?.onConflicts?() }
-            button.tintColor = Palette.hardInk
-            addArrangedSubview(row(button))
-        }
-        if decks > 1, due > 0 {
-            addArrangedSubview(row(InzaButton("Study all · \(due.formatted())", kind: .solid) { [weak self] in self?.onStudyAll?() }))
-        }
-        // `.counts__row--head`, right-aligned over the counts.
-        let legend = UIStackView(arrangedSubviews: ["New", "Lrn", "Due"].map { text in
-            let l = label(text, .legend)
-            l.textAlignment = .right
-            // Over a count column: one line, as large as the counts may get.
-            l.font = UIFontMetrics(forTextStyle: .body).scaledFont(for: CardFonts.ui(13, weight: 500), maximumPointSize: 20)
-            l.numberOfLines = 1
-            l.adjustsFontSizeToFitWidth = true
-            l.minimumScaleFactor = 0.6
-            l.widthAnchor.constraint(equalToConstant: 44).isActive = true
-            return l
-        })
-        legend.spacing = 2
-        legend.isAccessibilityElement = false
-        legend.accessibilityElementsHidden = true
-        let legendRow = UIStackView(arrangedSubviews: [UIView(), legend])
-        legendRow.isLayoutMarginsRelativeArrangement = true
-        legendRow.directionalLayoutMargins = NSDirectionalEdgeInsets(top: 0, leading: 0, bottom: 0, trailing: 16)
-        addArrangedSubview(row(legendRow, fill: true))
-    }
-
-    required init(coder: NSCoder) { fatalError() }
-
-    /// A row inset to the readable width, like the deck rows.
-    private func row(_ content: UIView, fill: Bool = false) -> UIView {
-        let wrap = UIView()
-        content.translatesAutoresizingMaskIntoConstraints = false
-        wrap.addSubview(content)
-        let guide = wrap.readableContentGuide
-        NSLayoutConstraint.activate([
-            content.topAnchor.constraint(equalTo: wrap.topAnchor),
-            content.bottomAnchor.constraint(equalTo: wrap.bottomAnchor),
-            content.leadingAnchor.constraint(equalTo: guide.leadingAnchor),
-            fill ? content.trailingAnchor.constraint(equalTo: guide.trailingAnchor)
-                : content.trailingAnchor.constraint(lessThanOrEqualTo: guide.trailingAnchor),
-        ])
-        return wrap
-    }
-}
-
-/// `.deck-row`: title, today's progress and card count, the three queue
-/// counts, and a thin meter along the bottom for today's progress.
-private final class DeckCell: BoxCell {
-    static let id = "deck"
-    private let title = label(nil, .heading)
-    private let sub = label(nil, .meta)
-    private let counts = CountsView()
-    private let meter = Meter(rule: true)
-    private let row = UIStackView()
-
-    override init(style: UITableViewCell.CellStyle, reuseIdentifier: String?) {
-        super.init(style: style, reuseIdentifier: reuseIdentifier)
-        title.font = UIFontMetrics(forTextStyle: .headline).scaledFont(for: CardFonts.ui(17, weight: 600))
-        title.numberOfLines = 2
-        let text = UIStackView(arrangedSubviews: [title, sub])
-        text.axis = .vertical
-        text.spacing = 2
-        counts.setContentHuggingPriority(.required, for: .horizontal)
-        counts.setContentCompressionResistancePriority(.required, for: .horizontal)
-        // The counts stay at the trailing edge, under the legend, also when
-        // they move below the title.
-        let countsRow = UIStackView(arrangedSubviews: [UIView(), counts])
-        countsRow.setContentHuggingPriority(.required, for: .horizontal)
-        row.addArrangedSubview(text)
-        row.addArrangedSubview(countsRow)
-        row.spacing = 12
-        for v in [row, meter] { v.translatesAutoresizingMaskIntoConstraints = false }
-        box.addSubview(row)
-        box.addSubview(meter)
-        NSLayoutConstraint.activate([
-            row.topAnchor.constraint(equalTo: box.topAnchor, constant: 12),
-            row.bottomAnchor.constraint(equalTo: meter.topAnchor, constant: -12),
-            row.leadingAnchor.constraint(equalTo: box.leadingAnchor, constant: 16),
-            row.trailingAnchor.constraint(equalTo: box.trailingAnchor, constant: -16),
-            meter.leadingAnchor.constraint(equalTo: box.leadingAnchor),
-            meter.trailingAnchor.constraint(equalTo: box.trailingAnchor),
-            meter.bottomAnchor.constraint(equalTo: box.bottomAnchor),
-            meter.heightAnchor.constraint(equalToConstant: 3),
-        ])
-        registerForTraitChanges([UITraitPreferredContentSizeCategory.self]) { (cell: DeckCell, _: UITraitCollection) in cell.updateAxis() }
-        updateAxis()
-        isAccessibilityElement = true
-        accessibilityTraits = .button
-    }
-
-    required init?(coder: NSCoder) { fatalError() }
-
-    /// Accessibility text sizes: the counts go on their own line below the
-    /// title, and the title and progress wrap instead of being cut.
-    private func updateAxis() {
-        let large = traitCollection.preferredContentSizeCategory.isAccessibilityCategory
-        row.axis = large ? .vertical : .horizontal
-        row.alignment = large ? .fill : .center
-        title.numberOfLines = large ? 0 : 2
-        sub.numberOfLines = large ? 0 : 1
-    }
-
-    func configure(_ row: DeckListViewController.Row) {
-        let c = row.counts
-        title.text = row.deck.title
-        let font = UIFontMetrics(forTextStyle: .footnote).scaledFont(for: CardFonts.ui(13, weight: 600).monospacedDigits, compatibleWith: traitCollection)
-        let queues = "\(c.new) new, \(c.learning) learning, \(c.review) to review."
-        counts.set(c)
-        accessibilityLabel = row.deck.title
-        let done = row.done, cards = row.cards
-        let today = done + c.total
-        let sub = NSMutableAttributedString(string: "\(done.formatted()) / \(today.formatted())",
-                                            attributes: [.font: font, .foregroundColor: Palette.ink2])
-        sub.append(NSAttributedString(string: "   \(cards.formatted()) card\(cards == 1 ? "" : "s")",
-                                      attributes: [.foregroundColor: Palette.ink3]))
-        self.sub.attributedText = sub
-        meter.fraction = today == 0 ? 0 : CGFloat(done) / CGFloat(today)
-        accessibilityValue = "\(queues) \(done) of \(today) done today. \(cards) card\(cards == 1 ? "" : "s")."
     }
 }
