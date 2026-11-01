@@ -339,3 +339,54 @@ fn the_app_ignores_events_of_a_cancelled_sign_in(cx: &mut TestAppContext) {
         assert!(s.sync_status.error.is_none());
     });
 }
+
+/// The learner signs out while a token refresh waits for the issuer: the
+/// refreshed token is not kept, so the sign-out holds, also on disk.
+#[test]
+fn a_sign_out_during_a_token_refresh_holds() {
+    let (go, wait) = std::sync::mpsc::channel::<()>();
+    let wait = Mutex::new(wait);
+    let asked = Arc::new(AtomicBool::new(false));
+    let a = asked.clone();
+    let url = serve(move |_, path| {
+        if path != "/token" {
+            return (404, vec![], String::new());
+        }
+        a.store(true, Ordering::SeqCst);
+        let _ = wait.lock().unwrap().recv_timeout(Duration::from_secs(10));
+        json(
+            serde_json::json!({"access_token": "new", "refresh_token": "rt-2", "expires_in": 3600}),
+        )
+    });
+    let dir = TempDir::new();
+    let mut acct = Account::open(dir.0.clone()).unwrap();
+    acct.update(|c| {
+        c.server = Some(url.clone());
+        c.access_token = Some("old".into());
+        c.refresh_token = Some("rt-1".into());
+        c.expires_at = Some(0);
+        c.token_endpoint = Some(format!("{url}/token"));
+        c.client_id = Some("inza-desktop-test".into());
+        Ok(())
+    })
+    .unwrap();
+    let acct = Arc::new(Mutex::new(acct));
+    let refresh = std::thread::spawn({
+        let acct = acct.clone();
+        move || crate::net::access_token(&acct)
+    });
+    let end = Instant::now() + Duration::from_secs(10);
+    while !asked.load(Ordering::SeqCst) {
+        assert!(Instant::now() < end, "no refresh");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    acct.lock()
+        .unwrap()
+        .update(crate::account::Config::sign_out)
+        .unwrap();
+    go.send(()).unwrap();
+    let r = refresh.join().unwrap();
+    assert!(r.is_err(), "{r:?}");
+    assert!(!acct.lock().unwrap().signed_in());
+    assert!(!Account::open(dir.0.clone()).unwrap().signed_in());
+}

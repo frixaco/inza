@@ -15,7 +15,7 @@ use gpui_kit::*;
 use inza_core::sched::DueCounts;
 use inza_core::{DeckView, RecordStatus, ShownCard, Store, StudyFilter};
 
-use crate::account::{Account, ThemeChoice};
+use crate::account::{Account, Config, ThemeChoice};
 use crate::audio::Audio;
 use crate::lock;
 use crate::media::{self, ImageCache};
@@ -283,11 +283,7 @@ impl AppState {
     }
 
     pub fn sign_out(&mut self, cx: &mut Context<Self>) -> Result<(), String> {
-        let r = {
-            let mut a = self.account();
-            a.sign_out();
-            a.save()
-        };
+        let r = self.account().update(Config::sign_out);
         self.sync_status = SyncStatus::default();
         cx.notify();
         r
@@ -296,11 +292,10 @@ impl AppState {
     /// Saves the theme of this computer; the window follows it.
     pub fn set_theme(&mut self, choice: ThemeChoice, cx: &mut Context<Self>) -> Result<(), String> {
         self.dark_for_run = false;
-        let r = {
-            let mut a = self.account();
-            a.cfg.theme = choice;
-            a.save()
-        };
+        let r = self.account().update(|c| {
+            c.theme = choice;
+            Ok(())
+        });
         cx.notify();
         r
     }
@@ -309,14 +304,17 @@ impl AppState {
     /// signs out.
     pub fn set_server(&mut self, url: &str, cx: &mut Context<Self>) -> Result<(), String> {
         let url = url.trim().trim_end_matches('/');
-        let r = {
-            let mut a = self.account();
-            if a.server() != url {
-                a.sign_out();
+        let r = self.account().update(|c| {
+            let old = c
+                .server
+                .as_deref()
+                .unwrap_or(crate::account::DEFAULT_SERVER);
+            if old.trim_end_matches('/') != url {
+                c.sign_out()?;
             }
-            a.cfg.server = (!url.is_empty()).then(|| url.to_string());
-            a.save()
-        };
+            c.server = (!url.is_empty()).then(|| url.to_string());
+            Ok(())
+        });
         cx.notify();
         r
     }

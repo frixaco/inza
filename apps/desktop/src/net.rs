@@ -23,7 +23,7 @@ use inza_core::sync::types::sha256;
 use inza_core::{MediaDownload, MediaSyncOptions, Store};
 use serde_json::{Value, json};
 
-use crate::account::Account;
+use crate::account::{Account, Config};
 use crate::format::now_ms;
 use crate::lock;
 use crate::sync::{SyncError, SyncErrorKind};
@@ -116,7 +116,7 @@ pub fn login(
             .and_then(|r| r.error_for_status())
             .and_then(|r| r.json())
             .map_err(|e| format!("dev issuer: {e}"))?;
-        lock(acct).set_token(&t, None)?;
+        lock(acct).update(|c| c.set_token(&t, None))?;
     } else {
         let meta = get_json(
             &c,
@@ -155,13 +155,21 @@ pub fn login(
                 "the issuer {issuer} offers no browser or device sign-in"
             ));
         };
-        lock(acct).set_token(&t, Some(token_endpoint))?;
+        lock(acct).update(|c| c.set_token(&t, Some(token_endpoint)))?;
     }
-    let me = account_info(acct)?;
-    let mut a = lock(acct);
-    a.cfg.account = me["account"].as_str().map(str::to_string);
-    a.cfg.user = Some(user.to_string());
-    a.save()
+    let me = match account_info(acct) {
+        Ok(me) => me,
+        Err(e) => {
+            // Not signed in after all: the token is not kept.
+            let _ = lock(acct).update(Config::sign_out);
+            return Err(e);
+        }
+    };
+    lock(acct).update(|c| {
+        c.account = me["account"].as_str().map(str::to_string);
+        c.user = Some(user.to_string());
+        Ok(())
+    })
 }
 
 /// OAuth authorization code with PKCE and a loopback redirect (RFC 8252).
@@ -350,7 +358,10 @@ pub fn access_token(acct: &Mutex<Account>) -> Result<String, SyncError> {
     };
     let failed = |m: String| SyncError::new(SyncErrorKind::Failed, m);
     let (tok, stale, rt, ep, cid) = {
-        let a = lock(acct);
+        let mut a = lock(acct);
+        // Another instance on this directory may have refreshed the token
+        // (a refresh token works once) or signed out.
+        a.reload();
         (
             a.cfg
                 .access_token
@@ -389,8 +400,16 @@ pub fn access_token(acct: &Mutex<Account>) -> Result<String, SyncError> {
         return Err(expired());
     }
     let mut a = lock(acct);
-    a.set_token(&t, Some(ep)).map_err(failed)?;
-    a.save().map_err(failed)?;
+    // The learner signed out (or in again) while the refresh ran: its
+    // result is not theirs to keep.
+    a.reload();
+    if a.cfg.refresh_token.as_deref() != Some(rt.as_str()) {
+        return Err(SyncError::new(
+            SyncErrorKind::NeedsAction,
+            "Not signed in.",
+        ));
+    }
+    a.update(|c| c.set_token(&t, Some(ep))).map_err(failed)?;
     Ok(a.cfg.access_token.clone().unwrap_or(tok))
 }
 
