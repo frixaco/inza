@@ -39,10 +39,22 @@ pub enum Prompt {
     DeviceCode { uri: String, code: String },
 }
 
+/// How long a request waits for the server: for its whole answer, or, for
+/// a media transfer, for each piece of it ([`Client`]).
+const TIMEOUT: Duration = Duration::from_secs(60);
+
+/// A media upload may take this long per byte on top of [`TIMEOUT`]: at
+/// least 32 KiB/s, so a 16 MiB file gets about 9 minutes.
+const UPLOAD_PER_BYTE: Duration = Duration::from_micros(30);
+
 pub fn http() -> reqwest::blocking::Client {
+    http_with(TIMEOUT)
+}
+
+fn http_with(timeout: Duration) -> reqwest::blocking::Client {
     reqwest::blocking::Client::builder()
         .connect_timeout(Duration::from_secs(5))
-        .timeout(Duration::from_secs(60))
+        .timeout(timeout)
         .user_agent(concat!("inza-desktop/", env!("CARGO_PKG_VERSION")))
         .build()
         .expect("http client")
@@ -404,10 +416,7 @@ pub fn access_token(acct: &Mutex<Account>) -> Result<String, SyncError> {
     // result is not theirs to keep.
     a.reload();
     if a.cfg.refresh_token.as_deref() != Some(rt.as_str()) {
-        return Err(SyncError::new(
-            SyncErrorKind::NeedsAction,
-            "Not signed in.",
-        ));
+        return Err(SyncError::new(SyncErrorKind::NeedsAction, "Not signed in."));
     }
     a.update(|c| c.set_token(&t, Some(ep))).map_err(failed)?;
     Ok(a.cfg.access_token.clone().unwrap_or(tok))
@@ -415,11 +424,17 @@ pub fn access_token(acct: &Mutex<Account>) -> Result<String, SyncError> {
 
 // ---- sync ----
 
+/// The core's HTTP client. Requests to the server must answer within
+/// [`TIMEOUT`], so a stuck server fails the sync. Media transfers (to
+/// presigned URLs) are up to 100 MiB, which takes minutes on a slow link:
+/// a download fails only when no byte comes for [`TIMEOUT`], and an
+/// upload gets time for its size.
 #[derive(Clone)]
 struct Client {
     base: String,
     token: String,
     http: reqwest::blocking::Client,
+    timeout: Duration,
 }
 
 impl HttpClient for Client {
@@ -433,6 +448,10 @@ impl HttpClient for Client {
         };
         let mut b = match req.method {
             "GET" => self.http.get(url),
+            "PUT" if absolute => {
+                let time = self.timeout + UPLOAD_PER_BYTE * req.body.len() as u32;
+                self.http.put(url).timeout(time).body(req.body)
+            }
             "PUT" => self.http.put(url).body(req.body),
             _ => self.http.post(url).body(req.body),
         };
@@ -458,7 +477,15 @@ impl HttpClient for Client {
             .get("retry-after")
             .and_then(|v| v.to_str().ok()?.parse::<u64>().ok())
             .map(|s| s * 1000);
-        let body = r.bytes().map_err(|e| e.to_string())?.to_vec();
+        let body = if absolute {
+            // Each read waits up to the timeout, not the whole body.
+            let mut body = Vec::new();
+            let mut r = r;
+            r.read_to_end(&mut body).map_err(|e| e.to_string())?;
+            body
+        } else {
+            r.bytes().map_err(|e| e.to_string())?.to_vec()
+        };
         Ok(HttpResponse {
             status,
             content_type,
@@ -492,6 +519,7 @@ fn transport(acct: &Mutex<Account>) -> Result<HttpTransport<Client>, SyncError> 
         base,
         token,
         http: http(),
+        timeout: TIMEOUT,
     }))
 }
 
@@ -597,4 +625,124 @@ pub fn fetch_media(acct: &Mutex<Account>, s: &mut Store, hashes: &[String]) -> R
         }
     }
     Ok(n)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::io::{BufRead, BufReader};
+    use std::net::TcpStream;
+
+    use super::*;
+
+    /// A client with a 1 s timeout.
+    fn client() -> Client {
+        let timeout = Duration::from_secs(1);
+        Client {
+            base: String::new(),
+            token: String::new(),
+            http: http_with(timeout),
+            timeout,
+        }
+    }
+
+    /// A one-request server on a free test port: `serve` gets the request
+    /// after its head (to read the body from), the stream to answer on,
+    /// and the request's content length.
+    fn server(
+        serve: impl FnOnce(BufReader<TcpStream>, TcpStream, usize) + Send + 'static,
+    ) -> String {
+        let listener = (18600..18700)
+            .find_map(|port| TcpListener::bind(("127.0.0.1", port)).ok())
+            .expect("a free port in 18600-18699");
+        let url = format!("http://{}/blob", listener.local_addr().unwrap());
+        std::thread::spawn(move || {
+            let (stream, _) = listener.accept().unwrap();
+            let mut r = BufReader::new(stream.try_clone().unwrap());
+            let mut len = 0;
+            loop {
+                let mut h = String::new();
+                r.read_line(&mut h).unwrap();
+                if let Some(v) = h.to_ascii_lowercase().strip_prefix("content-length:") {
+                    len = v.trim().parse().unwrap();
+                }
+                if h.trim().is_empty() {
+                    break;
+                }
+            }
+            serve(r, stream, len);
+        });
+        url
+    }
+
+    fn get(url: &str) -> HttpRequest {
+        HttpRequest {
+            method: "GET",
+            path: url.to_string(),
+            content_type: None,
+            range: None,
+            body: Vec::new(),
+        }
+    }
+
+    /// A media download slower than the timeout in total, but never quiet
+    /// that long, arrives whole: a 100 MiB file on a slow link takes
+    /// minutes. A download that stops sending fails after the timeout.
+    #[test]
+    fn a_slow_download_arrives_and_a_stalled_one_fails() {
+        let url = server(|_, mut s, _| {
+            let _ = write!(
+                s,
+                "HTTP/1.1 200 OK\r\ncontent-length: {}\r\n\r\n",
+                16 * 4096
+            );
+            for i in 0..16u8 {
+                std::thread::sleep(Duration::from_millis(150));
+                if s.write_all(&[i; 4096]).is_err() {
+                    return;
+                }
+            }
+        });
+        let t0 = Instant::now();
+        let r = client().request(get(&url)).expect("the slow download");
+        assert!(t0.elapsed() > Duration::from_secs(2), "{:?}", t0.elapsed());
+        assert_eq!(r.body.len(), 16 * 4096);
+        assert_eq!(r.body[15 * 4096], 15);
+
+        let url = server(|_, mut s, _| {
+            let _ = write!(s, "HTTP/1.1 200 OK\r\ncontent-length: 8192\r\n\r\n");
+            let _ = s.write_all(&[1; 4096]);
+            std::thread::sleep(Duration::from_secs(5));
+        });
+        let t0 = Instant::now();
+        assert!(client().request(get(&url)).is_err());
+        assert!(t0.elapsed() < Duration::from_secs(3), "{:?}", t0.elapsed());
+    }
+
+    /// A media upload slower than the timeout gets time for its size.
+    #[test]
+    fn a_slow_upload_gets_time_for_its_size() {
+        const SIZE: usize = 8 << 20;
+        let url = server(|mut r, mut s, len| {
+            assert_eq!(len, SIZE);
+            let mut buf = vec![0; 256 << 10];
+            let mut got = 0;
+            while got < len {
+                std::thread::sleep(Duration::from_millis(100));
+                let n = r.read(&mut buf[..(len - got).min(256 << 10)]).unwrap();
+                assert!(n > 0);
+                got += n;
+            }
+            let _ = write!(s, "HTTP/1.1 200 OK\r\ncontent-length: 0\r\n\r\n");
+        });
+        let t0 = Instant::now();
+        let r = client()
+            .request(HttpRequest {
+                method: "PUT",
+                body: vec![7; SIZE],
+                ..get(&url)
+            })
+            .expect("the slow upload");
+        assert_eq!(r.status, 200);
+        assert!(t0.elapsed() > Duration::from_secs(1), "{:?}", t0.elapsed());
+    }
 }
