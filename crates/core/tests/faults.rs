@@ -13,7 +13,8 @@ use std::sync::{Arc, Mutex};
 
 use common::*;
 use inza_core::sched::{Grade, Phase};
-use inza_core::sync::sim::TestEnv;
+use inza_core::sync::sim::{DirectTransport, TestEnv};
+use inza_core::sync::types::AccountId;
 use inza_core::{Store, StudyFilter};
 use rusqlite::Connection;
 
@@ -320,4 +321,44 @@ fn a_first_answer_loads_the_study_index_once() {
     cold.deck_counts().unwrap();
     assert_eq!(cold.study_index_loads(), 1);
     assert!(cold.check_study_index().unwrap().is_none());
+}
+
+/// A sync (an app's sync worker, `inza sync`) while another process
+/// answers cards. The sync must not fail with "database is locked" when the
+/// other process commits between its first read and its first write: it
+/// waits for the lock like every other writer, and the answers it did not
+/// see go in the next sync.
+#[test]
+fn a_sync_survives_an_answer_in_another_process() {
+    let mut p = Pair::new("sync");
+    let mut notes = String::new();
+    for i in 0..200 {
+        notes.push_str(&format!(
+            "  - {{id: n{i}, type: prompt_response, prompt: Q{i}, answer: A{i}}}\n"
+        ));
+    }
+    import(&mut p.a, &package("me/d", "D", &notes), &Default::default());
+    let server = Arc::new(Mutex::new(server()));
+    sync(&mut p.a, &mut server.lock().unwrap(), T0);
+    let srv = server.clone();
+    p.race_everywhere(
+        move |s, _| {
+            let mut server = srv.lock().unwrap();
+            let mut t = DirectTransport {
+                server: &mut server,
+                account: AccountId("acct".into()),
+                now: T0,
+            };
+            s.sync(&mut t).map(|_| ())
+        },
+        |s, at| {
+            let card = format!("me/d:n{}:", at % 200);
+            let _ = s.answer(&card, Grade::Good, 1_000, &StudyFilter::default());
+            Ok(())
+        },
+        |_, _| {},
+    );
+    let mut server = server.lock().unwrap();
+    sync(&mut p.a, &mut server, T0);
+    assert_eq!(p.a.device().unacked().unwrap(), 0);
 }
