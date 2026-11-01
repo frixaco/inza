@@ -1038,11 +1038,19 @@ async fn import(ops: &CoreOps, account: &AccountId, source: Source, a: Value) ->
             .await?;
         return Ok(json!({"preview": v}));
     }
-    ops.put_blobs(
-        account,
-        prepared.assets.values().map(|x| x.bytes.clone()).collect(),
-    )
-    .await?;
+    let mut blobs = Vec::with_capacity(prepared.assets.len());
+    for x in prepared.assets.values() {
+        let mut bytes = Vec::with_capacity(x.size as usize);
+        if let Some(src) = &x.source {
+            src.read(&mut |chunk| {
+                bytes.extend_from_slice(chunk);
+                Ok(())
+            })
+            .map_err(|e| invalid(format!("asset {}: {e}", x.sha256)))?;
+        }
+        blobs.push(bytes);
+    }
+    ops.put_blobs(account, blobs).await?;
     ops.write(account, source, "import_package", move |s| {
         Ok(s.apply_import(&prepared, &choices)?)
     })
