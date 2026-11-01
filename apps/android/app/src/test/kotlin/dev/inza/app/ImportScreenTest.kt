@@ -1,0 +1,79 @@
+package dev.inza.app
+
+import android.content.Context
+import android.net.Uri
+import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.semantics.getOrNull
+import androidx.compose.ui.test.hasContentDescription
+import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onNodeWithContentDescription
+import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
+import androidx.test.core.app.ApplicationProvider
+import dev.inza.app.account.Account
+import dev.inza.app.core.ImportChoices
+import dev.inza.app.core.SearchQuery
+import dev.inza.app.ui.Host
+import dev.inza.app.ui.ImportScreen
+import dev.inza.app.ui.ImportSource
+import dev.inza.app.ui.ScreenContext
+import dev.inza.cardview.theme.InzaTheme
+import kotlinx.coroutines.runBlocking
+import org.junit.After
+import org.junit.Assert.assertTrue
+import org.junit.Rule
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+
+/** The import screen against the real core: the learner's choices before Apply (DECK_DESIGN §11). */
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [34], qualifiers = "w411dp-h2400dp-xhdpi")
+class ImportScreenTest {
+    @get:Rule
+    val compose = createComposeRule()
+
+    private val context = ApplicationProvider.getApplicationContext<Context>()
+    private val graph = AppGraph(context, Account(context))
+
+    @After
+    fun close() = graph.close()
+
+    private object NoHost : Host {
+        override fun pickPackage() = Unit
+        override fun exportPackage(deckId: String, title: String, personal: Boolean) = Unit
+        override fun openBrowser(url: Uri) = Unit
+        override fun setDarkBars(dark: Boolean) = Unit
+    }
+
+    private fun restored(id: String) =
+        compose.onNodeWithContentDescription("Restore $id").fetchSemanticsNode().config.getOrNull(SemanticsProperties.StateDescription) == "On"
+
+    /** Two taps in one frame, before either preview is back: both count, in the screen and in the import. */
+    @Test
+    fun twoQuickChoicesBothCount() {
+        val core = graph.core
+        val deck = runBlocking {
+            val deck = core.applyImport(core.prepareImport(System.getProperty("inza.sampleDeck")!!), ImportChoices()).deckId
+            core.deleteNote("$deck:oxygen")
+            core.deleteNote("$deck:de-tisch")
+            deck
+        }
+        compose.setContent { InzaTheme(false) { ImportScreen(ScreenContext(graph, graph.nav, NoHost, wide = false) {}, ImportSource.Sample) } }
+        compose.waitUntil(20_000) { compose.onAllNodes(hasContentDescription("Restore de-tisch")).fetchSemanticsNodes().isNotEmpty() }
+
+        val taps = listOf("oxygen", "de-tisch").map { compose.onNodeWithContentDescription("Restore $it").fetchSemanticsNode().config[SemanticsActions.OnClick].action!! }
+        compose.runOnUiThread { taps.forEach { it() } }
+        compose.waitUntil(20_000) { restored("oxygen") && restored("de-tisch") }
+        // The previews are back (the cards fact counts the restored cards), and both rows stay restored.
+        compose.waitUntil(20_000) { compose.onAllNodes(hasText("5 kept")).fetchSemanticsNodes().isEmpty() }
+        assertTrue(restored("oxygen") && restored("de-tisch"))
+
+        compose.onNodeWithTag("apply").performScrollTo().performClick()
+        compose.waitUntil(20_000) { runBlocking { core.search(SearchQuery(deck = deck)).rows.size } == 7 }
+    }
+}

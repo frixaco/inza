@@ -11,9 +11,11 @@ import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollToIndex
 import androidx.compose.ui.test.performTextReplacement
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import dev.inza.app.core.Core
 import dev.inza.app.core.Grade
 import dev.inza.app.core.ImportChoices
 import dev.inza.app.core.SearchQuery
+import dev.inza.ffi.AccountStore
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -75,7 +77,15 @@ class StressTest {
         val deck = timed("apply") { runBlocking { core.applyImport(pkg, ImportChoices()).deckId } }
         memory()
 
-        timed("deck counts (summaries)") { runBlocking { core.summaries() } }
+        val before = timed("deck counts (summaries)") { runBlocking { core.summaries() } }.first.single { it.deck.id == deck }.counts
+        // An answer on another connection, as a sync pull writes: the screens' connection reads only what changed (core_changes).
+        val other = AccountStore.open(java.io.File(d.instrumentation.targetContext.filesDir, "account/${d.graph.database}").absolutePath)
+        val pulled = Core(other)
+        runBlocking { pulled.answer(pulled.next(deck).second!!.cardId, Grade.Good, 1_000, deck) }
+        val counts = timed("deck counts after another connection's commit") { runBlocking { core.summaries() } }
+        assertEquals(before.new - 1, counts.first.single { it.deck.id == deck }.counts.new)
+        runBlocking { pulled.undo() }
+        other.close()
         // One study step in the core alone: the next card, its back, the intervals, and an answer.
         val first = timed("core: next card") { runBlocking { core.next(deck).second!!.cardId } }
         timed("core: show back") { runBlocking { core.show(first, back = true) } }

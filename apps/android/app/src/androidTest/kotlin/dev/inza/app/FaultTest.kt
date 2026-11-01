@@ -187,11 +187,18 @@ class FaultTest {
         d.fault("mode?name=api&mode=status&code=429&retry_after=3&count=1&path=/v1/sync")
         d.until("socket dropped") { !graph.sync.live.value }
         val deck = importGenerated(deckId("busy"), 5)
-        d.until("429", 30_000) { d.outcome is SyncOutcome.WillRetry }
+        // The 429 came after the last poll that saw no retry, so a retry that follows Retry-After is
+        // about 3 s after that poll; one from the app's own backoff (at most 1 s) is not. The 1 s
+        // margins on both sides hold on a loaded machine.
+        var before = System.currentTimeMillis()
+        d.until("429", 30_000) {
+            val t = System.currentTimeMillis()
+            (d.outcome is SyncOutcome.WillRetry).also { if (!it) before = t }
+        }
         val busy = d.outcome as SyncOutcome.WillRetry
         assertEquals("The server is busy.", busy.message)
-        val wait = busy.atMs - System.currentTimeMillis()
-        assertTrue("Retry-After 3 s, not $wait ms", wait in 1_000..3_100)
+        assertTrue("Retry-After 3 s: ${busy.atMs - before} ms after the last poll before it", busy.atMs - before >= 2_000)
+        assertTrue("no later than Retry-After", busy.atMs <= System.currentTimeMillis() + 3_000)
         d.until("synced after Retry-After", 30_000) { d.settledAfter(changedAt) }
 
         // 5xx: backs off, then succeeds.
@@ -265,9 +272,8 @@ class FaultTest {
     @Test
     fun anImportOnAFullDiskFailsCleanlyAndWorksOnceThereIsSpace() {
         val free = StatFs(d.instrumentation.targetContext.filesDir.path).availableBytes
-        // Leave about 3 MB.
-        val fill = (free - (3 shl 20)) / (1 shl 20)
-        d.shell("dd if=/dev/zero of=/data/local/tmp/inza-fill bs=1048576 count=$fill")
+        // Leave about 3 MB. fallocate takes the space at once, where writing gigabytes of zeros took minutes.
+        d.shell("fallocate -l ${free - (3 shl 20)} /data/local/tmp/inza-fill")
         d.until("disk full", 180_000) { StatFs(d.instrumentation.targetContext.filesDir.path).availableBytes < (8 shl 20) }
         val id = deckId("full")
         val file = d.generatedPackage(id, id, 20_000)
