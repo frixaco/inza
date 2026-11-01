@@ -833,3 +833,114 @@ fn idempotency_retention_holds_under_concurrent_claims() {
         "0"
     );
 }
+
+// ---- two instances start at once ----
+
+/// Two instances that start at once on a new database: the second one's
+/// `CREATE TABLE IF NOT EXISTS dev_issuer_key` waited for the first one's
+/// and then failed with a unique violation in `pg_type`, so the second
+/// instance exited. Here the first instance's CREATE is held open in a
+/// transaction until the starting server waits for it.
+#[test]
+fn an_instance_starts_while_another_creates_the_dev_issuer_table() {
+    use sqlx_core::connection::Connection;
+    let (name, url) = new_database();
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    let mut conn = rt
+        .block_on(sqlx_postgres::PgConnection::connect(&url))
+        .unwrap();
+    let mut tx = rt.block_on(conn.begin()).unwrap();
+    rt.block_on(
+        sqlx_core::query::query::<sqlx_postgres::Postgres>(
+            "CREATE TABLE dev_issuer_key (id int PRIMARY KEY CHECK (id = 1), pkcs8 bytea NOT NULL)",
+        )
+        .execute(&mut *tx),
+    )
+    .unwrap();
+    let starting = {
+        let db = (name.clone(), url.clone());
+        std::thread::spawn(move || {
+            TestServer::start_with(Options {
+                db: Some(db),
+                ..Options::default()
+            })
+        })
+    };
+    let waits = || {
+        psql(
+            &name,
+            "SELECT count(*) FROM pg_stat_activity WHERE wait_event_type = 'Lock'
+               AND query LIKE 'CREATE TABLE IF NOT EXISTS dev_issuer_key%'",
+        ) == "1"
+    };
+    assert!(
+        eventually(Duration::from_secs(60), waits),
+        "the server did not reach the CREATE"
+    );
+    rt.block_on(tx.commit()).unwrap();
+    let ts = starting.join().expect("the second instance did not start");
+    let tok = ts.token("both");
+    let mut a = device(hooks(), 1);
+    create(&mut a, "x");
+    sync_done(&mut a, &mut ts.transport(&tok));
+}
+
+/// Two instances that start at once with `S3_CREATE_BUCKET=1`: both find
+/// no bucket, one creates it, and the other's create answered
+/// `BucketAlreadyOwnedByYou`, so that instance exited. An S3 endpoint that
+/// gives exactly these two answers stands in for the race.
+#[test]
+fn a_bucket_created_by_another_instance_meanwhile_is_not_an_error() {
+    use axum::http::{Method, StatusCode};
+    use axum::response::IntoResponse;
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    const OWNED: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
+<Error><Code>BucketAlreadyOwnedByYou</Code><Message>Your previous request to create the named bucket succeeded and you already own it.</Message><BucketName>race</BucketName><RequestId>1</RequestId></Error>"#;
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    let creates = Arc::new(AtomicUsize::new(0));
+    let c = creates.clone();
+    let app = axum::Router::new().fallback(move |req: axum::extract::Request| {
+        let c = c.clone();
+        async move {
+            match *req.method() {
+                Method::HEAD => StatusCode::NOT_FOUND.into_response(),
+                Method::PUT => {
+                    c.fetch_add(1, Ordering::SeqCst);
+                    (
+                        StatusCode::CONFLICT,
+                        [("content-type", "application/xml")],
+                        OWNED,
+                    )
+                        .into_response()
+                }
+                _ => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
+            }
+        }
+    });
+    let l = listen();
+    l.set_nonblocking(true).unwrap();
+    let port = l.local_addr().unwrap().port();
+    rt.spawn(async move {
+        let l = tokio::net::TcpListener::from_std(l).unwrap();
+        axum::serve(l, app).await.unwrap();
+    });
+    let r = rt.block_on(async {
+        let s3 = inza_server::s3::S3Store::new(
+            &inza_server::config::S3Config {
+                endpoint: Some(format!("http://127.0.0.1:{port}")),
+                public_endpoint: None,
+                bucket: "race".into(),
+                access_key_id: "k".into(),
+                secret_access_key: "s".into(),
+                region: "us-east-1".into(),
+                force_path_style: true,
+                create_bucket: true,
+            },
+            Duration::from_secs(10),
+        );
+        s3.ensure_bucket().await
+    });
+    assert_eq!(creates.load(Ordering::SeqCst), 1);
+    r.expect("a bucket that another instance created is there");
+}

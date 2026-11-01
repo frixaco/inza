@@ -94,17 +94,27 @@ impl S3Store {
 
     /// Creates the bucket if it does not exist (local MinIO). Railway
     /// Buckets exist already.
+    ///
+    /// Two instances that start at once can both find no bucket; the
+    /// slower create then answers `BucketAlreadyOwnedByYou`, and the
+    /// bucket is there.
     pub async fn ensure_bucket(&self) -> Result<()> {
         match self.client.head_bucket().bucket(&self.bucket).send().await {
             Ok(_) => Ok(()),
             Err(e) if status(&e) == Some(404) => {
-                self.client
+                match self
+                    .client
                     .create_bucket()
                     .bucket(&self.bucket)
                     .send()
                     .await
-                    .map_err(err)?;
-                tracing::info!(bucket = %self.bucket, "created bucket");
+                {
+                    Ok(_) => tracing::info!(bucket = %self.bucket, "created bucket"),
+                    Err(e)
+                        if e.as_service_error()
+                            .is_some_and(|s| s.is_bucket_already_owned_by_you()) => {}
+                    Err(e) => return Err(err(e)),
+                }
                 Ok(())
             }
             Err(e) => Err(err(e)),
