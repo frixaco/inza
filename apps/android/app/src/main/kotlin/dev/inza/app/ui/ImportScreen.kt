@@ -63,6 +63,9 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
 
+/** One change of the learner's import choices, applied to the latest choices. */
+typealias ChoiceChange = ImportChoices.() -> ImportChoices
+
 private sealed interface ImportPhase {
     data object Reading : ImportPhase
     data class Preview(val pkg: PreparedPackage, val preview: ImportPreview, val choices: ImportChoices) : ImportPhase
@@ -113,24 +116,36 @@ fun ImportScreen(ctx: ScreenContext, source: ImportSource) {
             is ImportPhase.Preview -> ImportPreviewContent(
                 p.preview,
                 p.choices,
-                onChoices = { next ->
-                    scope.launch {
-                        try {
-                            val preview = core.previewImport(p.pkg, next)
-                            // A later choice may have replaced this one while it was previewed.
-                            if ((phase as? ImportPhase.Preview)?.choices == p.choices) phase = p.copy(preview = preview, choices = next)
-                        } catch (e: CancellationException) {
-                            throw e
-                        } catch (e: Exception) {
-                            phase = ImportPhase.Failed(e.toUserError())
+                onChoices = { change ->
+                    // Each change applies to the latest choices at once, so two quick
+                    // taps both count, even before the first one's preview is back.
+                    val current = phase as? ImportPhase.Preview
+                    if (current != null) {
+                        val next = current.choices.change()
+                        phase = current.copy(choices = next)
+                        scope.launch {
+                            try {
+                                val preview = core.previewImport(current.pkg, next)
+                                // A later change overtook this one: its own preview follows.
+                                val now = phase as? ImportPhase.Preview
+                                // The core leaves restored notes out of `deleted`; keep their rows, so a
+                                // restore can be taken back (the stored deck, not the choices, decides the list).
+                                if (now?.choices == next) phase = now.copy(preview = preview.copy(deleted = now.preview.deleted))
+                            } catch (e: CancellationException) {
+                                throw e
+                            } catch (e: Exception) {
+                                phase = ImportPhase.Failed(e.toUserError())
+                            }
                         }
                     }
                 },
                 onApply = {
+                    // The latest choices, even when their preview is not back yet.
+                    val choices = (phase as? ImportPhase.Preview)?.choices ?: p.choices
                     scope.launch {
                         phase = ImportPhase.Applying(p.preview.title)
                         try {
-                            core.applyImport(p.pkg, p.choices)
+                            core.applyImport(p.pkg, choices)
                             ctx.notify("Imported ${p.preview.title}.")
                             ctx.nav.pop()
                         } catch (e: CancellationException) {
@@ -166,7 +181,7 @@ private fun FailedContent(error: UserError, onBack: () -> Unit) {
 }
 
 @Composable
-fun ImportPreviewContent(preview: ImportPreview, choices: ImportChoices, onChoices: (ImportChoices) -> Unit, onApply: () -> Unit) {
+fun ImportPreviewContent(preview: ImportPreview, choices: ImportChoices, onChoices: (ChoiceChange) -> Unit, onApply: () -> Unit) {
     val c = LocalInzaColors.current
     val target = preview.target
     LazyColumn(Modifier.fillMaxSize()) {
@@ -209,7 +224,7 @@ fun ImportPreviewContent(preview: ImportPreview, choices: ImportChoices, onChoic
 
 /** Where the package goes when this account already has a deck from it. */
 @Composable
-private fun TargetSection(preview: ImportPreview, choices: ImportChoices, onChoices: (ImportChoices) -> Unit) {
+private fun TargetSection(preview: ImportPreview, choices: ImportChoices, onChoices: (ChoiceChange) -> Unit) {
     val target = preview.target
     val stored = target.candidates.firstOrNull() ?: return
     SectionHeading("Deck", if (target.titleDiffers) "Your deck “${stored.title}” has another title. They may be unrelated." else "You already have this deck.")
@@ -223,7 +238,7 @@ private fun TargetSection(preview: ImportPreview, choices: ImportChoices, onChoi
             target.mode,
             { mode ->
                 val choice = if (mode == TargetMode.Update) ImportChoices.Target(TargetChoice.Update, stored.id) else ImportChoices.Target(TargetChoice.Separate)
-                onChoices(choices.copy(target = choice))
+                onChoices { copy(target = choice) }
             },
             Modifier.padding(bottom = 12.dp),
         )
@@ -258,21 +273,21 @@ private fun SummarySection(preview: ImportPreview) {
 }
 
 /** Learner edits that the package also changed: one choice per field, side by side. */
-private fun LazyListScope.conflictSection(notes: List<NoteUpdate>, choices: ImportChoices, onChoices: (ImportChoices) -> Unit) {
+private fun LazyListScope.conflictSection(notes: List<NoteUpdate>, choices: ImportChoices, onChoices: (ChoiceChange) -> Unit) {
     if (notes.isEmpty()) return
     item {
         Centered {
             SectionHeading("Your edits and the package differ", "Your version stays unless you pick the package's.")
             ButtonRow {
-                Btn("Keep all mine", { onChoices(choices.pickAll(notes, Pick.Learner)) }, size = BtnSize.Sm)
-                Btn("Take all from the package", { onChoices(choices.pickAll(notes, Pick.Package)) }, size = BtnSize.Sm)
+                Btn("Keep all mine", { onChoices { pickAll(notes, Pick.Learner) } }, size = BtnSize.Sm)
+                Btn("Take all from the package", { onChoices { pickAll(notes, Pick.Package) } }, size = BtnSize.Sm)
             }
         }
     }
     for (note in notes) {
         items(note.conflicts, key = { "conflict:${note.noteId}:${it.field}" }) { conflict ->
             Centered(Modifier.padding(top = 12.dp)) {
-                ConflictChoice(note.noteId, conflict) { onChoices(choices.pick(note.noteId, conflict.field, it)) }
+                ConflictChoice(note.noteId, conflict) { pick -> onChoices { pick(note.noteId, conflict.field, pick) } }
             }
         }
     }
@@ -311,7 +326,7 @@ private fun LazyListScope.typeChangeSection(notes: List<NoteUpdate>) {
     }
 }
 
-private fun LazyListScope.renameSection(preview: ImportPreview, choices: ImportChoices, onChoices: (ImportChoices) -> Unit) {
+private fun LazyListScope.renameSection(preview: ImportPreview, choices: ImportChoices, onChoices: (ChoiceChange) -> Unit) {
     if (preview.renames.isEmpty()) return
     item {
         Centered {
@@ -321,7 +336,7 @@ private fun LazyListScope.renameSection(preview: ImportPreview, choices: ImportC
                     if (i > 0) Divider()
                     SettingRow("${r.oldNote} → ${r.newNote}", if (r.accepted) "Same note, renamed" else "Two different notes") {
                         Switch(r.accepted, { on ->
-                            onChoices(choices.copy(rejectedRenames = if (on) choices.rejectedRenames - r.newNote else choices.rejectedRenames + r.newNote))
+                            onChoices { copy(rejectedRenames = if (on) rejectedRenames - r.newNote else rejectedRenames + r.newNote) }
                         }, "Treat ${r.oldNote} → ${r.newNote} as a rename")
                     }
                 }
@@ -330,15 +345,15 @@ private fun LazyListScope.renameSection(preview: ImportPreview, choices: ImportC
     }
 }
 
-private fun LazyListScope.missingSection(preview: ImportPreview, choices: ImportChoices, onChoices: (ImportChoices) -> Unit) {
+private fun LazyListScope.missingSection(preview: ImportPreview, choices: ImportChoices, onChoices: (ChoiceChange) -> Unit) {
     val asked = preview.missing.filter { !it.remembered }
     if (asked.isEmpty()) return
     item {
         Centered {
             SectionHeading("Missing from the package", "Keep leaves a note and its cards as they are. Remove archives it with its history.")
             ButtonRow {
-                Btn("Keep all", { onChoices(choices.copy(missing = asked.associate { it.noteId to MissingChoice.Keep })) }, size = BtnSize.Sm)
-                Btn("Remove all", { onChoices(choices.copy(missing = asked.associate { it.noteId to MissingChoice.Remove })) }, size = BtnSize.Sm)
+                Btn("Keep all", { onChoices { copy(missing = asked.associate { it.noteId to MissingChoice.Keep }) } }, size = BtnSize.Sm)
+                Btn("Remove all", { onChoices { copy(missing = asked.associate { it.noteId to MissingChoice.Remove }) } }, size = BtnSize.Sm)
             }
         }
     }
@@ -348,14 +363,14 @@ private fun LazyListScope.missingSection(preview: ImportPreview, choices: Import
                 Segmented(
                     listOf(MissingChoice.Keep to "Keep", MissingChoice.Remove to "Remove"),
                     m.choice,
-                    { onChoices(choices.copy(missing = choices.missing + (m.noteId to it))) },
+                    { pick -> onChoices { copy(missing = missing + (m.noteId to pick)) } },
                 )
             }
         }
     }
 }
 
-private fun LazyListScope.deletedSection(deleted: List<String>, choices: ImportChoices, onChoices: (ImportChoices) -> Unit) {
+private fun LazyListScope.deletedSection(deleted: List<String>, choices: ImportChoices, onChoices: (ChoiceChange) -> Unit) {
     if (deleted.isEmpty()) return
     item {
         Centered { SectionHeading("Notes you deleted", "The package has them again. They stay deleted unless you restore them.") }
@@ -364,7 +379,7 @@ private fun LazyListScope.deletedSection(deleted: List<String>, choices: ImportC
         Centered {
             val on = id in choices.restoreDeleted
             SettingRow(id, if (on) "Restored" else "Stays deleted") {
-                Switch(on, { onChoices(choices.copy(restoreDeleted = if (it) choices.restoreDeleted + id else choices.restoreDeleted - id)) }, "Restore $id")
+                Switch(on, { restore -> onChoices { copy(restoreDeleted = if (restore) restoreDeleted + id else restoreDeleted - id) } }, "Restore $id")
             }
         }
     }
