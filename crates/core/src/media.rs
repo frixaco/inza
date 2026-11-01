@@ -20,7 +20,7 @@
 //! [`MEDIA_PRESENT`](crate::store::MEDIA_PRESENT) (here, not known to be on
 //! the server) or [`MEDIA_UPLOADED`] (here and on the server).
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 use ciborium::value::Value;
 use inza_sched::{Due, QueueEntryKind};
@@ -172,18 +172,21 @@ fn ok_status(r: &std::result::Result<HttpResponse, String>) -> bool {
     matches!(r, Ok(r) if (200..300).contains(&r.status))
 }
 
-/// A §12 POST to the server; the response decoded.
-fn post<Q: Message, R: Message>(c: &mut dyn HttpClient, path: &str, q: &Q) -> Result<R> {
+/// A §12 POST to the server.
+fn post<Q: Message>(path: &str, q: &Q) -> HttpRequest {
     let b = wire::encode(q);
-    let r = c
-        .request(HttpRequest {
-            method: "POST",
-            path: path.to_string(),
-            content_type: Some(b.content_type),
-            range: None,
-            body: b.bytes,
-        })
-        .map_err(inza_sync::Error::Network)?;
+    HttpRequest {
+        method: "POST",
+        path: path.to_string(),
+        content_type: Some(b.content_type),
+        range: None,
+        body: b.bytes,
+    }
+}
+
+/// The decoded answer to a [`post`]; anything but 200 stops the sync.
+fn posted<R: Message>(r: std::result::Result<HttpResponse, String>) -> Result<R> {
+    let r = r.map_err(inza_sync::Error::Network)?;
     if r.status != 200 {
         return Err(Error::Sync(inza_sync::Error::Http {
             status: r.status,
@@ -191,31 +194,6 @@ fn post<Q: Message, R: Message>(c: &mut dyn HttpClient, path: &str, q: &Q) -> Re
         }));
     }
     Ok(wire::decode(&r.content_type, &r.body)?)
-}
-
-/// Runs transfers in groups of [`PARALLEL_TRANSFERS`], each up to
-/// [`ATTEMPTS`] times. Returns per request the successful response.
-fn transfer(c: &mut dyn HttpClient, reqs: Vec<HttpRequest>) -> Vec<Option<HttpResponse>> {
-    let mut out: Vec<Option<HttpResponse>> = vec![None; reqs.len()];
-    let mut todo: Vec<usize> = (0..reqs.len()).collect();
-    for _ in 0..ATTEMPTS {
-        if todo.is_empty() {
-            break;
-        }
-        let mut failed = Vec::new();
-        for group in todo.chunks(PARALLEL_TRANSFERS) {
-            let rs = c.request_many(group.iter().map(|&i| reqs[i].clone()).collect());
-            for (&i, r) in group.iter().zip(rs) {
-                if ok_status(&r) {
-                    out[i] = r.ok();
-                } else {
-                    failed.push(i);
-                }
-            }
-        }
-        todo = failed;
-    }
-    out
 }
 
 fn put(url: &str, body: Vec<u8>) -> HttpRequest {
@@ -238,11 +216,443 @@ fn get(url: &str) -> HttpRequest {
     }
 }
 
-impl Store {
-    fn blob_bytes(&self, h: &Hash) -> Result<Option<Vec<u8>>> {
-        self.get_media(&hex(h))
+/// Independent transfers (presigned PUTs or GETs), sent in groups of
+/// [`PARALLEL_TRANSFERS`], each up to [`ATTEMPTS`] times.
+struct Transfers<T> {
+    items: Vec<T>,
+    /// Per item: it succeeded.
+    ok: Vec<bool>,
+    todo: Vec<usize>,
+    failed: Vec<usize>,
+    attempt: usize,
+    /// The items of the group in flight.
+    group: Vec<usize>,
+}
+
+impl<T> Transfers<T> {
+    fn new(items: Vec<T>) -> Self {
+        Transfers {
+            ok: vec![false; items.len()],
+            todo: (0..items.len()).collect(),
+            items,
+            failed: Vec::new(),
+            attempt: 1,
+            group: Vec::new(),
+        }
     }
 
+    /// Puts the next group to send in `group`; false when every item
+    /// succeeded or ran out of attempts.
+    fn next_group(&mut self) -> bool {
+        if self.todo.is_empty() {
+            if self.failed.is_empty() || self.attempt >= ATTEMPTS {
+                return false;
+            }
+            self.attempt += 1;
+            self.todo = std::mem::take(&mut self.failed);
+        }
+        let n = self.todo.len().min(PARALLEL_TRANSFERS);
+        self.group = self.todo.drain(..n).collect();
+        true
+    }
+}
+
+/// One part of an upload: bytes `lo..hi` of a local blob to a URL.
+struct Part {
+    sha: Hash,
+    url: String,
+    lo: u64,
+    hi: u64,
+}
+
+/// What a [`MediaSync`] sent and waits for.
+enum State {
+    /// Nothing in flight.
+    Idle,
+    /// `POST /v1/media/missing` for these blobs.
+    Missing,
+    /// Uploads: per blob its staging key and parts.
+    Put {
+        plans: Vec<(Hash, String, Vec<usize>)>,
+        parts: Transfers<Part>,
+    },
+    /// `POST /v1/media/commit` of these staged blobs.
+    Commit(Vec<(Hash, String)>),
+    /// `POST /v1/media/urls`.
+    Urls,
+    /// Downloads of `(sha, url)`.
+    Get(Transfers<(Hash, String)>),
+    Done,
+}
+
+/// Why a download failed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum DownloadFailure {
+    Transfer,
+    Hash,
+}
+
+/// A media sync (SYNC §10) as steps, for an app that runs HTTP without
+/// blocking (the web worker): [`MediaSync::next`] gives the requests to
+/// send now, which may run in parallel, and [`MediaSync::answer`] takes
+/// their responses. Each step is short and holds no transaction, so other
+/// operations of the store run between steps, and a slow server holds up
+/// only this sync. [`Store::sync_media`] and [`Store::fetch_media`] run the
+/// same steps over a blocking [`HttpClient`].
+///
+/// Start one with [`Store::media_sync`] (upload, then download what the
+/// options name) or [`Store::media_fetch`] (one blob on demand).
+pub struct MediaSync {
+    download: MediaDownload,
+    /// Only this blob, downloaded ([`Store::media_fetch`]).
+    only: Option<Hash>,
+    /// Blobs to upload, not yet asked about.
+    uploads: VecDeque<(Hash, u64)>,
+    /// The batch of the request in flight.
+    batch: Vec<Hash>,
+    /// Blobs to download; `None` until the uploads are done.
+    downloads: Option<VecDeque<Hash>>,
+    state: State,
+    report: MediaSyncReport,
+    pub(crate) failures: BTreeMap<Hash, DownloadFailure>,
+}
+
+impl Store {
+    /// Starts a media sync as steps: uploads the local blobs that the
+    /// server lacks, then downloads what `opts.download` names. Call after
+    /// an event sync.
+    pub fn media_sync(&mut self, opts: &MediaSyncOptions) -> Result<MediaSync> {
+        Ok(MediaSync {
+            download: opts.download,
+            only: None,
+            uploads: self.pending_uploads()?.into(),
+            batch: Vec::new(),
+            downloads: None,
+            state: State::Idle,
+            report: MediaSyncReport::default(),
+            failures: BTreeMap::new(),
+        })
+    }
+
+    /// Starts the download of one blob on demand (a card shows a
+    /// placeholder) as steps. When it is done, [`Store::get_media`] has
+    /// the blob, unless the server has no copy yet
+    /// ([`MediaSyncReport::unavailable`]) or the download failed.
+    pub fn media_fetch(&mut self, sha256_hex: &str) -> Result<MediaSync> {
+        let h = unhex(sha256_hex)
+            .ok_or_else(|| Error::Invalid(format!("`{sha256_hex}` is not a SHA-256")))?;
+        let downloads = if self.has_media(sha256_hex)? {
+            VecDeque::new()
+        } else {
+            VecDeque::from([h])
+        };
+        Ok(MediaSync {
+            download: MediaDownload::None,
+            only: Some(h),
+            uploads: VecDeque::new(),
+            batch: Vec::new(),
+            downloads: Some(downloads),
+            state: State::Idle,
+            report: MediaSyncReport::default(),
+            failures: BTreeMap::new(),
+        })
+    }
+}
+
+impl MediaSync {
+    /// What the sync did so far.
+    pub fn report(&self) -> &MediaSyncReport {
+        &self.report
+    }
+
+    pub fn into_report(self) -> MediaSyncReport {
+        self.report
+    }
+
+    /// True when [`MediaSync::next`] has nothing left to send.
+    pub fn is_done(&self) -> bool {
+        matches!(self.state, State::Done)
+    }
+
+    /// The requests to send now: one `POST` to the server, or up to
+    /// [`PARALLEL_TRANSFERS`] presigned transfers (absolute URLs, see
+    /// [`HttpRequest::is_absolute`]) that may run in parallel. Empty when
+    /// the sync is done. Pass their responses, in the same order, to
+    /// [`MediaSync::answer`] before the next call.
+    pub fn next(&mut self, store: &mut Store) -> Result<Vec<HttpRequest>> {
+        loop {
+            match &mut self.state {
+                State::Done => return Ok(Vec::new()),
+                State::Missing | State::Commit(_) | State::Urls => {
+                    return Err(Error::Invalid(
+                        "answer the last media requests before asking for more".into(),
+                    ));
+                }
+                State::Put { parts, .. } => {
+                    if !parts.next_group() {
+                        self.finish_puts();
+                        if let Some(r) = self.commit_request() {
+                            return Ok(vec![r]);
+                        }
+                        continue;
+                    }
+                    let mut reqs = Vec::new();
+                    for &i in &parts.group {
+                        let p = &parts.items[i];
+                        // A blob that left the store since: an empty body
+                        // fails its check on the server.
+                        let body = store.media_range(&p.sha, p.lo, p.hi)?.unwrap_or_default();
+                        reqs.push(put(&p.url, body));
+                    }
+                    return Ok(reqs);
+                }
+                State::Get(t) => {
+                    if !t.next_group() {
+                        for (i, (h, _)) in t.items.iter().enumerate() {
+                            if !t.ok[i] && !self.failures.contains_key(h) {
+                                self.failures.insert(*h, DownloadFailure::Transfer);
+                                self.report.download_failed.push(hex(h));
+                            }
+                        }
+                        self.state = State::Idle;
+                        continue;
+                    }
+                    return Ok(t.group.iter().map(|&i| get(&t.items[i].1)).collect());
+                }
+                State::Idle => {}
+            }
+            // Idle: the next batch to ask about.
+            if !self.uploads.is_empty() {
+                let n = self.uploads.len().min(BATCH);
+                let items: Vec<(Hash, u64)> = self.uploads.drain(..n).collect();
+                self.batch = items.iter().map(|(h, _)| *h).collect();
+                self.state = State::Missing;
+                return Ok(vec![post("/v1/media/missing", &MissingRequest { items })]);
+            }
+            if self.downloads.is_none() {
+                self.downloads = Some(self.wanted(store)?.into());
+            }
+            let downloads = self.downloads.as_mut().expect("set above");
+            if downloads.is_empty() {
+                self.state = State::Done;
+                return Ok(Vec::new());
+            }
+            let n = downloads.len().min(BATCH);
+            self.batch = downloads.drain(..n).collect();
+            self.state = State::Urls;
+            return Ok(vec![post("/v1/media/urls", &UrlsRequest(self.batch.clone()))]);
+        }
+    }
+
+    /// The blobs that the options name and this device lacks.
+    fn wanted(&self, store: &mut Store) -> Result<Vec<Hash>> {
+        let want: Vec<String> = match self.download {
+            MediaDownload::None => Vec::new(),
+            MediaDownload::All => store.missing_media()?,
+            MediaDownload::DueSoon => {
+                let soon = store.media_due_soon()?;
+                store
+                    .missing_media()?
+                    .into_iter()
+                    .filter(|h| soon.contains(h))
+                    .collect()
+            }
+        };
+        Ok(want.iter().filter_map(|h| unhex(h)).collect())
+    }
+
+    /// Takes the responses to the requests of the last [`MediaSync::next`],
+    /// in their order (`Err`: the request did not reach the server). A
+    /// failed transfer is retried, then reported; an error of the server's
+    /// media API stops the sync with that error.
+    pub fn answer(
+        &mut self,
+        store: &mut Store,
+        responses: Vec<std::result::Result<HttpResponse, String>>,
+    ) -> Result<()> {
+        match std::mem::replace(&mut self.state, State::Idle) {
+            State::Missing => {
+                let resp: MissingResponse = posted(one(responses)?)?;
+                self.planned(store, resp)
+            }
+            State::Commit(staged) => {
+                let r: CommitResponse = posted(one(responses)?)?;
+                let results: BTreeMap<String, CommitResult> = r.results.into_iter().collect();
+                for (h, key) in staged {
+                    if results.get(&key) == Some(&CommitResult::Stored) {
+                        store.device.set_media(&h, MEDIA_UPLOADED)?;
+                        self.report.uploaded += 1;
+                    } else {
+                        self.report.upload_failed.push(hex(&h));
+                    }
+                }
+                Ok(())
+            }
+            State::Urls => {
+                let r: UrlsResponse = posted(one(responses)?)?;
+                let mut items = Vec::new();
+                for (h, url) in r.0 {
+                    match url {
+                        Some(u) => items.push((h, u)),
+                        None => self.report.unavailable.push(hex(&h)),
+                    }
+                }
+                self.state = State::Get(Transfers::new(items));
+                Ok(())
+            }
+            State::Put { plans, mut parts } => {
+                let group = std::mem::take(&mut parts.group);
+                expect_count(group.len(), responses.len())?;
+                for (i, r) in group.into_iter().zip(responses) {
+                    if ok_status(&r) {
+                        parts.ok[i] = true;
+                    } else {
+                        parts.failed.push(i);
+                    }
+                }
+                self.state = State::Put { plans, parts };
+                Ok(())
+            }
+            State::Get(mut t) => {
+                let group = std::mem::take(&mut t.group);
+                expect_count(group.len(), responses.len())?;
+                for (i, r) in group.into_iter().zip(responses) {
+                    let h = t.items[i].0;
+                    match r {
+                        Ok(r) if (200..300).contains(&r.status) => {
+                            // Done either way: a wrong file is not retried.
+                            t.ok[i] = true;
+                            if sha256(&r.body) == h {
+                                store.store_downloaded(&r.body)?;
+                                self.report.downloaded += 1;
+                            } else {
+                                self.failures.insert(h, DownloadFailure::Hash);
+                                self.report.download_failed.push(hex(&h));
+                            }
+                        }
+                        _ => t.failed.push(i),
+                    }
+                }
+                self.state = State::Get(t);
+                Ok(())
+            }
+            s @ (State::Idle | State::Done) => {
+                self.state = s;
+                Err(Error::Invalid(
+                    "no media request is waiting for an answer".into(),
+                ))
+            }
+        }
+    }
+
+    /// The uploads that `POST /v1/media/missing` asks for.
+    fn planned(&mut self, store: &mut Store, resp: MissingResponse) -> Result<()> {
+        let mut plans = Vec::new();
+        let mut parts = Vec::new();
+        for (h, item) in resp.items {
+            match item {
+                MissingItem::Present => {
+                    store.device.set_media(&h, MEDIA_UPLOADED)?;
+                    self.report.already_on_server += 1;
+                }
+                MissingItem::TooLarge => self.report.too_large.push(hex(&h)),
+                MissingItem::Upload { staging_key, plan } => {
+                    let Some(size) = store.media_size(&h)? else {
+                        continue;
+                    };
+                    let mut idx = Vec::new();
+                    match plan {
+                        UploadPlan::Single { url } => {
+                            idx.push(parts.len());
+                            parts.push(Part {
+                                sha: h,
+                                url,
+                                lo: 0,
+                                hi: size,
+                            });
+                        }
+                        UploadPlan::Multipart {
+                            part_bytes,
+                            part_urls,
+                            ..
+                        } => {
+                            let n = part_bytes.max(1);
+                            for (i, url) in part_urls.into_iter().enumerate() {
+                                let lo = (i as u64 * n).min(size);
+                                idx.push(parts.len());
+                                parts.push(Part {
+                                    sha: h,
+                                    url,
+                                    lo,
+                                    hi: (lo + n).min(size),
+                                });
+                            }
+                        }
+                    }
+                    plans.push((h, staging_key, idx));
+                }
+            }
+        }
+        if !plans.is_empty() {
+            self.state = State::Put {
+                plans,
+                parts: Transfers::new(parts),
+            };
+        }
+        Ok(())
+    }
+
+    /// After the uploads of a batch: commit the blobs whose parts all went
+    /// up.
+    fn finish_puts(&mut self) {
+        let State::Put { plans, parts } = std::mem::replace(&mut self.state, State::Idle) else {
+            return;
+        };
+        let mut staged = Vec::new();
+        for (h, key, idx) in plans {
+            if idx.iter().all(|&i| parts.ok[i]) {
+                staged.push((h, key));
+            } else {
+                self.report.upload_failed.push(hex(&h));
+            }
+        }
+        if !staged.is_empty() {
+            self.state = State::Commit(staged);
+        }
+    }
+
+    /// The request of [`State::Commit`].
+    fn commit_request(&self) -> Option<HttpRequest> {
+        match &self.state {
+            State::Commit(staged) => Some(post(
+                "/v1/media/commit",
+                &CommitRequest {
+                    staging_keys: staged.iter().map(|(_, k)| k.clone()).collect(),
+                },
+            )),
+            _ => None,
+        }
+    }
+}
+
+fn one(
+    mut responses: Vec<std::result::Result<HttpResponse, String>>,
+) -> Result<std::result::Result<HttpResponse, String>> {
+    expect_count(1, responses.len())?;
+    Ok(responses.pop().expect("one response"))
+}
+
+fn expect_count(want: usize, got: usize) -> Result<()> {
+    if want == got {
+        Ok(())
+    } else {
+        Err(Error::Invalid(format!(
+            "{got} media responses for {want} requests"
+        )))
+    }
+}
+
+impl Store {
     /// Local blobs not known to be on the server: `(sha256, size)`.
     fn pending_uploads(&self) -> Result<Vec<(Hash, u64)>> {
         let c = self.device.connection();
@@ -321,7 +731,8 @@ impl Store {
     }
 
     /// Uploads the local blobs that the server lacks, then downloads what
-    /// `opts.download` names (§10). Call after [`Store::sync`]. A failed
+    /// `opts.download` names (§10): the steps of [`Store::media_sync`]
+    /// over a blocking client. Call after [`Store::sync`]. A failed
     /// transfer is reported and retried at the next call; an error from the
     /// server's media API stops the call.
     pub fn sync_media(
@@ -329,139 +740,24 @@ impl Store {
         client: &mut dyn HttpClient,
         opts: &MediaSyncOptions,
     ) -> Result<MediaSyncReport> {
-        let mut rep = MediaSyncReport::default();
-        let pending = self.pending_uploads()?;
-        for chunk in pending.chunks(BATCH) {
-            self.upload_batch(client, chunk, &mut rep)?;
-        }
-        let want: Vec<String> = match opts.download {
-            MediaDownload::None => Vec::new(),
-            MediaDownload::All => self.missing_media()?,
-            MediaDownload::DueSoon => {
-                let soon = self.media_due_soon()?;
-                self.missing_media()?
-                    .into_iter()
-                    .filter(|h| soon.contains(h))
-                    .collect()
-            }
-        };
-        let want: Vec<Hash> = want.iter().filter_map(|h| unhex(h)).collect();
-        for chunk in want.chunks(BATCH) {
-            self.download_batch(client, chunk, &mut rep)?;
-        }
-        Ok(rep)
+        let mut m = self.media_sync(opts)?;
+        self.run_media(client, &mut m)?;
+        Ok(m.into_report())
     }
 
-    fn upload_batch(
-        &mut self,
-        client: &mut dyn HttpClient,
-        items: &[(Hash, u64)],
-        rep: &mut MediaSyncReport,
-    ) -> Result<()> {
-        let resp: MissingResponse = post(
-            client,
-            "/v1/media/missing",
-            &MissingRequest {
-                items: items.to_vec(),
-            },
-        )?;
-        // Blobs to upload: (sha, staging key, request indices).
-        let mut plans: Vec<(Hash, String, Vec<usize>)> = Vec::new();
-        let mut reqs = Vec::new();
-        for (h, item) in resp.items {
-            match item {
-                MissingItem::Present => {
-                    self.device.set_media(&h, MEDIA_UPLOADED)?;
-                    rep.already_on_server += 1;
-                }
-                MissingItem::TooLarge => rep.too_large.push(hex(&h)),
-                MissingItem::Upload { staging_key, plan } => {
-                    let Some(bytes) = self.blob_bytes(&h)? else {
-                        continue;
-                    };
-                    let mut idx = Vec::new();
-                    match plan {
-                        UploadPlan::Single { url } => {
-                            idx.push(reqs.len());
-                            reqs.push(put(&url, bytes));
-                        }
-                        UploadPlan::Multipart {
-                            part_bytes,
-                            part_urls,
-                            ..
-                        } => {
-                            let n = part_bytes.max(1) as usize;
-                            for (i, url) in part_urls.iter().enumerate() {
-                                let lo = (i * n).min(bytes.len());
-                                let hi = (lo + n).min(bytes.len());
-                                idx.push(reqs.len());
-                                reqs.push(put(url, bytes[lo..hi].to_vec()));
-                            }
-                        }
-                    }
-                    plans.push((h, staging_key, idx));
-                }
+    fn run_media(&mut self, client: &mut dyn HttpClient, m: &mut MediaSync) -> Result<()> {
+        loop {
+            let reqs = m.next(self)?;
+            if reqs.is_empty() {
+                return Ok(());
             }
-        }
-        if plans.is_empty() {
-            return Ok(());
-        }
-        let done = transfer(client, reqs);
-        let mut staged = Vec::new();
-        for (h, key, idx) in plans {
-            if idx.iter().all(|&i| done[i].is_some()) {
-                staged.push((h, key));
+            let rs = if reqs[0].method != "POST" {
+                client.request_many(reqs)
             } else {
-                rep.upload_failed.push(hex(&h));
-            }
+                reqs.into_iter().map(|r| client.request(r)).collect()
+            };
+            m.answer(self, rs)?;
         }
-        if staged.is_empty() {
-            return Ok(());
-        }
-        let r: CommitResponse = post(
-            client,
-            "/v1/media/commit",
-            &CommitRequest {
-                staging_keys: staged.iter().map(|(_, k)| k.clone()).collect(),
-            },
-        )?;
-        let results: BTreeMap<String, CommitResult> = r.results.into_iter().collect();
-        for (h, key) in staged {
-            if results.get(&key) == Some(&CommitResult::Stored) {
-                self.device.set_media(&h, MEDIA_UPLOADED)?;
-                rep.uploaded += 1;
-            } else {
-                rep.upload_failed.push(hex(&h));
-            }
-        }
-        Ok(())
-    }
-
-    fn download_batch(
-        &mut self,
-        client: &mut dyn HttpClient,
-        hashes: &[Hash],
-        rep: &mut MediaSyncReport,
-    ) -> Result<()> {
-        let r: UrlsResponse = post(client, "/v1/media/urls", &UrlsRequest(hashes.to_vec()))?;
-        let mut items = Vec::new();
-        for (h, url) in r.0 {
-            match url {
-                Some(u) => items.push((h, u)),
-                None => rep.unavailable.push(hex(&h)),
-            }
-        }
-        let done = transfer(client, items.iter().map(|(_, u)| get(u)).collect());
-        for ((h, _), r) in items.into_iter().zip(done) {
-            match r {
-                Some(r) if sha256(&r.body) == h => {
-                    self.store_downloaded(&r.body)?;
-                    rep.downloaded += 1;
-                }
-                _ => rep.download_failed.push(hex(&h)),
-            }
-        }
-        Ok(())
     }
 
     /// Stores a downloaded blob, checked against its hash: it is on the
@@ -472,7 +768,8 @@ impl Store {
 
     /// One blob on demand (a card shows a placeholder, §10): the local
     /// bytes, else a download checked against the hash. `None` when the
-    /// server has no copy for this account yet.
+    /// server has no copy for this account yet. The steps of
+    /// [`Store::media_fetch`] over a blocking client.
     pub fn fetch_media(
         &mut self,
         client: &mut dyn HttpClient,
@@ -481,26 +778,19 @@ impl Store {
         if let Some(b) = self.get_media(sha256_hex)? {
             return Ok(Some(b));
         }
-        let h = unhex(sha256_hex)
-            .ok_or_else(|| Error::Invalid(format!("`{sha256_hex}` is not a SHA-256")))?;
-        let r: UrlsResponse = post(client, "/v1/media/urls", &UrlsRequest(vec![h]))?;
-        let Some(url) = r.0.into_iter().find(|(x, _)| *x == h).and_then(|(_, u)| u) else {
-            return Ok(None);
-        };
-        let body = match transfer(client, vec![get(&url)]).pop().flatten() {
-            Some(r) => r.body,
-            None => {
-                return Err(Error::Sync(inza_sync::Error::Network(
-                    "media download failed".into(),
-                )));
-            }
-        };
-        if sha256(&body) != h {
-            return Err(Error::Sync(inza_sync::Error::Invalid(
-                "a downloaded media file does not match its SHA-256".into(),
-            )));
+        let mut m = self.media_fetch(sha256_hex)?;
+        self.run_media(client, &mut m)?;
+        if let Some(b) = self.get_media(sha256_hex)? {
+            return Ok(Some(b));
         }
-        self.store_downloaded(&body)?;
-        Ok(Some(body))
+        match m.only.and_then(|h| m.failures.get(&h)) {
+            Some(DownloadFailure::Hash) => Err(Error::Sync(inza_sync::Error::Invalid(
+                "a downloaded media file does not match its SHA-256".into(),
+            ))),
+            Some(DownloadFailure::Transfer) => Err(Error::Sync(inza_sync::Error::Network(
+                "media download failed".into(),
+            ))),
+            None => Ok(None),
+        }
     }
 }

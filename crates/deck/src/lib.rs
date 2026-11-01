@@ -26,6 +26,7 @@ mod lang;
 mod model;
 mod package;
 mod schema;
+mod source;
 mod template;
 #[cfg(test)]
 mod testutil;
@@ -36,7 +37,7 @@ mod yaml;
 pub use cards::cloze_spans;
 pub use error::{ErrorCode, Problem, Report};
 #[cfg(not(target_arch = "wasm32"))]
-pub use fs::{load_dir, load_path, write_dir};
+pub use fs::{load_dir, load_path, scan_path, write_dir, write_dir_to};
 pub use hash::{asset_hash, note_field_hashes, note_hash};
 pub use help::{HelpTopic, help_topic, help_topics};
 pub use html::ClozeSpan;
@@ -45,11 +46,13 @@ pub use image::{ImageFormat, ImageInfo, image_info};
 pub use lang::check_language;
 pub use model::*;
 pub use package::{
-    MAX_FILE_BYTES, MAX_PACKAGE_BYTES, check_package, files_from_zip, parse_manifest,
+    MAX_FILE_BYTES, MAX_PACKAGE_BYTES, check_package, check_sizes, files_from_zip, parse_manifest,
     parse_note_file, read_package, validate_note, validate_package,
 };
 pub use schema::{DECK_SCHEMA, NOTES_SCHEMA};
+pub use source::{AssetInfo, AssetSource, PackageAsset, ScannedPackage, scan_files, scan_zip};
 pub use template::starter_deck;
 pub use writer::{
-    WriteOptions, files_to_zip, write_manifest, write_note_file, write_package, write_zip,
+    WriteOptions, files_to_zip, write_manifest, write_note_file, write_package, write_texts,
+    write_zip, write_zip_to,
 };

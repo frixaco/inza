@@ -27,6 +27,8 @@
 //! | `answer` | `card`, `grade` (1–4), `duration_ms?`, `filter?` | `AnswerResult` |
 //! | `undo` | | label |
 //! | `undo_label` | | label or null |
+//! | `undo_own` | | label; only this store's own last change (`undo_blocked` when another program changed the store after it) |
+//! | `own_undo_label` | | label or null: what `undo_own` would undo |
 //! | `suspend` | `cards`, `suspended` | |
 //! | `bury` / `unbury` | `cards` | |
 //! | `forget` | `cards`, `reset_counts?` | |
@@ -133,12 +135,15 @@ pub fn call(s: &mut Store, op: &str, a: &Value) -> Result<Value> {
             out(s.answer(
                 &arg::<String>(a, "card")?,
                 grade,
-                opt(a, "duration_ms")?,
+                // A negative duration counts as 0, as in `Store::answer`.
+                opt::<i64>(a, "duration_ms")?.clamp(0, i32::MAX.into()) as u32,
                 &filter()?,
             )?)
         }
         "undo" => out(s.undo()?),
         "undo_label" => out(s.undo_label()?),
+        "undo_own" => out(s.undo_own()?),
+        "own_undo_label" => out(s.own_undo_label()?),
         "suspend" => out(s.suspend(&arg::<Vec<String>>(a, "cards")?, arg(a, "suspended")?)?),
         "bury" => out(s.bury(&arg::<Vec<String>>(a, "cards")?)?),
         "unbury" => out(s.unbury(&arg::<Vec<String>>(a, "cards")?)?),
@@ -223,7 +228,9 @@ pub fn error_json(e: &Error) -> Value {
         Error::Sched(_) => "scheduler",
         Error::Render(_) => "render",
         Error::Sqlite(_) => "storage",
+        Error::Io(_) => "io",
         Error::NothingToUndo => "nothing_to_undo",
+        Error::UndoBlocked => "undo_blocked",
     };
     let mut v = json!({"kind": kind, "message": e.to_string()});
     if let Error::Deck(r) = e {

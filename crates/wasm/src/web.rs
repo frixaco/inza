@@ -1,6 +1,7 @@
 use inza_core::http::{HttpClient, HttpRequest, HttpResponse, HttpTransport};
 use inza_core::import::{self, PreparedImport};
 use inza_core::render::Side;
+use inza_core::media::MediaSync;
 use inza_core::{ExportOptions, ImportChoices, MediaSyncOptions, Store, StudyFilter, api};
 use inza_sync::device::Env;
 use js_sys::{Function, Object, Reflect, Uint8Array};
@@ -58,24 +59,46 @@ impl HttpClient for JsHttp {
             .0
             .apply(&JsValue::NULL, &args)
             .map_err(|e| e.as_string().unwrap_or_else(|| format!("{e:?}")))?;
-        let get = |k: &str| Reflect::get(&r, &JsValue::from_str(k)).unwrap_or(JsValue::UNDEFINED);
-        let status = get("status")
-            .as_f64()
-            .ok_or("request() result needs `status`")? as u16;
-        let content_type = get("contentType").as_string().unwrap_or_default();
-        let body = get("body");
-        let body = if body.is_undefined() || body.is_null() {
-            Vec::new()
-        } else {
-            Uint8Array::new(&body).to_vec()
-        };
-        let retry_after_ms = get("retryAfterMs").as_f64().map(|v| v as u64);
-        Ok(HttpResponse {
-            status,
-            content_type,
-            body,
-            retry_after_ms,
-        })
+        response(&r)
+    }
+}
+
+/// `{status, contentType, body, retryAfterMs?}` as an `HttpResponse`.
+fn response(r: &JsValue) -> Result<HttpResponse, String> {
+    let get = |k: &str| Reflect::get(r, &JsValue::from_str(k)).unwrap_or(JsValue::UNDEFINED);
+    let status = get("status")
+        .as_f64()
+        .ok_or("request() result needs `status`")? as u16;
+    let content_type = get("contentType").as_string().unwrap_or_default();
+    let body = get("body");
+    let body = if body.is_undefined() || body.is_null() {
+        Vec::new()
+    } else {
+        Uint8Array::new(&body).to_vec()
+    };
+    let retry_after_ms = get("retryAfterMs").as_f64().map(|v| v as u64);
+    Ok(HttpResponse {
+        status,
+        content_type,
+        body,
+        retry_after_ms,
+    })
+}
+
+/// A media sync in steps (`InzaStore.mediaSync`, `mediaFetch`).
+#[wasm_bindgen]
+pub struct MediaJob(MediaSync);
+
+#[wasm_bindgen]
+impl MediaJob {
+    /// `MediaSyncReport` JSON of what the job did so far.
+    pub fn report(&self) -> String {
+        to_json(self.0.report())
+    }
+
+    #[wasm_bindgen(js_name = isDone)]
+    pub fn is_done(&self) -> bool {
+        self.0.is_done()
     }
 }
 
@@ -102,29 +125,49 @@ impl PreparedPackage {
     }
 }
 
-/// Prepare an import from ZIP bytes.
+/// Prepare an import from ZIP bytes. Assets stay compressed in the ZIP
+/// until `applyImport`.
 #[wasm_bindgen(js_name = prepareImportZip)]
-pub fn prepare_import_zip(bytes: &[u8]) -> R<PreparedPackage> {
+pub fn prepare_import_zip(bytes: Vec<u8>) -> R<PreparedPackage> {
     Ok(PreparedPackage {
-        inner: import::prepare_zip(bytes).map_err(err)?,
+        inner: import::prepare_zip_bytes(bytes).map_err(err)?,
     })
 }
 
+/// The largest file a package may hold, in bytes (`MAX_FILE_BYTES`).
+#[wasm_bindgen(js_name = maxFileBytes)]
+pub fn max_file_bytes() -> f64 {
+    inza_core::deck::MAX_FILE_BYTES as f64
+}
+
+/// The largest total size of an unpacked package, in bytes
+/// (`MAX_PACKAGE_BYTES`).
+#[wasm_bindgen(js_name = maxPackageBytes)]
+pub fn max_package_bytes() -> f64 {
+    inza_core::deck::MAX_PACKAGE_BYTES as f64
+}
+
 /// Prepare an import from package files: an object of package-relative
-/// path → `Uint8Array` (for example from a directory picker).
+/// path → `Uint8Array` (for example from a directory picker). The package
+/// has the size limits of a ZIP (`maxFileBytes`, `maxPackageBytes`),
+/// checked before any file is copied in.
 #[wasm_bindgen(js_name = prepareImportFiles)]
 pub fn prepare_import_files(files: &Object) -> R<PreparedPackage> {
-    let mut map = inza_core::deck::Files::new();
+    let mut entries = Vec::new();
     for e in Object::entries(files).iter() {
         let pair = js_sys::Array::from(&e);
         let path = pair
             .get(0)
             .as_string()
             .ok_or_else(|| invalid("file paths are strings"))?;
-        map.insert(path, Uint8Array::new(&pair.get(1)).to_vec());
+        entries.push((path, Uint8Array::new(&pair.get(1))));
     }
+    entries.sort_by(|a, b| a.0.cmp(&b.0));
+    inza_core::deck::check_sizes(entries.iter().map(|(p, b)| (p.as_str(), u64::from(b.length()))))
+        .map_err(|r| err(inza_core::Error::Deck(r)))?;
+    let map: inza_core::deck::Files = entries.into_iter().map(|(p, b)| (p, b.to_vec())).collect();
     Ok(PreparedPackage {
-        inner: import::prepare(&map).map_err(err)?,
+        inner: import::prepare_files(map).map_err(err)?,
     })
 }
 
@@ -217,6 +260,69 @@ impl InzaStore {
             .map_err(err)
     }
 
+    /// Starts a media sync in steps (no synchronous XHR): as `syncMedia`,
+    /// but the worker stays free between steps. Loop: `mediaNext(job)`
+    /// gives the requests to send now (`[{method, path, contentType,
+    /// range, body}]`, same rules as `request`; when there are several they
+    /// are presigned transfers to send in parallel); send them with
+    /// `fetch` and pass the results in the same order to
+    /// `mediaAnswer(job, results)`, each `{status, contentType, body,
+    /// retryAfterMs?}` or `{error: string}` when the network failed. Stop
+    /// when `mediaNext` returns an empty array; `job.report()` is the
+    /// `MediaSyncReport` JSON. Other calls of the store may run between
+    /// steps. Run one job at a time.
+    #[wasm_bindgen(js_name = mediaSync)]
+    pub fn media_sync(&mut self, options_json: &str) -> R<MediaJob> {
+        let o: MediaSyncOptions = parse(options_json)?;
+        Ok(MediaJob(self.store.media_sync(&o).map_err(err)?))
+    }
+
+    /// Starts the download of one blob on demand in steps, as
+    /// `mediaSync`. When it is done, `getMedia(sha256)` has the blob unless
+    /// the report lists it as `unavailable` or `download_failed`.
+    #[wasm_bindgen(js_name = mediaFetch)]
+    pub fn media_fetch(&mut self, sha256: &str) -> R<MediaJob> {
+        Ok(MediaJob(self.store.media_fetch(sha256).map_err(err)?))
+    }
+
+    /// The requests of the next step of `job`; empty when it is done.
+    #[wasm_bindgen(js_name = mediaNext)]
+    pub fn media_next(&mut self, job: &mut MediaJob) -> R<js_sys::Array> {
+        let out = js_sys::Array::new();
+        for r in job.0.next(&mut self.store).map_err(err)? {
+            let o = Object::new();
+            let set = |k: &str, v: &JsValue| {
+                Reflect::set(&o, &JsValue::from_str(k), v).expect("plain object");
+            };
+            let opt = |v: Option<&str>| v.map(JsValue::from_str).unwrap_or(JsValue::NULL);
+            set("method", &JsValue::from_str(r.method));
+            set("path", &JsValue::from_str(&r.path));
+            set("contentType", &opt(r.content_type));
+            set("range", &opt(r.range.as_deref()));
+            set("body", &Uint8Array::from(r.body.as_slice()).into());
+            out.push(&o);
+        }
+        Ok(out)
+    }
+
+    /// The results of the requests of the last `mediaNext(job)`, in order.
+    #[wasm_bindgen(js_name = mediaAnswer)]
+    pub fn media_answer(&mut self, job: &mut MediaJob, results: js_sys::Array) -> R<()> {
+        let rs = results
+            .iter()
+            .map(|r| {
+                match Reflect::get(&r, &JsValue::from_str("error"))
+                    .ok()
+                    .and_then(|e| e.as_string())
+                {
+                    Some(e) => Err(e),
+                    None => response(&r),
+                }
+            })
+            .collect();
+        job.0.answer(&mut self.store, rs).map_err(err)
+    }
+
     /// The next sync request as one live-channel message (§8.7, §12 wire
     /// format): send it as a binary WebSocket message on
     /// `GET /v1/sync/live`. The socket starts pushing after it.
@@ -289,6 +395,12 @@ impl InzaStore {
 
     pub fn undo(&mut self) -> R<String> {
         self.store.undo().map_err(err)
+    }
+
+    /// Undoes this store's own last operation: see `Store::undo_own`.
+    #[wasm_bindgen(js_name = undoOwn)]
+    pub fn undo_own(&mut self) -> R<String> {
+        self.store.undo_own().map_err(err)
     }
 
     #[wasm_bindgen(js_name = previewImport)]

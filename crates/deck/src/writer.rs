@@ -1,7 +1,7 @@
 //! Writing a model back to a package (export). Every ID is kept; the output
 //! reads back to an equal model.
 
-use std::io::{Cursor, Write};
+use std::io::{Cursor, Seek, Write};
 
 use crate::model::*;
 use crate::yaml::{Scalar, resolve_plain};
@@ -383,29 +383,55 @@ pub fn write_note_file(notes: &[Note], opts: &WriteOptions) -> String {
 
 /// Writes a whole package: `deck.yaml`, every note file, and every asset.
 pub fn write_package(p: &Package, opts: &WriteOptions) -> Files {
-    let mut files = Files::new();
-    files.insert("deck.yaml".into(), write_manifest(&p.manifest).into_bytes());
-    for f in &p.note_files {
-        files.insert(f.path.clone(), write_note_file(&f.notes, opts).into_bytes());
-    }
+    let mut files = write_texts(p, opts);
     for (path, bytes) in &p.assets {
         files.insert(path.clone(), bytes.clone());
     }
     files
 }
 
-/// Packs files into a ZIP archive (deflate), `deck.yaml` at the root.
-pub fn files_to_zip(files: &Files) -> Vec<u8> {
-    let mut w = zip::ZipWriter::new(Cursor::new(Vec::new()));
-    let opts = zip::write::SimpleFileOptions::default()
-        .compression_method(zip::CompressionMethod::Deflated);
-    for (path, bytes) in files {
-        w.start_file(path.as_str(), opts).expect("in-memory zip");
-        w.write_all(bytes).expect("in-memory zip");
+/// The text files of a package: `deck.yaml` and every note file
+/// (`p.assets` is not read).
+pub fn write_texts(p: &Package, opts: &WriteOptions) -> Files {
+    let mut files = Files::new();
+    files.insert("deck.yaml".into(), write_manifest(&p.manifest).into_bytes());
+    for f in &p.note_files {
+        files.insert(f.path.clone(), write_note_file(&f.notes, opts).into_bytes());
     }
-    w.finish().expect("in-memory zip").into_inner()
+    files
 }
 
+/// Packs files into a ZIP archive (deflate), `deck.yaml` at the root.
+pub fn files_to_zip(files: &Files) -> Vec<u8> {
+    write_zip_to(Cursor::new(Vec::new()), files, &[], |_, _| Ok(()))
+        .expect("in-memory zip")
+        .into_inner()
+}
+
+/// Writes a ZIP archive (deflate) of the `texts` and of the files at the
+/// `assets` paths to `w`, in path order, streaming: `asset(path, out)`
+/// writes the bytes of each asset.
+pub fn write_zip_to<W: Write + Seek>(
+    w: W,
+    texts: &Files,
+    assets: &[String],
+    mut asset: impl FnMut(&str, &mut dyn Write) -> std::io::Result<()>,
+) -> std::io::Result<W> {
+    let mut z = zip::ZipWriter::new(w);
+    let opts = zip::write::SimpleFileOptions::default()
+        .compression_method(zip::CompressionMethod::Deflated);
+    let mut paths: Vec<&str> = texts.keys().map(String::as_str).collect();
+    paths.extend(assets.iter().map(String::as_str));
+    paths.sort_unstable();
+    for path in paths {
+        z.start_file(path, opts).map_err(std::io::Error::other)?;
+        match texts.get(path) {
+            Some(bytes) => z.write_all(bytes)?,
+            None => asset(path, &mut z)?,
+        }
+    }
+    z.finish().map_err(std::io::Error::other)
+}
 /// Writes a package as a ZIP archive.
 pub fn write_zip(p: &Package, opts: &WriteOptions) -> Vec<u8> {
     files_to_zip(&write_package(p, opts))

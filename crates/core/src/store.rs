@@ -39,6 +39,21 @@ pub struct Store {
     /// In a transaction of [`Store::atomically`]: the connection's
     /// `total_changes` when it began.
     tx_start: Cell<Option<u64>>,
+    /// This connection's own changes, for [`Store::undo_own`].
+    own: Own,
+}
+
+/// What [`Store::undo_own`] needs to know about this connection's changes.
+/// Every process (an app window, a CLI run) opens its own `Store`, so this
+/// tells its changes from those of another process on the same database.
+#[derive(Clone, Debug, Default)]
+struct Own {
+    /// The device ID and next `device_seq` after this connection's last
+    /// commit. When the database has others, another connection
+    /// committed since.
+    mark: Option<(inza_sync::types::DeviceId, u64)>,
+    /// The `core_undo` rows that this connection wrote.
+    rows: Vec<i64>,
 }
 
 /// All live (and archived, and deleted) records of one type, read in bulk.
@@ -75,9 +90,31 @@ impl Store {
 INSERT INTO core_undo SELECT * FROM core_undo_old; DROP TABLE core_undo_old; COMMIT;"
             ))?;
         }
-        conn.execute_batch(&format!(
-            "CREATE TABLE IF NOT EXISTS core_media(sha256 BLOB PRIMARY KEY NOT NULL, bytes BLOB NOT NULL) WITHOUT ROWID; {undo}"
-        ))?;
+        // `core_media` has rowids: a blob is written and read in chunks
+        // (incremental blob I/O, which needs a rowid), so a large file is
+        // never whole in memory. A database from before has a WITHOUT
+        // ROWID table; it gets the table again, once.
+        let media = "CREATE TABLE IF NOT EXISTS core_media(sha256 BLOB PRIMARY KEY NOT NULL, bytes BLOB NOT NULL);";
+        let without_rowid = |c: &Connection| -> rusqlite::Result<bool> {
+            c.query_row(
+                "SELECT count(*) FROM sqlite_schema WHERE name='core_media' AND sql LIKE '%WITHOUT ROWID%'",
+                [],
+                |r| r.get(0),
+            )
+        };
+        if without_rowid(&conn)? {
+            conn.execute_batch("BEGIN IMMEDIATE")?;
+            // Another process may have moved it while this one waited.
+            let moved = without_rowid(&conn)
+                .map_err(Error::from)
+                .and_then(|old| if old { move_media(&conn, media) } else { Ok(()) })
+                .and_then(|()| Ok(conn.execute_batch("COMMIT")?));
+            if let Err(e) = moved {
+                let _ = conn.execute_batch("ROLLBACK");
+                return Err(e);
+            }
+        }
+        conn.execute_batch(&format!("{media} {undo}"))?;
         let cfg = DeviceConfig {
             check_commits: true,
             ..DeviceConfig::default()
@@ -89,6 +126,7 @@ INSERT INTO core_undo SELECT * FROM core_undo_old; DROP TABLE core_undo_old; COM
             index: RefCell::new(None),
             index_loads: Cell::new(0),
             tx_start: Cell::new(None),
+            own: Own::default(),
         })
     }
 
@@ -147,11 +185,15 @@ INSERT INTO core_undo SELECT * FROM core_undo_old; DROP TABLE core_undo_old; COM
         self.device.connection().execute_batch("BEGIN IMMEDIATE")?;
         self.tx_start
             .set(Some(self.device.connection().total_changes()));
+        let own = self.own.clone();
         let result = f(self).and_then(|v| {
             self.device.connection().execute_batch("COMMIT")?;
             Ok(v)
         });
         self.tx_start.set(None);
+        if result.is_err() {
+            self.own = own;
+        }
         let c = self.device.connection();
         if result.is_err() && !c.is_autocommit() {
             let _ = c.execute_batch("ROLLBACK");
@@ -182,7 +224,16 @@ INSERT INTO core_undo SELECT * FROM core_undo_old; DROP TABLE core_undo_old; COM
             return Ok(Vec::new());
         }
         let group = group && bodies.len() > 1;
-        Ok(self.device.commit(bodies, group)?)
+        let ids = self.device.commit(bodies, group)?;
+        if let (Some(first), Some(last)) = (ids.first(), ids.last()) {
+            // Another connection committed since this one's last commit:
+            // its earlier changes can no longer be undone as its own.
+            if self.own.mark != Some((first.device, first.seq)) {
+                self.own.rows.clear();
+            }
+            self.own.mark = Some((last.device, last.seq + 1));
+        }
+        Ok(ids)
     }
 
     /// Syncs with the server until up to date (§8.5).
@@ -392,6 +443,115 @@ INSERT INTO core_undo SELECT * FROM core_undo_old; DROP TABLE core_undo_old; COM
         Ok(codec::hex(&sha))
     }
 
+    /// Writes a blob of `size` bytes whose SHA-256 is `sha256`, streamed
+    /// in chunks by `write`, and its `media_local` status; nothing is read
+    /// when the blob is here already. The caller holds the transaction and
+    /// rolls it back when `write` fails (the bytes are then not the ones
+    /// with this hash).
+    pub(crate) fn store_blob_from(
+        &mut self,
+        sha256: &str,
+        size: u64,
+        status: u8,
+        write: impl FnOnce(&mut dyn FnMut(&[u8]) -> std::io::Result<()>) -> Result<()>,
+    ) -> Result<()> {
+        let sha = codec::unhex(sha256)
+            .ok_or_else(|| Error::Invalid(format!("`{sha256}` is not a SHA-256")))?;
+        if !self.has_media(sha256)? {
+            insert_blob(self.device.connection(), &sha, size, write)?;
+        }
+        if self
+            .device
+            .media(&sha)?
+            .is_none_or(|(have, _)| have < status)
+        {
+            self.device.set_media(&sha, status)?;
+        }
+        Ok(())
+    }
+
+    /// Stores an asset of a prepared import, streamed from its source and
+    /// checked against its hash; the caller holds the transaction.
+    pub(crate) fn store_asset(
+        &mut self,
+        path: &str,
+        a: &crate::import::PreparedAsset,
+    ) -> Result<()> {
+        let Some(source) = &a.source else {
+            return Err(Error::Invalid(format!("asset `{path}` has no bytes")));
+        };
+        let asset = inza_deck::PackageAsset {
+            info: inza_deck::AssetInfo {
+                size: a.size,
+                sha256: a.sha256.clone(),
+                image: None,
+            },
+            source: source.clone(),
+        };
+        self.store_blob_from(&a.sha256, a.size, MEDIA_PRESENT, |sink| {
+            asset
+                .copy_to(sink)
+                .map_err(|e| Error::Invalid(format!("asset `{path}` cannot be read: {e}")))
+        })
+    }
+
+    /// Writes the bytes of a blob to `out`, in chunks; `false` when this
+    /// device does not have it.
+    pub fn read_media(&self, sha256: &str, out: &mut dyn std::io::Write) -> Result<bool> {
+        let Some(h) = codec::unhex(sha256) else {
+            return Ok(false);
+        };
+        let c = self.device.connection();
+        let row: Option<i64> = c
+            .query_row(
+                "SELECT rowid FROM core_media WHERE sha256=?1",
+                params![h.to_vec()],
+                |r| r.get(0),
+            )
+            .optional()?;
+        let Some(row) = row else {
+            return Ok(false);
+        };
+        let mut blob = c.blob_open(rusqlite::MAIN_DB, "core_media", "bytes", row, true)?;
+        std::io::copy(&mut blob, out).map_err(Error::Io)?;
+        Ok(true)
+    }
+
+    /// The size of a local blob.
+    pub(crate) fn media_size(&self, sha: &[u8]) -> Result<Option<u64>> {
+        Ok(self
+            .device
+            .connection()
+            .query_row(
+                "SELECT length(bytes) FROM core_media WHERE sha256=?1",
+                params![sha],
+                |r| r.get::<_, i64>(0),
+            )
+            .optional()?
+            .map(|n| n as u64))
+    }
+
+    /// Bytes `lo..hi` of a local blob (a part of an upload), read without
+    /// the rest of it.
+    pub(crate) fn media_range(&self, sha: &[u8], lo: u64, hi: u64) -> Result<Option<Vec<u8>>> {
+        let c = self.device.connection();
+        let row: Option<i64> = c
+            .query_row(
+                "SELECT rowid FROM core_media WHERE sha256=?1",
+                params![sha],
+                |r| r.get(0),
+            )
+            .optional()?;
+        let Some(row) = row else {
+            return Ok(None);
+        };
+        let blob = c.blob_open(rusqlite::MAIN_DB, "core_media", "bytes", row, true)?;
+        let hi = hi.min(blob.len() as u64);
+        let mut buf = vec![0; hi.saturating_sub(lo) as usize];
+        blob.read_at_exact(&mut buf, lo as usize)?;
+        Ok(Some(buf))
+    }
+
     /// The bytes of a blob, if this device has them.
     pub fn get_media(&self, sha256: &str) -> Result<Option<Vec<u8>>> {
         let Some(h) = codec::unhex(sha256) else {
@@ -529,6 +689,9 @@ INSERT INTO core_undo SELECT * FROM core_undo_old; DROP TABLE core_undo_old; COM
             "INSERT INTO core_undo(label, ops, time) VALUES (?1, ?2, ?3)",
             params![label, codec::enc(ops), now],
         )?;
+        let row = c.last_insert_rowid();
+        self.own.rows.push(row);
+        let c = self.device.connection();
         c.execute(
             "DELETE FROM core_undo WHERE id <= (SELECT MAX(id) FROM core_undo) - ?1",
             params![UNDO_LIMIT],
@@ -668,9 +831,60 @@ INSERT INTO core_undo SELECT * FROM core_undo_old; DROP TABLE core_undo_old; COM
         Ok(ids)
     }
 
-    /// Undoes the last undoable operation and returns its label.
+    /// Undoes the last undoable operation of the database and returns its
+    /// label, whatever connection made it (another app window, a CLI run).
+    /// [`Store::undo_own`] takes back only this connection's own change.
     pub fn undo(&mut self) -> Result<String> {
         self.atomically(Store::undo_last)
+    }
+
+    /// Undoes this connection's last undoable operation and returns its
+    /// label. When another connection (another app window, a CLI run on
+    /// the same database) changed the store after it, nothing changes and
+    /// the error is [`Error::UndoBlocked`]: undo would else take back that
+    /// change, or this one on top of a newer change. With nothing of this
+    /// connection's to undo, the error is [`Error::NothingToUndo`].
+    pub fn undo_own(&mut self) -> Result<String> {
+        self.atomically(|s| {
+            s.check_own_undo()?;
+            s.undo_last()
+        })
+    }
+
+    /// The label of the operation that [`Store::undo_own`] would undo;
+    /// `None` when it would refuse.
+    pub fn own_undo_label(&self) -> Result<Option<String>> {
+        self.reading(|| match self.check_own_undo() {
+            Ok(()) => self.undo_label(),
+            Err(Error::NothingToUndo | Error::UndoBlocked) => Ok(None),
+            Err(e) => Err(e),
+        })
+    }
+
+    /// Whether the newest undo entry is this connection's and no other
+    /// connection committed after this connection's last commit.
+    fn check_own_undo(&self) -> Result<()> {
+        let c = self.device.connection();
+        let top: Option<i64> =
+            c.query_row("SELECT max(id) FROM core_undo", [], |r| r.get(0))?;
+        let mut mine = c.prepare_cached("SELECT 1 FROM core_undo WHERE id=?1")?;
+        let mut any = false;
+        for id in &self.own.rows {
+            if mine.exists(params![id])? {
+                any = true;
+                break;
+            }
+        }
+        if !any {
+            return Err(Error::NothingToUndo);
+        }
+        let st = self.device.state()?;
+        let unchanged = self.own.mark == Some((st.device_id, st.next_device_seq));
+        if unchanged && top.is_some_and(|t| self.own.rows.contains(&t)) {
+            Ok(())
+        } else {
+            Err(Error::UndoBlocked)
+        }
     }
 
     fn undo_last(&mut self) -> Result<String> {
@@ -758,8 +972,54 @@ INSERT INTO core_undo SELECT * FROM core_undo_old; DROP TABLE core_undo_old; COM
         self.device
             .connection()
             .execute("DELETE FROM core_undo WHERE id=?1", params![id])?;
+        self.own.rows.retain(|r| *r != id);
         Ok(label)
     }
+}
+
+/// Moves the blobs of a WITHOUT ROWID `core_media` into the rowid table
+/// `media` creates, in the caller's transaction.
+fn move_media(conn: &Connection, media: &str) -> Result<()> {
+    conn.execute_batch(&format!(
+        "ALTER TABLE core_media RENAME TO core_media_old; {media}"
+    ))?;
+    // One blob at a time: the pages each delete frees take the next blob,
+    // so the file does not grow by the size of all media.
+    let keys: Vec<Vec<u8>> = conn
+        .prepare("SELECT sha256 FROM core_media_old")?
+        .query_map([], |r| r.get(0))?
+        .collect::<rusqlite::Result<_>>()?;
+    for k in keys {
+        let bytes: Vec<u8> = conn.query_row(
+            "SELECT bytes FROM core_media_old WHERE sha256=?1",
+            params![k],
+            |r| r.get(0),
+        )?;
+        insert_blob(conn, &k, bytes.len() as u64, |sink| {
+            sink(&bytes).map_err(Error::Io)
+        })?;
+        drop(bytes);
+        conn.execute("DELETE FROM core_media_old WHERE sha256=?1", params![k])?;
+    }
+    conn.execute_batch("DROP TABLE core_media_old")?;
+    Ok(())
+}
+
+/// Inserts a new `core_media` row of `size` bytes that `write` streams
+/// into it in chunks (incremental blob I/O).
+fn insert_blob(
+    c: &Connection,
+    sha: &[u8],
+    size: u64,
+    write: impl FnOnce(&mut dyn FnMut(&[u8]) -> std::io::Result<()>) -> Result<()>,
+) -> Result<()> {
+    c.execute(
+        "INSERT INTO core_media(sha256, bytes) VALUES (?1, zeroblob(?2))",
+        params![sha, size as i64],
+    )?;
+    let mut blob =
+        c.blob_open(rusqlite::MAIN_DB, "core_media", "bytes", c.last_insert_rowid(), false)?;
+    write(&mut |chunk| std::io::Write::write_all(&mut blob, chunk))
 }
 
 /// How to undo one part of an operation.

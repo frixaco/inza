@@ -1,37 +1,39 @@
 //! Reading a package from in-memory files.
 
-use std::collections::{BTreeMap, HashMap};
-use std::io::{Cursor, Read};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::io::{Cursor, Read, Seek, SeekFrom};
 
 use crate::decode::{Decoder, Locator, NOTE_FILE_FIELDS, index};
 use crate::error::{ErrorCode, Problem, Report};
 use crate::model::*;
+use crate::image::ImageInfo;
+use crate::source::{AssetInfo, AssetSource, InfoBuilder, PackageAsset, ScannedPackage};
 use crate::validate;
 use crate::yaml::{self, NodeKind};
 
-fn hidden(path: &str) -> bool {
+pub(crate) fn hidden(path: &str) -> bool {
     path.starts_with("__MACOSX/") || path.split('/').any(|s| s.starts_with('.'))
 }
 
-/// Finds the package root: `deck.yaml` at the top, or inside exactly one
-/// top-level directory.
-fn root(files: &Files) -> Result<String, Box<Problem>> {
-    if files.contains_key("deck.yaml") {
+/// Finds the package root among the file paths of a package: `deck.yaml`
+/// at the top, or inside exactly one top-level directory.
+pub(crate) fn root(paths: &BTreeSet<&str>) -> Result<String, Box<Problem>> {
+    if paths.contains("deck.yaml") {
         return Ok(String::new());
     }
-    let tops: std::collections::BTreeSet<&str> = files
-        .keys()
+    let tops: BTreeSet<&str> = paths
+        .iter()
         .filter(|p| !hidden(p))
         .map(|p| p.split('/').next().unwrap_or(""))
         .collect();
-    let all_in_dirs = files.keys().filter(|p| !hidden(p)).all(|p| p.contains('/'));
+    let all_in_dirs = paths.iter().filter(|p| !hidden(p)).all(|p| p.contains('/'));
     if tops.len() == 1 && all_in_dirs {
         let top = tops.iter().next().copied().unwrap_or_default();
-        if files.contains_key(&format!("{top}/deck.yaml")) {
+        if paths.contains(format!("{top}/deck.yaml").as_str()) {
             return Ok(format!("{top}/"));
         }
     }
-    let message = if tops.len() > 1 && files.keys().any(|k| k.ends_with("/deck.yaml")) {
+    let message = if tops.len() > 1 && paths.iter().any(|k| k.ends_with("/deck.yaml")) {
         "`deck.yaml` must be at the package root, or inside exactly one top-level directory. This package has several top-level entries.".to_string()
     } else {
         "The package has no `deck.yaml`. Every deck needs one at its root.".to_string()
@@ -55,19 +57,90 @@ pub const MAX_PACKAGE_BYTES: u64 = 1024 * 1024 * 1024;
 /// Sizes are checked as the entries decompress, not only from the sizes
 /// the archive claims, so a small archive cannot unpack into a large one.
 pub fn files_from_zip(bytes: &[u8]) -> Result<Files, Report> {
+    let mut files = Files::new();
+    walk_zip(
+        Cursor::new(bytes),
+        |_| true,
+        |name, _, data| {
+            if let ZipData::Bytes(b) = data {
+                files.insert(name.to_string(), b);
+            }
+        },
+    )?;
+    Ok(files)
+}
+
+/// What [`walk_zip`] read of one entry.
+pub(crate) enum ZipData {
+    /// The whole entry.
+    Bytes(Vec<u8>),
+    /// Streamed: what it is, without its bytes.
+    Info(AssetInfo),
+}
+
+/// The problem of a file over the size limits; `limit` is what was left
+/// for it.
+fn too_large(name: &str, limit: u64) -> Report {
+    let message = if limit < MAX_FILE_BYTES {
+        format!(
+            "The package is larger than {} MiB unpacked.",
+            MAX_PACKAGE_BYTES >> 20
+        )
+    } else {
+        format!(
+            "`{name}` is larger than {} MiB unpacked.",
+            MAX_FILE_BYTES >> 20
+        )
+    };
+    Report {
+        problems: vec![Problem::new(ErrorCode::PackageZipInvalid, message).file(name)],
+    }
+}
+
+/// What is left of the size limits after `total` bytes.
+pub(crate) fn size_limit(total: u64) -> u64 {
+    MAX_FILE_BYTES.min(MAX_PACKAGE_BYTES.saturating_sub(total))
+}
+
+/// The size limits of a ZIP ([`MAX_FILE_BYTES`], [`MAX_PACKAGE_BYTES`])
+/// for package files given as `(path, size)`, in path order: the problem
+/// of the first file past them.
+pub fn check_sizes<'a>(files: impl Iterator<Item = (&'a str, u64)>) -> Result<(), Report> {
+    let mut total = 0u64;
+    for (name, size) in files {
+        let limit = size_limit(total);
+        if size > limit {
+            return Err(too_large(name, limit));
+        }
+        total += size;
+    }
+    Ok(())
+}
+
+/// Reads every file entry of a ZIP with the checks of [`files_from_zip`].
+/// `keep(name)` says which entries to hold in memory; the others stream
+/// through for their [`AssetInfo`]. `visit(name, index, data)` gets each
+/// entry that was read.
+pub(crate) fn walk_zip<R: Read + Seek>(
+    mut reader: R,
+    keep: impl Fn(&str) -> bool,
+    mut visit: impl FnMut(&str, usize, ZipData),
+) -> Result<(), Report> {
     let fail = |e: String| Report {
         problems: vec![Problem::new(
             ErrorCode::PackageZipInvalid,
             format!("The ZIP file cannot be read: {e}."),
         )],
     };
-    let mut archive = zip::ZipArchive::new(Cursor::new(bytes)).map_err(|e| fail(e.to_string()))?;
-    let mut files = Files::new();
+    let directory = central_directory(&mut reader);
+    let mut archive = zip::ZipArchive::new(reader).map_err(|e| fail(e.to_string()))?;
     let mut problems = Vec::new();
     // The zip crate keeps one of two entries with the same name and drops
     // the other with no word, so which file is imported is unclear.
-    if central_directory_entries(bytes).is_some_and(|n| n > archive.len()) {
-        for name in duplicate_names(bytes) {
+    if let Some((count, dups)) = directory
+        && count > archive.len()
+    {
+        for name in dups {
             problems.push(
                 Problem::new(
                     ErrorCode::PackageZipLayout,
@@ -78,6 +151,7 @@ pub fn files_from_zip(bytes: &[u8]) -> Result<Files, Report> {
         }
     }
     let mut total: u64 = 0;
+    let mut buf = vec![0; crate::source::CHUNK];
     for i in 0..archive.len() {
         let mut entry = archive.by_index(i).map_err(|e| fail(e.to_string()))?;
         if entry.is_dir() {
@@ -97,74 +171,150 @@ pub fn files_from_zip(bytes: &[u8]) -> Result<Files, Report> {
             );
             continue;
         }
-        let limit = MAX_FILE_BYTES.min(MAX_PACKAGE_BYTES - total);
-        let too_large = || {
-            let message = if limit < MAX_FILE_BYTES {
-                format!(
-                    "The package is larger than {} MiB unpacked.",
-                    MAX_PACKAGE_BYTES >> 20
-                )
-            } else {
-                format!(
-                    "`{name}` is larger than {} MiB unpacked.",
-                    MAX_FILE_BYTES >> 20
-                )
-            };
-            Report {
-                problems: vec![Problem::new(ErrorCode::PackageZipInvalid, message).file(&name)],
-            }
-        };
+        let limit = size_limit(total);
         if entry.size() > limit {
-            return Err(too_large());
+            return Err(too_large(&name, limit));
         }
         // The size in the archive can lie; the read stops past the limit.
-        let mut buf = Vec::new();
-        if let Err(e) = (&mut entry).take(limit + 1).read_to_end(&mut buf) {
-            problems.push(
-                Problem::new(
-                    ErrorCode::PackageUnreadable,
-                    format!("`{name}` cannot be read from the ZIP: {e}."),
-                )
-                .file(&name),
-            );
-            continue;
+        let mut r = (&mut entry).take(limit + 1);
+        let read = if keep(&name) {
+            let mut b = Vec::new();
+            r.read_to_end(&mut b).map(|_| ZipData::Bytes(b))
+        } else {
+            let mut info = InfoBuilder::new();
+            loop {
+                match r.read(&mut buf) {
+                    Ok(0) => break Ok(ZipData::Info(info.finish())),
+                    Ok(n) => info.update(&buf[..n]),
+                    Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
+                    Err(e) => break Err(e),
+                }
+            }
+        };
+        let data = match read {
+            Ok(d) => d,
+            Err(e) => {
+                problems.push(
+                    Problem::new(
+                        ErrorCode::PackageUnreadable,
+                        format!("`{name}` cannot be read from the ZIP: {e}."),
+                    )
+                    .file(&name),
+                );
+                continue;
+            }
+        };
+        let size = match &data {
+            ZipData::Bytes(b) => b.len() as u64,
+            ZipData::Info(i) => i.size,
+        };
+        if size > limit {
+            return Err(too_large(&name, limit));
         }
-        if buf.len() as u64 > limit {
-            return Err(too_large());
-        }
-        total += buf.len() as u64;
-        files.insert(name, buf);
+        total += size;
+        visit(&name, i, data);
     }
     if problems.is_empty() {
-        Ok(files)
+        Ok(())
     } else {
         Err(Report { problems })
     }
 }
 
-/// The end of central directory record: `(entry count, central directory
-/// offset)`. `None` for a ZIP64 archive or an unreadable one.
-fn end_of_central_directory(b: &[u8]) -> Option<(usize, usize)> {
+/// Scans a ZIP ([`crate::scan_zip`], [`crate::scan_path`]): text files in
+/// memory, assets as `source(entry index)`.
+pub(crate) fn scan_zip_with<R: Read + Seek>(
+    mut reader: R,
+    source: impl Fn(usize) -> AssetSource,
+) -> Result<ScannedPackage, Report> {
+    let names: Vec<String> = {
+        let archive = zip::ZipArchive::new(&mut reader).map_err(|e| Report {
+            problems: vec![Problem::new(
+                ErrorCode::PackageZipInvalid,
+                format!("The ZIP file cannot be read: {e}."),
+            )],
+        })?;
+        archive
+            .file_names()
+            .filter_map(|n| n.ok())
+            .filter(|n| !n.ends_with('/'))
+            .map(|n| n.into_owned())
+            .collect()
+    };
+    reader.seek(SeekFrom::Start(0)).map_err(|e| Report {
+        problems: vec![Problem::new(
+            ErrorCode::PackageZipInvalid,
+            format!("The ZIP file cannot be read: {e}."),
+        )],
+    })?;
+    let mut listing = match Listing::new(names.iter().map(String::as_str)) {
+        Ok(l) => l,
+        // Without a root, report the problems of the archive itself first.
+        Err(r) => {
+            walk_zip(reader, |_| false, |_, _, _| {})?;
+            return Err(r);
+        }
+    };
+    let mut texts = BTreeMap::new();
+    let mut assets = BTreeMap::new();
+    let keep = |name: &str| matches!(listing.peek(name), Some(Class::Text));
+    let mut classes = Vec::new();
+    walk_zip(reader, keep, |name, index, data| {
+        classes.push((name.to_string(), index, data));
+    })?;
+    for (name, index, data) in classes {
+        match (listing.class(&name), data) {
+            (Some((rel, Class::Text)), ZipData::Bytes(b)) => {
+                texts.insert(rel, b);
+            }
+            (Some((rel, Class::Asset)), ZipData::Info(info)) => {
+                assets.insert(
+                    rel,
+                    PackageAsset {
+                        info,
+                        source: source(index),
+                    },
+                );
+            }
+            _ => {}
+        }
+    }
+    listing.finish(texts, assets)
+}
+
+/// The central directory: its entry count, and the names that two or more
+/// entries have. `None` for a ZIP64 archive or an unreadable one.
+fn central_directory<R: Read + Seek>(r: &mut R) -> Option<(usize, Vec<String>)> {
+    let len = r.seek(SeekFrom::End(0)).ok()?;
+    let tail_len = len.min(22 + u16::MAX as u64);
+    let tail_at = len - tail_len;
+    r.seek(SeekFrom::Start(tail_at)).ok()?;
+    let mut b = vec![0; tail_len as usize];
+    r.read_exact(&mut b).ok()?;
     let start = b.len().checked_sub(22)?;
-    let low = start.saturating_sub(u16::MAX as usize);
-    let at = (low..=start)
+    let at = (0..=start)
         .rev()
         .find(|&i| b[i..i + 4] == [0x50, 0x4b, 0x05, 0x06])?;
     let u16_at = |i: usize| u16::from_le_bytes([b[i], b[i + 1]]);
+    let u32_at = |i: usize| u32::from_le_bytes([b[i], b[i + 1], b[i + 2], b[i + 3]]);
     let count = u16_at(at + 10);
-    let offset = u32::from_le_bytes(b[at + 16..at + 20].try_into().ok()?);
-    (count != u16::MAX && offset != u32::MAX).then_some((count as usize, offset as usize))
+    let size = u32_at(at + 12);
+    let offset = u32_at(at + 16);
+    if count == u16::MAX || offset == u32::MAX {
+        return None;
+    }
+    let end = tail_at + at as u64;
+    let n = u64::from(size).min(end.saturating_sub(u64::from(offset)));
+    let mut cd = vec![0; n as usize];
+    r.seek(SeekFrom::Start(u64::from(offset))).ok()?;
+    r.read_exact(&mut cd).ok()?;
+    Some((count as usize, duplicate_names(&cd, count as usize)))
 }
 
-fn central_directory_entries(b: &[u8]) -> Option<usize> {
-    end_of_central_directory(b).map(|(n, _)| n)
-}
-
-/// Names that two or more central directory entries have.
-fn duplicate_names(b: &[u8]) -> Vec<String> {
-    let Some((count, mut at)) = end_of_central_directory(b) else {
-        return Vec::new();
-    };
+/// Names that two or more of the `count` central directory entries in
+/// `b` have.
+fn duplicate_names(b: &[u8], count: usize) -> Vec<String> {
+    let mut at = 0;
     let mut seen = std::collections::BTreeMap::<Vec<u8>, usize>::new();
     for _ in 0..count {
         let Some(h) = b.get(at..at + 46) else { break };
@@ -183,6 +333,105 @@ fn duplicate_names(b: &[u8]) -> Vec<String> {
         .filter(|(_, c)| *c > 1)
         .map(|(n, _)| String::from_utf8_lossy(&n).into_owned())
         .collect()
+}
+
+/// What a package read does with a file, by its path relative to the
+/// package root.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Class {
+    /// `deck.yaml` and note files: read into memory.
+    Text,
+    /// Under `assets/`.
+    Asset,
+    /// Not read: hidden files and anything else.
+    Other,
+}
+
+/// The files of a package being scanned: its root, and the problems of
+/// paths that cannot be files.
+pub(crate) struct Listing {
+    prefix: String,
+    problems: Vec<Problem>,
+}
+
+impl Listing {
+    /// Finds the root among every file path of the package.
+    pub(crate) fn new<'a>(paths: impl Iterator<Item = &'a str>) -> Result<Listing, Report> {
+        let paths: BTreeSet<&str> = paths.collect();
+        let prefix = root(&paths).map_err(|p| Report { problems: vec![*p] })?;
+        Ok(Listing {
+            prefix,
+            problems: Vec::new(),
+        })
+    }
+
+    /// The class of a file path, without recording a problem.
+    pub(crate) fn peek(&self, path: &str) -> Option<Class> {
+        let rel = path.strip_prefix(self.prefix.as_str())?;
+        if hidden(rel) {
+            return Some(Class::Other);
+        }
+        if (rel.starts_with("notes/") || rel.starts_with("assets/")) && empty_segment(rel) {
+            return None;
+        }
+        Some(if rel == "deck.yaml" || rel.starts_with("notes/") {
+            Class::Text
+        } else if rel.starts_with("assets/") {
+            Class::Asset
+        } else {
+            Class::Other
+        })
+    }
+
+    /// The path relative to the root and its class; `None` for a file
+    /// outside the root, or one that cannot be a file (a problem).
+    pub(crate) fn class(&mut self, path: &str) -> Option<(String, Class)> {
+        let rel = path.strip_prefix(self.prefix.as_str())?;
+        match self.peek(path) {
+            None => {
+                self.problems.push(empty_segment_problem(rel));
+                None
+            }
+            Some(c) => Some((rel.to_string(), c)),
+        }
+    }
+
+    /// Reads the text files and validates the package against the assets.
+    pub(crate) fn finish(
+        self,
+        texts: BTreeMap<String, Vec<u8>>,
+        assets: BTreeMap<String, PackageAsset>,
+    ) -> Result<ScannedPackage, Report> {
+        let mut problems = self.problems;
+        problems.sort_by(|a, b| a.file.cmp(&b.file));
+        let texts: BTreeMap<&str, &[u8]> = texts
+            .iter()
+            .map(|(k, v)| (k.as_str(), v.as_slice()))
+            .collect();
+        let (manifest, note_files) = read_texts(&texts, AssetSet::Info(&assets), problems)?;
+        Ok(ScannedPackage {
+            package: Package {
+                manifest,
+                note_files,
+                assets: BTreeMap::new(),
+            },
+            assets,
+        })
+    }
+}
+
+/// `a/` and `a//b` cannot be files in a directory or a ZIP (an entry
+/// ending in `/` is a directory), so the package could not be written.
+fn empty_segment(rel: &str) -> bool {
+    rel.split('/').any(str::is_empty)
+}
+
+fn empty_segment_problem(rel: &str) -> Problem {
+    Problem::new(
+        ErrorCode::PackageUnreadable,
+        format!("`{rel}` is not a file path: it has an empty segment."),
+    )
+    .file(rel)
 }
 
 /// Resolves semantic issues into problems with positions, dropping those that
@@ -308,7 +557,7 @@ struct ParsedNote {
 fn note_file(
     path: &str,
     text: &str,
-    assets: Option<&BTreeMap<String, Vec<u8>>>,
+    assets: Option<AssetSet>,
     problems: &mut Vec<Problem>,
 ) -> Vec<ParsedNote> {
     let (root, mut yaml_problems) = yaml::parse(path, text);
@@ -400,42 +649,72 @@ pub fn parse_note_file(path: &str, text: &str) -> Result<NoteFile, Vec<Problem>>
 
 /// Reads and validates a package. Returns the model, or every problem.
 pub fn read_package(files: &Files) -> Result<Package, Report> {
-    let mut problems = Vec::new();
-    let prefix = match root(files) {
-        Ok(p) => p,
-        Err(p) => return Err(Report { problems: vec![*p] }),
-    };
-    let mut rel: BTreeMap<&str, &Vec<u8>> = files
-        .iter()
-        .filter_map(|(k, v)| k.strip_prefix(prefix.as_str()).map(|r| (r, v)))
-        .filter(|(k, _)| !hidden(k))
-        .collect();
-    // `a/` and `a//b` cannot be files in a directory or a ZIP (an entry
-    // ending in `/` is a directory), so the package could not be written.
-    // Other files are not read, so they are ignored as before.
-    rel.retain(|path, _| {
-        let read = path.starts_with("notes/") || path.starts_with("assets/");
-        let ok = !read || !path.split('/').any(str::is_empty);
-        if !ok {
-            problems.push(
-                Problem::new(
-                    ErrorCode::PackageUnreadable,
-                    format!("`{path}` is not a file path: it has an empty segment."),
-                )
-                .file(path),
-            );
+    let mut listing = Listing::new(files.keys().map(String::as_str))?;
+    let mut texts: BTreeMap<&str, &[u8]> = BTreeMap::new();
+    let mut assets: BTreeMap<String, Vec<u8>> = BTreeMap::new();
+    for (path, bytes) in files {
+        match listing.class(path) {
+            Some((_, Class::Text)) => {
+                let rel = &path[listing.prefix.len()..];
+                texts.insert(rel, bytes);
+            }
+            Some((rel, Class::Asset)) => {
+                assets.insert(rel, bytes.clone());
+            }
+            _ => {}
         }
-        ok
-    });
-    let assets: BTreeMap<String, Vec<u8>> = rel
-        .iter()
-        .filter(|(k, _)| k.starts_with("assets/"))
-        .map(|(k, v)| ((*k).to_string(), (*v).clone()))
-        .collect();
+    }
+    let (manifest, note_files) = read_texts(&texts, AssetSet::Bytes(&assets), listing.problems)?;
+    Ok(Package {
+        manifest,
+        note_files,
+        assets,
+    })
+}
 
+/// The package assets that notes are checked against.
+#[derive(Clone, Copy)]
+pub(crate) enum AssetSet<'a> {
+    Bytes(&'a BTreeMap<String, Vec<u8>>),
+    Info(&'a BTreeMap<String, PackageAsset>),
+}
+
+impl<'a> AssetSet<'a> {
+    pub(crate) fn contains(self, path: &str) -> bool {
+        match self {
+            AssetSet::Bytes(m) => m.contains_key(path),
+            AssetSet::Info(m) => m.contains_key(path),
+        }
+    }
+
+    /// A path that differs from `path` only in case.
+    pub(crate) fn near(self, path: &str) -> Option<&'a str> {
+        match self {
+            AssetSet::Bytes(m) => m.keys().find(|k| k.eq_ignore_ascii_case(path)),
+            AssetSet::Info(m) => m.keys().find(|k| k.eq_ignore_ascii_case(path)),
+        }
+        .map(String::as_str)
+    }
+
+    /// The image header of an asset ([`crate::image_info`]).
+    pub(crate) fn image(self, path: &str) -> Option<ImageInfo> {
+        match self {
+            AssetSet::Bytes(m) => m.get(path).and_then(|b| crate::image_info(b)),
+            AssetSet::Info(m) => m.get(path).and_then(|a| a.info.image),
+        }
+    }
+}
+
+/// Reads `deck.yaml` and the note files (paths relative to the package
+/// root), checking notes against `assets`, after the earlier `problems`.
+fn read_texts(
+    rel: &BTreeMap<&str, &[u8]>,
+    assets: AssetSet,
+    mut problems: Vec<Problem>,
+) -> Result<(Manifest, Vec<NoteFile>), Report> {
     let manifest = match utf8(
         "deck.yaml",
-        rel.get("deck.yaml").map_or(&[][..], |v| v.as_slice()),
+        rel.get("deck.yaml").copied().unwrap_or_default(),
         &mut problems,
     ) {
         Some(text) => match parse_manifest(text) {
@@ -474,7 +753,7 @@ pub fn read_package(files: &Files) -> Result<Package, Report> {
         let Some(text) = utf8(path, bytes, &mut problems) else {
             continue;
         };
-        let parsed = note_file(path, text, Some(&assets), &mut problems);
+        let parsed = note_file(path, text, Some(assets), &mut problems);
         let mut notes = Vec::new();
         for (i, pn) in parsed.into_iter().enumerate() {
             let Some(note) = pn.note else { continue };
@@ -511,11 +790,7 @@ pub fn read_package(files: &Files) -> Result<Package, Report> {
     }
 
     match manifest {
-        Some(manifest) if problems.is_empty() => Ok(Package {
-            manifest,
-            note_files,
-            assets,
-        }),
+        Some(manifest) if problems.is_empty() => Ok((manifest, note_files)),
         _ => Err(Report { problems }),
     }
 }
@@ -525,9 +800,11 @@ pub fn read_package(files: &Files) -> Result<Package, Report> {
 fn no_note_file() -> Problem {
     Problem::new(
         ErrorCode::PackageNoNoteFile,
-        "The package has no note file. `notes/` holds one or more `.yaml` note files; a deck with no notes has one file with an empty list.",
+        "The package has no note file. `notes/` holds one or more `.yaml` note files; a deck with no notes has one file with an empty list, such as `notes/notes.yaml`.",
     )
-    .file("notes/notes.yaml")
+    // The folder, not a note file that does not exist (DECK: every
+    // problem names its file path).
+    .file("notes/")
     .fix("notes: []")
 }
 
@@ -594,7 +871,7 @@ pub fn validate_package(package: &Package) -> Report {
 /// Validates one note built in code. With `assets`, asset presence and the
 /// occlusion image are checked too.
 pub fn validate_note(note: &Note, assets: Option<&BTreeMap<String, Vec<u8>>>) -> Vec<Problem> {
-    validate::validate_note(note, assets)
+    validate::validate_note(note, assets.map(AssetSet::Bytes))
         .into_iter()
         .map(|i| {
             let mut p = Problem::new(i.code, i.message).field(i.path);

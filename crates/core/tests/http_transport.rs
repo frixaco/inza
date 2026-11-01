@@ -353,3 +353,94 @@ fn live_channel_requests_replies_and_pushes() {
     assert!(a.sync(&mut t).unwrap().done);
     assert!(a.deck(&deck).is_ok());
 }
+
+/// The media sync as steps (the web worker's API): the store stays free
+/// between steps, so other reads and writes run while transfers are in
+/// flight, and the result is the same as the blocking call.
+#[test]
+fn media_sync_steps_leave_the_store_free() {
+    let clock = Arc::new(AtomicI64::new(T0));
+    let server = Rc::new(RefCell::new(Server::new(
+        MemServerStore::new(schema::CARD, Epoch([1; 16])),
+        core_hooks(),
+        ServerConfig::default(),
+    )));
+    let media = Rc::new(RefCell::new(Media::default()));
+    let fake = || Fake {
+        server: server.clone(),
+        media: media.clone(),
+        seen: Rc::new(RefCell::new(Vec::new())),
+    };
+    let mut t = HttpTransport::new(fake());
+    let mut http = fake();
+    let mut a = Store::open_in_memory(TestEnv::new(clock.clone(), 1)).unwrap();
+    let files =
+        deck::load_dir(Path::new(env!("CARGO_MANIFEST_DIR")).join("../deck/tests/fixtures/kaishi"))
+            .unwrap();
+    a.apply_import(&import::prepare(&files).unwrap(), &ImportChoices::default())
+        .unwrap();
+    let blobs = a.media_status().unwrap().local;
+    assert!(a.sync(&mut t).unwrap().done);
+
+    let mut m = a.media_sync(&MediaSyncOptions::default()).unwrap();
+    let mut steps = 0;
+    loop {
+        let reqs = m.next(&mut a).unwrap();
+        if reqs.is_empty() {
+            break;
+        }
+        // While the requests are in flight: a write and a read.
+        a.put_media(format!("between step {steps}").as_bytes())
+            .unwrap();
+        assert!(a.media_status().unwrap().local > blobs);
+        let rs = reqs.into_iter().map(|r| http.request(r)).collect();
+        m.answer(&mut a, rs).unwrap();
+        steps += 1;
+    }
+    assert!(m.is_done() && steps >= 3, "{steps}");
+    let r = m.into_report();
+    assert_eq!(r.uploaded, blobs, "{r:?}");
+    assert!(r.upload_failed.is_empty(), "{r:?}");
+    // The blobs added between steps wait for the next sync.
+    assert_eq!(a.media_status().unwrap().pending_upload, steps);
+    let r = t.sync_media(&mut a, &MediaSyncOptions::default()).unwrap();
+    assert_eq!(r.uploaded, steps, "{r:?}");
+
+    // Device B: one blob on demand, then all, as steps.
+    let mut b = Store::open_in_memory(TestEnv::new(clock, 2)).unwrap();
+    assert!(b.sync(&mut t).unwrap().done);
+    let missing = b.missing_media().unwrap();
+    let mut run = |b: &mut Store, mut m: inza_core::media::MediaSync| {
+        loop {
+            let reqs = m.next(b).unwrap();
+            if reqs.is_empty() {
+                return m.into_report();
+            }
+            let rs = reqs.into_iter().map(|r| http.request(r)).collect();
+            m.answer(b, rs).unwrap();
+        }
+    };
+    let f = b.media_fetch(&missing[0]).unwrap();
+    let r = run(&mut b, f);
+    assert_eq!(r.downloaded, 1, "{r:?}");
+    assert!(b.has_media(&missing[0]).unwrap());
+    // A blob the server lacks: done, reported, nothing stored.
+    let none = inza_core::codec::hex(&[7; 32]);
+    let f = b.media_fetch(&none).unwrap();
+    assert_eq!(run(&mut b, f).unavailable, vec![none]);
+    let all = b
+        .media_sync(&MediaSyncOptions {
+            download: MediaDownload::All,
+        })
+        .unwrap();
+    let r = run(&mut b, all);
+    assert_eq!(r.downloaded, missing.len() - 1, "{r:?}");
+    assert!(b.missing_media().unwrap().is_empty());
+    // Asking again before the answer is a clear error.
+    let mut m = a.media_sync(&MediaSyncOptions::default()).unwrap();
+    a.put_media(b"one more").unwrap();
+    let mut m2 = a.media_sync(&MediaSyncOptions::default()).unwrap();
+    assert!(!m2.next(&mut a).unwrap().is_empty());
+    assert!(m2.next(&mut a).is_err());
+    assert!(m.next(&mut a).unwrap().is_empty());
+}

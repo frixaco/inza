@@ -322,7 +322,9 @@ fn a_package_needs_a_note_file() {
     assert_eq!(r.problems.len(), 1, "{r}");
     let p = &r.problems[0];
     assert_eq!(p.code, ErrorCode::PackageNoNoteFile);
-    assert_eq!(p.file.as_deref(), Some("notes/notes.yaml"));
+    // The folder is named, not a note file that does not exist.
+    assert_eq!(p.file.as_deref(), Some("notes/"));
+    assert!(p.message.contains("`notes/notes.yaml`"), "{p}");
     assert_eq!(p.fix.as_deref(), Some("notes: []"));
     files.insert("notes/notes.yaml".into(), b"notes: []\n".to_vec());
     let pkg = read_package(&files).unwrap();
@@ -877,4 +879,164 @@ fn a_zip_with_two_entries_of_one_name_is_refused() {
     let r = files_from_zip(&zip).unwrap_err();
     assert_eq!(r.problems[0].code, ErrorCode::PackageZipLayout, "{r}");
     assert_eq!(r.problems[0].file.as_deref(), Some("notes/zz-a.yaml"));
+}
+
+/// A fresh empty directory under the system temp directory.
+fn temp_dir(name: &str) -> std::path::PathBuf {
+    let d = std::env::temp_dir().join(format!("inza-deck-{name}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&d);
+    std::fs::create_dir_all(&d).unwrap();
+    d
+}
+
+/// Every scan of a package (in-memory files, a ZIP in memory, a folder,
+/// a ZIP file) gives the model and the problems of `read_package`, with
+/// the info of each asset as if read in memory.
+fn scans_agree(name: &str, files: &Files) {
+    let dir = temp_dir(name);
+    let folder = dir.join("pkg");
+    write_dir(&folder, files).unwrap();
+    let zip = files_to_zip(files);
+    let zip_path = dir.join("pkg.zip");
+    std::fs::write(&zip_path, &zip).unwrap();
+    let want = read_package(files);
+    let scans = [
+        ("files", scan_files(files.clone())),
+        ("zip", scan_zip(zip.clone())),
+        ("folder", scan_path(&folder)),
+        ("zip file", scan_path(&zip_path)),
+    ];
+    for (kind, got) in scans {
+        match (&want, got) {
+            (Ok(p), Ok(s)) => {
+                let mut model = p.clone();
+                model.assets.clear();
+                assert_eq!(s.package, model, "{name} {kind}");
+                let infos: Vec<(&String, AssetInfo)> =
+                    p.assets.iter().map(|(k, v)| (k, AssetInfo::of(v))).collect();
+                let got: Vec<(&String, AssetInfo)> =
+                    s.assets.iter().map(|(k, a)| (k, a.info.clone())).collect();
+                assert_eq!(got, infos, "{name} {kind}");
+                for (k, a) in &s.assets {
+                    let mut bytes = Vec::new();
+                    a.copy_to(&mut |c| {
+                        bytes.extend_from_slice(c);
+                        Ok(())
+                    })
+                    .unwrap();
+                    assert!(bytes == p.assets[k], "{name} {kind} {k}");
+                }
+            }
+            (Err(w), Err(g)) => {
+                let key = |r: &Report| {
+                    let mut v: Vec<String> = r.problems.iter().map(|p| p.to_string()).collect();
+                    v.sort();
+                    v
+                };
+                assert_eq!(key(&g), key(w), "{name} {kind}");
+            }
+            (w, g) => panic!("{name} {kind}: {w:?} but {g:?}"),
+        }
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn scans_read_what_the_in_memory_read_reads() {
+    scans_agree("kaishi", &fixture());
+    // An occlusion image, its size checked from the scanned header.
+    let starter = starter_deck("me/s", "S");
+    scans_agree("starter", &starter);
+    // One top-level directory, with macOS litter.
+    let mut nested = Files::new();
+    for (k, v) in &starter {
+        nested.insert(format!("s/{k}"), v.clone());
+    }
+    nested.insert("__MACOSX/s/._deck.yaml".into(), vec![0, 1]);
+    scans_agree("nested", &nested);
+    // Problems: an animated occlusion image; an asset in the wrong case.
+    let img = "assets/images/shapes.png".to_string();
+    assert!(starter.contains_key(&img));
+    let anim = std::fs::read(
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/assets/anim.gif"),
+    )
+    .unwrap();
+    let mut bad = starter.clone();
+    bad.insert(img.clone(), anim);
+    scans_agree("animated", &bad);
+    let mut bad = starter.clone();
+    let png = bad.remove(&img).unwrap();
+    bad.insert("assets/images/Shapes.png".into(), png);
+    scans_agree("case", &bad);
+    let mut no_deck = starter.clone();
+    no_deck.remove("deck.yaml");
+    scans_agree("no-deck", &no_deck);
+}
+
+/// The asset bytes stay in the folder; a change after the scan fails the
+/// copy instead of storing other bytes under the scanned hash.
+#[test]
+fn a_scanned_asset_changed_on_disk_does_not_copy() {
+    let dir = temp_dir("changed");
+    let files = starter_deck("me/c", "C");
+    write_dir(&dir, &files).unwrap();
+    let s = scan_path(&dir).unwrap();
+    let (path, asset) = s.assets.iter().next().unwrap();
+    assert!(matches!(asset.source, AssetSource::File(_)));
+    let mut changed = files[path].clone();
+    changed[0] ^= 1;
+    std::fs::write(dir.join(path), &changed).unwrap();
+    let e = asset.copy_to(&mut |_| Ok(())).unwrap_err();
+    assert_eq!(e.kind(), std::io::ErrorKind::InvalidData);
+    // Longer, too.
+    changed = files[path].clone();
+    changed.push(0);
+    std::fs::write(dir.join(path), &changed).unwrap();
+    assert!(asset.copy_to(&mut |_| Ok(())).is_err());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A folder has the size limits of a ZIP, and only regular files in the
+/// package are read.
+#[cfg(unix)]
+#[test]
+fn a_folder_scan_reads_only_safe_files_within_the_limits() {
+    let dir = temp_dir("safe");
+    let pkg = dir.join("pkg");
+    write_dir(&pkg, &starter_deck("me/f", "F")).unwrap();
+    let only = |r: Report, file: &str| {
+        assert_eq!(r.problems.len(), 1, "{r}");
+        assert_eq!(r.problems[0].code, ErrorCode::PackageUnreadable);
+        assert_eq!(r.problems[0].file.as_deref(), Some(file), "{r}");
+        r.problems[0].message.clone()
+    };
+    // A sparse file one byte over the limit takes no disk space.
+    let big = std::fs::File::create(pkg.join("assets/big.mp3")).unwrap();
+    big.set_len(MAX_FILE_BYTES + 1).unwrap();
+    let m = only(scan_path(&pkg).unwrap_err(), "assets/big.mp3");
+    assert!(m.contains("larger than 100 MiB"), "{m}");
+    std::fs::remove_file(pkg.join("assets/big.mp3")).unwrap();
+    // A link out of the package.
+    std::fs::write(dir.join("secret"), b"key").unwrap();
+    std::os::unix::fs::symlink(dir.join("secret"), pkg.join("assets/s.mp3")).unwrap();
+    let m = only(scan_path(&pkg).unwrap_err(), "assets/s.mp3");
+    assert!(m.contains("outside the package"), "{m}");
+    std::fs::remove_file(pkg.join("assets/s.mp3")).unwrap();
+    // A link inside the package reads its target.
+    let first = std::fs::read_dir(pkg.join("assets/images"))
+        .unwrap()
+        .next()
+        .unwrap()
+        .unwrap()
+        .path();
+    std::os::unix::fs::symlink(&first, pkg.join("assets/link.png")).unwrap();
+    assert!(scan_path(&pkg).unwrap().assets.contains_key("assets/link.png"));
+    std::fs::remove_file(pkg.join("assets/link.png")).unwrap();
+    // A FIFO does not block the scan.
+    let fifo = pkg.join("assets/f.mp3");
+    let c = std::ffi::CString::new(fifo.to_str().unwrap()).unwrap();
+    assert_eq!(unsafe { libc::mkfifo(c.as_ptr(), 0o600) }, 0);
+    let m = only(scan_path(&pkg).unwrap_err(), "assets/f.mp3");
+    assert!(m.contains("not a regular file"), "{m}");
+    let _ = std::fs::remove_dir_all(&dir);
 }

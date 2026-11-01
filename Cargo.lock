@@ -4626,6 +4626,7 @@ dependencies = [
  "entities",
  "inza-html",
  "jsonschema",
+ "libc",
  "proptest",
  "saphyr-parser",
  "serde",

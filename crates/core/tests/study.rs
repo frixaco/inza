@@ -519,3 +519,64 @@ fn an_answer_and_its_sync_write_few_pages() {
     drop(s);
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// Two programs on one database file (an app window and a CLI run).
+/// `undo_own` takes back only the caller's own last change, and refuses
+/// when the other program changed the store after it. `undo` keeps taking
+/// back the newest change, whoever made it.
+#[test]
+fn undo_own_takes_back_only_the_callers_change() {
+    let dir = std::env::temp_dir().join(format!("inza-undo-own-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("inza.db");
+    let clock = std::sync::Arc::new(std::sync::atomic::AtomicI64::new(T0));
+    let open = || {
+        let conn = rusqlite::Connection::open(&path).unwrap();
+        conn.pragma_update(None, "journal_mode", "WAL").unwrap();
+        Store::open(conn, inza_core::sync::sim::TestEnv::new(clock.clone(), 1)).unwrap()
+    };
+    let mut app = open();
+    let mut cli = open();
+    let all = inza_core::StudyFilter::default();
+    app.create_deck(Some("me/u"), "U").unwrap();
+    for id in ["a", "b", "c"] {
+        app.create_note("me/u", basic(id, id, "x"), &Default::default())
+            .unwrap();
+    }
+    let new = |s: &mut Store| s.queue(&all).unwrap().counts.new;
+    app.answer("me/u:a:", Grade::Good, 1_000, &all).unwrap();
+    assert_eq!(app.own_undo_label().unwrap().as_deref(), Some("Answer"));
+    // A fresh connection has nothing of its own to undo.
+    assert!(matches!(cli.undo_own(), Err(inza_core::Error::NothingToUndo)));
+    assert_eq!(cli.own_undo_label().unwrap(), None);
+
+    cli.suspend(&["me/u:b:".to_string()], true).unwrap();
+    assert_eq!(new(&mut app), 1);
+    // The app's answer is no longer the newest change: nothing is undone.
+    assert!(matches!(app.undo_own(), Err(inza_core::Error::UndoBlocked)));
+    assert_eq!(app.own_undo_label().unwrap(), None);
+    assert_eq!(new(&mut app), 1);
+    assert!(app.card("me/u:b:").unwrap().suspended);
+    // The CLI's suspend is its own newest change.
+    assert_eq!(cli.own_undo_label().unwrap().as_deref(), Some("Suspend"));
+    assert_eq!(cli.undo_own().unwrap(), "Suspend");
+    assert!(!app.card("me/u:b:").unwrap().suspended);
+    // The CLI changed the store after the app's answer (the undo is a
+    // change too), so the answer stays the app's to keep.
+    assert!(matches!(app.undo_own(), Err(inza_core::Error::UndoBlocked)));
+
+    // A new change of the app is its own again, and only that one.
+    app.answer("me/u:c:", Grade::Good, 1_000, &all).unwrap();
+    assert_eq!(new(&mut app), 1);
+    assert_eq!(app.undo_own().unwrap(), "Answer");
+    assert_eq!(new(&mut app), 2);
+    assert!(matches!(app.undo_own(), Err(inza_core::Error::NothingToUndo)));
+
+    // The old API still undoes the newest undoable change of the database.
+    cli.suspend(&["me/u:b:".to_string()], true).unwrap();
+    assert_eq!(app.undo().unwrap(), "Suspend");
+    assert!(!cli.card("me/u:b:").unwrap().suspended);
+    drop((app, cli));
+    let _ = std::fs::remove_dir_all(&dir);
+}

@@ -16,8 +16,14 @@ pub enum Error {
     Sched(inza_sched::SchedError),
     Render(inza_render::RenderError),
     Sqlite(rusqlite::Error),
+    /// Reading or writing a file (export, import of a changed file).
+    Io(std::io::Error),
     /// Nothing to undo.
     NothingToUndo,
+    /// [`Store::undo_own`](crate::Store::undo_own): another connection
+    /// changed the store after this connection's last change, so nothing
+    /// was undone.
+    UndoBlocked,
 }
 
 pub type Result<T, E = Error> = std::result::Result<T, E>;
@@ -33,7 +39,12 @@ impl fmt::Display for Error {
             Error::Sched(e) => write!(f, "scheduler: {e}"),
             Error::Render(e) => write!(f, "render: {e}"),
             Error::Sqlite(e) => write!(f, "sqlite: {e}"),
+            Error::Io(e) => write!(f, "{e}"),
             Error::NothingToUndo => write!(f, "nothing to undo"),
+            Error::UndoBlocked => write!(
+                f,
+                "not undone: another program changed this account after your last change here"
+            ),
         }
     }
 }

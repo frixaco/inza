@@ -14,7 +14,7 @@ inza-sched = { path = "../sched" }
 inza-sync = { path = "../sync" }
 # Same rusqlite as inza-sync (features unify: bundled SQLite natively,
 # sqlite-wasm-rs on wasm32-unknown-unknown).
-rusqlite = "0.41"
+rusqlite = { version = "0.41", features = ["blob"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 unicode-normalization = "0.1.26"
