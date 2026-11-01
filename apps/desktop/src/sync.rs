@@ -7,6 +7,7 @@
 //! When it syncs (SYNC_DESIGN §8.7, §8.8, §9.7):
 //! - on start, on request, and when the app goes to the background or
 //!   comes back;
+//! - when the computer wakes from sleep (the live socket is opened anew);
 //! - 2 s after the last local change (debounce);
 //! - every 5 minutes while the live socket is closed;
 //! - after a failure, again with exponential backoff and full jitter
@@ -25,7 +26,7 @@
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{self, RecvTimeoutError};
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 use futures::channel::mpsc::{UnboundedReceiver, UnboundedSender, unbounded};
 use inza_core::Store;
@@ -49,6 +50,21 @@ const LIVE_POLL: Duration = Duration::from_millis(250);
 const LIVE_REPLY: Duration = Duration::from_secs(15);
 /// Socket rounds in a row that end with more to do before POST takes over.
 const MAX_LIVE_ROUNDS: u32 = 3;
+/// Signed in, the worker looks at least this often whether the computer
+/// slept ([`woke`]).
+const WAKE_CHECK: Duration = Duration::from_secs(5);
+/// The wall clock moved this much more than the monotonic clock: the
+/// computer slept (or the clock was set ahead).
+const SLEPT: Duration = Duration::from_secs(30);
+
+/// Whether the computer slept between two looks at the clocks. The
+/// monotonic clock (`Instant`) stops while macOS and Linux sleep; the wall
+/// clock does not. After a sleep the live socket is likely dead without a
+/// close (the server or a router dropped it meanwhile), and a pending
+/// timer counts only the time awake.
+fn woke(mono: Duration, wall: Option<Duration>) -> bool {
+    wall.is_some_and(|w| w > mono + SLEPT)
+}
 
 /// Why a sync failed, for the learner.
 #[derive(Clone, Debug, PartialEq)]
@@ -263,6 +279,8 @@ struct Worker {
     live_failures: u32,
     /// The socket opens again after a successful sync from this time.
     live_after: Instant,
+    /// Both clocks at the last look, to notice a sleep ([`woke`]).
+    clocks: (Instant, SystemTime),
 }
 
 /// The open live socket and the request it waits for.
@@ -290,7 +308,27 @@ impl Worker {
             live: None,
             live_failures: 0,
             live_after: Instant::now(),
+            clocks: (Instant::now(), SystemTime::now()),
         }
+    }
+
+    /// After a sleep: the socket goes (it is likely dead, and a dead one
+    /// is noticed only after `DEAD_AFTER` awake), and a sync runs at once
+    /// (SYNC §8.8: the network is likely back).
+    fn check_wake(&mut self, timer: &mut Timer, now: (Instant, SystemTime)) {
+        let (mono, wall) = (
+            now.0.saturating_duration_since(self.clocks.0),
+            now.1.duration_since(self.clocks.1).ok(),
+        );
+        self.clocks = now;
+        if !woke(mono, wall) {
+            return;
+        }
+        if let Some(s) = self.live.take() {
+            s.live.close();
+        }
+        self.live_after = now.0;
+        timer.now(now.0);
     }
 
     fn signed_in(&self) -> bool {
@@ -314,7 +352,10 @@ impl Worker {
         let mut timer = Timer::new(Instant::now());
         loop {
             timer.live = self.live.is_some();
-            let mut wait = timer.wake().saturating_duration_since(Instant::now());
+            let mut wait = timer
+                .wake()
+                .saturating_duration_since(Instant::now())
+                .min(WAKE_CHECK);
             if self.live.is_some() {
                 wait = wait.min(LIVE_POLL);
             }
@@ -351,6 +392,7 @@ impl Worker {
                 }
                 continue;
             }
+            self.check_wake(&mut timer, (Instant::now(), SystemTime::now()));
             if !self.poll_live(&mut timer) {
                 return;
             }
@@ -651,6 +693,32 @@ mod tests {
         let e = SyncError::new(SyncErrorKind::NeedsAction, "Sign in again.");
         t.finished(Err(&e), t0, 0.0);
         assert_eq!(t.wake(), t0 + PERIOD);
+    }
+
+    /// After a sleep the worker syncs at once instead of waiting out a
+    /// timer that counted only the time awake. A clock set back, or time
+    /// passing as usual, changes nothing.
+    #[test]
+    fn a_sleep_syncs_at_once() {
+        let (tx, _rx) = unbounded();
+        let dir = crate::tests::TempDir::new();
+        let mut w = Worker::new(
+            Arc::new(Mutex::new(Account::open(dir.0.clone()).unwrap())),
+            tx,
+            Arc::new(AtomicU64::new(0)),
+        );
+        let (t0, s0) = (Instant::now(), SystemTime::now());
+        w.clocks = (t0, s0);
+        let mut t = Timer::new(t0);
+        assert!(t.take(t0));
+        t.finished(Ok(()), t0, 0.0);
+        // Five seconds on both clocks; then the clock set back an hour.
+        w.check_wake(&mut t, (t0 + secs(5), s0 + secs(5)));
+        w.check_wake(&mut t, (t0 + secs(10), s0 - secs(3600)));
+        assert!(!t.take(t0 + secs(10)));
+        // Eight hours asleep: five seconds on the monotonic clock.
+        w.check_wake(&mut t, (t0 + secs(15), s0 + secs(8 * 3600)));
+        assert!(t.take(t0 + secs(15)));
     }
 
     #[test]
