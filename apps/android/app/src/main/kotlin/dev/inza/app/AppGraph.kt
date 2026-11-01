@@ -1,7 +1,10 @@
 package dev.inza.app
 
 import android.app.Application
+import android.content.BroadcastReceiver
 import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
 import android.net.ConnectivityManager
 import android.net.Network
 import android.net.NetworkCapabilities
@@ -10,6 +13,7 @@ import dev.inza.app.account.SignIn
 import dev.inza.app.core.Core
 import dev.inza.app.core.CoreMathEngine
 import dev.inza.app.core.CoreTypedComparer
+import dev.inza.app.core.DayWatch
 import dev.inza.app.core.NativeMemory
 import dev.inza.app.media.MediaRepository
 import dev.inza.app.media.Playback
@@ -70,6 +74,9 @@ class AppGraph(context: Context, val account: Account) {
         cacheDir = context.cacheDir,
     )
     val playback = Playback(context, media, scope)
+
+    /** Screens read again when a new study day starts while they are open. */
+    val day = DayWatch(core, scope)
     val math: MathPainter = GlyphMathPainter(CoreMathEngine)
 
     /** The screens; they outlive a recreated activity. */
@@ -85,14 +92,28 @@ class AppGraph(context: Context, val account: Account) {
         override fun onAvailable(network: Network) = sync.syncNow()
     }
 
+    // Midnight, a new time zone, or a clock set by hand or by the network.
+    private val time = object : BroadcastReceiver() {
+        override fun onReceive(context: Context, intent: Intent) = day.changed()
+    }
+    private val appContext = context.applicationContext
+
     init {
         sync.start()
+        day.start()
         connectivity?.registerDefaultNetworkCallback(network)
+        val times = IntentFilter().apply {
+            addAction(Intent.ACTION_TIME_CHANGED)
+            addAction(Intent.ACTION_TIMEZONE_CHANGED)
+            addAction(Intent.ACTION_DATE_CHANGED)
+        }
+        appContext.registerReceiver(time, times)
     }
 
     /** Stops sync and playback and closes the database. */
     fun close() {
         connectivity?.unregisterNetworkCallback(network)
+        appContext.unregisterReceiver(time)
         playback.stop()
         scope.cancel()
         synchronized(stores) { stores.forEach { it.close() } }
@@ -161,7 +182,10 @@ class InzaApplication : Application() {
     /** The activity is visible (sync's foreground). */
     fun setForeground(on: Boolean) {
         foreground = on
-        graph.getOrNull()?.sync?.setForeground(on)
+        graph.getOrNull()?.let {
+            it.sync.setForeground(on)
+            if (on) it.day.check()
+        }
     }
 
     private fun open(): Result<AppGraph> = runCatching { AppGraph(this, account) }.onSuccess { if (foreground) it.sync.setForeground(true) }
