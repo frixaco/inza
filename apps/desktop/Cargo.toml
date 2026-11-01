@@ -46,6 +46,10 @@ unicode-segmentation = "1.13"
 # GPUI's test platform (`TestAppContext`) for the key binding tests.
 gpui-headless = { package = "gpui-pre-platform", version = "=0.3.10", features = ["test-support"] }
 
+[target.'cfg(unix)'.dev-dependencies]
+# A file size limit (setrlimit) fails writes as a full disk does.
+libc = "0.2"
+
 [target.'cfg(target_os = "macos")'.dependencies]
 # The menu bar item (NSStatusItem). GPUI has no status item API; these are
 # the objc2 crates GPUI's macOS platform already uses.

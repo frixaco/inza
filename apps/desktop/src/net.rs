@@ -23,7 +23,7 @@ use inza_core::sync::types::sha256;
 use inza_core::{MediaDownload, MediaSyncOptions, Store};
 use serde_json::{Value, json};
 
-use crate::account::Account;
+use crate::account::{Account, Config};
 use crate::format::now_ms;
 use crate::lock;
 use crate::sync::{SyncError, SyncErrorKind};
@@ -39,10 +39,22 @@ pub enum Prompt {
     DeviceCode { uri: String, code: String },
 }
 
+/// How long a request waits for the server: for its whole answer, or, for
+/// a media transfer, for each piece of it ([`Client`]).
+const TIMEOUT: Duration = Duration::from_secs(60);
+
+/// A media upload may take this long per byte on top of [`TIMEOUT`]: at
+/// least 32 KiB/s, so a 16 MiB file gets about 9 minutes.
+const UPLOAD_PER_BYTE: Duration = Duration::from_micros(30);
+
 pub fn http() -> reqwest::blocking::Client {
+    http_with(TIMEOUT)
+}
+
+fn http_with(timeout: Duration) -> reqwest::blocking::Client {
     reqwest::blocking::Client::builder()
         .connect_timeout(Duration::from_secs(5))
-        .timeout(Duration::from_secs(60))
+        .timeout(timeout)
         .user_agent(concat!("inza-desktop/", env!("CARGO_PKG_VERSION")))
         .build()
         .expect("http client")
@@ -116,7 +128,7 @@ pub fn login(
             .and_then(|r| r.error_for_status())
             .and_then(|r| r.json())
             .map_err(|e| format!("dev issuer: {e}"))?;
-        lock(acct).set_token(&t, None)?;
+        lock(acct).update(|c| c.set_token(&t, None))?;
     } else {
         let meta = get_json(
             &c,
@@ -155,13 +167,21 @@ pub fn login(
                 "the issuer {issuer} offers no browser or device sign-in"
             ));
         };
-        lock(acct).set_token(&t, Some(token_endpoint))?;
+        lock(acct).update(|c| c.set_token(&t, Some(token_endpoint)))?;
     }
-    let me = account_info(acct)?;
-    let mut a = lock(acct);
-    a.cfg.account = me["account"].as_str().map(str::to_string);
-    a.cfg.user = Some(user.to_string());
-    a.save()
+    let me = match account_info(acct) {
+        Ok(me) => me,
+        Err(e) => {
+            // Not signed in after all: the token is not kept.
+            let _ = lock(acct).update(Config::sign_out);
+            return Err(e);
+        }
+    };
+    lock(acct).update(|c| {
+        c.account = me["account"].as_str().map(str::to_string);
+        c.user = Some(user.to_string());
+        Ok(())
+    })
 }
 
 /// OAuth authorization code with PKCE and a loopback redirect (RFC 8252).
@@ -350,7 +370,10 @@ pub fn access_token(acct: &Mutex<Account>) -> Result<String, SyncError> {
     };
     let failed = |m: String| SyncError::new(SyncErrorKind::Failed, m);
     let (tok, stale, rt, ep, cid) = {
-        let a = lock(acct);
+        let mut a = lock(acct);
+        // Another instance on this directory may have refreshed the token
+        // (a refresh token works once) or signed out.
+        a.reload();
         (
             a.cfg
                 .access_token
@@ -389,18 +412,29 @@ pub fn access_token(acct: &Mutex<Account>) -> Result<String, SyncError> {
         return Err(expired());
     }
     let mut a = lock(acct);
-    a.set_token(&t, Some(ep)).map_err(failed)?;
-    a.save().map_err(failed)?;
+    // The learner signed out (or in again) while the refresh ran: its
+    // result is not theirs to keep.
+    a.reload();
+    if a.cfg.refresh_token.as_deref() != Some(rt.as_str()) {
+        return Err(SyncError::new(SyncErrorKind::NeedsAction, "Not signed in."));
+    }
+    a.update(|c| c.set_token(&t, Some(ep))).map_err(failed)?;
     Ok(a.cfg.access_token.clone().unwrap_or(tok))
 }
 
 // ---- sync ----
 
+/// The core's HTTP client. Requests to the server must answer within
+/// [`TIMEOUT`], so a stuck server fails the sync. Media transfers (to
+/// presigned URLs) are up to 100 MiB, which takes minutes on a slow link:
+/// a download fails only when no byte comes for [`TIMEOUT`], and an
+/// upload gets time for its size.
 #[derive(Clone)]
 struct Client {
     base: String,
     token: String,
     http: reqwest::blocking::Client,
+    timeout: Duration,
 }
 
 impl HttpClient for Client {
@@ -414,6 +448,10 @@ impl HttpClient for Client {
         };
         let mut b = match req.method {
             "GET" => self.http.get(url),
+            "PUT" if absolute => {
+                let time = self.timeout + UPLOAD_PER_BYTE * req.body.len() as u32;
+                self.http.put(url).timeout(time).body(req.body)
+            }
             "PUT" => self.http.put(url).body(req.body),
             _ => self.http.post(url).body(req.body),
         };
@@ -439,7 +477,15 @@ impl HttpClient for Client {
             .get("retry-after")
             .and_then(|v| v.to_str().ok()?.parse::<u64>().ok())
             .map(|s| s * 1000);
-        let body = r.bytes().map_err(|e| e.to_string())?.to_vec();
+        let body = if absolute {
+            // Each read waits up to the timeout, not the whole body.
+            let mut body = Vec::new();
+            let mut r = r;
+            r.read_to_end(&mut body).map_err(|e| e.to_string())?;
+            body
+        } else {
+            r.bytes().map_err(|e| e.to_string())?.to_vec()
+        };
         Ok(HttpResponse {
             status,
             content_type,
@@ -473,6 +519,7 @@ fn transport(acct: &Mutex<Account>) -> Result<HttpTransport<Client>, SyncError> 
         base,
         token,
         http: http(),
+        timeout: TIMEOUT,
     }))
 }
 
@@ -486,7 +533,20 @@ fn transport(acct: &Mutex<Account>) -> Result<HttpTransport<Client>, SyncError> 
 /// meanwhile).
 pub fn sync(acct: &Mutex<Account>, s: &mut Store) -> Result<bool, SyncError> {
     let mut t = transport(acct)?;
-    let rep = s.sync(&mut t).map_err(sync_error)?;
+    let rep = match s.sync(&mut t) {
+        // The server no longer takes a token that this computer's clock
+        // thinks is fresh (the clock was set back, the issuer revoked it).
+        // A refresh token gets a new one; the sync runs again with it.
+        Err(inza_core::Error::Sync(inza_core::sync::Error::Http { status: 401, .. }))
+            if lock(acct).cfg.refresh_token.is_some() =>
+        {
+            lock(acct).cfg.expires_at = Some(0);
+            t = transport(acct)?;
+            s.sync(&mut t)
+        }
+        r => r,
+    }
+    .map_err(sync_error)?;
     if rep.blocked {
         return Err(SyncError::new(
             SyncErrorKind::NeedsAction,
@@ -578,4 +638,124 @@ pub fn fetch_media(acct: &Mutex<Account>, s: &mut Store, hashes: &[String]) -> R
         }
     }
     Ok(n)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::io::{BufRead, BufReader};
+    use std::net::TcpStream;
+
+    use super::*;
+
+    /// A client with a 1 s timeout.
+    fn client() -> Client {
+        let timeout = Duration::from_secs(1);
+        Client {
+            base: String::new(),
+            token: String::new(),
+            http: http_with(timeout),
+            timeout,
+        }
+    }
+
+    /// A one-request server on a free test port: `serve` gets the request
+    /// after its head (to read the body from), the stream to answer on,
+    /// and the request's content length.
+    fn server(
+        serve: impl FnOnce(BufReader<TcpStream>, TcpStream, usize) + Send + 'static,
+    ) -> String {
+        let listener = (18600..18700)
+            .find_map(|port| TcpListener::bind(("127.0.0.1", port)).ok())
+            .expect("a free port in 18600-18699");
+        let url = format!("http://{}/blob", listener.local_addr().unwrap());
+        std::thread::spawn(move || {
+            let (stream, _) = listener.accept().unwrap();
+            let mut r = BufReader::new(stream.try_clone().unwrap());
+            let mut len = 0;
+            loop {
+                let mut h = String::new();
+                r.read_line(&mut h).unwrap();
+                if let Some(v) = h.to_ascii_lowercase().strip_prefix("content-length:") {
+                    len = v.trim().parse().unwrap();
+                }
+                if h.trim().is_empty() {
+                    break;
+                }
+            }
+            serve(r, stream, len);
+        });
+        url
+    }
+
+    fn get(url: &str) -> HttpRequest {
+        HttpRequest {
+            method: "GET",
+            path: url.to_string(),
+            content_type: None,
+            range: None,
+            body: Vec::new(),
+        }
+    }
+
+    /// A media download slower than the timeout in total, but never quiet
+    /// that long, arrives whole: a 100 MiB file on a slow link takes
+    /// minutes. A download that stops sending fails after the timeout.
+    #[test]
+    fn a_slow_download_arrives_and_a_stalled_one_fails() {
+        let url = server(|_, mut s, _| {
+            let _ = write!(
+                s,
+                "HTTP/1.1 200 OK\r\ncontent-length: {}\r\n\r\n",
+                16 * 4096
+            );
+            for i in 0..16u8 {
+                std::thread::sleep(Duration::from_millis(150));
+                if s.write_all(&[i; 4096]).is_err() {
+                    return;
+                }
+            }
+        });
+        let t0 = Instant::now();
+        let r = client().request(get(&url)).expect("the slow download");
+        assert!(t0.elapsed() > Duration::from_secs(2), "{:?}", t0.elapsed());
+        assert_eq!(r.body.len(), 16 * 4096);
+        assert_eq!(r.body[15 * 4096], 15);
+
+        let url = server(|_, mut s, _| {
+            let _ = write!(s, "HTTP/1.1 200 OK\r\ncontent-length: 8192\r\n\r\n");
+            let _ = s.write_all(&[1; 4096]);
+            std::thread::sleep(Duration::from_secs(5));
+        });
+        let t0 = Instant::now();
+        assert!(client().request(get(&url)).is_err());
+        assert!(t0.elapsed() < Duration::from_secs(3), "{:?}", t0.elapsed());
+    }
+
+    /// A media upload slower than the timeout gets time for its size.
+    #[test]
+    fn a_slow_upload_gets_time_for_its_size() {
+        const SIZE: usize = 8 << 20;
+        let url = server(|mut r, mut s, len| {
+            assert_eq!(len, SIZE);
+            let mut buf = vec![0; 256 << 10];
+            let mut got = 0;
+            while got < len {
+                std::thread::sleep(Duration::from_millis(100));
+                let n = r.read(&mut buf[..(len - got).min(256 << 10)]).unwrap();
+                assert!(n > 0);
+                got += n;
+            }
+            let _ = write!(s, "HTTP/1.1 200 OK\r\ncontent-length: 0\r\n\r\n");
+        });
+        let t0 = Instant::now();
+        let r = client()
+            .request(HttpRequest {
+                method: "PUT",
+                body: vec![7; SIZE],
+                ..get(&url)
+            })
+            .expect("the slow upload");
+        assert_eq!(r.status, 200);
+        assert!(t0.elapsed() > Duration::from_secs(1), "{:?}", t0.elapsed());
+    }
 }

@@ -112,13 +112,8 @@ impl Server {
             })
     }
 
-    /// Starts the server and waits until it listens. One server starts at
-    /// a time: two first starts on a new database race in the server's
-    /// own setup (the dev issuer's `CREATE TABLE IF NOT EXISTS`, the
-    /// bucket's create), and the loser exits.
+    /// Starts the server and waits until it listens.
     fn spawn(&mut self) {
-        static STARTING: Mutex<()> = Mutex::new(());
-        let _one = STARTING.lock().unwrap_or_else(|e| e.into_inner());
         let mut child = Command::new(Self::bin())
             .envs(self.env.iter().map(|(k, v)| (k, v)))
             .stdout(Stdio::null())

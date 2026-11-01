@@ -383,6 +383,16 @@ pub fn run_app(dir: &Path) -> Result<()> {
         shoot(&mut cx, "settings", &|a, w, cx| {
             a.navigate(Route::Settings, w, cx)
         })?;
+        // A package with no note file: the validator's message and fix.
+        let empty = tmp.join("no-notes");
+        std::fs::create_dir_all(&empty)?;
+        std::fs::write(
+            empty.join("deck.yaml"),
+            "format: open-deck\nid: example/empty\ntitle: Empty\n",
+        )?;
+        shoot(&mut cx, "import-no-note-file", &move |a, w, cx| {
+            a.navigate(Route::Import(Some(empty.clone())), w, cx)
+        })?;
         // A typed cloze: it answers the cards before it, and undo takes
         // those answers back for the next scheme.
         // Answers run off the main thread: each waits for the executor.
@@ -434,6 +444,27 @@ pub fn run_app(dir: &Path) -> Result<()> {
             a.navigate(Route::Decks, w, cx);
             w.dispatch_action(Box::new(TogglePalette), cx);
         })?;
+        close(&mut cx, handle);
+    }
+
+    // The window instead of the account when it cannot open.
+    for dark in [false, true] {
+        cx.update(|cx| AppTheme::set(dark, cx));
+        let message = format!(
+            "{} is damaged. Quit Inza, move it away together with the -wal and -shm files beside it, and open Inza again: signing in brings back what this computer synced. Changes that were not synced stay in the moved file.",
+            tmp.join("account/inza.sqlite").display()
+        );
+        let handle = open(&mut cx, 760.0, 420.0, move |_, cx| {
+            cx.new(|_| crate::screens::startup::StartupError {
+                message,
+                dir: Some(std::path::PathBuf::from("/tmp")),
+            })
+        })?;
+        settle(&mut cx, handle)?;
+        let scheme = if dark { "dark" } else { "light" };
+        cx.capture_screenshot(handle)?
+            .save(out.join(format!("startup-error__{scheme}.png")))?;
+        count += 1;
         close(&mut cx, handle);
     }
 

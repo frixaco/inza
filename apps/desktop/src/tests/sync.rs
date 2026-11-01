@@ -30,12 +30,17 @@ type Reply = (u16, Vec<(&'static str, String)>, String);
 /// A tiny HTTP/1.1 server: one request per connection, answered by
 /// `handler(method, path)`. It runs until the test process ends.
 fn serve(handler: impl Fn(&str, &str) -> Reply + Send + 'static) -> String {
+    serve_auth(move |method, path, _| handler(method, path))
+}
+
+/// [`serve`] with the request's `Authorization` header.
+fn serve_auth(handler: impl Fn(&str, &str, &str) -> Reply + Send + 'static) -> String {
     let listener = listen();
     let url = format!("http://{}", listener.local_addr().unwrap());
     std::thread::spawn(move || {
         for stream in listener.incoming().flatten() {
-            if let Some((method, path)) = read_request(&stream) {
-                let (status, headers, body) = handler(&method, &path);
+            if let Some((method, path, auth)) = read_request(&stream) {
+                let (status, headers, body) = handler(&method, &path, &auth);
                 let mut head = format!(
                     "HTTP/1.1 {status} X\r\ncontent-length: {}\r\nconnection: close\r\n",
                     body.len()
@@ -51,26 +56,30 @@ fn serve(handler: impl Fn(&str, &str) -> Reply + Send + 'static) -> String {
     url
 }
 
-fn read_request(stream: &TcpStream) -> Option<(String, String)> {
+fn read_request(stream: &TcpStream) -> Option<(String, String, String)> {
     let mut r = BufReader::new(stream);
     let mut line = String::new();
     r.read_line(&mut line).ok()?;
     let mut it = line.split_whitespace();
     let (method, path) = (it.next()?.to_string(), it.next()?.to_string());
-    let mut len = 0;
+    let (mut len, mut auth) = (0, String::new());
     loop {
         let mut h = String::new();
         r.read_line(&mut h).ok()?;
         if h.trim().is_empty() {
             break;
         }
-        if let Some(v) = h.to_ascii_lowercase().strip_prefix("content-length:") {
+        let lower = h.to_ascii_lowercase();
+        if let Some(v) = lower.strip_prefix("content-length:") {
             len = v.trim().parse().unwrap_or(0);
+        }
+        if lower.starts_with("authorization:") {
+            auth = h["authorization:".len()..].trim().to_string();
         }
     }
     let mut body = vec![0; len];
     r.read_exact(&mut body).ok()?;
-    Some((method, path))
+    Some((method, path, auth))
 }
 
 fn json(v: serde_json::Value) -> Reply {
@@ -338,4 +347,87 @@ fn the_app_ignores_events_of_a_cancelled_sign_in(cx: &mut TestAppContext) {
         assert_eq!(crate::app::sync_badge(s).0, "Synced");
         assert!(s.sync_status.error.is_none());
     });
+}
+
+/// The learner signs out while a token refresh waits for the issuer: the
+/// refreshed token is not kept, so the sign-out holds, also on disk.
+#[test]
+fn a_sign_out_during_a_token_refresh_holds() {
+    let (go, wait) = std::sync::mpsc::channel::<()>();
+    let wait = Mutex::new(wait);
+    let asked = Arc::new(AtomicBool::new(false));
+    let a = asked.clone();
+    let url = serve(move |_, path| {
+        if path != "/token" {
+            return (404, vec![], String::new());
+        }
+        a.store(true, Ordering::SeqCst);
+        let _ = wait.lock().unwrap().recv_timeout(Duration::from_secs(10));
+        json(
+            serde_json::json!({"access_token": "new", "refresh_token": "rt-2", "expires_in": 3600}),
+        )
+    });
+    let dir = TempDir::new();
+    let mut acct = Account::open(dir.0.clone()).unwrap();
+    acct.update(|c| {
+        c.server = Some(url.clone());
+        c.access_token = Some("old".into());
+        c.refresh_token = Some("rt-1".into());
+        c.expires_at = Some(0);
+        c.token_endpoint = Some(format!("{url}/token"));
+        c.client_id = Some("inza-desktop-test".into());
+        Ok(())
+    })
+    .unwrap();
+    let acct = Arc::new(Mutex::new(acct));
+    let refresh = std::thread::spawn({
+        let acct = acct.clone();
+        move || crate::net::access_token(&acct)
+    });
+    let end = Instant::now() + Duration::from_secs(10);
+    while !asked.load(Ordering::SeqCst) {
+        assert!(Instant::now() < end, "no refresh");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    acct.lock()
+        .unwrap()
+        .update(crate::account::Config::sign_out)
+        .unwrap();
+    go.send(()).unwrap();
+    let r = refresh.join().unwrap();
+    assert!(r.is_err(), "{r:?}");
+    assert!(!acct.lock().unwrap().signed_in());
+    assert!(!Account::open(dir.0.clone()).unwrap().signed_in());
+}
+
+/// The server refuses a token that this computer's clock thinks is fresh
+/// (the clock was set back, or the issuer revoked it): with a refresh
+/// token, the worker gets a new token and syncs again, instead of asking
+/// the learner to sign in again.
+#[test]
+fn a_refused_fresh_token_is_refreshed_once() {
+    let url = serve_auth(|_, path, auth| match path {
+        "/token" => json(serde_json::json!({"access_token": "new", "expires_in": 3600})),
+        "/v1/sync" if auth == "Bearer new" => (503, vec![], String::new()),
+        "/v1/sync" => (401, vec![], String::new()),
+        _ => (404, vec![], String::new()),
+    });
+    let dir = TempDir::new();
+    let mut acct = Account::open(dir.0.clone()).unwrap();
+    acct.update(|c| {
+        c.server = Some(url.clone());
+        c.access_token = Some("old".into());
+        c.refresh_token = Some("rt".into());
+        c.expires_at = Some(crate::format::now_ms() / 1000 + 3600);
+        c.token_endpoint = Some(format!("{url}/token"));
+        c.client_id = Some("inza-desktop-test".into());
+        Ok(())
+    })
+    .unwrap();
+    let (_h, mut events) = sync::start(Arc::new(Mutex::new(acct)));
+    let (e, _) = finished(&mut events, 5.0);
+    assert_eq!(e.kind, SyncErrorKind::Failed, "{e:?}");
+    assert!(e.message.contains("503"), "{e:?}");
+    let acct = Account::open(dir.0.clone()).unwrap();
+    assert_eq!(acct.cfg.access_token.as_deref(), Some("new"));
 }

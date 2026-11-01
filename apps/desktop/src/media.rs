@@ -17,10 +17,21 @@ use gpui_kit::RenderImage;
 use inza_core::study::MediaInfo;
 use inza_render::{Card, MediaKind, Section};
 
+/// The longest side a decoded image keeps. A card draws an image at most
+/// about 720 points wide (1440 pixels on a Retina screen); a 48 MP photo
+/// from a phone would hold 190 MB of pixels and a texture of that size.
+pub const MAX_SIDE: u32 = 2048;
+
 /// Decodes PNG, JPEG, WebP, or GIF bytes (first frame) for GPUI, which
-/// wants BGRA.
+/// wants BGRA, at most [`MAX_SIDE`] on its longest side. The painter
+/// sizes images by their natural size from the core, so a smaller decode
+/// draws the same.
 pub fn decode(bytes: &[u8]) -> Option<Arc<RenderImage>> {
-    let mut rgba = image::load_from_memory(bytes).ok()?.into_rgba8();
+    let mut img = image::load_from_memory(bytes).ok()?;
+    if img.width().max(img.height()) > MAX_SIDE {
+        img = img.resize(MAX_SIDE, MAX_SIDE, image::imageops::FilterType::Triangle);
+    }
+    let mut rgba = img.into_rgba8();
     for px in rgba.as_chunks_mut::<4>().0 {
         px.swap(0, 2);
     }
@@ -184,6 +195,25 @@ mod tests {
         assert!(Arc::ptr_eq(&c.get("a").unwrap().unwrap(), &a), "A stayed");
         // B decodes again on its next use.
         assert!(c.get("b").is_none());
+    }
+
+    /// A photo larger than any card decodes at most 2048 pixels on its
+    /// longest side, with its aspect ratio.
+    #[test]
+    fn a_huge_image_decodes_at_most_max_side() {
+        let mut png = Vec::new();
+        image::DynamicImage::new_rgb8(6000, 1500)
+            .write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
+            .unwrap();
+        let s = decode(&png).unwrap().size(0);
+        assert_eq!((s.width.0, s.height.0), (2048, 512));
+        // A small one keeps its size.
+        let mut png = Vec::new();
+        image::DynamicImage::new_rgb8(300, 200)
+            .write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
+            .unwrap();
+        let s = decode(&png).unwrap().size(0);
+        assert_eq!((s.width.0, s.height.0), (300, 200));
     }
 
     /// One image larger than the whole budget still shows.

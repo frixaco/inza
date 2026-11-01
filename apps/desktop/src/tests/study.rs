@@ -493,3 +493,45 @@ fn the_store_opens_while_another_connection_holds_the_write_lock() {
     release.join().unwrap();
     assert!(store.is_ok(), "{:?}", store.err());
 }
+
+/// Another program (a second Inza window, the CLI on this data directory)
+/// changes the account after the learner's answer. The core's undo takes
+/// back the newest change of the database, so Z took back that program's
+/// change and kept the answer. Now Z changes nothing and says why; the
+/// learner's next change can be undone again.
+#[gpui_kit::test]
+fn undo_never_takes_back_another_programs_change(cx: &mut TestAppContext) {
+    let mut h = open_with(cx, &[plain_deck("test/u", "U", "u", 3)]);
+    h.go(Route::Study(None));
+    h.keys("space 3");
+    let (on_screen, _, tally) = h.card();
+    assert_eq!(tally, [0, 0, 1, 0]);
+    let mut other = Account::open(h.dir.0.join("account"))
+        .unwrap()
+        .open_store()
+        .unwrap();
+    let not_shown: Vec<String> = ["test/u:u-000:", "test/u:u-001:", "test/u:u-002:"]
+        .into_iter()
+        .filter(|c| Some(*c) != on_screen.as_deref())
+        .map(str::to_string)
+        .collect();
+    other.suspend(&not_shown[..1], true).unwrap();
+    h.keys("z");
+    let study = h.study();
+    let notice = study.read_with(h.cx, |s, _| s.notice().map(str::to_string));
+    assert!(
+        notice
+            .as_deref()
+            .is_some_and(|n| n.starts_with("Not undone")),
+        "{notice:?}"
+    );
+    assert_eq!(h.suspended(), 1, "the other program's change stays");
+    assert_eq!(h.card(), (on_screen.clone(), false, [0, 0, 1, 0]));
+
+    // The learner's own next answer can be undone.
+    h.keys("space 3");
+    assert_eq!(h.card().2, [0, 0, 2, 0]);
+    h.keys("z");
+    assert_eq!(h.card(), (on_screen, false, [0, 0, 1, 0]));
+    assert_eq!(h.suspended(), 1);
+}
