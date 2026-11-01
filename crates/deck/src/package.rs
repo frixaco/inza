@@ -448,6 +448,11 @@ pub fn read_package(files: &Files) -> Result<Package, Report> {
         None => None,
     };
 
+    // §1: `notes/` holds one or more `.yaml` files. (A file with another
+    // extension has its own problem below.)
+    if !rel.keys().any(|k| k.starts_with("notes/")) {
+        problems.push(no_note_file());
+    }
     let mut note_files = Vec::new();
     let mut seen: HashMap<String, (String, Option<yaml::Pos>)> = HashMap::new();
     // BTreeMap order on &str is byte order, which for UTF-8 equals Unicode
@@ -515,6 +520,17 @@ pub fn read_package(files: &Files) -> Result<Package, Report> {
     }
 }
 
+/// A package with no note file: §1 requires one, even for a deck with no
+/// notes.
+fn no_note_file() -> Problem {
+    Problem::new(
+        ErrorCode::PackageNoNoteFile,
+        "The package has no note file. `notes/` holds one or more `.yaml` note files; a deck with no notes has one file with an empty list.",
+    )
+    .file("notes/notes.yaml")
+    .fix("notes: []")
+}
+
 /// Validates a package and returns every problem (empty when valid).
 pub fn check_package(files: &Files) -> Report {
     match read_package(files) {
@@ -533,6 +549,9 @@ pub fn validate_package(package: &Package) -> Report {
             .field(i.path);
         p.fix = i.fix;
         problems.push(p);
+    }
+    if package.note_files.is_empty() {
+        problems.push(no_note_file());
     }
     let mut seen: HashMap<&str, &str> = HashMap::new();
     for file in &package.note_files {
