@@ -12,6 +12,7 @@ import dev.inza.app.ui.contentHtml
 import dev.inza.app.ui.editedNote
 import dev.inza.ffi.AccountStore
 import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import org.junit.After
@@ -28,6 +29,8 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import java.io.File
 import java.nio.file.Files
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.Executors
 
 /**
  * [Core] against the real Rust core (built for this machine): the app's
@@ -133,16 +136,24 @@ class CoreTest {
     @Test
     fun aWriteWhoseScreenGoesAwayStillFinishesAndIsAnnounced() = runBlocking<Unit> {
         val deckId = importSample()
+        // The core's thread is busy with an earlier call, so the write waits for it.
+        val thread = Executors.newSingleThreadExecutor()
+        val busy = CountDownLatch(1)
+        thread.execute { busy.await() }
+        val core = Core(AccountStore.open(File(dir, "inza.sqlite").absolutePath), thread.asCoroutineDispatcher())
         var announced = 0
         core.onLocalChange = { announced++ }
         val revision = core.changes.value
-        // The import screen of a recreated activity: its scope ends while the write runs.
+        // The import screen of a recreated activity: its scope ends before the write starts.
         val screen = launch(start = CoroutineStart.UNDISPATCHED) { core.deleteDeck(deckId) }
         screen.cancel()
+        busy.countDown()
         screen.join()
+        thread.submit { }.get()
         assertTrue(core.decks().none { it.id == deckId })
         assertEquals("sync hears of it", 1, announced)
         assertTrue("screens reload", core.changes.value > revision)
+        thread.shutdown()
     }
 
     @Test

@@ -13,6 +13,9 @@ import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performSemanticsAction
+import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.DpRect
@@ -69,6 +72,13 @@ class FontScaleTest {
         val good = compose.onNodeWithContentDescription("Good, 10mo").getBoundsInRoot()
         assertInside(text("Good"), good)
         assertInside(compose.onAllNodesWithText("10mo", useUnmergedTree = true)[Grade.Good.ordinal].getUnclippedBoundsInRoot(), good)
+        // Not cut off inside its own box either: each text's one line fits the width it got.
+        for (t in listOf("12,345", "learning", "Good", "New")) {
+            val layout = mutableListOf<TextLayoutResult>()
+            compose.onAllNodesWithText(t, useUnmergedTree = true)[0].performSemanticsAction(SemanticsActions.GetTextLayoutResult) { it(layout) }
+            val l = layout.single()
+            assertTrue("$t is cut off: ${l.multiParagraph.maxIntrinsicWidth} px in ${l.size.width}", l.multiParagraph.maxIntrinsicWidth <= l.size.width + 0.5f && !l.didOverflowHeight)
+        }
     }
 
     private fun height(tag: String) = compose.onNodeWithTag(tag).getBoundsInRoot().height.value
