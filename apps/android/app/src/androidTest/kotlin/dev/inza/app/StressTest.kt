@@ -45,7 +45,14 @@ class StressTest {
     @Before
     fun setUp() {
         d.graph.account.signOut()
-        runBlocking { core.decks().forEach { core.deleteDeck(it.id) } }
+        runBlocking {
+            core.decks().forEach { core.deleteDeck(it.id) }
+            // The day starts 12 hours from now: learning cards answered just before a day start
+            // are due tomorrow, and 20 answers would end in "Done for today".
+            val view = core.userSettings()
+            val hour = (java.time.ZonedDateTime.now(java.time.ZoneOffset.UTC).hour + 12) % 24
+            core.setUserSettings(view.copy(settings = view.settings.copy(timezone = "UTC", dayStartHour = hour)))
+        }
     }
 
     private fun <T> timed(label: String, block: () -> T): T {

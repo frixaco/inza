@@ -20,7 +20,14 @@ import androidx.compose.runtime.key
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.lifecycleScope
+import dev.inza.app.core.DAMAGED
+import dev.inza.app.core.UserError
+import dev.inza.app.core.toUserError
 import dev.inza.app.core.userMessage
+import dev.inza.app.ui.START_OVER
+import dev.inza.app.ui.components.Btn
+import dev.inza.app.ui.components.DangerBtn
+import dev.inza.app.ui.components.ButtonRow
 import dev.inza.app.ui.Host
 import dev.inza.app.ui.ImportSource
 import dev.inza.app.ui.InzaApp
@@ -34,6 +41,8 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.io.IOException
+import java.io.OutputStream
 
 class MainActivity : ComponentActivity(), Host {
     /**
@@ -62,27 +71,24 @@ class MainActivity : ComponentActivity(), Host {
     override fun onCreate(savedInstanceState: Bundle?) {
         enableEdgeToEdge()
         super.onCreate(savedInstanceState)
-        val graph = this.graph.getOrElse { e ->
-            setContent { Unavailable(e.userMessage()) }
-            return
-        }
         pendingExport = savedInstanceState?.getStringArray(EXPORT)
-        val nav = graph.nav
-        when {
-            // A new start: the deck list.
-            savedInstanceState == null -> nav.reset()
-            // The process was killed in the background: the saved screens.
-            nav.stack.size == 1 -> savedInstanceState.getStringArrayList(ROUTES)?.let(nav::restore)
-            // Else the activity was recreated in this process: the graph kept the screens.
+        graph.getOrNull()?.nav?.let { nav ->
+            when {
+                // A new start: the deck list.
+                savedInstanceState == null -> nav.reset()
+                // The process was killed in the background: the saved screens.
+                nav.stack.size == 1 -> savedInstanceState.getStringArrayList(ROUTES)?.let(nav::restore)
+                // Else the activity was recreated in this process: the graph kept the screens.
+            }
         }
         handleRedirect(intent)
         val app = application as InzaApplication
         setContent {
-            // A sign-in to another account opens its database in a new graph.
+            // A sign-in to another account opens its database in a new graph; so does a database that opens on a later try.
             val current = app.graphs.collectAsState().value ?: return@setContent
             current.fold(
                 onSuccess = { g -> key(g) { InzaApp(g, this, notices) } },
-                onFailure = { Unavailable(it.userMessage()) },
+                onFailure = { Unavailable(it.toUserError(), app::reopen, app::startOver) },
             )
         }
     }
@@ -141,7 +147,11 @@ class MainActivity : ComponentActivity(), Host {
         graph.scope.launch {
             notices.value = try {
                 val bytes = graph.core.exportZip(deckId, personal)
-                withContext(Dispatchers.IO) { resolver.openOutputStream(uri)!!.use { it.write(bytes) } }
+                withContext(Dispatchers.IO) {
+                    writeWhole(bytes, { resolver.openOutputStream(uri, "wt") ?: throw IOException("The file could not be opened.") }) {
+                        resolver.delete(uri, null, null)
+                    }
+                }
                 Notice("Exported $title.")
             } catch (e: Exception) {
                 Notice("Could not export $title: ${e.userMessage()}")
@@ -163,17 +173,43 @@ class MainActivity : ComponentActivity(), Host {
     }
 }
 
+/**
+ * Writes [bytes] to a stream from [open]. When the write fails (a full disk,
+ * a provider that goes away), [delete] removes the file, so no cut ZIP that
+ * looks like a package stays behind.
+ */
+internal fun writeWhole(bytes: ByteArray, open: () -> OutputStream, delete: () -> Unit) {
+    try {
+        open().use { it.write(bytes) }
+    } catch (e: Exception) {
+        runCatching(delete)
+        throw e
+    }
+}
+
 private const val ROUTES = "routes"
 private const val EXPORT = "export"
 
-/** Shown when the account cannot be opened: the native core did not load, or the database is broken. */
+/**
+ * Shown when the account cannot be opened: the native core did not load, the
+ * disk is full, or the database is damaged. The learner can try again (a
+ * return to the app also does), and start over with an empty database when
+ * it is damaged.
+ */
 @androidx.compose.runtime.Composable
-private fun Unavailable(message: String) {
+private fun Unavailable(error: UserError, retry: () -> Unit, startOver: () -> Unit) {
     InzaTheme(isSystemInDarkTheme()) {
         val c = LocalInzaColors.current
         androidx.compose.foundation.layout.Column(Modifier.fillMaxSize().background(c.bg).safeDrawingPadding().padding(24.dp)) {
             T("Inza cannot open your account", Type.heading, c.ink)
-            T(message, Type.small, c.againInk, Modifier.padding(top = 8.dp))
+            T(error.message, Type.small, c.againInk, Modifier.padding(top = 8.dp))
+            if (error.kind == DAMAGED) {
+                T(START_OVER, Type.small, c.ink2, Modifier.padding(top = 8.dp))
+            }
+            ButtonRow(Modifier.padding(top = 16.dp)) {
+                Btn("Try again", retry)
+                if (error.kind == DAMAGED) DangerBtn("Start over", "Start over with an empty account?", startOver)
+            }
         }
     }
 }

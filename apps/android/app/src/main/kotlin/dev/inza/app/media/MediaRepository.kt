@@ -66,8 +66,14 @@ class MediaRepository(
         val bytes = bytes(info) ?: return null
         return withContext(Dispatchers.IO) {
             val partial = File(dir, file.name + ".part")
-            partial.writeBytes(bytes)
-            if (partial.renameTo(file)) file else null
+            // A full disk keeps the placeholder; it must not end the app (playback runs in the app's scope).
+            try {
+                partial.writeBytes(bytes)
+                if (partial.renameTo(file)) file else null
+            } catch (e: java.io.IOException) {
+                partial.delete()
+                null
+            }
         }
     }
 }

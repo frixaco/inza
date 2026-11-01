@@ -3,6 +3,7 @@ package dev.inza.app
 import android.os.Process
 import android.os.StatFs
 import android.util.Log
+import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
 import androidx.compose.ui.test.performClick
@@ -10,10 +11,13 @@ import androidx.test.espresso.intent.Intents
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import dev.inza.app.core.AppJson
 import dev.inza.app.core.ImportChoices
+import dev.inza.app.core.STORAGE_FULL
 import dev.inza.app.core.SearchQuery
+import dev.inza.app.core.toUserError
 import dev.inza.app.sync.OkHttpTransport
 import dev.inza.app.sync.SyncController
 import dev.inza.app.sync.SyncOutcome
+import dev.inza.app.ui.Route
 import dev.inza.app.ui.syncLine
 import dev.inza.ffi.AccountStore
 import kotlinx.coroutines.runBlocking
@@ -281,6 +285,7 @@ class FaultTest {
         val failed = runCatching { runBlocking { core.applyImport(core.prepareImport(file.absolutePath), ImportChoices()) } }
         Log.i("InzaFault", "import on a full disk: $failed")
         assertTrue("a full disk fails the import", failed.isFailure)
+        assertEquals("the learner reads that the device is full", STORAGE_FULL, failed.exceptionOrNull()!!.toUserError().kind)
         assertTrue("nothing half-imported", runBlocking { core.decks() }.none { it.packageId == id || it.id == id })
         d.shell("rm -f /data/local/tmp/inza-fill")
         d.until("space back", 60_000) { StatFs(d.instrumentation.targetContext.filesDir.path).availableBytes > (100 shl 20) }
@@ -296,8 +301,11 @@ class FaultTest {
         d.importStart(d.generatedPackage(id, "Recreated", 20_000))
         d.waitFor("Importing Recreated", 60_000)
         compose.activityRule.scenario.recreate()
-        // The import finishes in its transaction, the deck list shows it, and its change syncs.
-        compose.waitUntil(120_000) { compose.onAllNodes(hasText("Recreated")).fetchSemanticsNodes().isNotEmpty() }
+        // The import finishes in its transaction, the screen closes (it does not read the package
+        // again and offer Apply a second time), the deck list shows it, and its change syncs.
+        compose.waitUntil(120_000) { graph.nav.top == Route.Home }
+        assertTrue("no second preview", compose.onAllNodes(hasTestTag("apply")).fetchSemanticsNodes().isEmpty())
+        compose.waitUntil(60_000) { compose.onAllNodes(hasText("Recreated")).fetchSemanticsNodes().isNotEmpty() }
         val deck = runBlocking { core.decks() }.first { it.packageId == id || it.id == id }.id
         assertEquals(20_000, localCards(deck))
         d.until("the import reached the server", 900_000) { d.settledAfter(changedAt) }

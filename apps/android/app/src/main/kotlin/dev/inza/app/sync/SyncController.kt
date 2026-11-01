@@ -6,6 +6,8 @@ import dev.inza.app.account.SignIn
 import dev.inza.app.core.AppJson
 import dev.inza.app.core.Core
 import dev.inza.app.core.MediaSyncReport
+import dev.inza.app.core.STORAGE_FULL
+import dev.inza.app.core.toUserError
 import dev.inza.app.core.userMessage
 import dev.inza.ffi.AccountStoreInterface
 import dev.inza.ffi.InzaException
@@ -267,12 +269,12 @@ class SyncController(
 
     /** Why a sync failed on this device rather than on the network: a database busy with a long write, or a full disk. */
     private fun localProblem(e: InzaException): String {
-        val message = e.userMessage()
-        val m = message.lowercase()
+        val error = e.toUserError()
+        val m = error.message.lowercase()
         return when {
-            "full" in m -> "This device is out of storage space."
+            error.kind == STORAGE_FULL -> "This device is out of storage space."
             "locked" in m || "busy" in m -> "Waiting for this device to finish saving."
-            else -> "Sync failed on this device: $message"
+            else -> "Sync failed on this device: ${error.message}"
         }
     }
 

@@ -31,12 +31,31 @@ private data class ErrorJson(val kind: String = "error", val message: String = "
 /** An error for the learner: what went wrong and, for a deck, each problem. */
 data class UserError(val kind: String, val message: String, val problems: List<Problem> = emptyList())
 
+/** [UserError.kind] of a write that found no space on this device: SQLite's or the platform's message. */
+const val STORAGE_FULL = "storage_full"
+
+/** [UserError.kind] of an account database that is not a database or has malformed pages. */
+const val DAMAGED = "damaged"
+
+private fun String.saysDiskFull() = lowercase().let { "disk is full" in it || "no space left" in it || "enospc" in it }
+
 /** The core's own message (not the binding's debug text), or the platform's. */
 fun Throwable.toUserError(): UserError = when (this) {
     is InzaException.Failed -> {
         val parsed = runCatching { AppJson.decodeFromString(ErrorJson.serializer(), json) }.getOrNull()
-        UserError(kind, parsed?.message?.ifBlank { null } ?: detail, parsed?.problems.orEmpty())
+        val message = parsed?.message?.ifBlank { null } ?: detail
+        // SQLite's text ("sqlite: database or disk is full") says nothing to the learner. It comes as
+        // kind storage from the core and as kind sync from the event log under it (an import's commit).
+        val sqlite = kind == "storage" || (kind == "sync" && "sqlite:" in message)
+        when {
+            sqlite && message.saysDiskFull() -> UserError(STORAGE_FULL, DISK_FULL)
+            sqlite && ("not a database" in message || "malformed" in message) ->
+                UserError(DAMAGED, "The account's database on this device is damaged.")
+            else -> UserError(kind, message, parsed?.problems.orEmpty())
+        }
     }
+    // A full disk while copying a package or media: not the network's fault.
+    is IOException if message.orEmpty().saysDiskFull() -> UserError(STORAGE_FULL, DISK_FULL)
     // The platform's messages ("Failed to connect to /10.0.2.2:8080") are for developers.
     is java.net.ConnectException, is java.net.UnknownHostException, is java.net.SocketTimeoutException, is java.net.NoRouteToHostException ->
         UserError("network", "The server cannot be reached. Check its address and the network.")
@@ -46,3 +65,5 @@ fun Throwable.toUserError(): UserError = when (this) {
 }
 
 fun Throwable.userMessage(): String = toUserError().message
+
+private const val DISK_FULL = "This device is out of storage space. Free some space and try again."
