@@ -517,6 +517,41 @@ INSERT INTO core_undo SELECT * FROM core_undo_old; DROP TABLE core_undo_old; COM
         Ok(true)
     }
 
+    /// The size of a local blob.
+    pub(crate) fn media_size(&self, sha: &[u8]) -> Result<Option<u64>> {
+        Ok(self
+            .device
+            .connection()
+            .query_row(
+                "SELECT length(bytes) FROM core_media WHERE sha256=?1",
+                params![sha],
+                |r| r.get::<_, i64>(0),
+            )
+            .optional()?
+            .map(|n| n as u64))
+    }
+
+    /// Bytes `lo..hi` of a local blob (a part of an upload), read without
+    /// the rest of it.
+    pub(crate) fn media_range(&self, sha: &[u8], lo: u64, hi: u64) -> Result<Option<Vec<u8>>> {
+        let c = self.device.connection();
+        let row: Option<i64> = c
+            .query_row(
+                "SELECT rowid FROM core_media WHERE sha256=?1",
+                params![sha],
+                |r| r.get(0),
+            )
+            .optional()?;
+        let Some(row) = row else {
+            return Ok(None);
+        };
+        let blob = c.blob_open(rusqlite::MAIN_DB, "core_media", "bytes", row, true)?;
+        let hi = hi.min(blob.len() as u64);
+        let mut buf = vec![0; hi.saturating_sub(lo) as usize];
+        blob.read_at_exact(&mut buf, lo as usize)?;
+        Ok(Some(buf))
+    }
+
     /// The bytes of a blob, if this device has them.
     pub fn get_media(&self, sha256: &str) -> Result<Option<Vec<u8>>> {
         let Some(h) = codec::unhex(sha256) else {
