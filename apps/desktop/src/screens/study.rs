@@ -335,8 +335,9 @@ impl StudyView {
             self.wait = None;
             self.keys.clear();
         }
+        let ours = self.state.read(cx).undo_is_ours();
         let shown = read.map(|(counts, front, undo)| {
-            self.undo_label = undo;
+            self.undo_label = undo.filter(|_| ours);
             let images = self.state.update(cx, |state, cx| {
                 front
                     .as_ref()
@@ -638,6 +639,18 @@ impl StudyView {
     pub fn undo(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.hold(Key::Undo) {
             return;
+        }
+        if !self.state.read(cx).undo_is_ours() {
+            self.undo_label = None;
+            let theirs = self.state.read(cx).store().undo_label();
+            if !matches!(theirs, Ok(Some(_))) {
+                return;
+            }
+            self.notice = Some(
+                "Not undone: another program changed this account after your last change here, and undo takes back the newest change."
+                    .into(),
+            );
+            return cx.notify();
         }
         let r = self.state.read(cx).store().undo();
         match r {
