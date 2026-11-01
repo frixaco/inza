@@ -89,7 +89,7 @@ impl SettingsView {
                     u.settings.timezone = tz;
                     s.set_user_settings(&u)
                 })
-                .map_err(|e| format!("Inza could not save the study day: {e}"))
+                .map_err(|e| self.state.read(cx).problem("save the study day", &e))
         })();
         if r.is_ok() {
             self.state.update(cx, |s, cx| s.changed(cx));

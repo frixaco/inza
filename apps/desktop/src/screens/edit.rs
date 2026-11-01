@@ -269,7 +269,7 @@ impl EditView {
                 self.saved = true;
                 self.state.update(cx, |s, cx| s.changed(cx));
             }
-            Err(e) => self.error = Some(format!("Inza could not save the note: {e}")),
+            Err(e) => self.error = Some(self.state.read(cx).problem("save the note", &e)),
         }
         cx.notify();
     }

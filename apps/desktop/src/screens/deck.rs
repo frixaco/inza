@@ -180,7 +180,7 @@ impl DeckView {
         let (deck, shared_with, preset) = match r {
             Ok(r) => r,
             Err(e) => {
-                self.error = Some(format!("Inza could not open the deck: {e}"));
+                self.error = Some(self.state.read(cx).problem("open the deck", &e));
                 return cx.notify();
             }
         };
@@ -247,7 +247,7 @@ impl DeckView {
                 .read(cx)
                 .store()
                 .set_preset(&p)
-                .map_err(|e| format!("Inza could not save the options: {e}"))
+                .map_err(|e| self.state.read(cx).problem("save the options", &e))
         });
         match r {
             Ok(()) => {
@@ -280,7 +280,11 @@ impl DeckView {
                         },
                     )
                 })
-                .map_err(|e| format!("Inza could not give the deck its own options: {e}"))
+                .map_err(|e| {
+                    self.state
+                        .read(cx)
+                        .problem("give the deck its own options", &e)
+                })
         });
         match r {
             Ok(()) => {

@@ -225,13 +225,7 @@ impl AppState {
                 self.overview = o;
                 self.error = None;
             }
-            Err(e) => {
-                let path = self.account().store_path();
-                self.error = Some(
-                    crate::account::storage_problem(&e, &path)
-                        .unwrap_or_else(|| format!("Inza could not read the decks: {e}")),
-                );
-            }
+            Err(e) => self.error = Some(self.problem("read the decks", &e)),
         }
         if self.sync.is_some() {
             crate::status::set_due(self.overview.due());
@@ -251,6 +245,15 @@ impl AppState {
     /// takes back the learner's own change.
     pub fn undo_is_ours(&self) -> bool {
         self.undo_mark.is_some() && self.next_seq() == self.undo_mark
+    }
+
+    /// What the learner reads when a database call fails: what to do
+    /// about a problem only they can fix (another program holds the
+    /// database, the disk is full), else what failed and why. `doing`
+    /// completes "Inza could not …".
+    pub fn problem(&self, doing: &str, e: &inza_core::Error) -> String {
+        crate::account::storage_problem(e, &self.account().store_path())
+            .unwrap_or_else(|| format!("Inza could not {doing}: {e}"))
     }
 
     /// A local change was written: refresh the numbers and sync soon
