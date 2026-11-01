@@ -133,7 +133,8 @@ pub fn call(s: &mut Store, op: &str, a: &Value) -> Result<Value> {
             out(s.answer(
                 &arg::<String>(a, "card")?,
                 grade,
-                opt(a, "duration_ms")?,
+                // A negative duration counts as 0, as in `Store::answer`.
+                opt::<i64>(a, "duration_ms")?.clamp(0, i32::MAX.into()) as u32,
                 &filter()?,
             )?)
         }

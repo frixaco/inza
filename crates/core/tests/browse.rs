@@ -220,6 +220,25 @@ fn stats_count_cards_and_todays_reviews() {
     assert_eq!(s.stats(&deck_filter("me/b"), 7).unwrap().reviews_today, 0);
 }
 
+/// A binding passes a negative duration as a wrapped `u32` (-5 becomes
+/// about 4.29e9 ms); it counts as 0. A duration past one day counts as one
+/// day.
+#[test]
+fn answer_durations_are_clamped() {
+    let (mut s, _clock) = new_store();
+    s.create_deck(Some("me/d"), "D").unwrap();
+    for id in ["a", "b", "c"] {
+        s.create_note("me/d", basic(id, id, "x"), &Default::default())
+            .unwrap();
+    }
+    let f = Default::default();
+    s.answer("me/d:a:", Grade::Good, -5i32 as u32, &f).unwrap();
+    s.answer("me/d:b:", Grade::Good, 2_500, &f).unwrap();
+    s.answer("me/d:c:", Grade::Good, 30 * 3600 * 1000, &f).unwrap();
+    let st = s.stats(&deck_filter("me/d"), 7).unwrap();
+    assert_eq!(st.time_today_ms, 2_500 + 24 * 3600 * 1000);
+}
+
 #[test]
 fn card_history_is_oldest_first_with_the_schedule_after_each_answer() {
     let (mut s, clock) = new_store();

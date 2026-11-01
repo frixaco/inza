@@ -354,6 +354,8 @@ impl Store {
     /// Answers a card: one `review` event with the schedule before and after
     /// it, plus the leech tag or suspension, in one commit (DECK §11 Review
     /// history). Undo with [`Store::undo`].
+    ///
+    /// `duration_ms` is clamped ([`clamp_duration`]).
     pub fn answer(
         &mut self,
         card_id: &str,
@@ -361,6 +363,7 @@ impl Store {
         duration_ms: u32,
         filter: &StudyFilter,
     ) -> Result<AnswerResult> {
+        let duration_ms = clamp_duration(duration_ms);
         // Read the card in the write transaction: another process (a
         // second CLI run, an app) that answers the same card commits
         // before this read or waits for this commit, so each answer starts
@@ -603,4 +606,19 @@ pub(crate) fn queue_cards<'a>(ix: &'a StudyIndex, req: &QueueRequest) -> Vec<&'a
 /// Compares a typed answer with the expected one (DECK §8 Typed answers).
 pub fn compare_typed(typed: &str, expected: &str) -> render::TypedComparison {
     render::compare_typed(typed, expected)
+}
+
+/// The longest answer duration that an answer records: one day.
+pub const MAX_ANSWER_MS: u32 = 24 * 3600 * 1000;
+
+/// The duration that [`Store::answer`] records. A binding passes a
+/// negative number from its platform as a `u32` that wrapped (`-5` becomes
+/// 4 294 967 291): any value above `i32::MAX` is such a number and counts
+/// as 0. Other values are capped at [`MAX_ANSWER_MS`].
+pub fn clamp_duration(duration_ms: u32) -> u32 {
+    if duration_ms > i32::MAX as u32 {
+        0
+    } else {
+        duration_ms.min(MAX_ANSWER_MS)
+    }
 }
