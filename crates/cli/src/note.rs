@@ -2,6 +2,7 @@
 
 use std::collections::BTreeMap;
 
+use inza_core::render_map::plain_text;
 use inza_core::{CardChanges, CardRecordView, NoteQuery, NoteView, RecordStatus, deck as format};
 use serde::Serialize;
 use serde_json::json;
@@ -235,7 +236,7 @@ fn note_table(notes: &[NoteView], offset: u32, total: usize, a: Ansi) -> String 
 fn summary(n: &format::Note) -> String {
     let content = |c: &format::Content| {
         let html: Vec<&str> = c.iter().filter_map(|p| p.html.as_deref()).collect();
-        plain(&html.join(" "))
+        plain_text(&html.join(" "))
     };
     match &n.body {
         format::NoteBody::PromptResponse(p) => content(&p.prompt),
@@ -245,37 +246,6 @@ fn summary(n: &format::Note) -> String {
             None => format!("[image: {}]", o.image.alt),
         },
     }
-}
-
-/// HTML as one line of text: tags removed, the common entities decoded,
-/// whitespace collapsed.
-fn plain(html: &str) -> String {
-    let mut out = String::new();
-    let mut in_tag = false;
-    for c in html.chars() {
-        match c {
-            '<' => in_tag = true,
-            '>' if in_tag => in_tag = false,
-            c if !in_tag => out.push(c),
-            _ => {}
-        }
-    }
-    if out.contains('&') {
-        out = out
-            .replace("&lt;", "<")
-            .replace("&gt;", ">")
-            .replace("&quot;", "\"")
-            .replace("&nbsp;", " ")
-            .replace("&amp;", "&");
-    }
-    let mut one = String::with_capacity(out.len());
-    for w in out.split_whitespace() {
-        if !one.is_empty() {
-            one.push(' ');
-        }
-        one.push_str(w);
-    }
-    one
 }
 
 // ---- tags ----
@@ -343,9 +313,13 @@ mod tests {
 
     #[test]
     fn summaries_are_plain_text() {
-        assert_eq!(
-            plain("<p>Does <code>&amp;mut</code>\n work?</p>"),
-            "Does &mut work?"
-        );
+        let n = crate::note_input::Source {
+            text: "{id: x, type: prompt_response, prompt: [{html: '<p>Does <code>&amp;mut</code>  work?</p><p>Yes</p>'}, {html: no}], answer: A}".into(),
+            name: "test".into(),
+            dir: ".".into(),
+        }
+        .parse()
+        .unwrap();
+        assert_eq!(summary(&n), "Does &mut work? Yes no");
     }
 }
