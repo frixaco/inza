@@ -812,6 +812,32 @@ fn protocol_checks() {
     assert!(a.commit(vec![big], false).is_err());
 }
 
+/// A server write whose `finish` step refuses leaves nothing: no event and
+/// no `seq`. The next write takes the same event ID and `seq`.
+#[test]
+fn a_server_write_that_finish_refuses_rolls_back() {
+    let mut s = server();
+    let r = s
+        .write_with(&acct(), vec![create_body("x")], false, T0, |tx, out| {
+            assert_eq!(out.len(), 1);
+            assert!(tx.account()?.head_seq >= 1);
+            Ok(Err::<(), _>("refused"))
+        })
+        .unwrap();
+    assert_eq!(r, Err("refused"));
+    assert_eq!(s.store.account_row(&acct()).head_seq, 0);
+    assert!(s.store.events(&acct()).is_empty());
+    let dev = server_device_id(&acct());
+    let (out, head) = s
+        .write_with(&acct(), vec![create_body("x")], false, T0, |tx, _| {
+            Ok(Ok::<_, ()>(tx.account()?.head_seq))
+        })
+        .unwrap()
+        .unwrap();
+    assert_eq!((out[0].0, head), (EventId::new(dev, 1), 1));
+    assert_eq!(s.store.events(&acct()).len(), 1);
+}
+
 /// A record created and then changed before any sync: the later events name
 /// the create by its event ID (a local-view version). The server must match
 /// it, in one batch, across batches, and inside a group.

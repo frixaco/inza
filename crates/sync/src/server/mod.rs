@@ -118,6 +118,9 @@ impl From<rusqlite::Error> for ServerError {
 
 type SResult<T> = std::result::Result<T, ServerError>;
 
+/// The events of a server write with their outcomes ([`Server::write`]).
+pub type Written = Vec<(EventId, Outcome)>;
+
 /// The reserved device ID of the server for an account (§3).
 pub fn server_device_id(account: &AccountId) -> DeviceId {
     let h = blake3_hash(format!("inza-server-device:{}", account.0).as_bytes());
@@ -736,7 +739,26 @@ impl<S: ServerStore> Server<S> {
         bodies: Vec<Body>,
         group: bool,
         now: i64,
-    ) -> SResult<Vec<(EventId, Outcome)>> {
+    ) -> SResult<Written> {
+        let finish = |_: &mut S::Tx<'_>, _: &[_]| Ok(Ok::<_, std::convert::Infallible>(()));
+        let Ok((out, ())) = self.write_with(account, bodies, group, now, finish)?;
+        Ok(out)
+    }
+
+    /// [`Server::write`], with `finish` in the same transaction just before
+    /// the commit. `finish` gets the outcomes and writes the rows that the
+    /// caller keeps next to the events (an undo log, idempotency results),
+    /// so they commit together with the events or not at all. When
+    /// `finish` returns `Err(r)`, the whole write rolls back and this
+    /// returns `Ok(Err(r))`.
+    pub fn write_with<T, R>(
+        &mut self,
+        account: &AccountId,
+        bodies: Vec<Body>,
+        group: bool,
+        now: i64,
+        finish: impl FnOnce(&mut S::Tx<'_>, &[(EventId, Outcome)]) -> SResult<Result<T, R>>,
+    ) -> SResult<Result<(Written, T), R>> {
         for b in &bodies {
             let k = b.kind();
             if !self
@@ -781,7 +803,6 @@ impl<S: ServerStore> Server<S> {
         let allowed = BTreeSet::from([dev]);
         let results = process_batch(&hooks, &self.cfg, &mut tx, &mut row, &batch, &allowed, now)?;
         tx.put_account(&row)?;
-        tx.commit()?;
         let mut out = Vec::new();
         for (id, r) in results {
             match r {
@@ -793,7 +814,13 @@ impl<S: ServerStore> Server<S> {
                 }
             }
         }
-        Ok(out)
+        // Dropping the transaction rolls it back.
+        let t = match finish(&mut tx, &out)? {
+            Ok(t) => t,
+            Err(r) => return Ok(Err(r)),
+        };
+        tx.commit()?;
+        Ok(Ok((out, t)))
     }
 
     /// The current epoch, with the account moved to it first. After a
