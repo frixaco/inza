@@ -108,6 +108,9 @@ pub fn storage(e: &rusqlite::Error) -> Error {
         Some(C::NotADatabase) => {
             "inza.sqlite in the profile directory is not an inza store: move it away, or use another --profile".to_string()
         }
+        Some(C::DatabaseCorrupt) => {
+            "inza.sqlite in the profile directory is damaged: move it away (with its -wal and -shm files); then `inza sync` gets back what this profile synced, and changes that were not synced stay in the moved file".to_string()
+        }
         _ => format!("sqlite: {e}"),
     };
     Error::new("storage", message)

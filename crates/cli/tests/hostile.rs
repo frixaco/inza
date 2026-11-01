@@ -379,3 +379,18 @@ fn a_note_file_or_stdin_larger_than_a_package_file_is_refused() {
     assert!(m.contains("larger than 100 MiB"), "{m}");
     assert_eq!(e.ok(&["note", "list", "me/h"]), serde_json::json!([]));
 }
+
+#[test]
+fn a_damaged_store_says_what_to_do() {
+    let e = Env::new();
+    package(&e, "pkg");
+    e.ok(&["deck", "import", "pkg", "--yes"]);
+    // Two pages in the middle of the file, overwritten.
+    let path = e.profile_dir("profile").join("inza.sqlite");
+    let mut b = std::fs::read(&path).unwrap();
+    assert!(b.len() > 6 * 4096, "{}", b.len());
+    b[3 * 4096..5 * 4096].fill(0x5a);
+    std::fs::write(&path, b).unwrap();
+    let m = e.err(&["card", "list"], "storage");
+    assert!(m.contains("damaged") && m.contains("inza sync"), "{m}");
+}
