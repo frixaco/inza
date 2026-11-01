@@ -137,7 +137,11 @@ class EndToEndTest {
         // Autoplay (on by default) plays the front's video, and moves on when it ends (2 s).
         val playback = graph.playback
         compose.waitUntil(10_000) { playback.playing.value != null }
+        val started = System.currentTimeMillis()
         compose.waitUntil(10_000) { playback.playing.value == null }
+        // Played to its end, not stopped early (PlaybackTest covers the limits for a video that never ends).
+        val played = System.currentTimeMillis() - started
+        assertTrue("played $played ms of a 2 s video", played >= 1_800)
         // The system's screenshot: a Compose capture leaves out the video's surface.
         d.save(instrumentation.uiAutomation.takeScreenshot()!!, "video-card")
     }

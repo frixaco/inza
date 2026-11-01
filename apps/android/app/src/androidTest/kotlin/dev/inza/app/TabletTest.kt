@@ -7,6 +7,7 @@ import androidx.test.ext.junit.runners.AndroidJUnit4
 import dev.inza.app.core.ImportChoices
 import kotlinx.coroutines.runBlocking
 import org.junit.After
+import org.junit.Assert.assertTrue
 import org.junit.Assume.assumeTrue
 import org.junit.Rule
 import org.junit.Test
@@ -37,7 +38,8 @@ class TabletTest {
         }
         d.waitFor("Tablet deck").performClick()
         d.waitFor("Show answer")
-        assumeTrue(shown("Today"))
+        // Two panes: the deck list stays beside the open deck.
+        assertTrue(shown("Today"))
 
         // Half the width, as in split screen: one pane, and it keeps the open deck.
         d.shell("wm size ${metrics.widthPixels / 2}x${metrics.heightPixels}")
