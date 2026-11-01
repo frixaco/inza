@@ -102,29 +102,49 @@ impl PreparedPackage {
     }
 }
 
-/// Prepare an import from ZIP bytes.
+/// Prepare an import from ZIP bytes. Assets stay compressed in the ZIP
+/// until `applyImport`.
 #[wasm_bindgen(js_name = prepareImportZip)]
-pub fn prepare_import_zip(bytes: &[u8]) -> R<PreparedPackage> {
+pub fn prepare_import_zip(bytes: Vec<u8>) -> R<PreparedPackage> {
     Ok(PreparedPackage {
-        inner: import::prepare_zip(bytes).map_err(err)?,
+        inner: import::prepare_zip_bytes(bytes).map_err(err)?,
     })
 }
 
+/// The largest file a package may hold, in bytes (`MAX_FILE_BYTES`).
+#[wasm_bindgen(js_name = maxFileBytes)]
+pub fn max_file_bytes() -> f64 {
+    inza_core::deck::MAX_FILE_BYTES as f64
+}
+
+/// The largest total size of an unpacked package, in bytes
+/// (`MAX_PACKAGE_BYTES`).
+#[wasm_bindgen(js_name = maxPackageBytes)]
+pub fn max_package_bytes() -> f64 {
+    inza_core::deck::MAX_PACKAGE_BYTES as f64
+}
+
 /// Prepare an import from package files: an object of package-relative
-/// path → `Uint8Array` (for example from a directory picker).
+/// path → `Uint8Array` (for example from a directory picker). The package
+/// has the size limits of a ZIP (`maxFileBytes`, `maxPackageBytes`),
+/// checked before any file is copied in.
 #[wasm_bindgen(js_name = prepareImportFiles)]
 pub fn prepare_import_files(files: &Object) -> R<PreparedPackage> {
-    let mut map = inza_core::deck::Files::new();
+    let mut entries = Vec::new();
     for e in Object::entries(files).iter() {
         let pair = js_sys::Array::from(&e);
         let path = pair
             .get(0)
             .as_string()
             .ok_or_else(|| invalid("file paths are strings"))?;
-        map.insert(path, Uint8Array::new(&pair.get(1)).to_vec());
+        entries.push((path, Uint8Array::new(&pair.get(1))));
     }
+    entries.sort_by(|a, b| a.0.cmp(&b.0));
+    inza_core::deck::check_sizes(entries.iter().map(|(p, b)| (p.as_str(), u64::from(b.length()))))
+        .map_err(|r| err(inza_core::Error::Deck(r)))?;
+    let map: inza_core::deck::Files = entries.into_iter().map(|(p, b)| (p, b.to_vec())).collect();
     Ok(PreparedPackage {
-        inner: import::prepare(&map).map_err(err)?,
+        inner: import::prepare_files(map).map_err(err)?,
     })
 }
 

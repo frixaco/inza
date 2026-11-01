@@ -15,7 +15,6 @@ use crate::Ctx;
 use crate::cli::{DeckCmd, PickArg};
 use crate::error::{Error, Result};
 use crate::output::{Ansi, prompt, stdout_line};
-use crate::package::load_package;
 use crate::text::{count, one_line, short_value, table, truncate};
 
 pub fn run(cx: &mut Ctx, c: DeckCmd) -> Result<ExitCode> {
@@ -171,7 +170,8 @@ fn check(cx: &Ctx, path: &Path) -> ExitCode {
         cards: Option<usize>,
         problems: Vec<format::Problem>,
     }
-    let result = load_package(path).and_then(|files| format::read_package(&files));
+    // Assets are read as a stream, not all into memory.
+    let result = format::scan_path(path).map(|s| s.package);
     let r = match result {
         Ok(p) => Check {
             valid: true,
@@ -247,7 +247,7 @@ fn import_choices(
 }
 
 fn import(cx: &mut Ctx, path: &Path, ch: &ImportChoices, preview_only: bool, yes: bool) -> Result {
-    let prepared = inza_core::import::prepare(&load_package(path)?)?;
+    let prepared = inza_core::import::prepare_path(path)?;
     let mut s = cx.store()?;
     #[derive(Serialize)]
     struct NotApplied<'a> {
@@ -487,7 +487,7 @@ fn export(
         )));
     }
     let s = cx.store()?;
-    let files = s.export_files(deck, &ExportOptions { include_personal })?;
+    let opts = ExportOptions { include_personal };
     // Written next to `out`, then renamed: a full disk or a kill never
     // leaves a part of a package at `out` (a folder with some note files
     // would import as a deck without the others), nor destroys the file
@@ -504,33 +504,47 @@ fn export(
         name.to_string_lossy(),
         std::process::id()
     ));
-    let written = if as_zip {
-        std::fs::write(&tmp, format::files_to_zip(&files))
-    } else {
-        parent
-            .map_or(Ok(()), std::fs::create_dir_all)
-            .and_then(|()| format::write_dir(&tmp, &files))
-            // An empty folder at `out` is replaced.
-            .and_then(|()| match std::fs::remove_dir(out) {
-                Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e),
-                _ => Ok(()),
-            })
-    };
-    if let Err(e) = written.and_then(|()| std::fs::rename(&tmp, out)) {
-        let _ = if as_zip {
-            std::fs::remove_file(&tmp)
+    // Media streams from the store into the package, one chunk at a time.
+    let write = || -> Result<usize, inza_core::Error> {
+        let io = inza_core::Error::Io;
+        let n = if as_zip {
+            let mut w = std::io::BufWriter::new(std::fs::File::create(&tmp).map_err(io)?);
+            let n = s.export_zip_to(deck, &opts, &mut w)?;
+            std::io::Write::flush(&mut w).map_err(io)?;
+            n
         } else {
-            std::fs::remove_dir_all(&tmp)
+            parent.map_or(Ok(()), std::fs::create_dir_all).map_err(io)?;
+            let n = s.export_dir(deck, &opts, &tmp)?;
+            // An empty folder at `out` is replaced.
+            match std::fs::remove_dir(out) {
+                Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(io(e)),
+                _ => n,
+            }
         };
-        return Err(Error::io(out, e));
-    }
+        std::fs::rename(&tmp, out).map_err(io)?;
+        Ok(n)
+    };
+    let files = match write() {
+        Ok(n) => n,
+        Err(e) => {
+            let _ = if as_zip {
+                std::fs::remove_file(&tmp)
+            } else {
+                std::fs::remove_dir_all(&tmp)
+            };
+            return Err(match e {
+                inza_core::Error::Io(e) => Error::io(out, e),
+                e => e.into(),
+            });
+        }
+    };
     cx.out.emit(
-        &json!({ "deck": deck, "out": out, "zip": as_zip, "files": files.len() }),
+        &json!({ "deck": deck, "out": out, "zip": as_zip, "files": files }),
         |_| {
             format!(
                 "Exported {deck} to {} ({}).",
                 out.display(),
-                count(files.len(), "file")
+                count(files, "file")
             )
         },
     );

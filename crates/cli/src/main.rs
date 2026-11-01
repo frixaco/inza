@@ -13,7 +13,6 @@ mod net;
 mod note;
 mod note_input;
 mod output;
-mod package;
 mod paint;
 mod profile;
 mod settings;

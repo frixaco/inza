@@ -201,6 +201,8 @@ impl PreparedPackage {
 
 /// Prepare an import from a deck directory or a `.zip` file. Validation
 /// problems come back as an error of kind `deck` with every problem.
+/// Assets are not held in memory: `apply_import` streams them from the
+/// files (and fails when one changed since).
 #[uniffi::export]
 pub fn prepare_import(path: String) -> R<Arc<PreparedPackage>> {
     Ok(Arc::new(PreparedPackage {
@@ -212,7 +214,7 @@ pub fn prepare_import(path: String) -> R<Arc<PreparedPackage>> {
 #[uniffi::export]
 pub fn prepare_import_zip(bytes: Vec<u8>) -> R<Arc<PreparedPackage>> {
     Ok(Arc::new(PreparedPackage {
-        inner: import::prepare_zip(&bytes)?,
+        inner: import::prepare_zip_bytes(bytes)?,
     }))
 }
 
@@ -399,6 +401,26 @@ impl AccountStore {
         Ok(self
             .lock()
             .export_zip(&deck_id, &ExportOptions { include_personal })?)
+    }
+
+    /// Exports a deck as a ZIP package into the file at `path` (created or
+    /// replaced), streaming media from the store: a large deck is never
+    /// whole in memory. Write to a temporary path and move it, so a failure
+    /// leaves no cut ZIP. Returns the number of files in the package.
+    pub fn export_zip_file(
+        &self,
+        deck_id: String,
+        include_personal: bool,
+        path: String,
+    ) -> R<u32> {
+        let io = |e| inza_core::Error::Io(e);
+        let mut w = std::io::BufWriter::new(std::fs::File::create(&path).map_err(io)?);
+        let n = self
+            .lock()
+            .export_zip_to(&deck_id, &ExportOptions { include_personal }, &mut w)?;
+        std::io::Write::flush(&mut w).map_err(io)?;
+        w.get_ref().sync_all().map_err(io)?;
+        Ok(n as u32)
     }
 
     /// Stores a media blob; returns its SHA-256 (hex).
