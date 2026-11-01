@@ -52,6 +52,10 @@ pub fn login(
 
 pub fn logout(cx: &mut Ctx) -> Result {
     let p = cx.profile()?;
+    // Not while a sync uses the sign-in: a refresh at its end would save
+    // the token again. Then the saved settings are read again.
+    let _lock = p.lock_sync()?;
+    p.reload()?;
     // The account stays: the local store is still its replica, and
     // `inza login` accepts only this account again.
     p.cfg.token = None;
