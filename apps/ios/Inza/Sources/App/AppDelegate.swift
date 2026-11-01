@@ -1,9 +1,23 @@
 import InzaCardView
 import UIKit
 
+/// The app as the host of the unit tests (Xcode injects the tests into
+/// it). The host starts with an empty account and no sign-in of its own
+/// (`AppCore.databaseURL`, `SyncSettings.standard`), shows no screens and
+/// never syncs, so nothing it does changes what a test sees.
+enum TestHost {
+    static let isActive = ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] != nil
+}
+
 @main
 final class AppDelegate: UIResponder, UIApplicationDelegate {
     func application(_ application: UIApplication, didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]?) -> Bool {
+        CardFonts.register()
+        if TestHost.isActive {
+            try? FileManager.default.removeItem(at: AppCore.databaseURL.deletingLastPathComponent())
+            SyncSettings.standard.forgetDevice()
+            return true
+        }
         // Debug and UI tests: `-resetAccount YES` starts from an empty account.
         if UserDefaults.standard.bool(forKey: "resetAccount") {
             let dir = AppCore.databaseURL.deletingLastPathComponent()
@@ -32,7 +46,6 @@ final class AppDelegate: UIResponder, UIApplicationDelegate {
             }
         }
         DayWatch.shared.start()
-        CardFonts.register()
         let title = CardFonts.ui(17, weight: 600)
         let large = CardFonts.ui(34, weight: 600)
         let appearance = UINavigationBarAppearance()
@@ -56,6 +69,12 @@ final class SceneDelegate: UIResponder, UIWindowSceneDelegate {
         guard let scene = scene as? UIWindowScene else { return }
         let window = UIWindow(windowScene: scene)
         window.tintColor = Palette.ink
+        if TestHost.isActive {
+            window.rootViewController = PlaceholderViewController()
+            window.makeKeyAndVisible()
+            self.window = window
+            return
+        }
         // Debug and UI tests: `-uiStyle dark|light` forces the appearance
         // (the simulator's own appearance setting is not reliable).
         switch UserDefaults.standard.string(forKey: "uiStyle") {
@@ -76,6 +95,7 @@ final class SceneDelegate: UIResponder, UIWindowSceneDelegate {
     }
 
     func sceneDidBecomeActive(_ scene: UIScene) {
+        guard !TestHost.isActive else { return }
         // SYNC §8.8: sync at start and on return to the foreground, then
         // every 5 minutes while open and no live socket is open.
         SyncController.shared.enterForeground()
@@ -86,6 +106,7 @@ final class SceneDelegate: UIResponder, UIWindowSceneDelegate {
     func sceneDidEnterBackground(_ scene: UIScene) {
         // SYNC §8.7: send pending changes at once when the app leaves;
         // the live socket closes.
+        guard !TestHost.isActive else { return }
         SyncController.shared.stopPeriodic()
         SyncController.shared.enterBackground()
         guard SyncSettings.standard.isSignedIn else { return }

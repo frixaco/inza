@@ -7,7 +7,12 @@ import Foundation
 /// credential in the keychain. Also which account the local database
 /// belongs to, so one device never syncs one account's data into another.
 final class SyncSettings: @unchecked Sendable {
-    static let standard = SyncSettings(defaults: .standard, keychain: Keychain(service: "app.inza.ios.sync"))
+    /// The app's settings. In the unit tests' host app, settings of its
+    /// own, empty at launch: the simulator keeps the app's settings from
+    /// earlier UI test runs (a sign-in), and the host must not sync.
+    static let standard = TestHost.isActive
+        ? SyncSettings(defaults: UserDefaults(suiteName: "app.inza.test-host")!, keychain: Keychain(service: "app.inza.test-host.sync"))
+        : SyncSettings(defaults: .standard, keychain: Keychain(service: "app.inza.ios.sync"))
 
     let defaults: UserDefaults
     let keychain: SecretStore

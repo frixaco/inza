@@ -36,6 +36,18 @@ final class StudySessionTests: XCTestCase {
         XCTAssertEqual(session.answered, 1)
     }
 
+    /// The unit tests' host app holds no account and no sign-in of the app
+    /// (the simulator keeps those of the last UI test run), shows no
+    /// screen, and so never syncs or refreshes anything during a test.
+    func testHostAppKeepsOutOfTheTests() throws {
+        XCTAssertTrue(TestHost.isActive)
+        XCTAssertFalse(SyncSettings.standard.defaults === UserDefaults.standard)
+        XCTAssertFalse(SyncSettings.standard.isSignedIn)
+        XCTAssertTrue(AppCore.shared.url.path.hasPrefix(FileManager.default.temporaryDirectory.path), AppCore.shared.url.path)
+        let windows = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.flatMap(\.windows)
+        XCTAssertTrue(windows.allSatisfy { !($0.rootViewController is RootViewController) })
+    }
+
     /// Answering every card Easy empties the queue; the session says done
     /// with no learning card coming back.
     func testSessionEndsWhenNothingIsDue() async throws {
@@ -264,15 +276,6 @@ final class StudySessionTests: XCTestCase {
     /// the cards are made due while it shows "done"): the day change
     /// brings the card on screen without leaving the screen.
     func testStudyScreenShowsCardsOfANewDay() async throws {
-        // The host app may still be signed in from a UI test: its syncs
-        // post `didFinish`, which also refreshes the screen. Stop them, so
-        // only the day change can bring the card.
-        let shared = SyncController.shared
-        shared.stopPeriodic()
-        shared.closeLive()
-        SyncSettings.standard.signOut()
-        await eventually("the host app's sync ended", timeout: 30) { !shared.isSyncing }
-        await settle()
         let cards = try await core.queue(decks: []).main.map(\.cardId)
         XCTAssertEqual(cards.count, 7)
         try await core.setDue(cards: cards, spec: "5")
