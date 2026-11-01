@@ -3,7 +3,7 @@
 // is full, and an old tab blocks the database files.
 
 import { type Page, expect, test } from '@playwright/test'
-import { control, deckCounts, device, front, go, importFolder, manifest, notePath, slowCore, writeDeck } from './helpers'
+import { account, control, deckCounts, device, expectSynced, front, go, importFolder, manifest, notePath, signIn, slowCore, syncBadge, writeDeck } from './helpers'
 
 const NOTES = Array.from({ length: 8 }, (_, i) => `  - {id: n${i}, type: prompt_response, prompt: Prompt ${i}, answer: Answer ${i}}`).join('\n')
 const DECK = writeDeck({ 'deck.yaml': manifest('e2e/tabs', 'Tabs deck'), 'notes/a.yaml': `notes:\n${NOTES}\n` })
@@ -199,4 +199,27 @@ test('the browser gives no storage (OPFS refused): the app says why', async ({ b
   await expect(page.getByRole('alert')).toContainText('which does not allow storage here', { timeout: 30_000 })
   console.log(`[numbers] OPFS refused: ${await page.getByRole('alert').innerText()}`)
   await ctx.close()
+})
+
+test('the storage quota is full while another device sends changes: the badge says so, and sync catches up', async ({ browser }) => {
+  test.setTimeout(180_000)
+  const name = account('quota-sync')
+  const a = await device(browser)
+  const b = await device(browser)
+  await signIn(a.page, name)
+  await signIn(b.page, name)
+  const cdp = await b.ctx.newCDPSession(b.page)
+  const origin = new URL(b.page.url()).origin
+  await cdp.send('Storage.overrideQuotaForOrigin', { origin, quotaSize: 1 })
+  const lines = Array.from({ length: 3_000 }, (_, i) => `  - {id: q${i}, type: prompt_response, prompt: '${'Long prompt '.repeat(20)}${i}', answer: A${i}}`).join('\n')
+  await importFolder(a.page, writeDeck({ 'deck.yaml': manifest('e2e/quota-sync', 'Arrives later'), 'notes/a.yaml': `notes:\n${lines}\n` }))
+  await expectSynced(a.page, 60_000)
+  const full = syncBadge(b.page).and(b.page.locator(`[title^="This browser's storage is full"]`))
+  await expect(full).toHaveText('Not synced', { timeout: 60_000 })
+  console.log(`[numbers] quota full during sync: ${await full.getAttribute('title')}`)
+  // Space again: sync catches up by itself.
+  await cdp.send('Storage.overrideQuotaForOrigin', { origin })
+  await expectSynced(b.page, 90_000)
+  await go(b.page, 'Decks')
+  await expect(b.page.locator('.deck-row')).toHaveCount(1)
 })

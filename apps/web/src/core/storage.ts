@@ -37,11 +37,14 @@ export async function storagePersisted(): Promise<boolean | null> {
   return (await navigator.storage?.persisted?.().catch(() => null)) ?? null
 }
 
-/** True when a failed write looks like a full storage: SQLite's own
- *  errors for it (after one, SQLite has already rolled back, so the core's
- *  rollback fails), or a quota that is (nearly) used up. */
+/** SQLite's own errors for a full storage (after one, SQLite has already
+ *  rolled back, so the core's rollback fails). */
+export const FULL_STORAGE = /QuotaExceeded|disk is full|SQLITE_FULL|disk I\/O error|cannot rollback - no transaction is active/i
+
+/** True when a failed write looks like a full storage: one of SQLite's
+ *  errors for it, or a quota that is (nearly) used up. */
 export async function storageFull(message: string): Promise<boolean> {
-  if (/QuotaExceeded|disk is full|SQLITE_FULL|disk I\/O error|cannot rollback - no transaction is active/i.test(message)) return true
+  if (FULL_STORAGE.test(message)) return true
   const e = await navigator.storage?.estimate?.().catch(() => null)
   return !!e && e.quota != null && e.usage != null && e.quota - e.usage < 1 << 20
 }
