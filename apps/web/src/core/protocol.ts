@@ -26,13 +26,22 @@ export type TabMessage =
   | { type: 'leader'; tab: string; status: SyncStatus; fatal: CoreFailure | null }
   | { type: 'req'; tab: string; id: number; op: string; args: Record<string, unknown> }
   | { type: 'res'; tab: string; id: number; response: WorkerResponse }
-  /** Data changed: `ops` are the write operations, or `sync` and `media`. */
-  | { type: 'changed'; ops: string[] }
+  /** Data changed: `ops` are the write operations, or `sync` and `media`.
+   *  `own`: whose changes undo may take back (client.ts), so a tab that
+   *  takes over the database knows. */
+  | { type: 'changed'; ops: string[]; own: Own | null }
   | { type: 'status'; status: SyncStatus }
   /** A tab came to the foreground or went online: sync now. */
   | { type: 'poke' }
   /** The account changed: every tab opens the new database. */
   | { type: 'reload' }
+
+/** The tab that made the newest changes, and how many since another tab
+ *  changed something. */
+export interface Own {
+  tab: string
+  writes: number
+}
 
 export interface SyncStatus {
   /** `outdated`: the server needs a newer app (HTTP 426). `blocked`: the

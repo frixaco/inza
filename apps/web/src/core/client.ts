@@ -4,18 +4,23 @@
 // runs the core worker, and syncs. Other tabs send their operations to it
 // over the BroadcastChannel `inza` and get the results back. When that tab
 // closes, the lock passes to the next tab, which announces itself; the
-// other tabs then send again the requests that had no answer.
+// other tabs then send again the reads that had no answer, and fail the
+// writes, which may have run already.
 
 import { session } from './auth'
 import { CoreCallError, lostWrite, storageFullError } from './errors'
 import { PERF, recordOp } from './perf'
-import { type CoreFailure, type SyncStatus, type TabMessage, type WorkerRequest, type WorkerResponse, isWrite, opName } from './protocol'
+import { type CoreFailure, type Own, type SyncStatus, type TabMessage, type WorkerRequest, type WorkerResponse, isWrite, opName } from './protocol'
 import { databaseName, persistStorage, storageFull, storagePersisted } from './storage'
 import { SyncLoop } from './sync'
 
 const TAB = crypto.randomUUID()
 
 type Waiting = { op: string; args: Record<string, unknown>; resolve: (v: unknown) => void; reject: (e: unknown) => void }
+
+const sleep = (ms: number) => new Promise((ok) => setTimeout(ok, ms))
+const failed = (error: CoreFailure): WorkerResponse => ({ id: 0, ok: false, error })
+const isUndo = (op: string, args: Record<string, unknown>) => op === 'undo' || (op === 'call' && args.op === 'undo')
 
 class Core {
   leader = false
@@ -34,13 +39,23 @@ class Core {
   /** The tab that holds the database, as it last announced itself. */
   private leaderTab: string | null = null
   private worker: Worker | null = null
+  /** Resolves when the database open finished, opened or not. */
   private ready: Promise<void> | null = null
   private workerSeq = 1
   private workerWaiting = new Map<number, (r: WorkerResponse) => void>()
   private seq = 1
+  /** This tab's requests to the tab that holds the database. */
   private waiting = new Map<number, Waiting>()
+  /** Requests of other tabs this tab ran (`tab:id`). */
   private answered = new Set<string>()
   private sync: SyncLoop | null = null
+  /** The tab that made the newest changes. The tabs share one core
+   *  connection, so `undo_own` cannot tell them apart; a tab undoes only
+   *  its own changes, as one window of an app does (crates/core,
+   *  `Store::undo_own`). The holder keeps it; every change announces it,
+   *  so the next holder knows. Null: no change since the first tab opened
+   *  the database. */
+  private own: Own | null = null
   private changeListeners = new Set<(ops: string[]) => void>()
   private statusListeners = new Set<() => void>()
 
@@ -71,13 +86,9 @@ class Core {
     this.leaderTab = TAB
     // The account this database belongs to (null: opened signed out).
     const account = session()?.account ?? null
-    this.ready = this.open(databaseName())
-    try {
-      await this.ready
-      if (PERF) performance.mark('inza:db-open')
-    } catch (e) {
-      this.fatal = (e as CoreCallError).core
-    }
+    this.ready = this.open().then((e) => void (this.fatal = e))
+    await this.ready
+    if (PERF && !this.fatal) performance.mark('inza:db-open')
     this.markOpened()
     // The browser may delete OPFS data unless storage is persistent (SYNC §9.8).
     persistStorage().then((p) => (this.persisted = p))
@@ -87,54 +98,50 @@ class Core {
       (s) => this.setStatus(s),
       (ops) => this.announce(ops),
     )
-    this.status = this.fatal ? { state: 'error', lastSync: null, unacked: 0, message: 'The database is not open.' } : this.sync.status
-    this.notifyStatus()
-    this.announceLeader()
-    if (this.fatal) this.reopen()
-    // Requests this tab sent to a previous holder: reads run here; writes
-    // may already have run there, so they fail instead of running twice.
-    for (const [id, w] of this.waiting) {
-      this.waiting.delete(id)
-      if (isWrite(w.op, w.args)) w.reject(lostWrite())
-      else this.exec(w.op, w.args).then(w.resolve, w.reject)
-    }
+    this.publish()
+    this.resend()
     // Another tab signed in, out, or as someone else: this database belongs
     // to the old account, so open the right one.
     window.addEventListener('storage', (e) => {
       if (e.key === 'inza.session' && (session()?.account ?? null) !== account) location.reload()
     })
-    if (!this.fatal) this.sync.soon(0)
+    if (this.fatal) this.reopen()
+    else this.sync.soon(0)
     return new Promise<void>(() => {}) // hold the lock while the tab lives
   }
 
-  /** Opens the database. Right after a leader change the old worker may
-   *  still hold the OPFS files for a moment, so failures are retried. */
-  private async open(name: string): Promise<void> {
-    for (let attempt = 0; ; attempt++) {
-      const r = await this.toWorker('open', { name, perf: PERF })
-      if (r.ok) return
-      if (attempt === 4) throw new CoreCallError(r.error)
-      await new Promise((ok) => setTimeout(ok, 250 * 2 ** attempt))
+  /** Opens the database; the error when it did not open. Right after a
+   *  leader change the old worker may still hold the OPFS files for a
+   *  moment, so it tries a few times. */
+  private async open(): Promise<CoreFailure | null> {
+    let error: CoreFailure | null = null
+    for (let attempt = 0; attempt < 5; attempt++) {
+      if (attempt) await sleep(250 * 2 ** (attempt - 1))
+      const r = await this.toWorker('open', { name: databaseName(), perf: PERF })
+      if (r.ok) return null
+      error = r.error
     }
+    return error
   }
 
   /** The database did not open (often: another tab, perhaps of an older
    *  Inza without the lock, still holds its files). Try again until it
    *  opens; then every page loads again. */
   private async reopen() {
-    for (;;) {
-      await new Promise((ok) => setTimeout(ok, 3_000))
-      const r = await this.toWorker('open', { name: databaseName(), perf: PERF })
-      if (!r.ok) continue
-      this.fatal = null
-      this.ready = Promise.resolve()
-      this.status = this.sync!.status
-      this.notifyStatus()
-      this.announceLeader()
-      this.announce(['open'])
-      this.sync!.soon(0)
-      return
+    while (this.fatal) {
+      await sleep(3_000)
+      if ((await this.toWorker('open', { name: databaseName(), perf: PERF })).ok) this.fatal = null
     }
+    this.publish()
+    this.announce(['open'])
+    this.sync!.soon(0)
+  }
+
+  /** Tells every tab this tab's status and that it holds the database. */
+  private publish() {
+    this.status = this.fatal ? { state: 'error', lastSync: null, unacked: 0, message: 'The database is not open.' } : this.sync!.status
+    this.notifyStatus()
+    this.announceLeader()
   }
 
   private announceLeader() {
@@ -177,26 +184,45 @@ class Core {
     })
   }
 
-  private async execRaw(op: string, args: Record<string, unknown>): Promise<WorkerResponse> {
-    if (this.fatal) return { id: 0, ok: false, error: this.fatal }
-    await this.ready?.catch(() => {})
-    if (this.fatal) return { id: 0, ok: false, error: this.fatal }
+  /** Runs an operation of tab `from` in the worker. */
+  private async execRaw(op: string, args: Record<string, unknown>, from: string): Promise<WorkerResponse> {
+    if (this.fatal) return failed(this.fatal)
+    await this.ready
+    if (this.fatal) return failed(this.fatal)
+    const notOwn = this.notOwnUndo(op, args, from)
+    if (notOwn) return notOwn
     // An on-demand download talks to the server: the worker needs a token.
     if (op === 'fetchMedia' && !(await this.sync!.authorize())) return { id: 0, ok: true, value: null }
     const transfer = Object.values(args).filter((v): v is ArrayBuffer => v instanceof ArrayBuffer)
     const r = await this.toWorker(op, args, transfer)
-    if (!r.ok && isWrite(op, args) && (await storageFull(r.error.message))) {
-      return { ...r, error: storageFullError(r.error) }
-    }
-    if (r.ok && isWrite(op, args)) {
-      this.announce([opName(op, args)])
-      this.sync!.changed()
-    }
+    if (!isWrite(op, args)) return r
+    if (!r.ok) return (await storageFull(r.error.message)) ? failed(storageFullError(r.error)) : r
+    this.ownWrite(op, args, from)
+    this.announce([opName(op, args)])
+    this.sync!.changed()
     return r
   }
 
+  /** The answer to an undo (or its label) that would take back another
+   *  tab's change; null when the operation may run. */
+  private notOwnUndo(op: string, args: Record<string, unknown>, from: string): WorkerResponse | null {
+    if (!this.own || (this.own.tab === from && this.own.writes > 0)) return null
+    if (op === 'call' && args.op === 'undo_label') return { id: 0, ok: true, value: null }
+    if (isUndo(op, args)) return failed({ kind: 'undo_blocked', message: 'Not undone: another Inza tab changed this account after your last change here.' })
+    return null
+  }
+
+  private ownWrite(op: string, args: Record<string, unknown>, from: string) {
+    if (isUndo(op, args)) {
+      if (this.own) this.own.writes--
+      return
+    }
+    if (this.own?.tab !== from) this.own = { tab: from, writes: 0 }
+    this.own.writes++
+  }
+
   private async exec(op: string, args: Record<string, unknown>): Promise<unknown> {
-    const r = await this.execRaw(op, args)
+    const r = await this.execRaw(op, args, TAB)
     if (!r.ok) throw new CoreCallError(r.error)
     return r.value
   }
@@ -215,12 +241,29 @@ class Core {
 
   /** Tells this tab and the others that data changed. */
   private announce(ops: string[]) {
-    this.post({ type: 'changed', ops })
+    this.post({ type: 'changed', ops, own: this.own })
     for (const l of this.changeListeners) l(ops)
   }
 
   private notifyStatus() {
     for (const l of this.statusListeners) l()
+  }
+
+  /** Requests this tab sent to a holder that is gone: reads go again (to
+   *  the new holder, or run here when this tab is it); writes may already
+   *  have run there, so they fail instead of running twice. */
+  private resend() {
+    for (const [id, w] of this.waiting) {
+      if (isWrite(w.op, w.args)) {
+        this.waiting.delete(id)
+        w.reject(lostWrite())
+      } else if (this.leader) {
+        this.waiting.delete(id)
+        this.exec(w.op, w.args).then(w.resolve, w.reject)
+      } else {
+        this.post({ type: 'req', tab: TAB, id, op: w.op, args: w.args })
+      }
+    }
   }
 
   private onTab(m: TabMessage) {
@@ -234,7 +277,7 @@ class Core {
         const key = `${m.tab}:${m.id}`
         if (this.answered.has(key)) return
         this.answered.add(key)
-        this.execRaw(m.op, m.args).then((response) => this.post({ type: 'res', tab: m.tab, id: m.id, response }))
+        this.execRaw(m.op, m.args, m.tab).then((response) => this.post({ type: 'res', tab: m.tab, id: m.id, response }))
         return
       }
       case 'res': {
@@ -252,21 +295,13 @@ class Core {
         this.notifyStatus()
         // The same tab announces itself again (to a new tab, or after its
         // database opened late): it still runs what it was sent.
-        const same = m.tab === this.leaderTab
+        if (m.tab === this.leaderTab) return
         this.leaderTab = m.tab
-        if (same) return
-        for (const [id, w] of this.waiting) {
-          if (!isWrite(w.op, w.args)) {
-            this.post({ type: 'req', tab: TAB, id, op: w.op, args: w.args })
-            continue
-          }
-          // The previous holder may have run it: never run a write twice.
-          this.waiting.delete(id)
-          w.reject(lostWrite())
-        }
+        this.resend()
         return
       }
       case 'changed':
+        this.own = m.own
         for (const l of this.changeListeners) l(m.ops)
         return
       case 'status':

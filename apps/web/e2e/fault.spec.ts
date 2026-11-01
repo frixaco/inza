@@ -32,7 +32,7 @@ async function expectAnswer(page: Page, text: string, timeout = 20_000) {
   }).toPass({ timeout })
 }
 
-/** Routes this device's `POST /v1/sync` (the worker's XHR) through `f`. */
+/** Routes this device's `POST /v1/sync` (the tab's fetch, or the core's own sync in the worker) through `f`. */
 async function onSync(ctx: BrowserContext, f: (route: Route) => Promise<void>) {
   await ctx.route('**/v1/sync', (route) => (route.request().method() === 'POST' ? f(route) : route.continue()))
 }
@@ -458,15 +458,15 @@ test('the sign-in server never answers a token renewal: sync goes on with the to
   issuer.release()
 })
 
-test('a media request that never gets an answer holds the app 30 s at most', async ({ browser }) => {
-  test.setTimeout(150_000)
+test('a media request that never gets an answer does not hold the app', async ({ browser }) => {
+  test.setTimeout(120_000)
   const name = account('stuck-media')
   const a = await device(browser)
   await signIn(a.page, name)
   await importFolder(a.page, MEDIA)
   await expectSynced(a.page)
-  // B's media requests to the server hang. The core makes them with a
-  // blocking request in its worker, so every page waits for it.
+  // B's media requests to the server hang. The worker sends them with
+  // fetch, a step at a time, so pages do not wait for them.
   const b = await device(browser)
   const server = hang()
   let asked = 0
@@ -480,11 +480,16 @@ test('a media request that never gets an answer holds the app 30 s at most', asy
   await expect.poll(() => asked, { timeout: 15_000 }).toBeGreaterThan(0)
   const t = Date.now()
   await go(b.page, 'Browse')
-  await expect(b.page.getByRole('row', { name: /Which colour/ })).toBeVisible({ timeout: 70_000 })
+  await expect(b.page.getByRole('row', { name: /Which colour/ })).toBeVisible({ timeout: 5_000 })
   console.log(`[numbers] stuck media request: Browse showed its rows ${Date.now() - t} ms after it was opened`)
+  // The card shows at once with a placeholder; its download waits too.
+  await b.page.goto('/study')
+  await expect(front(b.page)).toContainText('Which colour?', { timeout: 5_000 })
+  await expect.poll(() => asked, { timeout: 15_000 }).toBeGreaterThan(1)
+  await b.page.keyboard.press('Space')
+  await expect(b.page.locator('.card .cf-back')).toHaveText('Red', { timeout: 5_000 })
   await b.ctx.unroute('**/v1/media/urls')
   server.release()
-  await b.page.goto('/study')
   expect(await imageSize(b.page, 'A red square', 70_000)).toEqual([40, 30, true])
 })
 

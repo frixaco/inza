@@ -4,7 +4,7 @@ import { core } from '../core/client'
 import { coreError } from '../core/errors'
 import type { CoreError, ImportChoices, ImportPreview, MissingChoice, Pick, PreparedInfo } from '../core/types'
 import { contentText, fmtBytes, fmtInt } from '../lib/format'
-import { type PathFile, checkZipSize, entryFiles, packageFiles } from '../lib/package-files'
+import { type PathFile, entryFiles, packageFiles } from '../lib/package-files'
 import { ErrorNotice } from '../components/Notice'
 import { Segmented } from '../components/Segmented'
 
@@ -66,11 +66,9 @@ function Import() {
     }
   }
 
-  const onZip = (f: File) => prepare(f.name, 'prepareZip', async () => {
-    checkZipSize(f)
-    return { bytes: await f.arrayBuffer() }
-  })
-  const onFolder = (name: string, files: () => Promise<PathFile[]>) => prepare(name, 'prepareFiles', async () => ({ files: await packageFiles(await files()) }))
+  // The core worker reads the files, after it checked their sizes.
+  const onZip = (f: File) => prepare(f.name, 'prepareZip', async () => ({ file: f }))
+  const onFolder = (name: string, files: () => Promise<PathFile[]>) => prepare(name, 'prepareFiles', async () => ({ files: packageFiles(await files()) }))
 
   const onDrop = async (data: DataTransfer) => {
     const entry = [...data.items].map((i) => i.webkitGetAsEntry?.()).find(Boolean)
@@ -276,12 +274,12 @@ function Preview({
         <Stat label="Missing" value={p.missing.length} cls="c-again" />
       </div>
       <p className="t-small">
-        {fmtInt(p.cards.new.length)} new cards · {fmtInt(p.cards.kept.length)} kept
+        {plural(p.cards.new.length, 'new card')} · {fmtInt(p.cards.kept.length)} kept
         {p.cards.restored.length ? ` · ${fmtInt(p.cards.restored.length)} restored` : ''}
         {p.cards.archived.length ? ` · ${fmtInt(p.cards.archived.length)} archived` : ''}
         {p.cards.deleted.length ? ` · ${fmtInt(p.cards.deleted.length)} deleted` : ''}
-        {p.unchanged.length ? ` · ${fmtInt(p.unchanged.length)} notes unchanged` : ''}
-        {assetsN ? ` · ${fmtInt(assetsN)} media files` : ''}
+        {p.unchanged.length ? ` · ${plural(p.unchanged.length, 'note')} unchanged` : ''}
+        {assetsN ? ` · ${plural(assetsN, 'media file')}` : ''}
       </p>
 
       {conflicts.length ? (
