@@ -538,3 +538,27 @@ fn the_tabs_scroll_in_a_narrow_window(cx: &mut TestAppContext) {
         "Settings {last:?} in view of {nav:?}"
     );
 }
+
+/// A package error longer than a line (here a package with no note file)
+/// wraps inside its box. It ran past the box and the window, cut off in
+/// the middle of the sentence.
+#[gpui_kit::test]
+fn a_long_package_error_wraps_in_its_box(cx: &mut TestAppContext) {
+    let mut h = open(cx);
+    let pkg = h.dir.0.join("no-notes");
+    std::fs::create_dir_all(&pkg).unwrap();
+    std::fs::write(
+        pkg.join("deck.yaml"),
+        "format: open-deck\nid: test/empty\ntitle: Empty\n",
+    )
+    .unwrap();
+    h.go(Route::Import(Some(pkg)));
+    h.run();
+    let error = h.cx.debug_bounds("error-text").expect("the package error");
+    // The page column is 760 px wide with 24 px of padding each side.
+    assert!(error.size.width <= gpui_kit::px(712.0), "{error:?}");
+    assert!(
+        error.size.height >= gpui_kit::px(40.0),
+        "on more than one line: {error:?}"
+    );
+}

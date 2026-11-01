@@ -852,6 +852,8 @@ fn error_box(e: &str, p: &Palette) -> Div {
     let mut lines = e.lines();
     let first = lines.next().unwrap_or_default().to_string();
     let mut col = div()
+        .flex_1()
+        .min_w(px(0.0))
         .flex()
         .flex_col()
         .gap(px(6.0))
