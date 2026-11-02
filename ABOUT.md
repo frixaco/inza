@@ -103,6 +103,11 @@ Out of scope: Anki decks, Anki import, and migration tools.
 - Media is content-addressed (hash to object store) and downloads on demand.
 - The day boundary and timezone are one setting per user, stored on the
   server, so "due today" and burying agree on all devices and in MCP.
+- Undo in an app takes back only that app's own last change. If another
+  program, another tab, or a sync changed the account after it, the undo is
+  refused with a message. The CLI's `inza undo` is the exception: each
+  command is a new process, so it takes back the newest change of the
+  profile.
 - No end-to-end encryption, because server-side MCP edits and search need the
   data.
 

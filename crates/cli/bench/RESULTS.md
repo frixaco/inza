@@ -1,17 +1,16 @@
-# Benchmark results, pass 8
+# CLI benchmark results
 
-Made with `bench.py` on an M-series Mac (14 CPUs), both binaries in turns,
-`--runs 3`, without `--server` (no change in this pass touches sync).
-Before: f67444b. After: c5abc02.
+The latest `bench.py` comparison. Made on an M-series Mac (14 CPUs), both
+binaries in turns, `--runs 3`, without `--server` (sync rows not run).
+Before: f67444b. After: c5abc02 (study undo on the core's `undo_own`,
+`note list` on the core's `plain_text`, a capped `inza login` answer). No
+row moved more than the noise (±2%; the 5 ms rows ±6%).
 
-Pass 8 rewrites the study session's undo on the core's `undo_own`, uses the
-core's `plain_text` for `note list`, and caps the device-flow answer of
-`inza login`. None of them is on a timed hot path, and no row moved more
-than the noise (±2%; the 5 ms rows ±6%).
+Known cost: `status` (335 ms) spends almost all of its time in
+`Store::media_status`, whose `missing_media` reads every record of the store.
 
-Seen while measuring, a core cost: `status` (335 ms) spends almost all of
-its time in `Store::media_status`, whose `missing_media` reads every record
-of the store (`sample`: 159 of 161 samples).
+Run `bench.py --help` for the options. Replace this file with the new table
+after a change on a hot path.
 
 ```text
 collection 10000/40/1000/2000, 14 CPUs, load [2.9, 3.96, 3.78] → [1.88, 3.5, 3.62]

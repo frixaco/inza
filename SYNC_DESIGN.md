@@ -125,6 +125,9 @@ import, a note type change with its card remaps.
   then, it stores them as pending. Receivers do the same.
 - This keeps the DECK_DESIGN rule on all replicas: there is never a
   half-updated deck.
+- When the server rejects a group (§9.5), it rejects every member except a
+  `review`. A review is never rejected (§7, §9.5) and changes no deck, so it
+  is applied on its own.
 
 ### 5.4 Write path on a device
 
@@ -210,7 +213,8 @@ a learner conflict.
 **Clock guard.** If `device_time` is more than 5 minutes after `server_time`,
 the server sets `device_time` to `server_time` in the outcome and keeps the
 original value. A device with a bad clock cannot move a card into the future,
-and no review is lost.
+and no review is lost. For a member of a group (§5.3), `server_time` is the
+time the server received that member, not the time the group completed.
 
 ## 8. Protocol
 
@@ -541,19 +545,31 @@ devices(account_id, device_id, high_seq, push_token, last_seen)
 events(account_id, seq, device_id, device_seq, kind, kind_version,
        body, body_hash, outcome, group_id, device_time, server_time)
        unique (account_id, device_id, device_seq)
-records, fields, tombstones, conflicts, digest_buckets
+records, fields, tags, card_events, card_state, remaps, rejections,
+digest_buckets
 media_blobs(sha256, size, ref_count, zero_since)
 media_uploads(account_id, staging_key, sha256, created_at)
+account_media, snapshots
+undo_log, idempotency, confirm_tokens       -- API and MCP writes
 ```
+
+A tombstone is a `status` of a row in `records`. A conflict is a record of
+its own record type.
+An idempotency row has an owner and a claim time from the database clock; a
+result is kept for 7 days.
 
 **SQLite (device):**
 
 ```text
 sync_state(device_id, epoch, cursor, cursor_hash, next_device_seq)
 outbox(device_id, device_seq, bytes, body_hash, acked_at, confirmed_at)
-confirmed: records, fields, tombstones, conflicts, digest_buckets
-local view: the same tables, rebuilt from confirmed + outbox
+confirmed (c_*): records, fields, tags, card_events, card_state, remaps,
+                 rejections, digest, pending
+local view (l_*): the same tables, rebuilt from confirmed + outbox
 media_local(sha256, status, last_used)
+core_media      -- local media blobs
+core_undo       -- the app undo stack (ABOUT.md, Sync and data)
+core_changes    -- changed keys, so each connection reloads only those
 ```
 
 ## 14. Testing

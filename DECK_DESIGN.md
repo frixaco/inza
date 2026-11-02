@@ -47,6 +47,9 @@ ZIP is only a container; its contents follow the same rules.
   meaning; moving a note to another file changes only its position.
 - `assets/` holds every image, audio, and video file the notes reference. It
   may be omitted when no note references an asset.
+- A package with no note file is invalid (`package.no_note_file`).
+- Size limits: one file is at most 100 MiB, and the whole package is at most
+  1 GiB. A reader refuses a larger package before it reads the content.
 
 ### YAML rules
 

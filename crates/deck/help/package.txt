@@ -10,6 +10,8 @@ An Open Deck package is a directory (or a ZIP of one):
 A ZIP must contain deck.yaml at its root, or exactly one top-level directory
 that contains it.
 
+Limits: one file at most 100 MiB, the whole package at most 1 GiB.
+
 Load order: note files load in lexical order of their paths (by Unicode code
 point), then notes in file order. This is the order a learner meets new
 cards. File names and boundaries carry no other meaning.

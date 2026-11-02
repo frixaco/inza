@@ -29,3 +29,12 @@ without `pm clear`.
 
 `LiveTest` needs both emulators: start `-e role reader` on one, then
 `-e role writer` on the other, with the same `-e account` and `-e deck`.
+
+The tablet AVD can grow above 6 GB of memory. `TabletTest` also runs on the
+phone with a tablet-size display; reset it afterwards:
+
+```sh
+adb -s emulator-5600 shell wm size 1600x2560 && adb -s emulator-5600 shell wm density 280
+# … run TabletTest …
+adb -s emulator-5600 shell wm size reset && adb -s emulator-5600 shell wm density reset
+```
