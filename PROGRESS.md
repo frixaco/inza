@@ -62,8 +62,8 @@ item is done or found. It is not a log: remove items that are done.
   DECK §5, checked by the deck validator and the core. Until then a valid
   package with one such note imports, and after the sync the whole deck
   is gone from the device (the server rejects the import group; web test:
-  51 notes, 103 rejected events); the sync issues list names no deck or
-  note.
+  51 notes, 103 rejected events); on web, Sync issues lists the lost
+  notes.
 - The live socket takes the token in the URL (`?access_token=`, the only
   way a browser can send one): it reaches access logs, such as the
   platform's edge logs, and the server's own with `tower_http` at debug
@@ -104,13 +104,12 @@ item is done or found. It is not a log: remove items that are done.
   no `AppWidgetProvider` or Glance target. Tags are a text field, as on web.
 - Web: tags are a text field; DECK_DESIGN §11 names tag pickers (the core
   has `tags`). The import preview does not show deck field changes
-  (`deck_fields`), deck field conflicts (`deck_conflicts`), the base value
-  of a conflict (`FieldConflict.base`), or a package change kept back
-  because the merged note broke a format rule (`merge_invalid`). A route
+  (`deck_fields`) or a package change kept back because the merged note
+  broke a format rule (`merge_invalid`). A route
   change does not move focus to the new page, so a screen reader does not
   announce it.
-- No client shows the lost value of a rejected change (SYNC §9.5): the
-  core gives it (`issues` op `rejected`, `Store::rejected`).
+- Only web shows the lost value of a rejected change (SYNC §9.5; the
+  core gives it in the `issues` op).
 - Web: the session (with the refresh token) is in `localStorage`, which
   any script of the origin can read; the Content Security Policy is the
   guard. The issuer metadata's `issuer` is not compared with the
