@@ -163,7 +163,7 @@ pub fn queue(r: &Req) -> StudyQueue {
 }
 
 pub fn counts(r: &Req) -> DueCounts {
-    due_counts(&r.req, &r.cards)
+    build_queue(&r.req, &r.cards).counts
 }
 
 pub fn main_ids(q: &StudyQueue) -> Vec<&str> {

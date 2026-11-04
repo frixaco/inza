@@ -56,9 +56,17 @@ pub fn check_parameters(params: &[f32]) -> Result<(), SchedError> {
 
 pub(crate) fn model(params: &[f32]) -> Result<FSRS, SchedError> {
     if params.iter().any(|p| !p.is_finite()) {
-        return Err(SchedError::InvalidParameters);
+        return Err(SchedError::InvalidParameters {
+            reason: "a value is not a finite number".into(),
+        });
     }
-    FSRS::new(params).map_err(|_| SchedError::InvalidParameters)
+    FSRS::new(params).map_err(|e| invalid_parameters(params, e))
+}
+
+fn invalid_parameters(params: &[f32], e: fsrs::FSRSError) -> SchedError {
+    SchedError::InvalidParameters {
+        reason: format!("{} values: {e}", params.len()),
+    }
 }
 
 pub(crate) fn check_retention(value: f32) -> Result<(), SchedError> {
@@ -148,7 +156,7 @@ pub fn current_retrievability(
     params: &[f32],
 ) -> Result<f32, SchedError> {
     let filled =
-        fsrs::check_and_fill_parameters(params).map_err(|_| SchedError::InvalidParameters)?;
+        fsrs::check_and_fill_parameters(params).map_err(|e| invalid_parameters(params, e))?;
     let decay = filled.get(20).copied().unwrap_or(fsrs::FSRS6_DEFAULT_DECAY);
     Ok(fsrs::current_retrievability(
         memory.into(),
@@ -195,10 +203,10 @@ mod tests {
         for value in [0.70, 0.99] {
             assert!(next_memory_states(None, 0, &[], value).is_ok(), "{value}");
         }
-        assert_eq!(
+        assert!(matches!(
             next_memory_states(None, 0, &[1.0, 2.0], 0.9),
-            Err(SchedError::InvalidParameters)
-        );
+            Err(SchedError::InvalidParameters { .. })
+        ));
     }
 
     #[test]

@@ -472,12 +472,3 @@ pub fn next_card(queue: &StudyQueue, now_ms: i64) -> Option<QueueEntry> {
         .or_else(|| due_by(now_ms + i64::from(queue.learn_ahead_secs) * 1000))
         .cloned()
 }
-
-/// New, learning, and review counts of the queue, with limits and burying
-/// applied.
-pub fn due_counts<'a>(
-    req: &QueueRequest,
-    cards: impl IntoIterator<Item = &'a QueueCard>,
-) -> DueCounts {
-    build_queue(req, cards).counts
-}
