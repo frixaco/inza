@@ -1419,6 +1419,20 @@ fn large_api_bodies_wait_for_the_memory_budget() {
             Duration::from_secs(8),
         );
         assert!(waited.is_none(), "ran next to the held one: {waited:?}");
+        // So does one sent without a length (chunked): before, it passed
+        // the budget, which only read `Content-Length`.
+        let mut body = package("me/c", 3);
+        body["idempotency_key"] = "chunked".into();
+        let body = serde_json::to_vec(&body).unwrap();
+        let chunked = ts
+            .http
+            .post(format!("{}/v1/api/tools/import_package", ts.url))
+            .bearer_auth(&tb)
+            .header("content-type", "application/json")
+            .timeout(Duration::from_secs(8))
+            .body(reqwest::blocking::Body::new(std::io::Cursor::new(body)))
+            .send();
+        assert!(chunked.is_err(), "ran next to the held one: {chunked:?}");
         release(&rt, lock);
         let (s, r) = held.join().unwrap().expect("the held call");
         assert_eq!(s, 200, "{r}");
@@ -1426,4 +1440,83 @@ fn large_api_bodies_wait_for_the_memory_budget() {
     let (s, r) = api_within(&ts, &tb, "import_package", package("me/b", 2), CLIENT_WAIT)
         .expect("after the budget is free");
     assert_eq!(s, 200, "{r}");
+}
+
+/// A ZIP package (`zip_base64`) unpacked up to 1 GiB in memory, the deck
+/// format's limit, from a body of a few KiB: the large body budget counts
+/// the body, not what it unpacks to, so a few such calls could take all
+/// the server's memory. Now a package may unpack to at most the budget,
+/// and it holds its unpacked size of the budget while it imports.
+#[test]
+fn a_small_zip_that_unpacks_past_the_budget_is_refused() {
+    use base64::Engine;
+    let ts = TestServer::start_with(Options {
+        large_body_budget: 2 * 1024 * 1024,
+        ..Options::default()
+    });
+    let zip = |asset: Vec<u8>| {
+        let mut files = inza_core::deck::Files::new();
+        files.insert(
+            "deck.yaml".into(),
+            b"format: open-deck\nid: me/z\ntitle: Z\n".to_vec(),
+        );
+        files.insert(
+            "notes/a.yaml".into(),
+            b"notes:\n  - id: talk\n    type: prompt_response\n    prompt:\n      - html: Listen\n        media:\n          - {kind: audio, src: assets/audio/a.mp3}\n    answer: A\n".to_vec(),
+        );
+        files.insert("assets/audio/a.mp3".into(), asset);
+        base64::engine::general_purpose::STANDARD.encode(inza_core::deck::files_to_zip(&files))
+    };
+    let tok = ts.token("bomb");
+    let bomb = zip(vec![0u8; 3 * 1024 * 1024]);
+    assert!(bomb.len() < 64 * 1024, "{}", bomb.len());
+    let (s, r) = api(
+        &ts,
+        &tok,
+        "import_package",
+        serde_json::json!({"zip_base64": bomb, "idempotency_key": "z1"}),
+    );
+    assert_eq!(s, 413, "{r}");
+    assert!(r["message"].as_str().unwrap().contains("2 MiB"), "{r}");
+    // Within the budget, a ZIP still imports.
+    let (s, r) = api(
+        &ts,
+        &tok,
+        "import_package",
+        serde_json::json!({"zip_base64": zip(vec![1u8; 512 * 1024]), "idempotency_key": "z2"}),
+    );
+    assert_eq!(s, 200, "{r}");
+}
+
+/// An idempotency key too long for the key's index entry made the call
+/// fail with HTTP 500 after the claim insert. Now a key over 255 bytes is
+/// an argument error, and nothing runs.
+#[test]
+fn a_long_idempotency_key_is_an_argument_error() {
+    let ts = TestServer::start();
+    let tok = ts.token("long-key");
+    let key: String = (0..2000u32)
+        .map(|i| char::from_u32(0x4e00 + i.wrapping_mul(7919) % 20000).unwrap())
+        .collect();
+    let (s, r) = api(
+        &ts,
+        &tok,
+        "create_deck",
+        serde_json::json!({"id": "me/k", "title": "K", "idempotency_key": key}),
+    );
+    assert_eq!(s, 422, "{r}");
+    assert_eq!(r["kind"], "invalid", "{r}");
+    let r = ts
+        .http
+        .post(format!("{}/v1/api/ops/decks", ts.url))
+        .bearer_auth(&tok)
+        .header("idempotency-key", "k".repeat(256))
+        .json(&serde_json::json!({}))
+        .send()
+        .unwrap();
+    assert_eq!(r.status().as_u16(), 422);
+    assert_eq!(
+        ts.psql("SELECT count(*) FROM events WHERE account_id = 'long-key'"),
+        "0"
+    );
 }

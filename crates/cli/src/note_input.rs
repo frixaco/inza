@@ -117,6 +117,17 @@ impl Source {
                     path.display()
                 )));
             }
+            // As in a package: a link must not bring a file from outside
+            // the folder (a private key) into the account.
+            if let (Ok(file), Ok(dir)) = (path.canonicalize(), self.dir.canonicalize())
+                && !file.starts_with(&dir)
+            {
+                return Err(Error::usage(format!(
+                    "{}: a link to a file outside {}; copy the file into it",
+                    path.display(),
+                    self.dir.display()
+                )));
+            }
             match deck::PackageAsset::from_file(&path) {
                 Ok(a) => {
                     out.insert(src, s.add_asset(&a)?);

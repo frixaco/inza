@@ -161,6 +161,20 @@ pub fn one_line(s: &str) -> String {
         .collect()
 }
 
+/// `s` without control characters (but line breaks and tabs) and
+/// bidirectional overrides, for text that deck content or a server wrote:
+/// a terminal must not run the escape sequences in it (colors, the title,
+/// the clipboard).
+pub fn printable(s: &str) -> String {
+    s.chars()
+        .filter(|&c| match c {
+            '\n' | '\t' => true,
+            '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}' => false,
+            c => !c.is_control(),
+        })
+        .collect()
+}
+
 /// `s` cut to `width` display columns, with `…` when cut, on one line
 /// ([`one_line`]).
 pub fn truncate(s: &str, width: usize) -> String {

@@ -558,6 +558,66 @@ fn sync_goes_through_a_bad_network() {
 
 #[test]
 #[ignore = "needs a server: INZA_TEST_SERVER (see the file comment)"]
+fn media_and_id_limits_of_the_server() {
+    let e = Env::new();
+    let p = Proxy::start(&server());
+    sign_in_as(&e, &p.url, &["a"], &account("limits"));
+    e.ok_in("a", &["deck", "create", "me/m", "M"]);
+    e.write("assets/s.mp3", "ID3 sound");
+    e.write(
+        "n.yaml",
+        "id: n\ntype: prompt_response\nprompt:\n  - html: P\n    media: [{kind: audio, src: assets/s.mp3}]\nanswer: A\n",
+    );
+    e.ok_in("a", &["note", "add", "me/m", "n.yaml"]);
+
+    // The media routes take the account rate too (HTTP 429): retried as
+    // the sync is.
+    p.fault_path("/v1/media/");
+    p.script(&[Fault::Status(429), Fault::Status(429)]);
+    let v = e.ok_in("a", &["sync"]);
+    assert_eq!(v["media"]["uploaded"], 1, "{v}");
+    assert_eq!(
+        p.log()[..3],
+        [Fault::Status(429), Fault::Status(429), Fault::Pass]
+    );
+    // A server that stays down is a network error; the file stays queued.
+    e.write("assets/t.mp3", "ID3 other");
+    e.write(
+        "o.yaml",
+        "id: o\ntype: prompt_response\nprompt:\n  - html: P\n    media: [{kind: audio, src: assets/t.mp3}]\nanswer: A\n",
+    );
+    e.ok_in("a", &["note", "add", "me/m", "o.yaml"]);
+    p.script(&[Fault::Status(503); 6]);
+    let m = e.err_in("a", &["sync"], "network");
+    assert!(m.contains("HTTP 503"), "{m}");
+    assert_eq!(e.ok_in("a", &["status"])["media"]["pending_upload"], 1);
+    p.clear();
+    assert_eq!(e.ok_in("a", &["sync"])["media"]["uploaded"], 1);
+
+    // An ID longer than 1 KiB: the server rejects the change, and
+    // `inza conflicts` says why; later changes still sync.
+    let long = "x".repeat(1100);
+    e.ok_in(
+        "a",
+        &[
+            "note",
+            "add",
+            "me/m",
+            "--note",
+            &format!("{{id: {long}, type: prompt_response, prompt: P, answer: A}}"),
+        ],
+    );
+    e.ok_in("a", &["deck", "edit", "me/m", "--title", "M2"]);
+    let v = sync(&e, "a");
+    assert!(v["rejected"].as_u64() >= Some(1), "{v}");
+    for r in e.ok_in("a", &["conflicts"])["rejected"].as_array().unwrap() {
+        assert!(r["reason"].as_str().unwrap().contains("1024"), "{r}");
+    }
+    assert_eq!(e.ok_in("a", &["deck", "list"])[0]["title"], "M2");
+}
+
+#[test]
+#[ignore = "needs a server: INZA_TEST_SERVER (see the file comment)"]
 fn commands_on_one_profile_at_once() {
     let e = Env::new();
     sign_in(&e, &["a", "b"], "parallel");

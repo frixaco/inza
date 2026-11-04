@@ -287,12 +287,14 @@ code. The CLI refreshes the sign-in when it expires.
 Local mode: when the server runs its development issuer (DEV_ISSUER=1, only
 for local development), `inza login` signs in as --account directly.
 
-With --token, the given access token (a JWT) is saved as it is.",
+With --token, the given access token (a JWT) is saved as it is. `--token -`
+reads it from stdin: other users of the machine can see a token in the
+arguments.",
         after_long_help = "\
 Examples:
   inza login --server https://inza.example.com
   inza login --server http://localhost:8080 --account alice    (development issuer)
-  inza login --token eyJhbGciOi..."
+  inza login --token - < token.txt"
     )]
     Login {
         /// The OAuth client ID registered with the issuer.
@@ -301,7 +303,8 @@ Examples:
         /// Development issuer only: the account to sign in as.
         #[arg(long)]
         account: Option<String>,
-        /// Save this access token instead of signing in.
+        /// Save this access token instead of signing in; `-` reads it from
+        /// stdin.
         #[arg(long, conflicts_with_all = ["client_id", "account"])]
         token: Option<String>,
     },

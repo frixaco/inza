@@ -6,9 +6,9 @@ item is done or found. It is not a log: remove items that are done.
 ## State
 
 - All 7 components (core, server, CLI, web, desktop, iOS, Android) exist and
-  pass their own suites. Rounds 1–8 of 10 review passes are merged into
-  local `main`. Rounds 9 (slop, UX, fidelity to the docs and the design
-  system) and 10 (final hostile audit) remain.
+  pass their own suites. Rounds 1–9 of 10 review passes are merged into
+  local `main`, and round 10 (final hostile audit) for the server. The
+  CLI's round 10 is on branch `p10-cli`.
 - Nothing from these passes is pushed to `origin`.
 
 ## How to check
@@ -30,8 +30,6 @@ item is done or found. It is not a log: remove items that are done.
 - Cold study index load: about 47 ms at 30k notes on a laptop, about 1 s on
   the Android emulator. Faster needs a schema decision (a narrow queue
   table).
-- `inza status`: `missing_media` now reads only the assets field (45 → 7 ms
-  at 10k notes); the CLI benchmark was not run again.
 - `add_asset` streams audio and video; an image file is still held whole
   while its header is read (as in an import scan).
 - Import: cards of notes the learner created keep their old position when
@@ -53,8 +51,28 @@ item is done or found. It is not a log: remove items that are done.
 - A 10k-note group writes 190k field rows in about 400 ms, mostly index work.
 - Load test numbers (SYNC_DESIGN §14) were last taken in debug mode; the
   1000-socket run was not repeated.
+- A presigned PUT does not bind the size: `ObjectStore::presign_put`
+  (crates/sync/src/media.rs:52) has no size argument, so a device can
+  store up to 5 GiB per staging key (and per multipart part) until the
+  7-day staging cleanup. The commit reads at most the declared size + 1.
+- DECK §5 sets no ID length. Postgres cannot index a key over about
+  2.7 KB, so the server rejects an event that names a record or card ID
+  over 1 KiB (`MAX_ID_BYTES`), a review too, against SYNC §9.5 ("a review
+  is never rejected"). Needs a document decision: an ID length limit in
+  DECK §5, checked by the deck validator and the core.
+- `import_package` through the API or MCP takes a ZIP that unpacks to at
+  most the large body budget (256 MiB by default); DECK §1 allows 1 GiB.
+  The app and the CLI import locally and are not limited.
 
 ## Open: clients
+
+- CLI: a table's grid can have millions of columns (`colspan` up to 1000
+  per cell: a 500 KB note has 20 million grid places). The CLI painter
+  prints only the columns where a cell starts; the web, desktop, iOS, and
+  Android painters were not checked with such a table.
+- CLI: when the issuer rotates the refresh token and `config.json` cannot
+  be written then (a full disk), the new token is lost and the next sync
+  needs `inza login`.
 
 - Desktop: the Windows sleep detection was never compiled (no Windows
   target). Media that arrives for the card on screen is read on the main
@@ -74,8 +92,9 @@ item is done or found. It is not a log: remove items that are done.
   has `tags`). The import preview does not show deck field changes
   (`deck_fields`), deck field conflicts (`deck_conflicts`), the base value
   of a conflict (`FieldConflict.base`), or a package change kept back
-  because the merged note broke a format rule (`merge_invalid`). A route change does not move
-  focus to the new page, so a screen reader does not announce it.
+  because the merged note broke a format rule (`merge_invalid`). A route
+  change does not move focus to the new page, so a screen reader does not
+  announce it.
 - No client shows the lost value of a rejected change (SYNC §9.5): the
   core gives it (`issues` op `rejected`, `Store::rejected`).
 - Not run on `main` after the last merges: the iOS and Android suites and

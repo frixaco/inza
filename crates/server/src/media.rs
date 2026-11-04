@@ -49,6 +49,7 @@ pub async fn missing(
     headers: HeaderMap,
     body: Bytes,
 ) -> Response {
+    srv!(st.check_rate(&c.account));
     let req: MissingRequest = tri!(decode_body(&headers, &body));
     if req.items.len() > MAX_MISSING {
         return too_many();
@@ -167,6 +168,7 @@ pub async fn commit(
     headers: HeaderMap,
     body: Bytes,
 ) -> Response {
+    srv!(st.check_rate(&c.account));
     let req: CommitRequest = tri!(decode_body(&headers, &body));
     if req.staging_keys.len() > MAX_COMMIT {
         return too_many();
@@ -239,6 +241,7 @@ pub async fn urls(
     headers: HeaderMap,
     body: Bytes,
 ) -> Response {
+    srv!(st.check_rate(&c.account));
     let UrlsRequest(hashes) = tri!(decode_body(&headers, &body));
     if hashes.len() > MAX_URLS {
         return too_many();
@@ -258,6 +261,7 @@ pub async fn get(
     Authed(c): Authed,
     Path(sha): Path<String>,
 ) -> Response {
+    srv!(st.check_rate(&c.account));
     let Some(h) = parse_hash(&sha) else {
         return StatusCode::NOT_FOUND.into_response();
     };

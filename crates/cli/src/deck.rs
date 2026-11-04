@@ -15,7 +15,7 @@ use crate::Ctx;
 use crate::cli::{DeckCmd, PickArg, SchemaArg};
 use crate::error::{Error, Result};
 use crate::output::{Ansi, prompt, stdout_line};
-use crate::text::{count, one_line, short_value, table, truncate};
+use crate::text::{count, one_line, printable, short_value, table, truncate};
 
 pub fn run(cx: &mut Ctx, c: DeckCmd) -> Result<ExitCode> {
     match c {
@@ -205,7 +205,12 @@ fn check(cx: &Ctx, path: &Path) -> ExitCode {
                 count(r.cards.unwrap_or(0), "card")
             )
         } else {
-            let list: Vec<String> = r.problems.iter().map(|p| p.to_string()).collect();
+            // Problems quote file names and content of the package.
+            let list: Vec<String> = r
+                .problems
+                .iter()
+                .map(|p| printable(&p.to_string()))
+                .collect();
             format!(
                 "{}\n\n{}.",
                 list.join("\n\n"),
@@ -507,21 +512,40 @@ fn export(
         ))
     })?;
     let parent = out.parent().filter(|p| !p.as_os_str().is_empty());
+    if !as_zip {
+        parent
+            .map_or(Ok(()), std::fs::create_dir_all)
+            .map_err(|e| Error::io(out, e))?;
+    }
+    // A new name that nobody can guess, created here and only here: in a
+    // shared folder such as /tmp, another user could place a link at a
+    // known name and have the export write through it.
     let tmp = parent.unwrap_or(Path::new(".")).join(format!(
-        ".{}.inza-export-{}",
+        ".{}.inza-export-{:016x}",
         name.to_string_lossy(),
-        std::process::id()
+        crate::random_u64()
     ));
+    let zip_file = if as_zip {
+        Some(
+            std::fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(&tmp)
+                .map_err(|e| Error::io(&tmp, e))?,
+        )
+    } else {
+        std::fs::create_dir(&tmp).map_err(|e| Error::io(&tmp, e))?;
+        None
+    };
     // Media streams from the store into the package, one chunk at a time.
     let write = || -> Result<usize, inza_core::Error> {
         let io = inza_core::Error::Io;
-        let n = if as_zip {
-            let mut w = std::io::BufWriter::new(std::fs::File::create(&tmp).map_err(io)?);
+        let n = if let Some(f) = zip_file {
+            let mut w = std::io::BufWriter::new(f);
             let n = s.export_zip_to(deck, &opts, &mut w)?;
             std::io::Write::flush(&mut w).map_err(io)?;
             n
         } else {
-            parent.map_or(Ok(()), std::fs::create_dir_all).map_err(io)?;
             let n = s.export_dir(deck, &opts, &tmp)?;
             // An empty folder at `out` is replaced.
             match std::fs::remove_dir(out) {

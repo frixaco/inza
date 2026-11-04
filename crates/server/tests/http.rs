@@ -308,6 +308,32 @@ fn rate_limit() {
         let v: serde_json::Value = r.json().unwrap();
         assert_eq!(v["kind"], "rate_limited", "{path}: {v}");
     }
+    // So do the media, snapshot, bucket, repair and push routes (before,
+    // they had no limit: `media/missing` alone creates up to 10 000
+    // staging uploads per call).
+    let hash = "00".repeat(32);
+    for (method, path) in [
+        ("POST", "/v1/media/missing".to_string()),
+        ("POST", "/v1/media/commit".to_string()),
+        ("POST", "/v1/media/urls".to_string()),
+        ("GET", format!("/v1/media/{hash}")),
+        ("GET", "/v1/snapshot".to_string()),
+        ("GET", "/v1/sync/buckets".to_string()),
+        ("POST", "/v1/sync/buckets".to_string()),
+        ("POST", "/v1/sync/repair".to_string()),
+        ("POST", "/v1/push/register".to_string()),
+    ] {
+        let url = format!("{}{path}", ts.url);
+        let r = match method {
+            "GET" => ts.http.get(url),
+            _ => ts.http.post(url).header("content-type", CONTENT_TYPE_CBOR),
+        }
+        .bearer_auth(&tok)
+        .send()
+        .unwrap();
+        assert_eq!(r.status().as_u16(), 429, "{path}");
+        assert!(r.headers().contains_key("retry-after"), "{path}");
+    }
     // Accounts have their own buckets.
     let other = ts.token("calm");
     assert!(matches!(
@@ -1678,6 +1704,19 @@ fn request_size_limits() {
         .body(vec![0u8; MAX_DECOMPRESSED_BYTES + 128 * 1024])
         .send();
     assert!(r.as_ref().map_or(true, |r| r.status() == 413), "{r:?}");
+    // An API body without a length (chunked) over the API body limit.
+    let r = ts
+        .http
+        .post(format!("{}/v1/api/tools/list_decks", ts.url))
+        .bearer_auth(&tok)
+        .header("content-type", "application/json")
+        .body(reqwest::blocking::Body::new(std::io::Cursor::new(vec![
+            b' ';
+            inza_server::api::MAX_BODY_BYTES
+                + 1
+        ])))
+        .send();
+    assert!(r.as_ref().map_or(true, |r| r.status() == 413), "{r:?}");
     // More than 10 000 events, or more than 1 MiB of events, in one batch.
     let many = SyncRequest {
         batch: vec![vec![0xa0]; MAX_BATCH_EVENTS + 1],
@@ -2657,4 +2696,49 @@ fn migrations_from_an_empty_database_and_every_older_schema() {
             "from schema {k}"
         );
     }
+}
+
+/// A record ID too long for a Postgres index entry (about 2.7 KB, after
+/// compression): the insert failed, the request was HTTP 500, and every
+/// retry of the device's batch failed the same way, so the device's later
+/// events never synced. Now such an event is stored as rejected (§9.5),
+/// and the next one applies.
+#[test]
+fn an_event_with_a_record_id_too_long_to_index_does_not_block_the_device() {
+    let ts = TestServer::start();
+    let tok = ts.token("long-id");
+    let mut a = device(hooks(), 31);
+    // Text that does not compress: 3 bytes per character, no repeats.
+    let long: String = (0..2000u32)
+        .map(|i| char::from_u32(0x4e00 + i.wrapping_mul(7919) % 20000).unwrap())
+        .collect();
+    assert!(long.len() > 4000);
+    create(&mut a, &long, "front");
+    create(&mut a, "short", "front");
+    let mut t = ts.transport(&tok);
+    sync_done(&mut a, &mut t);
+    assert_eq!(a.rejections().unwrap().len(), 1, "{:?}", a.rejections());
+    assert_eq!(
+        ts.psql("SELECT count(*) FROM records WHERE account_id = 'long-id'"),
+        "1"
+    );
+    // A review of such a card: the server cannot store it either.
+    a.commit(
+        vec![Body::Review {
+            card: long.as_str().into(),
+            grade: 3,
+            duration_ms: 1,
+            state_before: vec![],
+            state_after: vec![],
+        }],
+        false,
+    )
+    .unwrap();
+    create(&mut a, "after", "front");
+    sync_done(&mut a, &mut t);
+    assert_eq!(a.rejections().unwrap().len(), 2, "{:?}", a.rejections());
+    assert_eq!(
+        ts.psql("SELECT count(*) FROM records WHERE account_id = 'long-id'"),
+        "2"
+    );
 }
