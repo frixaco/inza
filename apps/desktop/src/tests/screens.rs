@@ -1029,6 +1029,33 @@ fn make_cloze_hides_the_selected_words(cx: &mut TestAppContext) {
     );
 }
 
+/// The Color tool colors the selected words with one of the seven deck
+/// colors (DECK §6 Color, §11 Authoring help), as on web.
+#[gpui_kit::test]
+fn the_color_tool_colors_the_selected_words(cx: &mut TestAppContext) {
+    let mut h = open(cx);
+    h.tall();
+    let key = "test/keys:oxygen";
+    h.go(Route::Edit(key.into()));
+    let edit = h.page::<EditView>();
+    let answer = edit.read_with(h.cx, |e, _| e.part_input(1));
+    h.click("select color-1");
+    h.click("option 4");
+    assert_eq!(
+        edit.read_with(h.cx, |e, _| e.error().map(str::to_string)),
+        Some("Select the words to color first.".into())
+    );
+    answer.update(h.cx, |t, cx| t.set_selected_range(0..1, cx));
+    h.click("select color-1");
+    h.click("option 4");
+    h.click("button save");
+    let note = h.store(|s| serde_json::to_value(s.note(key).unwrap().note).unwrap());
+    assert_eq!(
+        note["answer"][0]["html"],
+        r#"<span style="color: blue">O</span>"#
+    );
+}
+
 /// Each card of the note has a switch: off suspends that card only.
 #[gpui_kit::test]
 fn a_card_switch_suspends_only_that_card(cx: &mut TestAppContext) {

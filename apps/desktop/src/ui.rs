@@ -910,6 +910,40 @@ pub fn select(
     options: Vec<(SharedString, bool, OnClick)>,
     p: &Palette,
 ) -> Div {
+    select_sized(id, value, width, open, on_open, options, false, p)
+}
+
+/// [`select`] at the small height (`.field--sm`, 36 px), for a tool in a
+/// field's heading.
+#[allow(clippy::too_many_arguments)]
+pub fn select_sm(
+    id: impl Into<ElementId>,
+    value: impl Into<SharedString>,
+    width: f32,
+    open: bool,
+    on_open: OnOpen,
+    options: Vec<(SharedString, bool, OnClick)>,
+    p: &Palette,
+) -> Div {
+    select_sized(id, value, width, open, on_open, options, true, p)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn select_sized(
+    id: impl Into<ElementId>,
+    value: impl Into<SharedString>,
+    width: f32,
+    open: bool,
+    on_open: OnOpen,
+    options: Vec<(SharedString, bool, OnClick)>,
+    small: bool,
+    p: &Palette,
+) -> Div {
+    let (height, pad, size, line) = if small {
+        (36.0, 10.0, 14.0, 20.0)
+    } else {
+        (44.0, 12.0, 16.0, 24.0)
+    };
     let toggle = on_open.clone();
     let edge = p.ink3;
     let id = id.into();
@@ -917,8 +951,8 @@ pub fn select(
         .debug_selector(|| format!("select {id}"))
         .id(id)
         .w(px(width))
-        .h(px(44.0))
-        .px(px(12.0))
+        .h(px(height))
+        .px(px(pad))
         .flex()
         .items_center()
         .gap(px(8.0))
@@ -929,7 +963,7 @@ pub fn select(
         .cursor_pointer()
         .hover(move |s| s.border_color(edge))
         .child(
-            text(value, 16.0, 24.0, FontWeight::NORMAL, p.ink)
+            text(value, size, line, FontWeight::NORMAL, p.ink)
                 .flex_1()
                 .min_w(px(0.0))
                 .overflow_hidden()
