@@ -765,14 +765,13 @@ DROP TABLE core_undo_old; COMMIT;"
     /// another device's change came after it.
     pub fn undo_label(&self) -> Result<Option<String>> {
         Ok(match self.undo_top()? {
-            Some((_, label, ops, synced)) if !synced && !is_stop(&ops)? => Some(label),
+            Some(t) if !t.synced && !is_stop(&t.ops)? => Some(t.label),
             _ => None,
         })
     }
 
-    /// The newest `core_undo` row: ID, label, ops, and whether a sync of
-    /// another device's change came after it.
-    fn undo_top(&self) -> Result<Option<(i64, String, Vec<u8>, bool)>> {
+    /// The newest `core_undo` row.
+    fn undo_top(&self) -> Result<Option<UndoTop>> {
         let c = self.device.connection();
         let top: Option<(i64, String, Vec<u8>, Option<i64>)> = c
             .query_row(
@@ -782,7 +781,12 @@ DROP TABLE core_undo_old; COMMIT;"
             )
             .optional()?;
         let foreign = crate::index::foreign_changes(c)?;
-        Ok(top.map(|(id, label, ops, n)| (id, label, ops, n.is_some_and(|n| n != foreign))))
+        Ok(top.map(|(id, label, ops, n)| UndoTop {
+            id,
+            label,
+            ops,
+            synced: n.is_some_and(|n| n != foreign),
+        }))
     }
 
     /// Commits `bodies` and records how to undo them, in one transaction.
@@ -920,7 +924,13 @@ DROP TABLE core_undo_old; COMMIT;"
     }
 
     fn undo_last(&mut self) -> Result<String> {
-        let Some((id, label, ops, synced)) = self.undo_top()? else {
+        let Some(UndoTop {
+            id,
+            label,
+            ops,
+            synced,
+        }) = self.undo_top()?
+        else {
             return Err(Error::NothingToUndo);
         };
         // Undo would put the old values back over the other device's newer
@@ -1081,6 +1091,15 @@ pub(crate) enum UndoOp {
         remove: Vec<String>,
         status: Option<u8>,
     },
+}
+
+/// The newest `core_undo` row, and whether a sync of another device's
+/// change came after it.
+struct UndoTop {
+    id: i64,
+    label: String,
+    ops: Vec<u8>,
+    synced: bool,
 }
 
 /// Whether encoded undo ops (a `core_undo` row) are a stop: an operation
