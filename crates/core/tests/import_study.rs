@@ -272,14 +272,14 @@ fn import_study_reimport() {
     );
     assert_eq!(pv.deleted, vec!["rust-borrow-scope".to_string()]);
     // A deleted note chosen for restore stays in the list (DECK §11
-    // Preview), so the learner can take the restore back; it is added.
+    // Preview), so the learner can take the restore back; it is restored.
     let restore = ImportChoices {
         restore_deleted: ["rust-borrow-scope".to_string()].into(),
         ..Default::default()
     };
     let pv_restore = s.preview_import(&p2, &restore).unwrap();
     assert_eq!(pv_restore.deleted, vec!["rust-borrow-scope".to_string()]);
-    assert!(pv_restore.added.contains(&"rust-borrow-scope".to_string()));
+    assert!(pv_restore.updated.iter().any(|u| u.note_id == "rust-borrow-scope" && u.restored));
     assert!(!pv.added.contains(&"rust-borrow-scope".to_string()));
     assert_eq!(pv.renames.len(), 1);
     assert_eq!(pv.renames[0].old_note, "wa-topic");

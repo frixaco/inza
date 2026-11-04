@@ -253,7 +253,8 @@ pub struct NoteUpdate {
     pub conflicts: Vec<FieldConflict>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub type_change: Option<TypeChange>,
-    /// The note was archived (removed by an earlier import) and comes back.
+    /// The note was archived (removed by an earlier import) or deleted,
+    /// and comes back.
     pub restored: bool,
     /// `personal` was empty and is filled from the package.
     pub personal_filled: bool,
@@ -305,7 +306,7 @@ pub struct ImportPreview {
     pub missing: Vec<MissingNote>,
     /// Notes the learner deleted that the package contains again, whatever
     /// the choice: those in `ImportChoices::restore_deleted` are also in
-    /// `added`.
+    /// `updated` (restored).
     pub deleted: Vec<String>,
     pub renames: Vec<Rename>,
     pub cards: CardChanges,
@@ -803,58 +804,21 @@ impl Store {
                         )?;
                     }
                 }
-                Some(s) if s.rec.status == Status::Deleted => {
+                Some(s) => {
                     // A note that a deck delete removed comes back with its
                     // deck; one the learner deleted only when asked. The
                     // preview lists every note the learner deleted, also
-                    // one chosen for restore (then it is added too), so a
+                    // one chosen for restore (then it is updated too), so a
                     // client keeps its row and the restore can be taken
-                    // back (DECK §11 Preview).
-                    if !crate::ops::deleted_with_deck(&s.rec) {
+                    // back (DECK §11 Preview). A tombstone keeps the last
+                    // content and base, so it merges per field like a
+                    // stored note.
+                    if s.rec.status == Status::Deleted && !crate::ops::deleted_with_deck(&s.rec) {
                         pv.deleted.push(nid.to_string());
                         if !choices.restore_deleted.contains(nid) {
                             continue;
                         }
                     }
-                    // Restore with the package version.
-                    bodies.push(inza_sync::builder::restore(&nkey, &s.rec));
-                    let assets = import_assets(
-                        &p.note,
-                        prepared,
-                        &model::decode_assets(s.rec.value(nf::ASSETS)),
-                    );
-                    for (path, a) in &assets {
-                        assets_after.insert(path.clone(), a.sha256.clone());
-                    }
-                    // `personal` belongs to the learner (DECK §11): the
-                    // package fills it only when the note has none.
-                    let mut content = model::note_content_fields(&p.note);
-                    if let Some(v) = s.rec.value(nf::PERSONAL).filter(|v| !codec::is_null(v)) {
-                        content.insert(nf::PERSONAL, v.to_vec());
-                    }
-                    let mut changes = model::content_changes(&s.rec, &content);
-                    changes.extend(base_fields(p));
-                    changes.push((nf::ASSETS, model::encode_assets(&assets)));
-                    changes.push((nf::KEEP, NULL.to_vec()));
-                    if crate::ops::deleted_with_deck(&s.rec) {
-                        changes.push((nf::DELETED_WITH_DECK, NULL.to_vec()));
-                    }
-                    bodies.extend(self.edit_body(&nkey, changes)?);
-                    self.tag_bodies(&nkey, &s.rec.tags, &tags_set(&p.note.tags), &mut bodies);
-                    let plan = CardPlan {
-                        deck: &deck_id,
-                        note: nid,
-                        positions: positions_of(nid, &variants, after_last),
-                        variants: variants.clone(),
-                        reposition: true,
-                        remap: BTreeMap::new(),
-                        removed: false,
-                    };
-                    let ch = self.plan_cards(&plan, &cards, &mut bodies)?;
-                    merge_changes(&mut pv.cards, ch);
-                    pv.added.push(nid.to_string());
-                }
-                Some(s) => {
                     let (upd, assets) = self.update_bodies(
                         &deck_id,
                         p,
@@ -1077,7 +1041,7 @@ impl Store {
             tags_removed: Vec::new(),
             conflicts: Vec::new(),
             type_change: None,
-            restored: rec.status == Status::Archived,
+            restored: rec.status != Status::Live,
             personal_filled: false,
             merge_invalid: false,
         };
@@ -1250,6 +1214,13 @@ impl Store {
         let mut book = base_fields(p);
         book.retain(|(f, v)| rec.value(*f) != Some(v.as_slice()));
         changes.extend(book);
+        if rec.status == Status::Deleted {
+            for f in [nf::KEEP, nf::DELETED_WITH_DECK] {
+                if rec.value(f).is_some_and(|v| !codec::is_null(v)) {
+                    changes.push((f, NULL.to_vec()));
+                }
+            }
+        }
         if assets != existing_assets {
             changes.push((nf::ASSETS, model::encode_assets(&assets)));
         }

@@ -752,6 +752,66 @@ fn a_removed_note_comes_back_when_the_package_has_it_again() {
     assert_eq!(s.device().check_local_view().unwrap(), None);
 }
 
+/// A deleted note that comes back with its deck, or by a restore, merges
+/// per field against the base of its tombstone: the learner's last edits
+/// stay, and a field both changed is a conflict (DECK §11 Learner edits).
+#[test]
+fn a_deleted_note_that_comes_back_merges_with_its_base() {
+    let (mut s, _clock) = new_store();
+    import(
+        &mut s,
+        &v(r#"
+  - {id: a, type: prompt_response, prompt: P, answer: A}
+  - {id: b, type: prompt_response, prompt: P, answer: A}
+"#),
+        &ImportChoices::default(),
+    );
+    set_answer(&mut s, "t/merge:a", "LA");
+    set_answer(&mut s, "t/merge:b", "LB");
+    let v2 = v(r#"
+  - {id: a, type: prompt_response, prompt: P2, answer: A}
+  - {id: b, type: prompt_response, prompt: P2, answer: B2}
+"#);
+    let check = |s: &mut Store, choices: &ImportChoices, note: &str, answer: &str| {
+        let p = prepare(&v2);
+        let pv = s.preview_import(&p, choices).unwrap();
+        let u = pv
+            .updated
+            .iter()
+            .find(|u| u.note_id == note)
+            .unwrap_or_else(|| panic!("{note} not updated: {pv:#?}"));
+        assert!(u.restored, "{u:#?}");
+        assert_eq!(u.package_fields, ["prompt"], "{u:#?}");
+        let conflicts: Vec<&str> = u.conflicts.iter().map(|c| c.field.as_str()).collect();
+        assert_eq!(conflicts, if note == "b" { vec!["answer"] } else { vec![] });
+        s.apply_import(&p, choices).unwrap();
+        let k = format!("{D}:{note}");
+        assert_eq!(s.note(&k).unwrap().status, RecordStatus::Live);
+        assert_eq!(answer_of(s, &k), answer);
+        assert_eq!(pr(&s.note(&k).unwrap().note).prompt[0].html.as_deref(), Some("P2"));
+    };
+    // With its deck.
+    s.delete_deck(D).unwrap();
+    check(&mut s, &ImportChoices::default(), "a", "LA");
+    // A note the learner deleted, restored by choice.
+    let (mut s2, _clock2) = new_store();
+    import(
+        &mut s2,
+        &v(r#"
+  - {id: b, type: prompt_response, prompt: P, answer: A}
+"#),
+        &ImportChoices::default(),
+    );
+    set_answer(&mut s2, "t/merge:b", "LB");
+    s2.delete_note("t/merge:b").unwrap();
+    let restore = ImportChoices {
+        restore_deleted: ["b".to_string()].into(),
+        ..Default::default()
+    };
+    check(&mut s2, &restore, "b", "LB");
+    assert_eq!(s2.device().check_local_view().unwrap(), None);
+}
+
 /// An update replaces an asset whose bytes changed and removes an asset
 /// that no note references any more; the preview lists both with sizes.
 #[test]
