@@ -183,8 +183,10 @@ pub fn reposition(
     }
     if spec.shift_existing && !sel.is_empty() {
         let by = (sel.len() as u32).saturating_mul(step);
+        let chosen: std::collections::HashSet<&str> =
+            selected.iter().map(|s| s.card_id.as_str()).collect();
         for c in others {
-            if c.position >= spec.start && !selected.iter().any(|s| s.card_id == c.card_id) {
+            if c.position >= spec.start && !chosen.contains(c.card_id.as_str()) {
                 out.push(NewPosition {
                     card_id: c.card_id.clone(),
                     position: c.position.saturating_add(by),

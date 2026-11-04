@@ -791,17 +791,22 @@ impl Store {
             .collect();
         let mut rename_of_added: BTreeMap<String, String> = BTreeMap::new();
         let mut renamed_old: BTreeSet<String> = BTreeSet::new();
+        // Each missing note is hashed once: a package that renames every
+        // note pairs thousands of added and missing notes.
+        let mut missing_by_hash: BTreeMap<String, Vec<&String>> = BTreeMap::new();
+        for old in &missing_ids {
+            if let Some(n) = &stored[old.as_str()].note {
+                missing_by_hash.entry(deck::note_hash(n)).or_default().push(old);
+            }
+        }
         for p in &prepared.notes {
             if stored.contains_key(&p.note.id) {
                 continue;
             }
-            if let Some(old) = missing_ids.iter().find(|old| {
-                !renamed_old.contains(old.as_str())
-                    && stored[old.as_str()]
-                        .note
-                        .as_ref()
-                        .is_some_and(|n| deck::note_hash(n) == p.content_hash)
-            }) {
+            if let Some(old) = missing_by_hash
+                .get(&p.content_hash)
+                .and_then(|olds| olds.iter().find(|old| !renamed_old.contains(old.as_str())))
+            {
                 let accepted = !choices.rejected_renames.contains(&p.note.id);
                 pv.renames.push(Rename {
                     old_note: (*old).clone(),
