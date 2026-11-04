@@ -18,7 +18,12 @@ export function databaseName(): string {
   const map: Record<string, string> = JSON.parse(localStorage.getItem(DATABASES) ?? '{}')
   let name = map[s.account]
   if (!name) {
-    name = Object.values(map).includes(FIRST) ? `account-${s.account.replace(/[^A-Za-z0-9_-]/g, '_')}.sqlite3` : FIRST
+    // Account IDs are any string, so two of them can give the same file
+    // name; a file in use gets a number, so no two accounts share one.
+    const used = new Set(Object.values(map))
+    const base = `account-${s.account.replace(/[^A-Za-z0-9_-]/g, '_')}`
+    name = used.has(FIRST) ? `${base}.sqlite3` : FIRST
+    for (let n = 2; used.has(name); n++) name = `${base}-${n}.sqlite3`
     map[s.account] = name
     localStorage.setItem(DATABASES, JSON.stringify(map))
   }

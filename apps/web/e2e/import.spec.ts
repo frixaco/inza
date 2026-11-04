@@ -5,7 +5,7 @@
 import { closeSync, ftruncateSync, mkdirSync, openSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { type Page, expect, test } from '@playwright/test'
-import { deckCounts, device, front, importFolder, manifest, writeDeck, zipFolder } from './helpers'
+import { account, deckCounts, device, expectSynced, front, importFolder, manifest, signIn, writeDeck, zipFolder } from './helpers'
 
 /** Drops files or folders on the import drop zone, as the OS does
  *  (CDP drag events carry real paths, so folders arrive as entries). */
@@ -18,6 +18,8 @@ async function drop(page: Page, paths: string[]) {
 }
 
 const summary = (page: Page) => page.locator('.sum .stat__value')
+/** The conflict row of the deck's own fields in the import preview. */
+const deckRow = (page: Page) => page.locator('.list__item').filter({ has: page.locator('.list__title', { hasText: /^Deck$/ }) })
 
 test('a folder from the picker: preview, then the deck with its cards', async ({ browser }) => {
   const dir = writeDeck({
@@ -130,6 +132,8 @@ test('re-import: package edits apply, learner edits stay, conflicts and missing 
   const conflict = page.locator('.list__item', { hasText: 'both' })
   await expect(conflict.getByRole('button', { name: /Your version/ })).toHaveAttribute('aria-pressed', 'true')
   await expect(conflict.getByRole('button', { name: /Package version/ })).toContainText('Tokyo (JP)')
+  // And what the last import had, so each side's change shows.
+  await expect(conflict).toContainText('Last import: Tokyo')
   // Missing notes default to Keep; remove one of them.
   const gone = page.getByRole('group', { name: 'Note gone', exact: true })
   await expect(gone.getByRole('button', { name: 'Keep' })).toHaveAttribute('aria-pressed', 'true')
@@ -207,6 +211,44 @@ test('re-import: one choice for all conflicts of a note; a new note type keeps h
   await page.goto(`/edit/${encodeURIComponent('e2e/retype:two')}`)
   await expect(page.getByLabel('Prompt', { exact: true })).toHaveValue('P pkg')
   await expect(page.getByLabel('Answer', { exact: true })).toHaveValue('A pkg')
+})
+
+test('re-import: a deck field you and the package both changed is a conflict, with the last import shown', async ({ browser }) => {
+  const deck = (description: string) => writeDeck({
+    'deck.yaml': `${manifest('e2e/deck-fields', 'Deck fields')}description: ${description}\n`,
+    'notes/a.yaml': 'notes:\n  - {id: n, type: prompt_response, prompt: Q, answer: A}\n',
+  })
+  const { page } = await device(browser)
+  await signIn(page, account('deck-fields'))
+  await importFolder(page, deck('First description'))
+  await expectSynced(page)
+  // The learner changes the description elsewhere (the API, as MCP or the
+  // CLI does); it syncs here.
+  const status = await page.evaluate(async () => {
+    const token = JSON.parse(localStorage.getItem('inza.session')!).accessToken
+    const r = await fetch('/v1/api/tools/edit_deck', {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${token}`, 'content-type': 'application/json' },
+      body: JSON.stringify({ deck: 'e2e/deck-fields', description: 'My description', idempotency_key: 'deck-fields-1' }),
+    })
+    return r.status
+  })
+  expect(status).toBe(200)
+  await expect(async () => {
+    await page.goto('/import')
+    await page.locator('input[webkitdirectory]').setInputFiles(deck('Package description'))
+    await expect(deckRow(page)).toBeVisible({ timeout: 2_000 })
+  }).toPass({ timeout: 30_000 })
+  const row = deckRow(page)
+  await expect(row).toContainText('description')
+  await expect(row).toContainText('Last import: First description')
+  await expect(row.getByRole('button', { name: /Your version/ })).toContainText('My description')
+  await expect(row.getByRole('button', { name: /Your version/ })).toHaveAttribute('aria-pressed', 'true')
+  await expect(summary(page)).toHaveText(['0', '0', '1', '0'])
+  await row.getByRole('button', { name: /Package version/ }).click()
+  await expect(row.getByRole('button', { name: /Package version/ })).toHaveAttribute('aria-pressed', 'true')
+  await page.getByRole('button', { name: 'Update deck' }).click()
+  await expect(page.getByText(/^Imported /)).toBeVisible()
 })
 
 test('a note you deleted comes back only when you restore it, and the choice can be taken back', async ({ browser }) => {

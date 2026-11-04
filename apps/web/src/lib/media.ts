@@ -18,6 +18,13 @@ const cache = new Map<string, Promise<string | null>>()
 /** How long before missing media is tried again: 2 s, 4 s, 8 s … up to a minute. */
 const retryDelayMs = (attempt: number) => Math.min(60_000, 2_000 * 2 ** attempt)
 
+const dataUrl = (b: Blob) => new Promise<string | null>((ok) => {
+  const r = new FileReader()
+  r.onload = () => ok(r.result as string)
+  r.onerror = () => ok(null)
+  r.readAsDataURL(b)
+})
+
 function blobUrl(info: MediaInfo, path: string): Promise<string | null> {
   let p = cache.get(info.sha256)
   if (!p) {
@@ -26,7 +33,12 @@ function blobUrl(info: MediaInfo, path: string): Promise<string | null> {
       (buf) => {
         if (!buf) return null
         const ext = path.split('.').pop()?.toLowerCase() ?? ''
-        return URL.createObjectURL(new Blob([buf], { type: MIME[ext] ?? 'application/octet-stream' }))
+        const blob = new Blob([buf], { type: MIME[ext] ?? 'application/octet-stream' })
+        // An SVG can hold script. A blob URL has the app's origin, so an SVG
+        // opened on its own (Open image in new tab) would run it next to
+        // the sign-in tokens; a data URL has no origin.
+        if (blob.type === MIME.svg) return dataUrl(blob)
+        return URL.createObjectURL(blob)
       },
       () => null,
     )
