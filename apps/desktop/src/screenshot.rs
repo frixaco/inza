@@ -351,8 +351,12 @@ pub fn run_app(dir: &Path) -> Result<()> {
         shoot(&mut cx, "decks", &|a, w, cx| {
             a.navigate(Route::Decks, w, cx)
         })?;
-        // Tab twice: the focus ring on Study all.
+        shoot(&mut cx, "palette", &|_, w, cx| {
+            w.dispatch_action(Box::new(TogglePalette), cx)
+        })?;
+        // The palette closes; Tab twice: the focus ring on Study all.
         shoot(&mut cx, "decks-focus", &|_, w, cx| {
+            w.dispatch_action(Box::new(TogglePalette), cx);
             // After this update: a key dispatch updates the app.
             let window = w.window_handle();
             cx.defer(move |cx| {
@@ -470,10 +474,6 @@ pub fn run_app(dir: &Path) -> Result<()> {
                     });
                 }
             })
-        })?;
-        shoot(&mut cx, "palette", &|a, w, cx| {
-            a.navigate(Route::Decks, w, cx);
-            w.dispatch_action(Box::new(TogglePalette), cx);
         })?;
         close(&mut cx, handle);
     }
