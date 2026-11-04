@@ -473,6 +473,8 @@ export interface ImportChoices {
   missing?: Record<string, MissingChoice>
   all_missing?: MissingChoice | null
   rejected_renames?: string[]
+  /** Per note with a new type: old variant → new variant. */
+  type_maps?: Record<string, Record<string, string>>
   restore_deleted?: string[]
 }
 
@@ -489,7 +491,9 @@ export interface NoteUpdate {
   tags_added: string[]
   tags_removed: string[]
   conflicts: FieldConflict[]
-  type_change?: { from: string; to: string }
+  /** The cards of the old type, of the new type, and old → new card
+   *  (DECK_DESIGN §11 Note type changes). */
+  type_change?: { from: string; to: string; old_cards: string[]; new_cards: string[]; mapping: Record<string, string> }
   restored: boolean
   personal_filled: boolean
   merge_invalid: boolean

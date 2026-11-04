@@ -66,6 +66,12 @@ export function htmlText(html: string): string {
   return new DOMParser().parseFromString(html, 'text/html').body.textContent ?? ''
 }
 
+/** A card by its note type and variant ID (DECK_DESIGN §9). */
+export function variantName(type: string, variant: string): string {
+  if (type === 'prompt_response') return variant === 'reverse' ? 'Reverse card' : 'Forward card'
+  return type === 'cloze' ? `Cloze ${variant}` : `Mask ${variant}`
+}
+
 /** The undo button for a core undo label: "Answer" → "Undo answer". */
 export const undoText = (label: string) => `Undo ${label.charAt(0).toLowerCase()}${label.slice(1)}`
 

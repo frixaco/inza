@@ -269,3 +269,28 @@ test('the storage quota is full while another device sends changes: the badge sa
   await go(b.page, 'Decks')
   await expect(b.page.locator('.deck-row')).toHaveCount(1)
 })
+
+test('settings warn when the browser does not keep the database (SYNC §9.8)', async ({ browser }) => {
+  const ctx = await browser.newContext()
+  await ctx.addInitScript(() => {
+    navigator.storage.persist = async () => false
+    navigator.storage.persisted = async () => false
+  })
+  const page = await ctx.newPage()
+  await page.goto('/settings')
+  const warning = page.getByRole('alert').filter({ hasText: 'Not persistent' })
+  await expect(warning).toContainText('Everything on this device would be lost. Sign in to sync')
+  await signIn(page, account('persist'))
+  await expect(warning).toContainText('Changes that have not synced yet would be lost.')
+  await expect(warning).not.toContainText('Sign in')
+
+  const kept = await browser.newContext()
+  await kept.addInitScript(() => {
+    navigator.storage.persist = async () => true
+    navigator.storage.persisted = async () => true
+  })
+  const other = await kept.newPage()
+  await other.goto('/settings')
+  await expect(other.getByText('Persistent storage is on')).toBeVisible()
+  await expect(other.getByText('Not persistent')).toHaveCount(0)
+})

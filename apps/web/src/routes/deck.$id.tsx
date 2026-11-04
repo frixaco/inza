@@ -1,4 +1,4 @@
-import { Link, createFileRoute } from '@tanstack/react-router'
+import { Link, createFileRoute, useBlocker } from '@tanstack/react-router'
 import { type ReactNode, useEffect, useState } from 'react'
 import { core } from '../core/client'
 import { errorMessage } from '../core/errors'
@@ -7,6 +7,7 @@ import type { DeckView, PresetView } from '../core/types'
 import { fmtInt } from '../lib/format'
 import { ErrorNotice } from '../components/Notice'
 import { Segmented } from '../components/Segmented'
+import { SwitchRow } from '../components/SwitchRow'
 
 export const Route = createFileRoute('/deck/$id')({ component: DeckOptions })
 
@@ -52,19 +53,6 @@ function Num({ id, value, onChange, unit, min = 0, max = 99999 }: { id: string; 
   )
 }
 
-function Switch({ label, hint, checked, onChange }: { label: string; hint?: string; checked: boolean; onChange: (v: boolean) => void }) {
-  const id = `sw-${label.replace(/\W+/g, '-')}`
-  return (
-    <div className="setting setting--switch">
-      <div className="setting__text">
-        <span className="setting__name" id={id}>{label}</span>
-        {hint ? <span className="setting__hint">{hint}</span> : null}
-      </div>
-      <button type="button" className="switch" role="switch" aria-checked={checked} aria-labelledby={id} onClick={() => onChange(!checked)} />
-    </div>
-  )
-}
-
 function Select<T extends string>({ id, value, options, onChange }: { id: string; value: T; options: [T, string][]; onChange: (v: T) => void }) {
   return (
     <label className="field field--select" style={{ width: 240 }}>
@@ -103,6 +91,14 @@ function DeckOptions() {
     setLearn(stepsText(data.data.preset.preset.learning_steps_mins))
     setRelearn(stepsText(data.data.preset.preset.relearning_steps_mins))
   }, [data.data])
+
+  const stored = data.data?.preset
+  const dirty = !!stored && !!p && (JSON.stringify(p) !== JSON.stringify(stored)
+    || learn !== stepsText(stored.preset.learning_steps_mins) || relearn !== stepsText(stored.preset.relearning_steps_mins))
+  useBlocker({
+    shouldBlockFn: () => dirty && !window.confirm('Leave without saving the options?'),
+    enableBeforeUnload: () => dirty,
+  })
 
   if (data.error) return <main className="main"><ErrorNotice error={data.error} /></main>
   if (!data.data || !p) return <main className="main"><p className="t-meta">Loading…</p></main>
@@ -207,15 +203,15 @@ function DeckOptions() {
             <Select id="o-mix" value={s.order.new_review_mix} onChange={(v) => set({ order: { ...s.order, new_review_mix: v } })}
               options={[['mix_with_reviews', 'Mix with reviews'], ['after_reviews', 'After reviews'], ['before_reviews', 'Before reviews']]} />
           </Row>
-          <Switch label="Bury new siblings" hint="New cards of the same note wait until tomorrow" checked={s.bury_new} onChange={(v) => set({ bury_new: v })} />
-          <Switch label="Bury review siblings" hint="Review cards of the same note wait until tomorrow" checked={s.bury_reviews} onChange={(v) => set({ bury_reviews: v })} />
-          <Switch label="Bury interday learning siblings" checked={s.bury_interday_learning} onChange={(v) => set({ bury_interday_learning: v })} />
-          <Switch label="Autoplay audio and video" hint="Replay with R" checked={p.autoplay} onChange={(v) => { setSaved(false); setP({ ...p, autoplay: v }) }} />
+          <SwitchRow label="Bury new siblings" hint="New cards of the same note wait until tomorrow" checked={s.bury_new} onChange={(v) => set({ bury_new: v })} />
+          <SwitchRow label="Bury review siblings" hint="Review cards of the same note wait until tomorrow" checked={s.bury_reviews} onChange={(v) => set({ bury_reviews: v })} />
+          <SwitchRow label="Bury interday learning siblings" checked={s.bury_interday_learning} onChange={(v) => set({ bury_interday_learning: v })} />
+          <SwitchRow label="Autoplay audio and video" hint="Replay with R" checked={p.autoplay} onChange={(v) => { setSaved(false); setP({ ...p, autoplay: v }) }} />
         </div>
         {error ? <p className="error-text">{error}</p> : null}
         <div className="row">
-          <button className="btn btn--solid" onClick={save} disabled={busy}>Save options</button>
-          {saved ? <span className="t-meta c-good">Saved</span> : null}
+          <button className="btn btn--solid" onClick={save} disabled={busy || !dirty}>Save options</button>
+          {dirty ? <span className="badge badge--warn"><i className="led" />Unsaved</span> : saved ? <span className="t-meta c-good" role="status">Saved</span> : null}
         </div>
       </section>
 
@@ -257,7 +253,7 @@ function Export({ deck }: { deck: DeckView }) {
     <section className="section">
       <div className="section__head"><span className="legend legend--ink">Export</span><span className="legend">a deck package with every ID kept</span></div>
       <div className="settings">
-        <Switch label="Include personal notes" hint="Your personal field is left out unless you choose it" checked={personal} onChange={setPersonal} />
+        <SwitchRow label="Include personal notes" hint="Your personal field is left out unless you choose it" checked={personal} onChange={setPersonal} />
       </div>
       {error ? <p className="error-text">{error}</p> : null}
       <div className="row"><button className="btn" onClick={run}>Export ZIP</button></div>

@@ -72,7 +72,7 @@ test('the network drops after the server stored the push: the retry stores it on
   await expectAnswer(b.page, 'Sent twice')
   // One edit, not a conflict with itself.
   await b.page.goto('/conflicts')
-  await expect(b.page.getByText('No open conflicts.')).toBeVisible()
+  await expect(b.page.getByText('No sync issues.')).toBeVisible()
 })
 
 test('a slow network: answers that take seconds still sync, in order', async ({ browser }) => {
@@ -87,7 +87,7 @@ test('a slow network: answers that take seconds still sync, in order', async ({ 
   await expectAnswer(b.page, 'Slow two')
 })
 
-for (const [status, text] of [[429, 'The server is busy'], [503, 'The server failed (HTTP 503)']] as const) {
+for (const [status, text] of [[429, 'This account sent too many requests'], [503, 'The server failed (HTTP 503)']] as const) {
   test(`HTTP ${status}: the badge says why, and sync tries again by itself`, async ({ browser }) => {
     const { a, b } = await pair(browser)
     // The note page's own first sync is done: every request the route sees
@@ -517,7 +517,7 @@ test('the tab closes while the server answers a sync: the change goes again and 
   await expectSynced(again, 30_000)
   await expectAnswer(b.page, 'Stored, then the tab closed')
   await b.page.goto('/conflicts')
-  await expect(b.page.getByText('No open conflicts.')).toBeVisible()
+  await expect(b.page.getByText('No sync issues.')).toBeVisible()
 })
 
 test('the clock jumps back during a backoff: sync runs when the wait is over', async ({ browser }) => {
@@ -527,7 +527,7 @@ test('the clock jumps back during a backoff: sync runs when the wait is over', a
     refused++ === 0 ? route.fulfill({ status: 429, headers: { 'Retry-After': '20' }, body: 'slow down' }) : route.continue())
   await setAnswer(a.page, 'Before the clock jump')
   await expect.poll(() => refused, { timeout: 15_000 }).toBe(1)
-  await expect(badge(a.page).and(a.page.locator('[title^="The server is busy"]'))).toBeVisible()
+  await expect(badge(a.page).and(a.page.locator('[title="This account sent too many requests. Inza tries again in 20s."]'))).toBeVisible()
   // The device clock goes back an hour (a time zone or NTP fix), and
   // another change asks for a sync. The server's 20 s still count.
   await a.page.clock.setSystemTime(Date.now() - 3_600_000)

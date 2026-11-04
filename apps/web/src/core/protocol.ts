@@ -62,7 +62,7 @@ const READ_WORKER_OPS = new Set([
 
 /** `inza_core::api` operations that only read. */
 const READ_CALLS = new Set([
-  'decks', 'deck', 'deck_notes', 'note', 'note_cards', 'tags', 'queue', 'deck_counts', 'next_card', 'show_card',
+  'decks', 'deck', 'deck_notes', 'note', 'note_cards', 'tags', 'queue', 'deck_counts', 'next_card', 'study_next', 'show_card',
   'preview_answers', 'undo_label', 'search', 'stats', 'card_history', 'conflicts', 'issues',
   'user_settings', 'preset', 'deck_preset', 'missing_media', 'compare_typed',
 ])

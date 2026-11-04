@@ -307,3 +307,63 @@ test('the card follows the design system (B.2): deck and note in the bar; answer
   expect(await size('私はアンです。')).toBe('26px')
   expect(await size('I am Ann.')).toBe('14px')
 })
+
+test('user study settings: typed answers off, and a new-card limit across decks', async ({ browser }) => {
+  const { page } = await device(browser)
+  await importFolder(page, writeDeck({
+    'deck.yaml': manifest('e2e/typedoff', 'Typed off'),
+    'notes/a.yaml': `notes:
+  - {id: cafe, type: prompt_response, prompt: coffee shop, answer: café, typed: café}
+  - {id: haus, type: prompt_response, prompt: house, answer: das Haus}
+`,
+  }))
+  await page.goto('/settings')
+  const typed = page.getByRole('switch', { name: 'Typed answers' })
+  await expect(typed).toHaveAttribute('aria-checked', 'true')
+  await typed.click()
+  await expect(typed).toHaveAttribute('aria-checked', 'false')
+  await page.getByLabel('New cards, all decks').fill('1')
+  await page.getByLabel('New cards, all decks').blur()
+  await page.goto('/settings')
+  await expect(page.getByLabel('New cards, all decks')).toHaveValue('1')
+
+  await page.goto('/')
+  expect(await deckCounts(page, 'Typed off')).toEqual([1, 0, 0])
+  await page.goto('/study')
+  await expect(front(page)).toHaveText('coffee shop')
+  await expect(page.getByLabel('Type the answer')).toHaveCount(0)
+  await page.keyboard.press('Space')
+  await expect(page.locator('.card .cf-back')).toHaveText('café')
+  await expect(page.locator('.card .typed-result')).toHaveCount(0)
+
+  // Empty: no limit.
+  await page.goto('/settings')
+  await page.getByLabel('New cards, all decks').fill('')
+  await page.getByLabel('New cards, all decks').blur()
+  await page.goto('/')
+  await expect.poll(() => deckCounts(page, 'Typed off')).toEqual([2, 0, 0])
+})
+
+test('done for now: a learning card comes back by itself when it is due', async ({ browser }) => {
+  const { page } = await device(browser)
+  await importFolder(page, writeDeck({
+    'deck.yaml': manifest('e2e/soon', 'Soon deck'),
+    'notes/a.yaml': 'notes:\n  - {id: a, type: prompt_response, prompt: Soon prompt, answer: Soon answer}\n',
+  }))
+  // No learn-ahead, and a first learning step of 3 s.
+  await page.goto('/settings')
+  await page.getByLabel('Learn ahead').fill('0')
+  await page.getByLabel('Learn ahead').blur()
+  await page.goto('/')
+  await page.getByRole('link', { name: 'Soon deck options' }).click()
+  await page.getByLabel('Learning steps', { exact: true }).fill('0.05')
+  await page.getByRole('button', { name: 'Save options' }).click()
+  await expect(page.getByText('Saved', { exact: true })).toBeVisible()
+
+  await page.goto('/study')
+  await expect(front(page)).toHaveText('Soon prompt')
+  await page.keyboard.press('Space')
+  await page.keyboard.press('1')
+  await expect(page.getByText(/^1 card answered this session\. 1 learning card comes back today, the next in \ds\.$/)).toBeVisible()
+  await expect(front(page)).toHaveText('Soon prompt', { timeout: 15_000 })
+})

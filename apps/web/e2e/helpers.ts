@@ -301,7 +301,7 @@ export function front(page: Page) {
 
 /** In-app navigation from the top bar. A page load would give up the tab's
  *  database lock (another tab takes it). */
-export async function go(page: Page, label: 'Decks' | 'Browse' | 'Stats' | 'Import' | 'Conflicts' | 'Settings') {
+export async function go(page: Page, label: 'Decks' | 'Browse' | 'Stats' | 'Import' | 'Sync issues' | 'Settings') {
   await page.getByRole('navigation', { name: 'Main' }).getByRole('link', { name: label }).click()
 }
 

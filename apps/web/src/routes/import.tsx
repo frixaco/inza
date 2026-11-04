@@ -3,7 +3,7 @@ import { type ReactNode, useEffect, useRef, useState } from 'react'
 import { core } from '../core/client'
 import { coreError } from '../core/errors'
 import type { CoreError, ImportChoices, ImportPreview, MissingChoice, Pick, PreparedInfo } from '../core/types'
-import { contentText, fmtBytes, fmtInt } from '../lib/format'
+import { contentText, fmtBytes, fmtInt, variantName } from '../lib/format'
 import { type PathFile, entryFiles, packageFiles } from '../lib/package-files'
 import { ErrorNotice } from '../components/Notice'
 import { Segmented } from '../components/Segmented'
@@ -186,11 +186,11 @@ function Import() {
   )
 }
 
-function Stat({ label, value, cls }: { label: string; value: number; cls?: string }) {
+function Stat({ label, value }: { label: string; value: number }) {
   return (
     <div className="stat">
       <span className="legend">{label}</span>
-      <span className={`stat__value ${value ? cls ?? '' : 'c-zero'}`}>{fmtInt(value)}</span>
+      <span className={`stat__value${value ? '' : ' c-zero'}`}>{fmtInt(value)}</span>
     </div>
   )
 }
@@ -237,6 +237,11 @@ function Preview({
 
   const setPick = (note: string, field: string, pick: Pick) =>
     onChoices({ ...choices, conflicts: { ...choices.conflicts, [note]: { ...choices.conflicts?.[note], [field]: pick } } })
+  // A choice for a whole note replaces the note's choices per field.
+  const setNotePick = (note: string, pick: Pick) =>
+    onChoices({ ...choices, conflicts: { ...choices.conflicts, [note]: {} }, note_conflicts: { ...choices.note_conflicts, [note]: pick } })
+  const typeChanges = p.updated.filter((u) => u.type_change)
+  const setTypeMap = (note: string, map: Record<string, string>) => onChoices({ ...choices, type_maps: { ...choices.type_maps, [note]: map } })
   const setMissing = (note: string, c: MissingChoice) => onChoices({ ...choices, missing: { ...choices.missing, [note]: c } })
 
   return (
@@ -268,10 +273,10 @@ function Preview({
       ) : null}
 
       <div className="sum">
-        <Stat label="Added" value={p.added.length} cls="c-new" />
-        <Stat label="Updated" value={changedUpdates.length} cls="c-good" />
-        <Stat label="Conflicts" value={nConflicts} cls="c-hard" />
-        <Stat label="Missing" value={p.missing.length} cls="c-again" />
+        <Stat label="Added" value={p.added.length} />
+        <Stat label="Updated" value={changedUpdates.length} />
+        <Stat label="Conflicts" value={nConflicts} />
+        <Stat label="Missing" value={p.missing.length} />
       </div>
       <p className="t-small">
         {plural(p.cards.new.length, 'new card')} · {fmtInt(p.cards.kept.length)} kept
@@ -294,23 +299,39 @@ function Preview({
           }
         >
           <div className="list">
-            {conflicts.flatMap((u) =>
-              u.conflicts.map((c) => (
-                <div key={`${u.note_id}/${c.field}`} className="list__item list__item--col">
-                  <span className="row"><span className="mono c-ink">{u.note_id}</span><span className="badge badge--neutral">{c.field === '*' ? 'whole note' : c.field}</span></span>
-                  <div className="versions">
-                    <button className="version" aria-pressed={c.chosen === 'learner'} onClick={() => setPick(u.note_id, c.field, 'learner')}>
-                      <span className="legend">Your version</span>
-                      <span className="version__value">{contentText(c.learner) || '—'}</span>
-                    </button>
-                    <button className="version" aria-pressed={c.chosen === 'package'} onClick={() => setPick(u.note_id, c.field, 'package')}>
-                      <span className="legend">Package version</span>
-                      <span className="version__value">{contentText(c.package) || '—'}</span>
-                    </button>
-                  </div>
+            {conflicts.map((u) => {
+              const all = u.conflicts.every((c) => c.chosen === u.conflicts[0].chosen) ? u.conflicts[0].chosen : null
+              return (
+                <div key={u.note_id} className="list__item list__item--col">
+                  <span className="row">
+                    <span className="list__title mono">{u.note_id}</span>
+                    {u.conflicts.length > 1 ? (
+                      <Segmented<Pick | 'mixed'>
+                        label={`Every conflict of ${u.note_id}`}
+                        value={all ?? 'mixed'}
+                        options={[['learner', 'All mine'], ['package', 'All package']]}
+                        onChange={(v) => v !== 'mixed' && setNotePick(u.note_id, v)}
+                      />
+                    ) : null}
+                  </span>
+                  {u.conflicts.map((c) => (
+                    <div key={c.field} className="stack">
+                      <span className="badge badge--neutral" style={{ alignSelf: 'flex-start' }}>{c.field === '*' ? 'whole note' : c.field}</span>
+                      <div className="versions">
+                        <button className="version" aria-pressed={c.chosen === 'learner'} onClick={() => setPick(u.note_id, c.field, 'learner')}>
+                          <span className="legend">Your version</span>
+                          <span className="version__value">{contentText(c.learner) || '—'}</span>
+                        </button>
+                        <button className="version" aria-pressed={c.chosen === 'package'} onClick={() => setPick(u.note_id, c.field, 'package')}>
+                          <span className="legend">Package version</span>
+                          <span className="version__value">{contentText(c.package) || '—'}</span>
+                        </button>
+                      </div>
+                    </div>
+                  ))}
                 </div>
-              )),
-            )}
+              )
+            })}
           </div>
         </Section>
       ) : null}
@@ -384,6 +405,45 @@ function Preview({
                 />
               </div>
             ))}
+          </div>
+        </Section>
+      ) : null}
+
+      {typeChanges.length ? (
+        <Section title="Note type changes" meta="A mapped card keeps its schedule and history; an answered card with no new card is archived">
+          <div className="list">
+            {typeChanges.map((u) => {
+              const t = u.type_change!
+              return (
+                <div key={u.note_id} className="list__item list__item--col">
+                  <span className="row"><span className="list__title mono">{u.note_id}</span><span className="t-meta">{t.from} → {t.to}</span></span>
+                  {t.old_cards.map((old) => {
+                    const id = `map-${u.note_id}-${old}`
+                    const taken = new Set(Object.entries(t.mapping).filter(([o]) => o !== old).map(([, n]) => n))
+                    return (
+                      <div key={old} className="row">
+                        <label className="t-small c-ink grow" htmlFor={id}>{variantName(t.from, old)} becomes</label>
+                        <label className="field field--select" style={{ width: 240 }}>
+                          <select
+                            id={id}
+                            value={t.mapping[old] ?? ''}
+                            onChange={(e) => {
+                              const map = { ...t.mapping }
+                              if (e.target.value) map[old] = e.target.value
+                              else delete map[old]
+                              setTypeMap(u.note_id, map)
+                            }}
+                          >
+                            {t.new_cards.map((n) => <option key={n} value={n} disabled={taken.has(n)}>{variantName(t.to, n)}</option>)}
+                            <option value="">No card</option>
+                          </select>
+                        </label>
+                      </div>
+                    )
+                  })}
+                </div>
+              )
+            })}
           </div>
         </Section>
       ) : null}

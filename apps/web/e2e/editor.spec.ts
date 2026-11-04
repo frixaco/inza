@@ -1,6 +1,7 @@
 // The note editor (edit.$key.tsx): edits change what study shows, the
 // validator explains rejected HTML, card changes follow the identity rules
-// (DECK_DESIGN §10, §11), and archive keeps a note out of study.
+// (DECK_DESIGN §10, §11), clozes and colors need no markup, and archive
+// keeps a note out of study.
 
 import { type Page, expect, test } from '@playwright/test'
 import { deckCounts, device, front, importFolder, manifest, writeDeck } from './helpers'
@@ -27,6 +28,10 @@ test('an edit shows in study; rejected HTML explains the fix and saves nothing',
   await open(page, 'word')
   await expect(page.getByRole('button', { name: 'Save' })).toBeDisabled()
   await field(page, 'Answer').fill('<b>cat</b>, kitty')
+  // Color without markup (DECK_DESIGN §11): select a word, pick a color.
+  await field(page, 'Answer').evaluate((el: HTMLTextAreaElement) => el.setSelectionRange(el.value.indexOf('kitty'), el.value.length))
+  await page.getByRole('combobox', { name: 'Color for Answer' }).selectOption('blue')
+  await expect(field(page, 'Answer')).toHaveValue('<b>cat</b>, <span style="color: blue">kitty</span>')
   await expect(page.getByText('Not saved')).toBeVisible()
   await save(page, 'Saved.')
   await expect(page.getByRole('button', { name: 'Save' })).toBeDisabled()
@@ -50,6 +55,7 @@ test('an edit shows in study; rejected HTML explains the fix and saves nothing',
   await page.keyboard.press('Space')
   await expect(page.locator('.card .cf-back strong')).toHaveText('cat')
   await expect(page.locator('.card .cf-back')).toHaveText('cat, kitty')
+  await expect(page.locator('.card .cf-back .cc-blue')).toHaveText('kitty')
 })
 
 test('make cloze adds a card; a reverse adds one; removing an answered card archives it', async ({ browser }) => {

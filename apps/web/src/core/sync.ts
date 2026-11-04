@@ -22,6 +22,7 @@
 import { config, getToken, session } from './auth'
 import type { CoreFailure, SyncStatus, WorkerResponse } from './protocol'
 import { FULL_STORAGE } from './storage'
+import { fmtSecs } from '../lib/format'
 import type { SyncReport } from './types'
 
 const DEBOUNCE_MS = 2_000
@@ -75,7 +76,8 @@ export function failedStatus(e: CoreFailure, prev: SyncStatus): SyncStatus {
   if (e.status === 0) return { ...base, state: 'offline', message: navigator.onLine ? 'The server cannot be reached.' : 'This device is offline.' }
   if (e.status === 401) return { ...base, state: 'error', message: 'The sign-in expired. Sign in again.' }
   if (e.status === 426) return { ...base, state: 'outdated', message: 'This version of Inza is too old for the server. Reload the page to update.' }
-  if (e.status === 429) return { ...base, state: 'error', message: 'The server is busy. Inza tries again soon.' }
+  // The server's rate limit for the account (SYNC §9.7).
+  if (e.status === 429) return { ...base, state: 'error', message: `This account sent too many requests. Inza tries again ${e.retryAfterMs ? `in ${fmtSecs(e.retryAfterMs / 1000)}` : 'soon'}.` }
   if (e.status && e.status >= 500) return { ...base, state: 'error', message: `The server failed (HTTP ${e.status}). Inza tries again soon.` }
   // Changes from the server could not be written here.
   if (FULL_STORAGE.test(e.message)) return { ...base, state: 'error', message: "This browser's storage is full, so Inza cannot save the changes it syncs. Free some space (other sites' data, or close private windows); Inza tries again." }

@@ -34,8 +34,6 @@ item is done or found. It is not a log: remove items that are done.
   at 10k notes); the CLI benchmark was not run again.
 - `add_asset` streams audio and video; an image file is still held whole
   while its header is read (as in an import scan).
-- Web: the study page computes the next card in TypeScript (`nextOf`, a
-  copy of `sched::next_card`); the `study_next` op gives both in one call.
 - Import: a note that comes back with its deck (or by `restore_deleted`)
   takes the package content whole; only `personal` is kept. DECK §11 wants
   the per-field merge with the tombstone's base.
@@ -55,6 +53,11 @@ item is done or found. It is not a log: remove items that are done.
   writes the same rule itself.
 - In-memory `export_zip` peaks at about 2.8× the deck size. Clients use the
   streamed export; the in-memory one remains for wasm.
+- The import preview cannot show what each side changed from the base
+  (DECK_DESIGN §11 Learner edits): `FieldConflict` (import.rs:234) has
+  the learner and package values only, no base value.
+- No reviews per day or streak for the design system's ReviewHeatmap
+  (B.9): no client shows it.
 - Web undo calls the WASM `undo` (the newest change of the profile) behind
   a per-tab check in TypeScript. An import or a history delete now stops
   undo, but a sync of another device's change does not block it there
@@ -81,8 +84,13 @@ item is done or found. It is not a log: remove items that are done.
 - iOS: a real suspension cannot be tested on the simulator. Performance
   baselines exist only for one Mac and simulator.
 - Android: `LiveTest` and the tablet AVD were not run in the last rounds.
-- Not run on `main` after the last merges: the full Playwright, iOS and
-  Android suites (they passed in each branch).
+- Web: tags are a text field; DECK_DESIGN §11 names tag pickers (the core
+  has `tags`). The import preview does not show deck field changes
+  (`deck_fields`) or a package change kept back because the merged note
+  broke a format rule (`merge_invalid`). A route change does not move
+  focus to the new page, so a screen reader does not announce it.
+- Not run on `main` after the last merges: the iOS and Android suites and
+  the web perf project (they passed in each branch).
 
 ## Decisions needed (document or code)
 
