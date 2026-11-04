@@ -62,17 +62,46 @@ impl Device {
         let mut ids = Vec::new();
         let mut size = 0;
         let mut complete = true;
+        let mut last_group = None;
         for r in &mut rows {
             let r = r?.into_row()?;
             if r.id.device != st.device_id && !retired.contains(&r.id.device) {
                 continue;
             }
-            if !batch.is_empty()
-                && (size + r.bytes.len() > MAX_BATCH_BYTES || batch.len() >= MAX_BATCH_EVENTS)
-            {
+            let full = |n: usize, bytes: usize| {
+                size + bytes > MAX_BATCH_BYTES || batch.len() + n > MAX_BATCH_EVENTS
+            };
+            if !batch.is_empty() && full(1, r.bytes.len()) {
                 complete = false;
                 break;
             }
+            // A group that fits one batch starts a new batch rather than
+            // be split (§5.3).
+            if let Some(g) = r.group_id
+                && !batch.is_empty()
+                && last_group != Some(g)
+            {
+                // The members of a group have consecutive `ord`s; read them
+                // only up to one batch.
+                let mut ahead = self.conn.prepare_cached(
+                    "SELECT LENGTH(bytes), group_id FROM outbox
+                     WHERE acked_at IS NULL AND ord >= ?1 ORDER BY ord LIMIT ?2",
+                )?;
+                let mut members = ahead.query(params![r.ord, MAX_BATCH_EVENTS as i64 + 1])?;
+                let (mut n, mut bytes) = (0, 0);
+                while bytes <= MAX_BATCH_BYTES
+                    && let Some(m) = members.next()?
+                    && m.get::<_, Option<Vec<u8>>>(1)?.as_deref() == Some(&g[..])
+                {
+                    n += 1;
+                    bytes += m.get::<_, i64>(0)? as usize;
+                }
+                if bytes <= MAX_BATCH_BYTES && n <= MAX_BATCH_EVENTS && full(n, bytes) {
+                    complete = false;
+                    break;
+                }
+            }
+            last_group = r.group_id;
             size += r.bytes.len();
             batch.push(r.bytes);
             ids.push(r.id);

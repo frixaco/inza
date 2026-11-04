@@ -144,7 +144,8 @@ pub(crate) fn walk_zip<R: Read + Seek>(
     if let Some((count, dups)) = directory
         && count > archive.len()
     {
-        for name in dups {
+        // An entry with no name gets its own problem below.
+        for name in dups.into_iter().filter(|n| !n.is_empty()) {
             problems.push(
                 Problem::new(
                     ErrorCode::PackageZipLayout,
@@ -165,6 +166,13 @@ pub(crate) fn walk_zip<R: Read + Seek>(
             Ok(n) => n.to_string(),
             Err(e) => return Err(fail(e.to_string())),
         };
+        if name.is_empty() {
+            problems.push(Problem::new(
+                ErrorCode::PackageZipInvalid,
+                "The ZIP has an entry with no name. Pack the folder again.",
+            ));
+            continue;
+        }
         if name.contains('\\') || name.starts_with('/') || name.split('/').any(|s| s == "..") {
             problems.push(
                 Problem::new(
@@ -738,6 +746,7 @@ fn read_texts(
     }
     let mut note_files = Vec::new();
     let mut seen: HashMap<String, (String, Option<yaml::Pos>)> = HashMap::new();
+    let mut next = HashMap::new();
     // BTreeMap order on &str is byte order, which for UTF-8 equals Unicode
     // code point order: the load order (§1).
     for (path, bytes) in rel.iter().filter(|(k, _)| k.starts_with("notes/")) {
@@ -766,10 +775,10 @@ fn read_texts(
                     let line = first_pos
                         .map(|p| format!(", line {}", p.line))
                         .unwrap_or_default();
-                    let mut p = duplicate_note(&note.id, &format!("{first_file}{line}"), |id| {
-                        seen.contains_key(id)
-                    })
-                    .file(path);
+                    let at = format!("{first_file}{line}");
+                    let mut p =
+                        duplicate_note(&note.id, &at, &mut next, |id| seen.contains_key(id))
+                            .file(path);
                     p.note_id = Some(note.id.clone());
                     p.note_index = Some(i);
                     if let Some(pos) = pn.id_pos {
@@ -830,6 +839,7 @@ pub fn validate_package(package: &Package) -> Report {
         problems.push(no_note_file());
     }
     let mut seen: HashMap<&str, &str> = HashMap::new();
+    let mut next = HashMap::new();
     for file in &package.note_files {
         if !file.path.starts_with("notes/") || !file.path.ends_with(".yaml") {
             problems.push(
@@ -848,7 +858,9 @@ pub fn validate_package(package: &Package) -> Report {
             if note.id.is_empty() {
                 // `id.invalid` already.
             } else if let Some(first) = seen.get(note.id.as_str()) {
-                ps.push(duplicate_note(&note.id, first, |id| seen.contains_key(id)));
+                ps.push(duplicate_note(&note.id, first, &mut next, |id| {
+                    seen.contains_key(id)
+                }));
             } else {
                 seen.insert(&note.id, &file.path);
             }
@@ -878,12 +890,20 @@ pub fn validate_note(note: &Note, assets: Option<&BTreeMap<String, Vec<u8>>>) ->
 }
 
 /// `id.duplicate_note` for a note ID first used at `first`; the fix is the
-/// ID with the first numeric suffix not `taken`.
-fn duplicate_note(id: &str, first: &str, taken: impl Fn(&str) -> bool) -> Problem {
-    let free = (2..)
-        .map(|n| format!("{id}-{n}"))
-        .find(|c| !taken(c))
-        .expect("a free suffix");
+/// ID with the first numeric suffix not `taken`. `next` holds the suffix
+/// to try first for each ID: the taken IDs only grow, so each suffix is
+/// tried once, and a package of many duplicates takes linear time.
+fn duplicate_note(
+    id: &str,
+    first: &str,
+    next: &mut HashMap<String, u64>,
+    taken: impl Fn(&str) -> bool,
+) -> Problem {
+    let n = next.entry(id.to_string()).or_insert(2);
+    while taken(&format!("{id}-{n}")) {
+        *n += 1;
+    }
+    let free = format!("{id}-{n}");
     Problem::new(
         ErrorCode::IdDuplicateNote,
         format!(
@@ -892,4 +912,27 @@ fn duplicate_note(id: &str, first: &str, taken: impl Fn(&str) -> bool) -> Proble
     )
     .field("id")
     .fix(format!("id: {free}"))
+}
+
+#[cfg(test)]
+mod duplicate_tests {
+    use std::cell::Cell;
+    use std::collections::{HashMap, HashSet};
+
+    /// Many duplicates of one ID next to many taken suffixes: each suffix
+    /// is tried once, not once per duplicate.
+    #[test]
+    fn many_duplicates_take_linear_time() {
+        let taken: HashSet<String> = (2..1002).map(|n| format!("x-{n}")).collect();
+        let calls = Cell::new(0);
+        let mut next = HashMap::new();
+        for _ in 0..1000 {
+            let p = super::duplicate_note("x", "notes/a.yaml", &mut next, |id| {
+                calls.set(calls.get() + 1);
+                taken.contains(id)
+            });
+            assert_eq!(p.fix.as_deref(), Some("id: x-1002"));
+        }
+        assert!(calls.get() <= 2_000, "{} calls", calls.get());
+    }
 }

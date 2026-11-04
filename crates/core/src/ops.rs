@@ -820,24 +820,24 @@ impl Store {
                 if rec.status == Status::Deleted {
                     continue;
                 }
-                let mut add = Vec::new();
-                let mut remove = Vec::new();
-                for t in &rec.tags {
-                    let renamed = if t == from {
-                        Some(to.to_string())
-                    } else {
-                        t.strip_prefix(from)
-                            .and_then(|rest| rest.strip_prefix('/'))
-                            .map(|rest| format!("{to}/{rest}"))
-                    };
-                    if let Some(n) = renamed {
-                        remove.push(t.clone());
-                        if !rec.tags.contains(&n) {
-                            add.push(n);
+                // The tags after the rename, compared as sets: a new name
+                // can be the old name of another tag (`a` → `a/b`).
+                let after: std::collections::BTreeSet<String> = rec
+                    .tags
+                    .iter()
+                    .map(|t| {
+                        if t == from {
+                            to.to_string()
+                        } else {
+                            t.strip_prefix(from)
+                                .and_then(|rest| rest.strip_prefix('/'))
+                                .map_or_else(|| t.clone(), |rest| format!("{to}/{rest}"))
                         }
-                    }
-                }
-                if !remove.is_empty() {
+                    })
+                    .collect();
+                let add: Vec<String> = after.difference(&rec.tags).cloned().collect();
+                let remove: Vec<String> = rec.tags.difference(&after).cloned().collect();
+                if !add.is_empty() || !remove.is_empty() {
                     bodies.push(Body::TagsChange {
                         key: RecordKey { rtype: NOTE, id },
                         add,

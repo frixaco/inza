@@ -25,8 +25,9 @@ impl Note {
             }
             NoteBody::Cloze(c) => {
                 let mut v: Vec<String> = Vec::new();
+                let mut seen = std::collections::HashSet::new();
                 for span in cloze_spans(&c.text) {
-                    if !v.contains(&span.id) {
+                    if seen.insert(span.id.clone()) {
                         v.push(span.id);
                     }
                 }

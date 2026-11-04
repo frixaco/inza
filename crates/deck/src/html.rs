@@ -129,7 +129,14 @@ struct Checker<'a> {
     open: HashMap<String, usize>,
     /// Elements nest deeper than [`MAX_DEPTH`] (reported once).
     too_deep: bool,
+    /// A tag has more than [`MAX_ATTRS`] attributes.
+    too_many_attrs: bool,
 }
+
+/// No element takes more than six attributes; a tag with more than this
+/// is one problem, so the checks and fixes stay linear in its size (each
+/// attribute problem shows the tag without it).
+const MAX_ATTRS: usize = 16;
 
 fn entities() -> &'static HashMap<&'static str, &'static str> {
     static MAP: OnceLock<HashMap<&'static str, &'static str>> = OnceLock::new();
@@ -695,7 +702,18 @@ impl<'a> Checker<'a> {
             );
         }
         let mut cloze_start = None;
-        if allowed {
+        if tag.attrs.len() > MAX_ATTRS {
+            self.too_many_attrs = true;
+            self.issue(
+                tag.start,
+                ErrorCode::HtmlAttributeNotAllowed,
+                format!(
+                    "<{name}> has {} attributes. An element takes only a few, such as `lang`, `dir`, and `title`; remove the others.",
+                    tag.attrs.len()
+                ),
+                None,
+            );
+        } else if allowed {
             cloze_start = self.check_attrs(&tag);
         }
         if RAW_TEXT.contains(&name.as_str()) && !tag.self_closing {
@@ -1433,11 +1451,12 @@ pub(crate) fn check(src: &str, cloze_text: bool) -> Checked {
         closed_early: HashMap::new(),
         open: HashMap::new(),
         too_deep: false,
+        too_many_attrs: false,
     };
     c.run();
-    // A browser parser takes time quadratic in the nesting depth, and markup
-    // nested this deep is invalid anyway: skip it.
-    if c.too_deep {
+    // A browser parser takes time quadratic in the nesting depth and in the
+    // attributes of a tag, and such markup is invalid anyway: skip it.
+    if c.too_deep || c.too_many_attrs {
         return c.out;
     }
     let parsed = inza_html::parse_checked(src, cloze_text);

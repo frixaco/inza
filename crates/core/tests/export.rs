@@ -251,3 +251,45 @@ fn an_old_media_table_moves_to_rowids() {
     }
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// The asset map of a note comes from sync, where any device (or a broken
+/// build) may have written it. A key that is not one of the note's media
+/// paths, such as `../../x`, is refused by the validator, and an export
+/// never writes it: an export to a folder writes only inside the folder.
+#[test]
+fn an_asset_path_from_sync_never_leaves_the_export_folder() {
+    use inza_core::schema::{NOTE, note as nf};
+    use inza_core::sync::types::RecordKey;
+    let dir = temp_dir("escape");
+    let (mut s, _c) = new_store();
+    import(&mut s, &media_deck(), &ImportChoices::default());
+    let key = RecordKey::new(NOTE, "t/m:a");
+    let mut assets = s.note("t/m:a").unwrap().assets;
+    let a = assets["assets/audio/a.mp3"].clone();
+    assets.insert("../../escape.txt".into(), a);
+    let body = s
+        .device()
+        .edit_body(
+            &key,
+            vec![(nf::ASSETS, inza_core::model::encode_assets(&assets))],
+        )
+        .unwrap();
+    assert!(matches!(
+        s.device_mut().commit(vec![body.clone()], false),
+        Err(inza_core::sync::Error::Rejected(_))
+    ));
+    s.device_mut().config_mut().check_commits = false;
+    s.device_mut().commit(vec![body], false).unwrap();
+    let out = dir.join("a").join("b");
+    s.export_dir("t/m", &Default::default(), &out).unwrap();
+    assert!(!dir.join("escape.txt").exists());
+    assert!(!dir.join("a").join("escape.txt").exists());
+    let zip = s.export_zip("t/m", &Default::default()).unwrap();
+    let files = inza_core::deck::files_from_zip(&zip).unwrap();
+    assert!(
+        files.keys().all(|k| !k.contains("..")),
+        "{:?}",
+        files.keys()
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}

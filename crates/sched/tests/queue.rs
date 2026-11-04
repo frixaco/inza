@@ -368,7 +368,7 @@ fn answered_siblings_bury_even_when_hidden_from_the_queue() {
     c.flags.suspended = true;
     assert_eq!(shown(c, vec![]), 0);
     let mut c = qcard("ans", "n", "d", answered.clone());
-    c.flags = bury_manually(CardFlags::default(), &d);
+    c.flags = bury_flags(&d);
     assert_eq!(shown(c, vec![]), 0);
     // Answered yesterday: no burying.
     let mut c = qcard("ans", "n", "d", answered);
@@ -840,9 +840,9 @@ fn suspended_buried_tags_and_learning_first() {
     let mut suspended = qcard("s", "s", "d", rev());
     suspended.flags.suspended = true;
     let mut buried = qcard("b", "b", "d", rev());
-    buried.flags = bury_manually(CardFlags::default(), &ctx(T0 - DAY));
+    buried.flags = bury_flags(&ctx(T0 - DAY));
     let mut buried_today = qcard("bt", "bt", "d", rev());
-    buried_today.flags = bury_manually(CardFlags::default(), &d);
+    buried_today.flags = bury_flags(&d);
     let learning = Schedule {
         phase: Phase::Relearning,
         due: Due::At { ms: T0 - MIN },

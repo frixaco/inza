@@ -1542,7 +1542,7 @@ fn hostile_input_is_checked_in_linear_time() {
         format!("notes: []\n{keys}")
     }
     type Make = fn(usize) -> String;
-    let cases: [(&str, Make, usize, ErrorCode); 7] = [
+    let cases: [(&str, Make, usize, ErrorCode); 9] = [
         (
             "nested unknown elements",
             |n| block("<x>".repeat(n)),
@@ -1574,6 +1574,23 @@ fn hostile_input_is_checked_in_linear_time() {
             ErrorCode::HtmlElementNotAllowed,
         ),
         ("many masks", masks, 1_000, ErrorCode::HtmlElementNotAllowed),
+        // Each attribute problem showed the whole tag without it, and the
+        // browser parser compares each attribute with those before it.
+        (
+            "attributes of one tag",
+            |n| {
+                let attrs: String = (0..n).map(|i| format!(" a{i}")).collect();
+                block(format!("<span{attrs}>x</span>"))
+            },
+            2_500,
+            ErrorCode::HtmlAttributeNotAllowed,
+        ),
+        (
+            "duplicate attributes",
+            |n| block(format!("<span{}>x</span>", " title=\"a\"".repeat(n))),
+            2_500,
+            ErrorCode::HtmlAttributeNotAllowed,
+        ),
         ("many keys", keys, 3_750, ErrorCode::FieldUnknown),
     ];
     let fastest = |name: &str, text: &str, code: ErrorCode| {

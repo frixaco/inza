@@ -162,14 +162,21 @@ fn check_record(
             }
             r.get::<BTreeMap<String, String>>(nf::BASE);
             r.get::<Vec<String>>(nf::BASE_TAGS);
+            r.get::<BTreeMap<String, ciborium::Value>>(nf::BASE_CONTENT);
             if let Some(t) = r.get::<String>(nf::BASE_TYPE) {
                 deck::NoteType::parse(&t).ok_or(format!("unknown note type `{t}`"))?;
             }
             r.get::<bool>(nf::KEEP);
             r.get::<bool>(nf::DELETED_WITH_DECK);
             if let Some(v) = src.get(nf::ASSETS).filter(|v| !codec::is_null(v)) {
-                model::parse_assets(v)
+                let assets = model::parse_assets(v)
                     .ok_or("`assets` is a map of path → [SHA-256, width, height]")?;
+                // An export writes these paths into a folder.
+                if let Some(p) = assets.keys().find(|p| !deck::is_asset_path(p)) {
+                    return Err(format!(
+                        "`assets` has the path `{p}`, which is not under `assets/`"
+                    ));
+                }
             }
         }
         schema::CARD => {

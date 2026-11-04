@@ -52,6 +52,7 @@ pub use package::{
 pub use schema::{DECK_SCHEMA, NOTES_SCHEMA};
 pub use source::{AssetInfo, AssetSource, PackageAsset, ScannedPackage, scan_files, scan_zip};
 pub use template::starter_deck;
+pub use validate::is_asset_path;
 pub use writer::{
     WriteOptions, files_to_zip, write_manifest, write_note_file, write_package, write_texts,
     write_zip, write_zip_to,

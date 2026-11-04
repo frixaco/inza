@@ -83,12 +83,16 @@ impl Store {
             [],
             |r| r.get(0),
         )?;
+        // `foreign_n`: the foreign change count when the row was written
+        // (`index::foreign_changes`); NULL in older rows.
         let undo = "CREATE TABLE IF NOT EXISTS core_undo(
-  id INTEGER PRIMARY KEY, label TEXT NOT NULL, ops BLOB NOT NULL, time INTEGER NOT NULL);";
+  id INTEGER PRIMARY KEY, label TEXT NOT NULL, ops BLOB NOT NULL, time INTEGER NOT NULL,
+  foreign_n INTEGER);";
         if autoincrement {
             conn.execute_batch(&format!(
                 "BEGIN IMMEDIATE; ALTER TABLE core_undo RENAME TO core_undo_old; {undo}
-INSERT INTO core_undo SELECT * FROM core_undo_old; DROP TABLE core_undo_old; COMMIT;"
+INSERT INTO core_undo(id, label, ops, time) SELECT id, label, ops, time FROM core_undo_old;
+DROP TABLE core_undo_old; COMMIT;"
             ))?;
         }
         // `core_media` has rowids: a blob is written and read in chunks
@@ -122,6 +126,27 @@ INSERT INTO core_undo SELECT * FROM core_undo_old; DROP TABLE core_undo_old; COM
             }
         }
         conn.execute_batch(&format!("{media} {undo}"))?;
+        let has_foreign_n = |c: &Connection| -> rusqlite::Result<bool> {
+            c.query_row(
+                "SELECT count(*) FROM pragma_table_info('core_undo') WHERE name='foreign_n'",
+                [],
+                |r| r.get(0),
+            )
+        };
+        if !has_foreign_n(&conn)? {
+            // Another process may add it while this one waits.
+            conn.execute_batch("BEGIN IMMEDIATE")?;
+            let added = has_foreign_n(&conn).and_then(|has| {
+                if !has {
+                    conn.execute_batch("ALTER TABLE core_undo ADD COLUMN foreign_n INTEGER")?;
+                }
+                conn.execute_batch("COMMIT")
+            });
+            if let Err(e) = added {
+                let _ = conn.execute_batch("ROLLBACK");
+                return Err(e.into());
+            }
+        }
         let cfg = DeviceConfig {
             check_commits: true,
             ..DeviceConfig::default()
@@ -709,8 +734,13 @@ INSERT INTO core_undo SELECT * FROM core_undo_old; DROP TABLE core_undo_old; COM
         let now = self.now();
         let c = self.device.connection();
         c.execute(
-            "INSERT INTO core_undo(label, ops, time) VALUES (?1, ?2, ?3)",
-            params![label, codec::enc(ops), now],
+            "INSERT INTO core_undo(label, ops, time, foreign_n) VALUES (?1, ?2, ?3, ?4)",
+            params![
+                label,
+                codec::enc(ops),
+                now,
+                crate::index::foreign_changes(c)?
+            ],
         )?;
         // The new row has the highest ID, so the rows the log keeps are
         // those above `row - UNDO_LIMIT`.
@@ -731,21 +761,32 @@ INSERT INTO core_undo SELECT * FROM core_undo_old; DROP TABLE core_undo_old; COM
     }
 
     /// The label of the operation that [`Store::undo`] would undo; `None`
-    /// also when the newest operation cannot be undone.
+    /// also when the newest operation cannot be undone, or a sync of
+    /// another device's change came after it.
     pub fn undo_label(&self) -> Result<Option<String>> {
-        let top: Option<(String, Vec<u8>)> = self
-            .device
-            .connection()
-            .query_row(
-                "SELECT label, ops FROM core_undo ORDER BY id DESC LIMIT 1",
-                [],
-                |r| Ok((r.get(0)?, r.get(1)?)),
-            )
-            .optional()?;
-        Ok(match top {
-            Some((label, ops)) if !is_stop(&ops)? => Some(label),
+        Ok(match self.undo_top()? {
+            Some(t) if !t.synced && !is_stop(&t.ops)? => Some(t.label),
             _ => None,
         })
+    }
+
+    /// The newest `core_undo` row.
+    fn undo_top(&self) -> Result<Option<UndoTop>> {
+        let c = self.device.connection();
+        let top: Option<(i64, String, Vec<u8>, Option<i64>)> = c
+            .query_row(
+                "SELECT id, label, ops, foreign_n FROM core_undo ORDER BY id DESC LIMIT 1",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+            )
+            .optional()?;
+        let foreign = crate::index::foreign_changes(c)?;
+        Ok(top.map(|(id, label, ops, n)| UndoTop {
+            id,
+            label,
+            ops,
+            synced: n.is_some_and(|n| n != foreign),
+        }))
     }
 
     /// Commits `bodies` and records how to undo them, in one transaction.
@@ -825,6 +866,8 @@ INSERT INTO core_undo SELECT * FROM core_undo_old; DROP TABLE core_undo_old; COM
 
     /// Undoes the last undoable operation of the database and returns its
     /// label, whatever connection made it (another app window, a CLI run).
+    /// When a sync of another device's change came after it, nothing
+    /// changes and the error is [`Error::UndoBlocked`].
     /// [`Store::undo_own`] takes back only this connection's own change.
     pub fn undo(&mut self) -> Result<String> {
         self.atomically(Store::undo_last)
@@ -881,18 +924,20 @@ INSERT INTO core_undo SELECT * FROM core_undo_old; DROP TABLE core_undo_old; COM
     }
 
     fn undo_last(&mut self) -> Result<String> {
-        let row: Option<(i64, String, Vec<u8>)> = self
-            .device
-            .connection()
-            .query_row(
-                "SELECT id, label, ops FROM core_undo ORDER BY id DESC LIMIT 1",
-                [],
-                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
-            )
-            .optional()?;
-        let Some((id, label, ops)) = row else {
+        let Some(UndoTop {
+            id,
+            label,
+            ops,
+            synced,
+        }) = self.undo_top()?
+        else {
             return Err(Error::NothingToUndo);
         };
+        // Undo would put the old values back over the other device's newer
+        // ones (ABOUT, Sync and data).
+        if synced {
+            return Err(Error::UndoBlocked);
+        }
         if is_stop(&ops)? {
             return Err(Error::Invalid(format!(
                 "not undone: the last change ({label}) cannot be undone; change or delete what it did instead"
@@ -1046,6 +1091,15 @@ pub(crate) enum UndoOp {
         remove: Vec<String>,
         status: Option<u8>,
     },
+}
+
+/// The newest `core_undo` row, and whether a sync of another device's
+/// change came after it.
+struct UndoTop {
+    id: i64,
+    label: String,
+    ops: Vec<u8>,
+    synced: bool,
 }
 
 /// Whether encoded undo ops (a `core_undo` row) are a stop: an operation

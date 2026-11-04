@@ -99,6 +99,16 @@ pub fn write_dir_to(
 ) -> std::io::Result<()> {
     let dir = dir.as_ref();
     let create = |rel: &str| {
+        // Only paths inside `dir`.
+        if !Path::new(rel)
+            .components()
+            .all(|c| matches!(c, std::path::Component::Normal(_)))
+        {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                format!("`{rel}` is not a path inside the package"),
+            ));
+        }
         let p = dir.join(rel);
         if let Some(parent) = p.parent() {
             std::fs::create_dir_all(parent)?;

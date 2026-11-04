@@ -11,7 +11,7 @@ fn forecast_days_and_buried_cards() {
     let d = ctx(T0);
     let today = d.today;
     let mut buried = qcard("buried", "b", "d", review(today, 5, 5.0, 5));
-    buried.flags = bury_manually(CardFlags::default(), &d);
+    buried.flags = bury_flags(&d);
     let tomorrow_step = Schedule {
         phase: Phase::Learning,
         due: Due::At {

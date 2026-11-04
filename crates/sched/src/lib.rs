@@ -40,7 +40,7 @@
 //! - Answering: [`answer_card`], [`preview_answers`].
 //! - Memory state: [`replay_memory`], [`next_memory_states`],
 //!   [`current_retrievability`].
-//! - Actions: [`forget`], [`set_due_date`], [`reposition`], [`bury_manually`].
+//! - Actions: [`forget`], [`set_due_date`], [`reposition`], [`is_buried`].
 //!   Suspend is the `suspended` field of [`CardFlags`].
 //! - Study queue: [`build_queue`], [`next_card`].
 //! - Stats: [`forecast`], [`true_retention`].
@@ -63,8 +63,8 @@ mod steps;
 mod types;
 
 pub use actions::{
-    DueDateSpec, NewPosition, RepositionSpec, bury_manually, forget, is_buried, reposition,
-    set_due_date, unbury, with_position,
+    DueDateSpec, NewPosition, RepositionSpec, forget, is_buried, reposition, set_due_date,
+    with_position,
 };
 pub use answer::{
     AllAnswers, AnswerInput, AnswerOutcome, LoadBalanceInfo, answer_card, leech_threshold_met,

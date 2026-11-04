@@ -266,22 +266,12 @@ fn with_position_changes_only_new_cards() {
 // ---------- bury ----------
 
 #[test]
-fn bury_keeps_other_flags_and_lasts_until_the_next_day() {
+fn a_bury_lasts_until_the_next_day() {
     let d = ctx(T0);
-    let flags = CardFlags {
-        suspended: true,
-        buried_until_day: None,
-    };
-    let b = bury_manually(flags, &d);
-    assert!(b.suspended);
-    assert_eq!(b.buried_until_day, Some(d.today + 1));
+    let b = bury_flags(&d);
     assert!(is_buried(b, d.today));
     assert!(!is_buried(b, d.today + 1));
-    // Burying a card buried yesterday renews it for today.
-    let old = bury_manually(CardFlags::default(), &ctx(T0 - DAY));
+    let old = bury_flags(&ctx(T0 - DAY));
     assert!(!is_buried(old, d.today));
-    assert!(is_buried(bury_manually(old, &d), d.today));
-    let u = unbury(b);
-    assert!(u.suspended && !is_buried(u, d.today));
-    assert_eq!(u.buried_until_day, None);
+    assert!(!is_buried(CardFlags::default(), d.today));
 }

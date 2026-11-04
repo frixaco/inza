@@ -1,9 +1,10 @@
 //! The deterministic simulation of SYNC_DESIGN §14.
 //!
-//! - `sim_many_seeds` runs in CI: `INZA_SIM_SEEDS` seeds (default 48),
+//! - `sim_many_seeds` runs in CI: `INZA_SIM_SEEDS` seeds (default 64),
 //!   starting at `INZA_SIM_FIRST_SEED` (default 0).
-//! - `sim_one_seed` reproduces one failure: `INZA_SIM_SEED=… cargo test -p
-//!   inza-sync --release sim_one_seed -- --ignored --nocapture`.
+//! - `sim_one_seed` reproduces one failure with the command that the
+//!   failure prints: `INZA_SIM_SEED=… INZA_SIM_STEPS=… cargo test -p
+//!   inza-sync --release --test sim sim_one_seed -- --ignored --nocapture`.
 //! - `sim_for_duration` runs random seeds for `INZA_SIM_SECONDS` (default
 //!   60). The `inza-sync-sim` binary does the same on all cores.
 
@@ -18,7 +19,7 @@ fn env_u64(name: &str, default: u64) -> u64 {
 
 #[test]
 fn sim_many_seeds() {
-    let n = env_u64("INZA_SIM_SEEDS", 48);
+    let n = env_u64("INZA_SIM_SEEDS", 64);
     let first = env_u64("INZA_SIM_FIRST_SEED", 0);
     let steps = env_u64("INZA_SIM_STEPS", 250) as usize;
     let mut total = SimStats::default();

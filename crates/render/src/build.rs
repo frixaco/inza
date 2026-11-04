@@ -41,6 +41,9 @@ struct Para {
 
 const HOLE: &str = "…";
 
+/// The widest a table grid gets from spans: the largest `colspan`.
+const MAX_COLUMNS: u32 = 1000;
+
 impl<'a> Builder<'a> {
     pub fn new(mode: ClozeMode<'a>, typed: &'a mut Vec<TypedSlot>) -> Self {
         Builder {
@@ -473,25 +476,32 @@ impl<'a> Builder<'a> {
         }
     }
 
-    /// The rows of one row group, with grid columns resolved.
+    /// The rows of one row group, with grid columns resolved. A span past
+    /// [`MAX_COLUMNS`] is cut there, so the grid stays as wide as the
+    /// content, not as the spans claim.
     fn rows(&mut self, rows: &[&Element], style: &Style) -> (Vec<TableRow>, u32) {
         let count = rows.len() as u32;
-        // Rows still covered by a cell above, per column.
+        // Per column, the first row that no cell above covers.
         let mut covered: Vec<u32> = Vec::new();
-        let mut width = 0;
         let mut out = Vec::new();
         for (index, row) in rows.iter().enumerate() {
-            let remaining = count - index as u32;
+            let index = index as u32;
+            let remaining = count - index;
             let mut column = 0usize;
             let mut cells = Vec::new();
             for cell in row.children.iter().filter_map(|n| match n {
                 Node::Element(e) if e.is("th") || e.is("td") => Some(e),
                 _ => None,
             }) {
-                while covered.get(column).is_some_and(|&rows| rows > 0) {
+                while covered.get(column).is_some_and(|&free| free > index) {
                     column += 1;
                 }
-                let colspan = cell.attrs.colspan.unwrap_or(1);
+                let colspan = cell
+                    .attrs
+                    .colspan
+                    .unwrap_or(1)
+                    .min(MAX_COLUMNS.saturating_sub(column as u32))
+                    .max(1);
                 let rowspan = match cell.attrs.rowspan {
                     Some(0) => remaining,
                     Some(n) => n.min(remaining),
@@ -502,7 +512,7 @@ impl<'a> Builder<'a> {
                     covered.resize(end, 0);
                 }
                 for slot in &mut covered[column..end] {
-                    *slot = rowspan;
+                    *slot = index + rowspan;
                 }
                 cells.push(TableCell {
                     header: cell.is("th"),
@@ -520,16 +530,12 @@ impl<'a> Builder<'a> {
                 });
                 column = end;
             }
-            width = width.max(covered.len() as u32);
-            for rows in &mut covered {
-                *rows = rows.saturating_sub(1);
-            }
             out.push(TableRow {
                 cells,
                 attrs: block_attrs(row),
             });
         }
-        (out, width)
+        (out, covered.len() as u32)
     }
 }
 
@@ -915,6 +921,35 @@ mod tests {
             blocks(" <p> x </p> \n <p>y</p> "),
             vec![para(vec![text("x")]), para(vec![text("y")])]
         );
+    }
+
+    /// Spans cannot make a grid wider than its cells and [`MAX_COLUMNS`]:
+    /// a table of a few kilobytes made a grid of millions of columns, and
+    /// each row took time in its width.
+    #[test]
+    fn table_spans_are_bounded() {
+        let html = format!(
+            "<table><tr>{}{}</table>",
+            "<td colspan=\"1000\" rowspan=\"0\">x</td>".repeat(500),
+            "<tr><td>y</td>".repeat(500)
+        );
+        let wide = blocks(&html);
+        let [Block::Table { body, columns, .. }] = wide.as_slice() else {
+            panic!("one table");
+        };
+        // The first span is cut to 1000 columns, the other 499 get one
+        // each, and each "y" goes in the first free column after them.
+        assert_eq!((body[1].cells[0].column, *columns), (1499, 1500));
+        // Spans still place cells as a browser does.
+        let small = blocks("<table><tr><td rowspan=2>a<td>b<tr><td>c<tr><td>d</table>");
+        let [Block::Table { body, columns, .. }] = small.as_slice() else {
+            panic!("one table");
+        };
+        let at: Vec<Vec<u32>> = body
+            .iter()
+            .map(|r| r.cells.iter().map(|c| c.column).collect())
+            .collect();
+        assert_eq!((at, *columns), (vec![vec![0, 1], vec![1], vec![0]], 2));
     }
 
     #[test]

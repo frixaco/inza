@@ -45,9 +45,10 @@ pub(crate) fn foreign_changes(conn: &Connection) -> Result<i64> {
 /// `core_changes` keeps this many of the newest keys.
 const KEEP: i64 = 20_000;
 
-/// Creates the change log and its triggers. With an exclusive lock (web)
-/// no other connection can open the database, so they are temporary, in
-/// memory: the log costs no writes to the file.
+/// Creates the change log, the foreign change count, and their triggers.
+/// With an exclusive lock (web) no other connection can open the
+/// database, so the log is temporary, in memory: it costs no writes to
+/// the file.
 pub(crate) fn install(conn: &Connection) -> Result<()> {
     let (n, c) = (NOTE, CARD);
     let mode: String = conn.query_row("PRAGMA locking_mode", [], |r| r.get(0))?;
@@ -76,19 +77,26 @@ CREATE {temp}TRIGGER IF NOT EXISTS core_changes_state_del AFTER DELETE ON {main}
   BEGIN INSERT INTO core_changes(rtype, id) VALUES ({c}, old.card); END;
 CREATE {temp}TRIGGER IF NOT EXISTS core_changes_prune AFTER INSERT ON core_changes
   WHEN new.seq % 1000 = 0 BEGIN DELETE FROM core_changes WHERE seq <= new.seq - {KEEP}; END;
-CREATE {temp}TABLE IF NOT EXISTS core_foreign(id INTEGER PRIMARY KEY CHECK (id = 1), n INTEGER NOT NULL);
-INSERT OR IGNORE INTO core_foreign VALUES (1, 0);
-CREATE {temp}TRIGGER IF NOT EXISTS core_foreign_rec_ins AFTER INSERT ON {main}c_records
-  WHEN substr(new.last_ev, 1, 16) IS NOT (SELECT device_id FROM {main}sync_state)
-  BEGIN UPDATE core_foreign SET n = n + 1; END;
-CREATE {temp}TRIGGER IF NOT EXISTS core_foreign_rec_upd AFTER UPDATE ON {main}c_records
-  WHEN substr(new.last_ev, 1, 16) IS NOT (SELECT device_id FROM {main}sync_state)
-  BEGIN UPDATE core_foreign SET n = n + 1; END;
-CREATE {temp}TRIGGER IF NOT EXISTS core_foreign_ev AFTER INSERT ON {main}c_card_events
-  WHEN substr(new.event_id, 1, 16) IS NOT (SELECT device_id FROM {main}sync_state)
-  BEGIN UPDATE core_foreign SET n = n + 1; END;
 "
     ))?;
+    // The foreign change count is in the file on every platform: an undo
+    // row keeps the count of its time, and a store opened again (a web
+    // reload) must see a sync that came after it.
+    conn.execute_batch(
+        "
+CREATE TABLE IF NOT EXISTS core_foreign(id INTEGER PRIMARY KEY CHECK (id = 1), n INTEGER NOT NULL);
+INSERT OR IGNORE INTO core_foreign VALUES (1, 0);
+CREATE TRIGGER IF NOT EXISTS core_foreign_rec_ins AFTER INSERT ON c_records
+  WHEN substr(new.last_ev, 1, 16) IS NOT (SELECT device_id FROM sync_state)
+  BEGIN UPDATE core_foreign SET n = n + 1; END;
+CREATE TRIGGER IF NOT EXISTS core_foreign_rec_upd AFTER UPDATE ON c_records
+  WHEN substr(new.last_ev, 1, 16) IS NOT (SELECT device_id FROM sync_state)
+  BEGIN UPDATE core_foreign SET n = n + 1; END;
+CREATE TRIGGER IF NOT EXISTS core_foreign_ev AFTER INSERT ON c_card_events
+  WHEN substr(new.event_id, 1, 16) IS NOT (SELECT device_id FROM sync_state)
+  BEGIN UPDATE core_foreign SET n = n + 1; END;
+",
+    )?;
     Ok(())
 }
 
