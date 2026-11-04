@@ -252,6 +252,24 @@ fn write_private(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     f.sync_all()
 }
 
+/// A server URL as the learner typed it: `None` for the default, else
+/// `http(s)://host[:port][/path]` without a trailing `/`.
+pub fn server_url(s: &str) -> Result<Option<String>, String> {
+    let t = s.trim().trim_end_matches('/');
+    if t.is_empty() {
+        return Ok(None);
+    }
+    let host = t
+        .strip_prefix("https://")
+        .or_else(|| t.strip_prefix("http://"));
+    match host {
+        Some(h) if !h.is_empty() && !h.contains(char::is_whitespace) => Ok(Some(t.to_string())),
+        _ => Err(format!(
+            "“{t}” is not a server address. Write an http:// or https:// URL, such as https://inza.example.com."
+        )),
+    }
+}
+
 /// What the learner can do about a database error that no retry fixes:
 /// a file that is not a database or is damaged, another program holding
 /// it, missing permissions, a full disk. `None` for other errors.
@@ -398,6 +416,30 @@ mod tests {
         assert_eq!(mode(&victim), 0o644);
         assert_eq!(mode(&dir.join("desktop.json")), 0o600);
         assert!(Account::open(dir).unwrap().signed_in());
+    }
+
+    /// The server is an http:// or https:// URL; anything else is refused
+    /// when it is saved, not at the next sign-in.
+    #[test]
+    fn a_server_is_a_web_url() {
+        assert_eq!(
+            server_url(" https://inza.example/ "),
+            Ok(Some("https://inza.example".into()))
+        );
+        assert_eq!(
+            server_url("http://127.0.0.1:18600"),
+            Ok(Some("http://127.0.0.1:18600".into()))
+        );
+        assert_eq!(server_url("  "), Ok(None));
+        for bad in [
+            "inza.example",
+            "ftp://x",
+            "https://",
+            "https://a b",
+            "file:///etc",
+        ] {
+            assert!(server_url(bad).is_err(), "{bad}");
+        }
     }
 
     fn store_message(acct: &Account) -> String {

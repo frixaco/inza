@@ -320,16 +320,17 @@ impl AppState {
     /// Saves a new server URL; a token belongs to its server, so a change
     /// signs out.
     pub fn set_server(&mut self, url: &str, cx: &mut Context<Self>) -> Result<(), String> {
-        let url = url.trim().trim_end_matches('/');
+        let url = crate::account::server_url(url)?;
         let r = self.account().update(|c| {
             let old = c
                 .server
                 .as_deref()
                 .unwrap_or(crate::account::DEFAULT_SERVER);
-            if old.trim_end_matches('/') != url {
+            let new = url.as_deref().unwrap_or(crate::account::DEFAULT_SERVER);
+            if old.trim_end_matches('/') != new {
                 c.sign_out()?;
             }
-            c.server = (!url.is_empty()).then(|| url.to_string());
+            c.server = url;
             Ok(())
         });
         cx.notify();
