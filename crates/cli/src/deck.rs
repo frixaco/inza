@@ -12,7 +12,7 @@ use serde::Serialize;
 use serde_json::json;
 
 use crate::Ctx;
-use crate::cli::{DeckCmd, PickArg};
+use crate::cli::{DeckCmd, PickArg, SchemaArg};
 use crate::error::{Error, Result};
 use crate::output::{Ansi, prompt, stdout_line};
 use crate::text::{count, one_line, short_value, table, truncate};
@@ -26,6 +26,14 @@ pub fn run(cx: &mut Ctx, c: DeckCmd) -> Result<ExitCode> {
             force,
         } => new(cx, &dir, id, title, force)?,
         DeckCmd::Check { path } => return Ok(check(cx, &path)),
+        // The schema is JSON already: the same text with or without --json.
+        DeckCmd::Schema { file } => stdout_line(
+            match file {
+                SchemaArg::Deck => format::DECK_SCHEMA,
+                SchemaArg::Notes => format::NOTES_SCHEMA,
+            }
+            .trim_end(),
+        ),
         DeckCmd::Import {
             path,
             preview,

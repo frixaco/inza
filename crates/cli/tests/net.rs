@@ -433,6 +433,25 @@ fn a_profile_signs_in_to_one_account_on_one_server() {
 }
 
 #[test]
+fn a_rate_limited_sign_in_says_how_long_to_wait() {
+    // The API shares the account's rate limit with sync (SYNC_DESIGN §9.7).
+    let m = Mock::start(|_| {
+        Resp::json(
+            429,
+            json!({"kind": "rate_limited", "message": "too many requests"}),
+        )
+        .header("retry-after", "7")
+    });
+    let e = Env::new();
+    let msg = e.err(&["--server", &m.url, "login", "--token", "t-a"], "network");
+    assert!(
+        msg.contains("HTTP 429") && msg.contains("try again in 7 s"),
+        "{msg}"
+    );
+    assert!(!e.profile_dir("profile").join("config.json").exists());
+}
+
+#[test]
 fn a_broken_or_endless_answer_is_a_network_error() {
     for (name, resp) in [
         (

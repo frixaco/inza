@@ -316,4 +316,30 @@ fn styles_only_on_a_terminal_without_no_color() {
     // Not a terminal: plain.
     let o = e.run(&["deck", "list"]);
     assert!(!o.stdout.is_empty() && !o.stdout.contains(&0x1b));
+
+    // The grades in their colors (design system, GradeBar): Again red,
+    // Hard yellow, Good green and bold, Easy blue.
+    e.ok(&[
+        "note",
+        "add",
+        "me/d",
+        "--note",
+        "{id: a, type: prompt_response, prompt: P, answer: A}",
+    ]);
+    let mut c = e.command("profile", &["study"]);
+    c.env("TERM", "xterm");
+    let mut t = Pty::spawn(c);
+    t.expect("show the answer");
+    t.line("");
+    let grades = t.expect("q quit:");
+    for g in [
+        "\x1b[31m1 Again ",
+        "\x1b[33m2 Hard ",
+        "\x1b[1;32m3 Good ",
+        "\x1b[34m4 Easy ",
+    ] {
+        assert!(grades.contains(g), "{g:?} in {grades:?}");
+    }
+    t.line("q");
+    assert_eq!(t.wait(), Some(0));
 }

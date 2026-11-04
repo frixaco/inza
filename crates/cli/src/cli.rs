@@ -13,13 +13,14 @@ Inza: spaced repetition for people and AI agents.
 
 `inza` works on a local store: a full replica of your account on this
 machine. `inza sync` exchanges changes with your Inza server. `deck new`,
-`deck check`, and `help` read and write only files: they need no store and no
-account.
+`deck check`, `deck schema`, and `help` read and write only files: they need
+no store and no account.
 
 Decks use the Open Deck format: plain YAML with safe HTML. Learn it from:
   inza deck new my-deck      a starter deck with one example of each note type
   inza deck check my-deck    every problem, with its file, line, note, field, and fix
   inza help                  the format topics; `inza help cloze` shows one
+  inza deck schema notes     the JSON Schema, for an editor
 
 IDs: a deck ID is `author/name`; a note key is `<deck>:<note>`, such as
 `me/chem:oxygen`; a card ID is `<deck>:<note>:<variant>`, such as
@@ -28,8 +29,13 @@ empty variant, so its ID ends in `:` (`me/chem:oxygen:`).
 
 Every command takes --json for output that programs and agents read. An error
 with --json prints {\"error\": {\"kind\", \"message\", \"problems\"?}} on stdout.
+Kinds: usage (change the arguments as the message says), not_found, invalid
+(the change breaks a rule of the store), deck (deck format problems, listed in
+`problems`), io, storage (the local store), network, auth (run `inza login`),
+update_required, nothing_due, nothing_to_undo, and the core's decode, sync,
+scheduler (such as too few reviews for `inza optimize`), and render.
 Exit status: 0 on success; 1 on an error, and when `deck check` finds
-problems; 2 when the arguments do not parse.";
+problems; 2 when the arguments do not parse (a `usage` error with --json).";
 
 const AFTER: &str = "\
 Getting started:
@@ -89,11 +95,12 @@ pub struct Cli {
 
 #[derive(Subcommand)]
 pub enum Cmd {
-    /// Create, check, import, export, list, and change decks.
+    /// Create, check, import, export, list, and change decks; print the schemas.
     #[command(after_long_help = "\
 Examples:
   inza deck new kana --id me/kana --title Kana
   inza deck check kana --json
+  inza deck schema notes > notes.schema.json
   inza deck import kana --preview
   inza deck import kana --yes
   inza deck export me/kana kana-export.zip
@@ -243,13 +250,14 @@ reviews better, and then sync to every device.",
         /// A deck that uses the preset.
         deck: String,
     },
-    /// Undo the last change made on this device.
+    /// Undo the newest change in this profile.
     #[command(
         long_about = "\
 Takes back the newest change in this profile's local store, whichever inza
 command made it (a study session, an agent's `note add`). Changes that came
-from other devices by sync are not undone here. In `inza study`, `u` takes
-back only the session's own changes.",
+from other devices by sync are not undone here, and an import or a review
+history deletion cannot be undone. In `inza study`, `u` takes back only the
+session's own changes.",
         after_long_help = "Examples:\n  inza undo"
     )]
     Undo,
@@ -355,9 +363,10 @@ import, MCP, and the apps. Every problem names the file, line, note ID, and
 field, says what is wrong, and shows the corrected text. Exits with status 1
 when there are problems.
 
---json prints {\"problems\": [{\"code\", \"message\", \"file\"?, \"line\"?,
-\"column\"?, \"note_id\"?, \"note_index\"?, \"field\"?, \"fix\"?}]}. Codes are
-stable, such as `html.class_attribute`.",
+--json prints {\"valid\", \"notes\"?, \"cards\"?, \"problems\": [{\"code\",
+\"message\", \"file\"?, \"line\"?, \"column\"?, \"note_id\"?, \"note_index\"?,
+\"field\"?, \"fix\"?}]}: the counts when the deck is valid, else the problems.
+Codes are stable, such as `html.class_attribute`.",
         after_long_help = "\
 Examples:
   inza deck check kana
@@ -366,6 +375,23 @@ Examples:
     Check {
         /// The deck folder or ZIP file.
         path: PathBuf,
+    },
+    /// Print the JSON Schema of deck.yaml or of a note file, for editors.
+    #[command(
+        long_about = "\
+Prints the JSON Schema (draft 2020-12) of deck.yaml or of a note file. Give it
+to an editor so it completes fields and marks mistakes while you type. The
+schema cannot check the HTML inside strings: `inza deck check` does.",
+        after_long_help = "\
+Examples:
+  inza deck schema deck > deck.schema.json
+  inza deck schema notes > notes.schema.json
+  (VS Code with the YAML extension: \"yaml.schemas\": {\"notes.schema.json\": \"notes/*.yaml\"})"
+    )]
+    Schema {
+        /// Which file.
+        #[arg(value_enum)]
+        file: SchemaArg,
     },
     /// Import a deck package, or update a stored deck from it.
     #[command(
@@ -475,6 +501,7 @@ Examples:
   inza deck edit me/chem --language en --description ''
   inza deck edit me/chem --preset chemistry")]
     Edit {
+        /// The deck ID.
         deck: String,
         #[arg(long)]
         title: Option<String>,
@@ -493,17 +520,32 @@ Examples:
     #[command(
         after_long_help = "Examples:\n  inza deck archive me/chem\n  inza deck restore me/chem"
     )]
-    Archive { deck: String },
-    /// Bring back an archived deck.
-    Restore { deck: String },
+    Archive {
+        /// The deck ID.
+        deck: String,
+    },
+    /// Bring back an archived or deleted deck.
+    Restore {
+        /// The deck ID.
+        deck: String,
+    },
     /// Delete a deck and its notes (answered cards are archived).
     #[command(after_long_help = "Examples:\n  inza deck delete me/chem --yes\n  inza undo")]
     Delete {
+        /// The deck ID.
         deck: String,
         /// Confirm the delete.
         #[arg(long, short = 'y')]
         yes: bool,
     },
+}
+
+#[derive(Clone, Copy, ValueEnum)]
+pub enum SchemaArg {
+    /// deck.yaml
+    Deck,
+    /// A file under notes/
+    Notes,
 }
 
 #[derive(Clone, Copy, ValueEnum)]
@@ -591,6 +633,7 @@ Examples:
         after_long_help = "Examples:\n  inza note list me/kana\n  inza note list me/kana --tag hiragana --json\n  inza note list me/kana --offset 100 --limit 100"
     )]
     List {
+        /// The deck ID.
         deck: String,
         /// Only notes with this tag or a child of it (repeat: any may
         /// match).
@@ -622,11 +665,13 @@ Examples:
         after_long_help = "Examples:\n  inza note archive me/chem:oxygen\n  inza note restore me/chem:oxygen"
     )]
     Archive {
+        /// Note keys, `<deck>:<note>`.
         #[arg(required = true)]
         keys: Vec<String>,
     },
     /// Bring back archived notes and their cards.
     Restore {
+        /// Note keys, `<deck>:<note>`.
         #[arg(required = true)]
         keys: Vec<String>,
     },
@@ -671,34 +716,44 @@ Examples:
     },
     /// Show a card's front, or its back.
     Show {
+        /// The card ID, `<deck>:<note>:<variant>`.
         card: String,
+        /// Show the back: the front, then the answer.
         #[arg(long)]
         back: bool,
     },
     /// Show a card's answers, oldest first.
-    History { card: String },
+    History {
+        /// The card ID, `<deck>:<note>:<variant>`.
+        card: String,
+    },
     /// Take cards out of study until they are unsuspended.
     Suspend {
+        /// Card IDs, `<deck>:<note>:<variant>`.
         #[arg(required = true)]
         cards: Vec<String>,
     },
     /// Bring suspended cards back into study.
     Unsuspend {
+        /// Card IDs, `<deck>:<note>:<variant>`.
         #[arg(required = true)]
         cards: Vec<String>,
     },
     /// Hide cards until tomorrow.
     Bury {
+        /// Card IDs, `<deck>:<note>:<variant>`.
         #[arg(required = true)]
         cards: Vec<String>,
     },
     /// Bring buried cards back today.
     Unbury {
+        /// Card IDs, `<deck>:<note>:<variant>`.
         #[arg(required = true)]
         cards: Vec<String>,
     },
     /// Make cards new again (their history stays).
     Forget {
+        /// Card IDs, `<deck>:<note>:<variant>`.
         #[arg(required = true)]
         cards: Vec<String>,
         /// Also set the answer and lapse counts to 0.
@@ -711,6 +766,7 @@ Examples:
         after_long_help = "Examples:\n  inza card set-due 'me/chem:oxygen:' --days 0\n  inza card set-due me/kana:a: me/kana:i: --days 3-7\n  inza card set-due me/kana:a: --days '5!'"
     )]
     SetDue {
+        /// Card IDs, `<deck>:<note>:<variant>`.
         #[arg(required = true)]
         cards: Vec<String>,
         /// Days from today, as in Anki: `0` is today, `1` tomorrow, `3-7` a
@@ -732,6 +788,7 @@ Deletes every answer and schedule change of the cards, on every device after
         after_long_help = "Examples:\n  inza card delete-history 'me/chem:oxygen:' --yes"
     )]
     DeleteHistory {
+        /// Card IDs, `<deck>:<note>:<variant>`.
         #[arg(required = true)]
         cards: Vec<String>,
         /// Confirm the delete.
@@ -743,6 +800,7 @@ Deletes every answer and schedule change of the cards, on every device after
         after_long_help = "Examples:\n  inza card reposition me/kana:a: me/kana:i: --start 0 --shift"
     )]
     Reposition {
+        /// Card IDs, `<deck>:<note>:<variant>`.
         #[arg(required = true)]
         cards: Vec<String>,
         /// The first position.
@@ -813,6 +871,7 @@ pub enum TagsCmd {
         /// A note key (repeat).
         #[arg(long = "note", value_name = "KEY", required = true)]
         notes: Vec<String>,
+        /// Tags, such as `jlpt/n5`.
         #[arg(required = true)]
         tags: Vec<String>,
     },
@@ -821,11 +880,17 @@ pub enum TagsCmd {
         /// A note key (repeat).
         #[arg(long = "note", value_name = "KEY", required = true)]
         notes: Vec<String>,
+        /// Tags, such as `jlpt/n5`.
         #[arg(required = true)]
         tags: Vec<String>,
     },
     /// Rename a tag and its children on every note.
-    Rename { from: String, to: String },
+    Rename {
+        /// The tag to rename.
+        from: String,
+        /// The new name.
+        to: String,
+    },
 }
 
 #[derive(Subcommand)]
@@ -873,6 +938,7 @@ pub enum KeepArg {
 pub enum SettingsCmd {
     /// Show account settings, or a deck's study settings (the default).
     Show {
+        /// Show this deck's study settings instead of the account settings.
         #[arg(long)]
         deck: Option<String>,
     },
@@ -881,6 +947,7 @@ pub enum SettingsCmd {
         /// Change this deck's study settings instead of the account settings.
         #[arg(long)]
         deck: Option<String>,
+        /// Settings to change; `inza settings --help` lists the keys.
         #[arg(required = true, value_name = "KEY=VALUE")]
         values: Vec<String>,
     },
