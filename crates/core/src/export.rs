@@ -37,8 +37,11 @@ impl Store {
             if n.status != RecordStatus::Live {
                 continue;
             }
+            // Only the note's own media: the asset map came from sync, and
+            // an export writes its paths into a folder.
+            let srcs = crate::ops::note_media_srcs(&n.note);
             for (path, a) in &n.assets {
-                if assets.contains_key(path) {
+                if assets.contains_key(path) || !srcs.contains(path) {
                     continue;
                 }
                 if self.has_media(&a.sha256)? {
