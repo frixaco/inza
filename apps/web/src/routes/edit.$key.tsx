@@ -5,7 +5,7 @@ import { coreError, errorMessage } from '../core/errors'
 import { useCore } from '../core/hooks'
 import type { CoreError, Note, NoteView, Part } from '../core/types'
 import { nextClozeId } from '../lib/cloze'
-import { fmtInt, isMac } from '../lib/format'
+import { fmtInt, isMac, variantName } from '../lib/format'
 import { ErrorNotice } from '../components/Notice'
 
 export const Route = createFileRoute('/edit/$key')({ component: Edit })
@@ -45,11 +45,6 @@ interface CardInfo {
   variant: string
   suspended: boolean
   status: string
-}
-
-function variantName(type: string, variant: string): string {
-  if (type === 'prompt_response') return variant === 'reverse' ? 'Reverse card' : 'Forward card'
-  return type === 'cloze' ? `Cloze ${variant}` : `Mask ${variant}`
 }
 
 /** The note as it is saved: empty optional fields are left out. */

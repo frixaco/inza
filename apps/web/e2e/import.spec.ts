@@ -1,6 +1,6 @@
 // Import (DECK_DESIGN §11): folder and ZIP packages from the pickers and by
 // drag and drop, validation errors, and re-import with per-field merge,
-// conflicts and missing notes.
+// conflicts, missing notes and note type changes.
 
 import { closeSync, ftruncateSync, mkdirSync, openSync } from 'node:fs'
 import { dirname, join } from 'node:path'
@@ -153,6 +153,60 @@ test('re-import: package edits apply, learner edits stay, conflicts and missing 
   await page.goto('/import')
   await page.locator('input[webkitdirectory]').setInputFiles(v2)
   await expect(page.locator('.list__item', { hasText: 'gone2' })).toContainText('Kept earlier')
+})
+
+test('re-import: one choice for all conflicts of a note; a new note type keeps history where you map it', async ({ browser }) => {
+  const v1 = writeDeck({
+    'deck.yaml': manifest('e2e/retype', 'Retyped deck'),
+    'notes/a.yaml': `notes:
+  - {id: tc, type: prompt_response, prompt: Water boils at, answer: 100 °C, reverse: The boiling point of water}
+  - {id: two, type: prompt_response, prompt: P1, answer: A1}
+`,
+  })
+  const { page } = await device(browser)
+  await importFolder(page, v1)
+  // The forward card of tc gets one answer.
+  await page.goto('/study')
+  await expect(front(page)).toHaveText('Water boils at')
+  await page.keyboard.press('Space')
+  await page.keyboard.press('3')
+  await expect(front(page)).not.toHaveText('Water boils at')
+  await page.goto(`/edit/${encodeURIComponent('e2e/retype:two')}`)
+  await page.getByLabel('Prompt', { exact: true }).fill('P mine')
+  await page.getByLabel('Answer', { exact: true }).fill('A mine')
+  await page.getByRole('button', { name: 'Save' }).click()
+  await expect(page.getByRole('status')).toHaveText('Saved.')
+
+  const v2 = writeDeck({
+    'deck.yaml': manifest('e2e/retype', 'Retyped deck'),
+    'notes/a.yaml': `notes:
+  - {id: tc, type: cloze, text: 'Water boils at <span data-cloze="c1">100 °C</span>.'}
+  - {id: two, type: prompt_response, prompt: P pkg, answer: A pkg}
+`,
+  })
+  await page.goto('/import')
+  await page.locator('input[webkitdirectory]').setInputFiles(v2)
+  // Both conflicts of the note take the package version at once.
+  const two = page.locator('.list__item', { hasText: 'two' })
+  await expect(two.getByRole('button', { name: /Your version/ })).toHaveCount(2)
+  await page.getByRole('group', { name: 'Every conflict of two' }).getByRole('button', { name: 'All package' }).click()
+  await expect(two.getByRole('button', { name: /Package version/ }).first()).toHaveAttribute('aria-pressed', 'true')
+  await expect(two.getByRole('button', { name: /Package version/ }).last()).toHaveAttribute('aria-pressed', 'true')
+  // The answered forward card moves to the cloze; no variant ID matches, so
+  // nothing is mapped until the learner says so.
+  const forward = page.getByLabel('Forward card becomes')
+  await expect(forward).toHaveValue('')
+  await forward.selectOption({ label: 'Cloze c1' })
+  await expect(forward).toHaveValue('c1')
+  await expect(page.getByLabel('Reverse card becomes').locator('option', { hasText: 'Cloze c1' })).toHaveJSProperty('disabled', true)
+  await page.getByRole('button', { name: 'Update deck' }).click()
+  await expect(page.getByText(/^Imported /)).toBeVisible()
+
+  await page.goto('/browse')
+  await expect(page.getByRole('row', { name: /Water boils at/ }).locator('td').last()).toHaveText('1')
+  await page.goto(`/edit/${encodeURIComponent('e2e/retype:two')}`)
+  await expect(page.getByLabel('Prompt', { exact: true })).toHaveValue('P pkg')
+  await expect(page.getByLabel('Answer', { exact: true })).toHaveValue('A pkg')
 })
 
 test('a note you deleted comes back only when you restore it, and the choice can be taken back', async ({ browser }) => {
