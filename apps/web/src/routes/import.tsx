@@ -2,7 +2,7 @@ import { Link, createFileRoute, useNavigate } from '@tanstack/react-router'
 import { type ReactNode, useEffect, useRef, useState } from 'react'
 import { core } from '../core/client'
 import { coreError } from '../core/errors'
-import type { CoreError, ImportChoices, ImportPreview, MissingChoice, Pick, PreparedInfo } from '../core/types'
+import type { CoreError, FieldConflict, ImportChoices, ImportPreview, MissingChoice, Pick, PreparedInfo } from '../core/types'
 import { contentText, fmtBytes, fmtInt, variantName } from '../lib/format'
 import { type PathFile, entryFiles, packageFiles } from '../lib/package-files'
 import { ErrorNotice } from '../components/Notice'
@@ -218,6 +218,29 @@ function Ids({ ids, more }: { ids: string[]; more?: number }) {
   )
 }
 
+/** One conflict: what the last import had, then your version and the
+ *  package version to choose from (DECK_DESIGN §11 Learner edits). */
+function Versions({ c, onPick }: { c: FieldConflict; onPick: (p: Pick) => void }) {
+  return (
+    <div className="stack">
+      <span className="row">
+        <span className="badge badge--neutral">{c.field === '*' ? 'whole note' : c.field}</span>
+        {c.base != null ? <span className="t-meta">Last import: {contentText(c.base) || '—'}</span> : null}
+      </span>
+      <div className="versions">
+        <button className="version" aria-pressed={c.chosen === 'learner'} onClick={() => onPick('learner')}>
+          <span className="legend">Your version</span>
+          <span className="version__value">{contentText(c.learner) || '—'}</span>
+        </button>
+        <button className="version" aria-pressed={c.chosen === 'package'} onClick={() => onPick('package')}>
+          <span className="legend">Package version</span>
+          <span className="version__value">{contentText(c.package) || '—'}</span>
+        </button>
+      </div>
+    </div>
+  )
+}
+
 function Preview({
   preview: p, choices, busy, onChoices, onApply, onCancel,
 }: {
@@ -229,7 +252,8 @@ function Preview({
   onCancel: () => void
 }) {
   const conflicts = [...p.updated, ...p.learner_created].filter((u) => u.conflicts.length)
-  const nConflicts = conflicts.reduce((a, u) => a + u.conflicts.length, 0)
+  const deckConflicts = p.deck_conflicts ?? []
+  const nConflicts = conflicts.reduce((a, u) => a + u.conflicts.length, deckConflicts.length)
   const asking = p.missing.filter((m) => !m.remembered)
   const changedUpdates = changed(p)
   const mode = p.target.mode
@@ -287,18 +311,26 @@ function Preview({
         {assetsN ? ` · ${plural(assetsN, 'media file')}` : ''}
       </p>
 
-      {conflicts.length ? (
+      {conflicts.length || deckConflicts.length ? (
         <Section
           title="Conflicts"
           meta={
             <span className="row">
               Your edit and the package changed the same field
-              <button className="btn btn--ghost btn--sm" onClick={() => onChoices({ ...choices, conflicts: {}, note_conflicts: {}, all_conflicts: 'learner' })}>All mine</button>
-              <button className="btn btn--ghost btn--sm" onClick={() => onChoices({ ...choices, conflicts: {}, note_conflicts: {}, all_conflicts: 'package' })}>All package</button>
+              <button className="btn btn--ghost btn--sm" onClick={() => onChoices({ ...choices, conflicts: {}, note_conflicts: {}, deck_conflicts: {}, all_conflicts: 'learner' })}>All mine</button>
+              <button className="btn btn--ghost btn--sm" onClick={() => onChoices({ ...choices, conflicts: {}, note_conflicts: {}, deck_conflicts: {}, all_conflicts: 'package' })}>All package</button>
             </span>
           }
         >
           <div className="list">
+            {deckConflicts.length ? (
+              <div className="list__item list__item--col">
+                <span className="list__title">Deck</span>
+                {deckConflicts.map((c) => (
+                  <Versions key={c.field} c={c} onPick={(pick) => onChoices({ ...choices, deck_conflicts: { ...choices.deck_conflicts, [c.field]: pick } })} />
+                ))}
+              </div>
+            ) : null}
             {conflicts.map((u) => {
               const all = u.conflicts.every((c) => c.chosen === u.conflicts[0].chosen) ? u.conflicts[0].chosen : null
               return (
@@ -314,21 +346,7 @@ function Preview({
                       />
                     ) : null}
                   </span>
-                  {u.conflicts.map((c) => (
-                    <div key={c.field} className="stack">
-                      <span className="badge badge--neutral" style={{ alignSelf: 'flex-start' }}>{c.field === '*' ? 'whole note' : c.field}</span>
-                      <div className="versions">
-                        <button className="version" aria-pressed={c.chosen === 'learner'} onClick={() => setPick(u.note_id, c.field, 'learner')}>
-                          <span className="legend">Your version</span>
-                          <span className="version__value">{contentText(c.learner) || '—'}</span>
-                        </button>
-                        <button className="version" aria-pressed={c.chosen === 'package'} onClick={() => setPick(u.note_id, c.field, 'package')}>
-                          <span className="legend">Package version</span>
-                          <span className="version__value">{contentText(c.package) || '—'}</span>
-                        </button>
-                      </div>
-                    </div>
-                  ))}
+                  {u.conflicts.map((c) => <Versions key={c.field} c={c} onPick={(pick) => setPick(u.note_id, c.field, pick)} />)}
                 </div>
               )
             })}

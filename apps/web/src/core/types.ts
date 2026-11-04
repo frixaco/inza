@@ -389,7 +389,11 @@ export interface ConflictEntry {
 export type FieldChoice = { choice: 'current' } | { choice: 'proposed' } | { choice: 'value'; value: unknown }
 
 export interface Issues {
-  rejected: { event_device: string; event_seq: number; seq: number; kind: number; reason: string }[]
+  rejected: {
+    event_device: string; event_seq: number; seq: number; kind: number; reason: string
+    /** The change the rejection lost; only on the device that made it. */
+    lost?: { record_type: string; record_id: string; fields: { field_id: number; name: string; value: unknown }[] } | null
+  }[]
   conflicts: ConflictEntry[]
 }
 
@@ -470,6 +474,8 @@ export interface ImportChoices {
   conflicts?: Record<string, Record<string, Pick>>
   note_conflicts?: Record<string, Pick>
   all_conflicts?: Pick | null
+  /** Per deck field: `title`, `description`, `language`, `license`. */
+  deck_conflicts?: Record<string, Pick>
   missing?: Record<string, MissingChoice>
   all_missing?: MissingChoice | null
   rejected_renames?: string[]
@@ -480,6 +486,8 @@ export interface ImportChoices {
 
 export interface FieldConflict {
   field: string
+  /** The version of the last import; null when unknown or absent. */
+  base?: unknown
   learner: unknown
   package: unknown
   chosen: Pick
@@ -523,6 +531,9 @@ export interface ImportPreview {
     removed: { path: string; size: number }[]
   }
   deck_fields: string[]
+  /** Deck fields (title, description, language, license) that you and
+   *  the package both changed. */
+  deck_conflicts?: FieldConflict[]
   events: number
 }
 
