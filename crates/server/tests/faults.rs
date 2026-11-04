@@ -7,7 +7,7 @@ mod common;
 use std::time::{Duration, Instant};
 
 use common::*;
-use inza_server::domain::hooks;
+use inza_core::core_hooks as hooks;
 use inza_sync::cbor;
 use inza_sync::device::Device;
 use inza_sync::event::Body;
@@ -448,11 +448,27 @@ fn postgres_restart_and_hang_during_sync() {
     let t = Instant::now();
     let r = a.sync(&mut ts.transport(&tok));
     let took = t.elapsed();
+    // A push registration too (it had no statement timeout).
+    let t = Instant::now();
+    let reg = ts
+        .http
+        .post(format!("{}/v1/push/register", ts.url))
+        .bearer_auth(&tok)
+        .json(&serde_json::json!({"device_id": uuid::Uuid::new_v4().to_string(), "platform": "apns", "token": "t"}))
+        .timeout(CLIENT_WAIT)
+        .send()
+        .map(|r| r.status().as_u16());
+    let reg_took = t.elapsed();
     proxy.pause(false);
     assert!(r.is_err(), "{r:?}");
     assert!(
         took < Duration::from_secs(15),
         "a hung database held {took:?}"
+    );
+    assert_eq!(reg.ok(), Some(500));
+    assert!(
+        reg_took < Duration::from_secs(15),
+        "a hung database held a push registration {reg_took:?}"
     );
     assert!(
         eventually(Duration::from_secs(60), || a

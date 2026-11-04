@@ -754,17 +754,14 @@ fn protocol_checks() {
         s.handle_sync(&acct(), &req, T0).unwrap_err().http_status(),
         400
     );
-    s.cfg.rate_limit = Some(RateLimit {
-        burst: 1.0,
-        per_second: 1.0,
-    });
+    s.limiter = RateLimiter::new(1.0, 1.0);
     let req = a.build_request().unwrap();
     s.handle_sync(&acct(), &req, T0).unwrap();
     assert!(matches!(
         s.handle_sync(&acct(), &req, T0),
         Err(ServerError::TooManyRequests { .. })
     ));
-    s.cfg.rate_limit = None;
+    s.limiter = RateLimiter::new(0.0, 0.0);
     // A protocol number at the top of its range does not overflow.
     let mut top = req.clone();
     top.protocol = u32::MAX;
@@ -2387,4 +2384,20 @@ fn rebuild_after_remaps_in_another_order_finds_the_review_card() {
         Some(b"s".to_vec())
     );
     assert_eq!(a.card_state(&card("c1")).unwrap(), None);
+}
+
+#[test]
+fn rate_limit_refills_and_keeps_accounts_apart() {
+    let l = RateLimiter::new(1000.0, 2.0);
+    let (a, b) = (AccountId("a".into()), AccountId("b".into()));
+    assert!(l.check(&a, T0).is_ok() && l.check(&a, T0).is_ok());
+    assert!(matches!(
+        l.check(&a, T0),
+        Err(ServerError::TooManyRequests { retry_after_ms: 1 })
+    ));
+    assert!(l.check(&b, T0).is_ok());
+    assert!(l.check(&a, T0 + 1).is_ok());
+    // A clock that goes back refills nothing.
+    assert!(l.check(&a, T0 - 1000).is_err());
+    assert!(RateLimiter::new(0.0, 0.0).check(&a, T0).is_ok());
 }

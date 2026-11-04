@@ -7,8 +7,9 @@
 //!
 //! Authorization follows the MCP authorization spec: a request without a
 //! valid token gets HTTP 401 with `WWW-Authenticate: Bearer
-//! resource_metadata="…/.well-known/oauth-protected-resource/mcp"`, which
-//! names the authorization server (the OIDC issuer). The token's `aud` must
+//! resource_metadata="…/.well-known/oauth-protected-resource/mcp",
+//! scope="…"` (the scope only when `SCOPES_SUPPORTED` is set); the
+//! metadata names the authorization server (the OIDC issuer). The token's `aud` must
 //! be one of the configured audiences (set `AUDIENCE` to include
 //! `$PUBLIC_URL/mcp` for resource-bound tokens).
 
@@ -39,7 +40,7 @@ pub const RULES_URI: &str = "inza://format-rules";
 const INSTRUCTIONS: &str = "Inza: spaced repetition. These tools read and change the connected account's decks, notes, cards, tags, settings, and review history; every change syncs to all of the user's devices.\n\
 - Notes use the Open Deck format; read the resource inza://format-rules (or call format_help) before writing notes.\n\
 - Every write takes an idempotency_key: retrying with the same key returns the first result and changes nothing.\n\
-- Every write is in the undo log; `undo` reverts the newest change.\n\
+- Every write is in the undo log; `undo` reverts the newest change, except an import or a review history deletion.\n\
 - delete_review_history needs a dry run first, then the returned confirm token.";
 
 /// The MCP routes: the streamable HTTP endpoint at [`MCP_PATH`], behind

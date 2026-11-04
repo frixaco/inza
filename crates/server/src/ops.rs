@@ -17,8 +17,10 @@
 //!
 //! On top, for the entry points (ABOUT.md, Server and agent access):
 //!
-//! - the **undo log** (`undo_log`): every write records the core's undo
-//!   record of the operation; [`CoreOps::undo`] replays the newest one;
+//! - the **undo log** (`undo_log`): every write records an entry with the
+//!   core's undo record of the operation, or none when the core cannot
+//!   undo it (an import, a review history deletion); [`CoreOps::undo`]
+//!   replays the newest entry and stops at one without a record;
 //! - **idempotency keys** (`idempotency`): the result of a write is stored
 //!   per account and key, and a repeated call returns it unchanged;
 //! - **confirmation tokens** (`confirm_tokens`) for actions that destroy
@@ -425,15 +427,14 @@ impl CoreOps {
         .await?;
         let bytes = Arc::new(bytes);
         let mut c = self.shared.cache.lock().unwrap();
-        if c.len() >= CACHE_ACCOUNTS && !c.contains_key(account) {
-            // Drop the least recently built image.
-            if let Some(oldest) = c
+        if c.len() >= CACHE_ACCOUNTS
+            && !c.contains_key(account)
+            && let Some(oldest) = c
                 .iter()
                 .min_by_key(|(_, e)| e.built)
                 .map(|(k, _)| k.clone())
-            {
-                c.remove(&oldest);
-            }
+        {
+            c.remove(&oldest);
         }
         c.insert(
             account.clone(),
@@ -522,7 +523,8 @@ impl CoreOps {
     }
 
     /// Writes `bodies` as the server device and, in the same transaction
-    /// ([`AppState::write`]): the undo entry `undo`, the undone mark of the
+    /// ([`AppState::write`]): the undo entry (with the record `undo`, if
+    /// any; an undo itself gets none), the undone mark of the
     /// entry `undoes`, and the result of the call for its idempotency key
     /// ([`CLAIM`]). `wrap` makes the result from what the write changed
     /// (`None`: no bodies, nothing written).
@@ -592,7 +594,13 @@ impl CoreOps {
                 if let Some(id) = undoes {
                     tx.execute(mark_undone(id))?;
                 }
-                if let Some((label, ops)) = undo {
+                // Every change gets an entry; one that the core cannot
+                // undo has no ops, and `undo` stops at it.
+                if undoes.is_none() {
+                    let (label, ops) = match undo {
+                        Some((label, ops)) => (label, Some(ops)),
+                        None => (tool.clone(), None),
+                    };
                     let row = tx.fetch_optional(
                         query::<Postgres>(
                             "INSERT INTO undo_log (account_id, label, ops, source, tool, created_at) VALUES ($1, $2, $3, $4, $5, $6) RETURNING id",
@@ -630,14 +638,16 @@ impl CoreOps {
     }
 
     /// Undoes the newest change through the API or MCP that is not undone
-    /// yet. Returns its label and tool.
+    /// yet. Returns its label and tool. A change without an undo record
+    /// (an import, a review history deletion) fails the call: undo goes
+    /// newest first and does not skip it.
     ///
     /// The entry is marked undone in the transaction of the events that
     /// undo it ([`CoreOps::commit_rows`]), which checks that it is not
     /// undone yet. So two server instances never undo the same change: the
     /// second one finds the entry taken, writes nothing, and undoes the
     /// next entry.
-    pub async fn undo(&self, account: &AccountId) -> OpResult<Value> {
+    pub async fn undo(&self, account: &AccountId, source: Source) -> OpResult<Value> {
         loop {
             let row = self
                 .fetch(
@@ -653,8 +663,13 @@ impl CoreOps {
             };
             let id: i64 = row.try_get(0).map_err(storage)?;
             let label: String = row.try_get(1).map_err(storage)?;
-            let ops: Vec<u8> = row.try_get(2).map_err(storage)?;
+            let ops: Option<Vec<u8>> = row.try_get(2).map_err(storage)?;
             let tool: String = row.try_get(3).map_err(storage)?;
+            let Some(ops) = ops else {
+                return Err(invalid(format!(
+                    "the newest change through MCP or the API, `{tool}`, cannot be undone; undo takes back changes newest first, so it stops here"
+                )));
+            };
             let l2 = label.clone();
             let ran = self
                 .run(account, move |s| {
@@ -671,15 +686,7 @@ impl CoreOps {
             let wrap =
                 move |info| json!({"undone": label, "tool": tool, "undo_id": id, "changes": info});
             let done = self
-                .commit_rows(
-                    account,
-                    Source::Api,
-                    "undo",
-                    ran.bodies,
-                    None,
-                    Some(id),
-                    wrap,
-                )
+                .commit_rows(account, source, "undo", ran.bodies, None, Some(id), wrap)
                 .await?;
             if let Some(v) = done {
                 return Ok(v);

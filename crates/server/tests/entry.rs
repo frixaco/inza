@@ -1000,3 +1000,45 @@ fn api_errors_are_json_also_outside_the_handlers() {
         );
     }
 }
+
+/// Before, a change that the core cannot undo (an import, a review history
+/// deletion) left no undo log entry, and `undo` skipped it: it took back
+/// an older change instead. Every MCP change is now in the log, and `undo`
+/// stops at the import.
+#[test]
+fn every_mcp_change_is_in_the_undo_log() {
+    let ts = TestServer::start();
+    let tok = ts.token("undo-all");
+    let url = ts.url.clone();
+    ts.rt.block_on(async {
+        let client = mcp(&url, &tok).await;
+        let (err, r, _) = call(&client, "create_deck", json!({"id": "me/first", "title": "First", "idempotency_key": "d-1"})).await;
+        assert!(!err, "{r}");
+        let files = json!({"deck.yaml": "format: open-deck\nid: me/chem\ntitle: Chemistry\n",
+                           "notes/a.yaml": "notes:\n  - {id: oxygen, type: prompt_response, prompt: Symbol for oxygen?, answer: O}\n"});
+        let (err, r, _) = call(&client, "import_package", json!({"files": files, "idempotency_key": "imp-1"})).await;
+        assert!(!err, "{r}");
+        assert!(r["changes"]["undo_id"].is_i64(), "{r}");
+
+        let (err, e, _) = call(&client, "undo", json!({"idempotency_key": "u-1"})).await;
+        assert!(err, "{e}");
+        assert!(e["message"].as_str().unwrap().contains("import_package"), "{e}");
+        let (_, decks, _) = call(&client, "list_decks", json!({})).await;
+        assert_eq!(decks.as_array().unwrap().len(), 2, "undo took back the deck: {decks}");
+
+        // A later change undoes; then undo stops at the import again.
+        let note = json!({"id": "neon", "type": "prompt_response", "prompt": "Symbol for neon?", "answer": "Ne"});
+        let (err, r, _) = call(&client, "create_note", json!({"deck": "me/chem", "note": note, "idempotency_key": "n-1"})).await;
+        assert!(!err, "{r}");
+        let (err, u, _) = call(&client, "undo", json!({"idempotency_key": "u-2"})).await;
+        assert!(!err, "{u}");
+        assert_eq!(u["tool"], "create_note", "{u}");
+        let (err, _, _) = call(&client, "undo", json!({"idempotency_key": "u-3"})).await;
+        assert!(err);
+        client.cancel().await.ok();
+    });
+    assert_eq!(
+        ts.psql("SELECT string_agg(tool || ':' || (ops IS NOT NULL)::text, ',' ORDER BY id) FROM undo_log WHERE account_id = 'undo-all'"),
+        "create_deck:true,import_package:false,create_note:true"
+    );
+}

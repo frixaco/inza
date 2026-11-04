@@ -19,8 +19,7 @@
 //! Sync, snapshot and media bodies use the wire format of §12:
 //! `Content-Type: application/vnd.inza.sync+cbor` or `…+cbor+zstd`.
 
-use std::collections::HashMap;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 use std::time::Instant;
 
 use axum::Json;
@@ -39,7 +38,7 @@ use inza_sync::hooks::Hooks;
 use inza_sync::outcome::Outcome;
 use inza_sync::protocol::{EventResult, Message, RepairReport, SyncRequest, SyncResponse};
 use inza_sync::server::live::end_cursor;
-use inza_sync::server::{Server, ServerConfig, ServerError, ServerTx, Written};
+use inza_sync::server::{RateLimiter, Server, ServerConfig, ServerError, ServerTx, Written};
 use inza_sync::types::{AccountId, DeviceId, EventId, Hash, Seq};
 use inza_sync::wire::{self, CONTENT_TYPE_CBOR, CONTENT_TYPE_CBOR_ZSTD};
 use serde::Deserialize;
@@ -48,7 +47,7 @@ use sqlx_postgres::Postgres;
 use tower_http::trace::TraceLayer;
 
 use crate::auth::{self, AuthContext, Authed};
-use crate::db::{PgStore, PgTx, Timing, pg};
+use crate::db::{PgStore, PgTx, Timing};
 use crate::live::{self, CHANNEL, Hub};
 use crate::now_ms;
 use crate::ops::CoreOps;
@@ -105,7 +104,7 @@ pub struct StateParts {
     pub sync_cfg: ServerConfig,
     pub auth: AuthContext,
     pub push: Arc<dyn PushSender>,
-    /// Sync requests per second and burst per account (§9.7). A rate of 0
+    /// Requests per second and burst per account (§9.7). A rate of 0
     /// turns the limit off.
     pub rate: (f64, f64),
     pub timeouts: crate::config::Timeouts,
@@ -164,6 +163,12 @@ impl AppState {
 
     pub(crate) fn large_bodies(&self) -> &Arc<api::BodyBudget> {
         &self.inner.large_bodies
+    }
+
+    /// Takes one request of the account's rate (§9.7): sync, API and MCP
+    /// requests share it.
+    pub fn check_rate(&self, account: &AccountId) -> Result<(), ServerError> {
+        self.inner.limiter.check(account, now_ms())
     }
 
     pub(crate) fn snapshot_builds(&self) -> &snapshot::Builds {
@@ -259,7 +264,7 @@ impl AppState {
         req: SyncRequest,
         timing: Option<Arc<Timing>>,
     ) -> Result<SyncResponse, ServerError> {
-        self.inner.limiter.check(account)?;
+        self.check_rate(account)?;
         // In a task of its own: when the client goes away during the
         // request, axum drops the handler, but the commit in the blocking
         // task happens anyway, and the other devices must still hear of it.
@@ -305,10 +310,14 @@ impl AppState {
             let key = live::channel_key(&account);
             let mut wait = std::time::Duration::from_millis(100);
             for attempt in 1.. {
-                let r = query::<Postgres>("SELECT pg_notify($1, $2)")
-                    .bind(CHANNEL)
-                    .bind(&key)
-                    .execute(&st.inner.store.pool)
+                let store = &st.inner.store;
+                let r = store
+                    .bounded(
+                        query::<Postgres>("SELECT pg_notify($1, $2)")
+                            .bind(CHANNEL)
+                            .bind(&key)
+                            .execute(&store.pool),
+                    )
                     .await;
                 match r {
                     Ok(_) => break,
@@ -382,55 +391,6 @@ async fn detached<T: Send + 'static>(
 /// A task that panicked or was cancelled.
 pub(crate) fn task_failed(e: tokio::task::JoinError) -> ServerError {
     ServerError::Internal(Error::Storage(format!("task failed: {e}")))
-}
-
-/// A token bucket per account for sync requests (§9.7). The sync logic
-/// has its own limiter, but each request here uses a new
-/// [`Server`], so the buckets live here.
-struct RateLimiter {
-    per_second: f64,
-    burst: f64,
-    /// `(tokens, last refill)` per account.
-    buckets: Mutex<HashMap<AccountId, (f64, Instant)>>,
-}
-
-impl RateLimiter {
-    /// Buckets that are full again carry no state; above this many
-    /// accounts they are dropped.
-    const MAX_ACCOUNTS: usize = 100_000;
-
-    fn new(per_second: f64, burst: f64) -> RateLimiter {
-        RateLimiter {
-            per_second,
-            burst: burst.max(1.0),
-            buckets: Mutex::new(HashMap::new()),
-        }
-    }
-
-    fn check(&self, account: &AccountId) -> Result<(), ServerError> {
-        if self.per_second <= 0.0 {
-            return Ok(());
-        }
-        let now = Instant::now();
-        let refill = |tokens: f64, last: Instant| {
-            (tokens + now.duration_since(last).as_secs_f64() * self.per_second).min(self.burst)
-        };
-        let mut b = self.buckets.lock().unwrap();
-        if b.len() >= Self::MAX_ACCOUNTS {
-            b.retain(|_, (t, at)| refill(*t, *at) < self.burst);
-        }
-        let (tokens, last) = b.entry(account.clone()).or_insert((self.burst, now));
-        *tokens = refill(*tokens, *last);
-        *last = now;
-        if *tokens < 1.0 {
-            let wait = ((1.0 - *tokens) / self.per_second * 1000.0).ceil() as u64;
-            return Err(ServerError::TooManyRequests {
-                retry_after_ms: wait,
-            });
-        }
-        *tokens -= 1.0;
-        Ok(())
-    }
 }
 
 // ---- wire helpers ----
@@ -653,7 +613,7 @@ async fn push_register(
         .await
     {
         Ok(()) => StatusCode::NO_CONTENT.into_response(),
-        Err(e) => error_response(ServerError::Internal(pg(e))),
+        Err(e) => error_response(ServerError::Internal(e)),
     }
 }
 
@@ -739,20 +699,5 @@ mod tests {
         assert_eq!(parse_hash("zz"), None);
         // 64 bytes, but not 64 ASCII characters.
         assert_eq!(parse_hash(&"é".repeat(32)), None);
-    }
-
-    #[test]
-    fn rate_limit_refills_and_keeps_accounts_apart() {
-        let l = RateLimiter::new(1000.0, 2.0);
-        let (a, b) = (AccountId("a".into()), AccountId("b".into()));
-        assert!(l.check(&a).is_ok() && l.check(&a).is_ok());
-        assert!(matches!(
-            l.check(&a),
-            Err(ServerError::TooManyRequests { .. })
-        ));
-        assert!(l.check(&b).is_ok());
-        std::thread::sleep(std::time::Duration::from_millis(5));
-        assert!(l.check(&a).is_ok());
-        assert!(RateLimiter::new(0.0, 0.0).check(&a).is_ok());
     }
 }

@@ -119,6 +119,16 @@ fn flag(names: &[&str], default: bool) -> bool {
     })
 }
 
+/// A number from the environment, or `default` when unset. A value that
+/// is not a number is an error, not the default.
+fn number<T: std::str::FromStr>(name: &str, default: T) -> Result<T, String> {
+    var(&[name]).map_or(Ok(default), |v| {
+        v.trim()
+            .parse()
+            .map_err(|_| format!("{name} must be a number, not `{v}`"))
+    })
+}
+
 fn list(v: Option<String>) -> Vec<String> {
     v.map(|v| {
         v.split([',', ' '])
@@ -161,8 +171,7 @@ impl Config {
     /// | `DEV_ISSUER` | `1`: run the local dev OIDC issuer (binary built with `dev-issuer`). |
     /// | `RATE_PER_SECOND`, `RATE_BURST` | Per-account request rate (default 20/s, burst 100). |
     pub fn from_env() -> Result<Config, String> {
-        let port: u16 =
-            var(&["PORT"]).map_or(Ok(8080), |p| p.parse().map_err(|_| format!("bad PORT {p}")))?;
+        let port: u16 = number("PORT", 8080)?;
         let public_url = var(&["PUBLIC_URL"])
             .map(https_url)
             .or_else(|| var(&["RAILWAY_PUBLIC_DOMAIN"]).map(https_url))
@@ -214,23 +223,38 @@ impl Config {
             scopes_supported: list(var(&["SCOPES_SUPPORTED"])),
         };
         let web_dir = var(&["WEB_DIR"]).map(PathBuf::from);
-        let num = |n: &str, d: f64| var(&[n]).and_then(|v| v.parse().ok()).unwrap_or(d);
         Ok(Config {
             bind: var(&["BIND"]).unwrap_or_else(|| "0.0.0.0".into()),
             port,
             public_url,
             database_url: req(&["DATABASE_URL"])?,
-            database_max_connections: var(&["DATABASE_MAX_CONNECTIONS"])
-                .and_then(|v| v.parse().ok())
-                .unwrap_or(20),
+            database_max_connections: number("DATABASE_MAX_CONNECTIONS", 20)?,
             s3,
             auth,
             web_dir,
             dev_issuer,
-            rate_per_second: num("RATE_PER_SECOND", 20.0),
-            rate_burst: num("RATE_BURST", 100.0),
+            rate_per_second: number("RATE_PER_SECOND", 20.0)?,
+            rate_burst: number("RATE_BURST", 100.0)?,
             timeouts: Timeouts::default(),
             large_body_budget: crate::api::LARGE_BODY_BUDGET,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::number;
+
+    /// Before, a value that was not a number silently became the default
+    /// (`RATE_PER_SECOND=fast` was 20 per second).
+    #[test]
+    fn a_number_that_does_not_parse_is_an_error() {
+        // SAFETY: no other test of this binary reads this variable.
+        unsafe { std::env::set_var("INZA_TEST_NUMBER", "fast") };
+        let e = number("INZA_TEST_NUMBER", 20.0).unwrap_err();
+        assert!(e.contains("INZA_TEST_NUMBER") && e.contains("fast"), "{e}");
+        unsafe { std::env::set_var("INZA_TEST_NUMBER", " 7 ") };
+        assert_eq!(number("INZA_TEST_NUMBER", 20u32), Ok(7));
+        assert_eq!(number("INZA_TEST_NUMBER_UNSET", 20u32), Ok(20));
     }
 }

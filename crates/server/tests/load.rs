@@ -37,7 +37,7 @@ use std::time::{Duration, Instant};
 
 use common::*;
 use futures_util::{SinkExt, StreamExt};
-use inza_server::domain::hooks;
+use inza_core::core_hooks as hooks;
 use inza_sync::cbor;
 use inza_sync::device::Transport;
 use inza_sync::event::Body;

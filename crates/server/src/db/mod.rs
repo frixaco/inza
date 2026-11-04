@@ -100,6 +100,11 @@ pub fn migrator() -> Migrator {
                 "idempotency owner",
                 include_str!("../../migrations/0008_idempotency_owner.sql"),
             ),
+            m(
+                9,
+                "undo log every change",
+                include_str!("../../migrations/0009_undo_log_every_change.sql"),
+            ),
         ]),
         ..Migrator::DEFAULT
     }
@@ -453,32 +458,28 @@ impl PgStore {
 
     /// Accounts whose stored epoch differs from `epoch` (they need the head
     /// jump of §9.2).
-    pub async fn accounts_on_other_epoch(
-        &self,
-        epoch: &Epoch,
-    ) -> std::result::Result<Vec<AccountId>, sqlx_core::Error> {
-        let ids: Vec<String> = query_scalar::<Postgres, String>(
-            "SELECT account_id FROM accounts WHERE epoch IS NOT NULL AND epoch <> $1",
-        )
-        .bind(epoch.0.to_vec())
-        .fetch_all(&self.pool)
-        .await?;
+    pub fn accounts_on_other_epoch(&self, epoch: &Epoch) -> Result<Vec<AccountId>> {
+        let ids = self.block_on(
+            query_scalar::<Postgres, String>(
+                "SELECT account_id FROM accounts WHERE epoch IS NOT NULL AND epoch <> $1",
+            )
+            .bind(epoch.0.to_vec())
+            .fetch_all(&self.pool),
+        )?;
         Ok(ids.into_iter().map(AccountId).collect())
     }
 
     /// Accounts with events older than `before` (candidates for log pruning).
-    pub async fn accounts_with_events_before(
-        &self,
-        before: i64,
-    ) -> std::result::Result<Vec<AccountId>, sqlx_core::Error> {
-        let ids: Vec<String> = query_scalar::<Postgres, String>(
-            "SELECT a.account_id FROM accounts a WHERE EXISTS (
-               SELECT 1 FROM events e WHERE e.account_id = a.account_id AND e.seq > a.log_horizon
-                 AND e.server_time < $1 AND e.body IS NOT NULL)",
-        )
-        .bind(before)
-        .fetch_all(&self.pool)
-        .await?;
+    pub fn accounts_with_events_before(&self, before: i64) -> Result<Vec<AccountId>> {
+        let ids = self.block_on(
+            query_scalar::<Postgres, String>(
+                "SELECT a.account_id FROM accounts a WHERE EXISTS (
+                   SELECT 1 FROM events e WHERE e.account_id = a.account_id AND e.seq > a.log_horizon
+                     AND e.server_time < $1 AND e.body IS NOT NULL)",
+            )
+            .bind(before)
+            .fetch_all(&self.pool),
+        )?;
         Ok(ids.into_iter().map(AccountId).collect())
     }
 
@@ -489,18 +490,20 @@ impl PgStore {
         account: &AccountId,
         device: &DeviceId,
         target: Option<(crate::push::Platform, &str)>,
-    ) -> std::result::Result<(), sqlx_core::Error> {
-        query::<Postgres>(
-            "INSERT INTO devices (account_id, device_id, high_seq, last_seen, push_platform, push_token)
-             VALUES ($1, $2, 0, $3, $4, $5)
-             ON CONFLICT (account_id, device_id) DO UPDATE SET push_platform = $4, push_token = $5",
+    ) -> Result<()> {
+        self.bounded(
+            query::<Postgres>(
+                "INSERT INTO devices (account_id, device_id, high_seq, last_seen, push_platform, push_token)
+                 VALUES ($1, $2, 0, $3, $4, $5)
+                 ON CONFLICT (account_id, device_id) DO UPDATE SET push_platform = $4, push_token = $5",
+            )
+            .bind(&account.0)
+            .bind(device.0.to_vec())
+            .bind(now_ms())
+            .bind(target.map(|t| t.0.as_str()))
+            .bind(target.map(|t| t.1.to_string()))
+            .execute(&self.pool),
         )
-        .bind(&account.0)
-        .bind(device.0.to_vec())
-        .bind(now_ms())
-        .bind(target.map(|t| t.0.as_str()))
-        .bind(target.map(|t| t.1.to_string()))
-        .execute(&self.pool)
         .await?;
         Ok(())
     }
@@ -510,21 +513,24 @@ impl PgStore {
     pub async fn push_targets(
         &self,
         account: &AccountId,
-    ) -> std::result::Result<Vec<(DeviceId, crate::push::Platform, String)>, sqlx_core::Error> {
-        let rows = query::<Postgres>(
-            "SELECT device_id, push_platform, push_token FROM devices
-             WHERE account_id = $1 AND push_token IS NOT NULL AND push_platform IS NOT NULL",
-        )
-        .bind(&account.0)
-        .fetch_all(&self.pool)
-        .await?;
+    ) -> Result<Vec<(DeviceId, crate::push::Platform, String)>> {
+        let rows = self
+            .bounded(
+                query::<Postgres>(
+                    "SELECT device_id, push_platform, push_token FROM devices
+                     WHERE account_id = $1 AND push_token IS NOT NULL AND push_platform IS NOT NULL",
+                )
+                .bind(&account.0)
+                .fetch_all(&self.pool),
+            )
+            .await?;
         let mut out = Vec::new();
         for r in rows {
-            let d: Vec<u8> = r.try_get(0)?;
-            let p: String = r.try_get(1)?;
+            let d: Vec<u8> = r.try_get(0).map_err(pg)?;
+            let p: String = r.try_get(1).map_err(pg)?;
             if let (Some(d), Some(p)) = (DeviceId::from_slice(&d), crate::push::Platform::parse(&p))
             {
-                out.push((d, p, r.try_get(2)?));
+                out.push((d, p, r.try_get(2).map_err(pg)?));
             }
         }
         Ok(out)

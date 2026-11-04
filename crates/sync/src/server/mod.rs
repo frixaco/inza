@@ -7,8 +7,8 @@ pub mod live;
 pub mod mem;
 pub mod store;
 
-use std::collections::{BTreeMap, BTreeSet};
-use std::sync::Arc;
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::sync::{Arc, Mutex};
 
 pub use live::LiveHub;
 pub use mem::MemServerStore;
@@ -38,11 +38,62 @@ use crate::wire::{MAX_BATCH_BYTES, MAX_BATCH_EVENTS, MAX_RETIRED_IDS};
 /// (§11).
 pub const LOG_RETENTION_MS: i64 = 90 * 24 * 3600 * 1000;
 
-/// A token bucket per account (§9.7).
-#[derive(Clone, Copy, Debug)]
-pub struct RateLimit {
-    pub burst: f64,
-    pub per_second: f64,
+/// A token bucket per account (§9.7): an account may send `burst`
+/// requests at once, then `per_second`.
+#[derive(Debug)]
+pub struct RateLimiter {
+    per_second: f64,
+    burst: f64,
+    /// `(tokens, last refill in ms)` per account.
+    buckets: Mutex<HashMap<AccountId, (f64, i64)>>,
+}
+
+impl RateLimiter {
+    /// Above this many accounts, the buckets that are full again (they
+    /// hold no state) are dropped.
+    const MAX_ACCOUNTS: usize = 100_000;
+
+    /// A rate of 0 turns the limit off.
+    pub fn new(per_second: f64, burst: f64) -> RateLimiter {
+        RateLimiter {
+            per_second,
+            burst: burst.max(1.0),
+            buckets: Mutex::new(HashMap::new()),
+        }
+    }
+
+    /// Takes one token of the account at `now` (ms), or says when the
+    /// next one is there.
+    pub fn check(&self, account: &AccountId, now: i64) -> SResult<()> {
+        if self.per_second <= 0.0 {
+            return Ok(());
+        }
+        let refill = |tokens: f64, last: i64| {
+            (tokens + (now - last).max(0) as f64 / 1000.0 * self.per_second).min(self.burst)
+        };
+        let mut b = self.buckets.lock().unwrap_or_else(|e| e.into_inner());
+        if b.len() >= Self::MAX_ACCOUNTS {
+            b.retain(|_, (t, at)| refill(*t, *at) < self.burst);
+        }
+        let (tokens, last) = b.entry(account.clone()).or_insert((self.burst, now));
+        *tokens = refill(*tokens, *last);
+        *last = now;
+        if *tokens < 1.0 {
+            let wait = ((1.0 - *tokens) / self.per_second * 1000.0).ceil() as u64;
+            return Err(ServerError::TooManyRequests {
+                retry_after_ms: wait,
+            });
+        }
+        *tokens -= 1.0;
+        Ok(())
+    }
+
+    fn clear(&self) {
+        self.buckets
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clear();
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -56,7 +107,6 @@ pub struct ServerConfig {
     /// events.
     pub snapshot_reuse_events: u64,
     pub log_retention_ms: i64,
-    pub rate_limit: Option<RateLimit>,
 }
 
 impl Default for ServerConfig {
@@ -69,7 +119,6 @@ impl Default for ServerConfig {
             snapshot_min_events: 1000,
             snapshot_reuse_events: 1000,
             log_retention_ms: LOG_RETENTION_MS,
-            rate_limit: None,
         }
     }
 }
@@ -504,8 +553,9 @@ pub struct Server<S: ServerStore> {
     pub faults: Faults,
     /// Digest repairs that devices reported (§9.1). Each one is a bug.
     pub repairs: Vec<(AccountId, RepairReport)>,
+    /// Off by default; the HTTP layer checks its own before it calls in.
+    pub limiter: RateLimiter,
     snapshots: BTreeMap<AccountId, CachedSnapshot>,
-    limiter: BTreeMap<AccountId, (f64, i64)>,
 }
 
 impl<S: ServerStore> Server<S> {
@@ -516,29 +566,9 @@ impl<S: ServerStore> Server<S> {
             cfg,
             faults: Faults::none(),
             repairs: Vec::new(),
+            limiter: RateLimiter::new(0.0, 0.0),
             snapshots: BTreeMap::new(),
-            limiter: BTreeMap::new(),
         }
-    }
-
-    fn check_rate(&mut self, account: &AccountId, now: i64) -> SResult<()> {
-        let Some(rl) = self.cfg.rate_limit else {
-            return Ok(());
-        };
-        let (tokens, last) = self
-            .limiter
-            .entry(account.clone())
-            .or_insert((rl.burst, now));
-        *tokens = (*tokens + (now - *last).max(0) as f64 / 1000.0 * rl.per_second).min(rl.burst);
-        *last = now;
-        if *tokens < 1.0 {
-            let wait = ((1.0 - *tokens) / rl.per_second * 1000.0).ceil() as u64;
-            return Err(ServerError::TooManyRequests {
-                retry_after_ms: wait,
-            });
-        }
-        *tokens -= 1.0;
-        Ok(())
     }
 
     /// `POST /v1/sync` and WebSocket messages (§8.3).
@@ -575,7 +605,7 @@ impl<S: ServerStore> Server<S> {
         {
             return Err(ServerError::PayloadTooLarge);
         }
-        self.check_rate(account, now)?;
+        self.limiter.check(account, now)?;
         let epoch = self.store.current_epoch()?;
         let hooks = self.hooks.clone();
         let mut tx = self.store.begin(account, true)?;
@@ -964,7 +994,6 @@ impl<S: ServerStore> Server<S> {
         })
     }
 
-    /// Drops cached snapshots (after the store was replaced by a backup).
     /// The blobs that the retained snapshot of the account names (§10).
     pub fn snapshot_refs(&self, account: &AccountId) -> BTreeSet<Hash> {
         self.snapshots
@@ -973,6 +1002,8 @@ impl<S: ServerStore> Server<S> {
             .unwrap_or_default()
     }
 
+    /// Drops cached snapshots and rate limits (after the store was
+    /// replaced by a backup).
     pub fn clear_caches(&mut self) {
         self.snapshots.clear();
         self.limiter.clear();

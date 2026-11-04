@@ -7,7 +7,8 @@ use std::time::Duration;
 
 use common::*;
 use futures_util::SinkExt;
-use inza_server::domain::{CARD_TYPE, hooks};
+use inza_core::core_hooks as hooks;
+use inza_core::schema::CARD as CARD_TYPE;
 use inza_server::push::{PushFuture, PushMessage, PushSender};
 use inza_sync::cbor::{self, MapR, MapW, as_array};
 use inza_sync::device::{Device, Next, Transport};
@@ -199,6 +200,8 @@ fn auth_rejections_and_metadata() {
         www.starts_with("Bearer ") && www.contains(&format!("resource_metadata=\"{prm}\"")),
         "{www}"
     );
+    // The scopes to request (MCP authorization spec, Scope Selection).
+    assert!(www.contains(", scope=\"sync\""), "{www}");
 
     // Garbage, expired, unsigned and HMAC tokens: on every route, in
     // `every_account_route_needs_a_valid_token`. Wrong audience:
@@ -291,6 +294,20 @@ fn rate_limit() {
         .block_on(ws.send(Ws::Binary(wire::encode(&req).bytes.into())))
         .unwrap();
     assert_eq!(close_code(&ts, &mut ws), 1011);
+    // The API and MCP share the account's bucket (before, they had none).
+    for path in ["/v1/api/tools/list_decks", "/v1/api/ops/decks"] {
+        let r = ts
+            .http
+            .post(format!("{}{path}", ts.url))
+            .bearer_auth(&tok)
+            .json(&serde_json::json!({}))
+            .send()
+            .unwrap();
+        assert_eq!(r.status().as_u16(), 429, "{path}");
+        assert!(r.headers().contains_key("retry-after"), "{path}");
+        let v: serde_json::Value = r.json().unwrap();
+        assert_eq!(v["kind"], "rate_limited", "{path}: {v}");
+    }
     // Accounts have their own buckets.
     let other = ts.token("calm");
     assert!(matches!(
