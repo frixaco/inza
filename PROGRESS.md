@@ -89,8 +89,8 @@ item is done or found. It is not a log: remove items that are done.
   (`deck_fields`) or a package change kept back because the merged note
   broke a format rule (`merge_invalid`). A route change does not move
   focus to the new page, so a screen reader does not announce it.
-- Not run on `main` after the last merges: the full Playwright, iOS and
-  Android suites (they passed in each branch).
+- Not run on `main` after the last merges: the iOS and Android suites and
+  the web perf project (they passed in each branch).
 
 ## Decisions needed (document or code)
 
