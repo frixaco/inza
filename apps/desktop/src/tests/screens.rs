@@ -340,6 +340,28 @@ fn browse_keeps_the_selected_row_in_view(cx: &mut TestAppContext) {
     assert!(h.drawn("row 299"));
 }
 
+/// Browse has a deck select, as on web: All decks or one deck.
+#[gpui_kit::test]
+fn browse_picks_a_deck_from_its_select(cx: &mut TestAppContext) {
+    let mut h = open_with(
+        cx,
+        &[
+            plain_deck("test/a", "Alpha", "a", 3),
+            plain_deck("test/b", "Beta", "b", 2),
+        ],
+    );
+    h.go(Route::Browse(None));
+    let browse = h.page::<BrowseView>();
+    assert_eq!(browse.read_with(h.cx, |b, _| b.shown_count()), 5);
+    h.click("select deck");
+    // All decks, then the decks by title.
+    h.click("option 2");
+    assert_eq!(browse.read_with(h.cx, |b, _| b.shown_count()), 2);
+    h.click("select deck");
+    h.click("option 0");
+    assert_eq!(browse.read_with(h.cx, |b, _| b.shown_count()), 5);
+}
+
 /// Browse holds pages of the search, not every card: at the end of a
 /// long list the pages at the top are gone, and they load again when the
 /// list scrolls back.

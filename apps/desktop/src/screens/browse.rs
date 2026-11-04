@@ -12,6 +12,7 @@
 
 use std::collections::{BTreeMap, HashMap};
 use std::ops::Range;
+use std::rc::Rc;
 use std::sync::Arc;
 
 use gpui_kit::component::input::{Input, InputEvent, InputState};
@@ -164,6 +165,8 @@ pub struct BrowseView {
     focus: FocusHandle,
     input: Entity<InputState>,
     deck: Option<String>,
+    /// The deck select is open.
+    deck_menu: bool,
     tab: Tab,
     /// The search the results are for, without paging.
     query: Option<SearchQuery>,
@@ -215,6 +218,7 @@ impl BrowseView {
             focus: cx.focus_handle(),
             input,
             deck: None,
+            deck_menu: false,
             tab: Tab::All,
             query: None,
             results: Results::default(),
@@ -882,6 +886,50 @@ impl BrowseView {
             }))
     }
 
+    /// The deck select, as on web: All decks, then the live decks.
+    fn deck_select(&self, p: &Palette, cx: &mut Context<Self>) -> Div {
+        let decks: Vec<(String, String)> = self
+            .state
+            .read(cx)
+            .overview
+            .decks
+            .iter()
+            .map(|d| (d.deck.id.clone(), d.deck.title.clone()))
+            .collect();
+        let label = match &self.deck {
+            None => "All decks".to_string(),
+            Some(id) => decks
+                .iter()
+                .find(|(d, _)| d == id)
+                .map_or_else(|| id.clone(), |(_, t)| t.clone()),
+        };
+        let options = std::iter::once((None, "All decks".to_string()))
+            .chain(decks.into_iter().map(|(id, t)| (Some(id), t)))
+            .map(|(id, title)| {
+                let chosen = id == self.deck;
+                let handler: ui::OnClick =
+                    Box::new(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                        this.deck_menu = false;
+                        this.set_deck(id.clone());
+                        this.search(cx);
+                    }));
+                (SharedString::from(title), chosen, handler)
+            })
+            .collect();
+        ui::select(
+            "deck",
+            label,
+            220.0,
+            self.deck_menu,
+            Rc::new(cx.listener(|this, open: &bool, _, cx| {
+                this.deck_menu = *open;
+                cx.notify();
+            })),
+            options,
+            p,
+        )
+    }
+
     fn tabs(&self, p: &Palette, cx: &mut Context<Self>) -> Div {
         let tabs = TABS
             .into_iter()
@@ -983,18 +1031,8 @@ impl Focusable for BrowseView {
 impl Render for BrowseView {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p = AppTheme::palette(cx);
-        let mut head = ui::page_head("Browse", &p);
-        if let Some(d) = &self.deck {
-            let title = self.state.read(cx).overview.deck_title(d);
-            head = head.child(ui::badge(title, Badge::Neutral, &p)).child(
-                ui::button("all-decks", "All decks", Btn::Ghost, Size::Sm, &p).on_click(
-                    cx.listener(|this, _, _, cx| {
-                        this.set_deck(None);
-                        this.search(cx);
-                    }),
-                ),
-            );
-        }
+        let head = ui::page_head("Browse", &p);
+        let deck_select = self.deck_select(&p, cx);
         let th = |s: &'static str, w: Option<f32>| {
             let d = ui::legend(s, &p).px(px(12.0)).py(px(8.0));
             match w {
@@ -1078,7 +1116,15 @@ impl Render for BrowseView {
                 div()
                     .w_full()
                     .flex_none()
-                    .child(Input::new(&self.input).h(px(44.0))),
+                    .flex()
+                    .gap(px(8.0))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w(px(0.0))
+                            .child(Input::new(&self.input).h(px(44.0))),
+                    )
+                    .child(deck_select),
             )
             .child(self.tabs(&p, cx))
             .when(self.tab == Tab::Archived && self.results.total > 0, |d| {
