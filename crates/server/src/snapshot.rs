@@ -314,6 +314,7 @@ pub fn prune(
 
 /// `GET /v1/snapshot`.
 pub async fn info_handler(State(st): State<AppState>, Authed(c): Authed) -> Response {
+    srv!(st.check_rate(&c.account));
     let info = srv!(info(&st, &c.account).await);
     cbor_response(&info)
 }

@@ -22,7 +22,6 @@
 use std::sync::Arc;
 use std::time::Instant;
 
-use axum::Json;
 use axum::Router;
 use axum::body::Bytes;
 use axum::extract::{DefaultBodyLimit, FromRef, State};
@@ -175,8 +174,10 @@ impl AppState {
         &self.inner.unpacked
     }
 
-    /// Takes one request of the account's rate (§9.7): sync, API and MCP
-    /// requests share it.
+    /// Takes one request of the account's rate (§9.7): sync, API, MCP,
+    /// media, snapshot info, bucket, repair and push requests share it.
+    /// Snapshot file ranges do not take one: a device downloads a snapshot
+    /// in many small ranges.
     pub fn check_rate(&self, account: &AccountId) -> Result<(), ServerError> {
         self.inner.limiter.check(account, now_ms())
     }
@@ -531,6 +532,7 @@ fn server_timing(t: &Timing, total: std::time::Duration) -> String {
 }
 
 async fn bucket_digests(State(st): State<AppState>, Authed(c): Authed) -> Response {
+    srv!(st.check_rate(&c.account));
     let r = srv!(st.blocking(move |mut s| s.bucket_digests(&c.account)).await);
     cbor_response(&r)
 }
@@ -564,6 +566,7 @@ async fn bucket_items(
     headers: HeaderMap,
     body: Bytes,
 ) -> Response {
+    srv!(st.check_rate(&c.account));
     let BucketList(buckets) = tri!(decode_body(&headers, &body));
     if buckets.len() > 256 {
         return too_many();
@@ -575,7 +578,13 @@ async fn bucket_items(
     cbor_response(&r)
 }
 
-async fn repair(Authed(c): Authed, headers: HeaderMap, body: Bytes) -> Response {
+async fn repair(
+    State(st): State<AppState>,
+    Authed(c): Authed,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    srv!(st.check_rate(&c.account));
     let r: RepairReport = tri!(decode_body(&headers, &body));
     // Each repair is a bug (§9.1).
     tracing::error!(account = %c.account.0, device = %r.device_id, head = r.head, buckets = ?r.buckets, "device reported a digest repair");
@@ -593,11 +602,12 @@ struct PushRegister {
     token: Option<String>,
 }
 
-async fn push_register(
-    State(st): State<AppState>,
-    Authed(c): Authed,
-    Json(r): Json<PushRegister>,
-) -> Response {
+async fn push_register(State(st): State<AppState>, Authed(c): Authed, body: Bytes) -> Response {
+    srv!(st.check_rate(&c.account));
+    let r: PushRegister = match serde_json::from_slice(&body) {
+        Ok(r) => r,
+        Err(e) => return (StatusCode::BAD_REQUEST, e.to_string()).into_response(),
+    };
     let Ok(u) = uuid::Uuid::parse_str(&r.device_id) else {
         return (StatusCode::BAD_REQUEST, "device_id must be a UUID").into_response();
     };

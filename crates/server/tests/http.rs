@@ -308,6 +308,32 @@ fn rate_limit() {
         let v: serde_json::Value = r.json().unwrap();
         assert_eq!(v["kind"], "rate_limited", "{path}: {v}");
     }
+    // So do the media, snapshot, bucket, repair and push routes (before,
+    // they had no limit: `media/missing` alone creates up to 10 000
+    // staging uploads per call).
+    let hash = "00".repeat(32);
+    for (method, path) in [
+        ("POST", "/v1/media/missing".to_string()),
+        ("POST", "/v1/media/commit".to_string()),
+        ("POST", "/v1/media/urls".to_string()),
+        ("GET", format!("/v1/media/{hash}")),
+        ("GET", "/v1/snapshot".to_string()),
+        ("GET", "/v1/sync/buckets".to_string()),
+        ("POST", "/v1/sync/buckets".to_string()),
+        ("POST", "/v1/sync/repair".to_string()),
+        ("POST", "/v1/push/register".to_string()),
+    ] {
+        let url = format!("{}{path}", ts.url);
+        let r = match method {
+            "GET" => ts.http.get(url),
+            _ => ts.http.post(url).header("content-type", CONTENT_TYPE_CBOR),
+        }
+        .bearer_auth(&tok)
+        .send()
+        .unwrap();
+        assert_eq!(r.status().as_u16(), 429, "{path}");
+        assert!(r.headers().contains_key("retry-after"), "{path}");
+    }
     // Accounts have their own buckets.
     let other = ts.token("calm");
     assert!(matches!(
