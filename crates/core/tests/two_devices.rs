@@ -781,3 +781,60 @@ fn undo_own_is_refused_after_a_sync_of_another_devices_change() {
     a.suspend(std::slice::from_ref(&first), true).unwrap();
     assert_eq!(a.undo_own().unwrap(), "Suspend");
 }
+
+/// The undo of the newest change of the store (web tabs, `inza undo`) is
+/// refused too when a sync of another device's change came after it, also
+/// after the store is opened again (web: a reload, with an exclusive lock).
+/// Else it would put back the old value over the other device's newer one.
+#[test]
+fn undo_is_refused_after_a_sync_of_another_devices_change() {
+    let mut server = new_server();
+    let clock = Arc::new(AtomicI64::new(T0));
+    let dir = std::env::temp_dir().join(format!("inza-undo-sync-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let open = |seed: u64| {
+        let conn = rusqlite::Connection::open(dir.join("a.sqlite")).unwrap();
+        conn.pragma_update(None, "locking_mode", "EXCLUSIVE")
+            .unwrap();
+        Store::open(conn, TestEnv::new(clock.clone(), seed)).unwrap()
+    };
+    let mut a = open(1);
+    let mut b = Store::open_in_memory(TestEnv::new(clock.clone(), 2)).unwrap();
+    a.apply_import(
+        &import::prepare_files(kaishi()).unwrap(),
+        &ImportChoices::default(),
+    )
+    .unwrap();
+    sync(&mut a, &mut server, T0);
+    sync(&mut b, &mut server, T0);
+    let key = "example/kaishi:oxygen";
+    set_answer(&mut a, key, "A1");
+    sync(&mut a, &mut server, T0);
+    // A sync of its own change does not block it.
+    assert_eq!(a.undo_label().unwrap().as_deref(), Some("Edit note"));
+    sync(&mut b, &mut server, T0);
+    set_answer(&mut b, key, "B1");
+    sync(&mut b, &mut server, T0);
+    sync(&mut a, &mut server, T0);
+    assert_eq!(answer_of(&a, key), "B1");
+    assert_eq!(a.undo_label().unwrap(), None);
+    assert!(matches!(a.undo(), Err(inza_core::Error::UndoBlocked)));
+    drop(a);
+    let mut a = open(3);
+    assert!(matches!(a.undo(), Err(inza_core::Error::UndoBlocked)));
+    assert_eq!(answer_of(&a, key), "B1");
+    // A newer change of A can be undone.
+    set_answer(&mut a, key, "A2");
+    assert_eq!(a.undo().unwrap(), "Edit note");
+    assert_eq!(answer_of(&a, key), "B1");
+    drop(a);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+fn answer_of(s: &Store, key: &str) -> String {
+    prompt_response(&s.note(key).unwrap().note).answer[0]
+        .html
+        .clone()
+        .unwrap()
+}
