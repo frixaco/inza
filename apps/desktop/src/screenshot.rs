@@ -307,6 +307,8 @@ pub fn run_app(dir: &Path) -> Result<()> {
         );
     }
     let mut cx = headless();
+    // The app's key bindings, so Tab moves as in the app.
+    cx.update(crate::bind_keys);
     let state = cx.update(|cx| cx.new(|cx| AppState::new(store, acct, false, cx)));
     let out = dir.join("app");
     std::fs::create_dir_all(&out)?;
@@ -354,7 +356,7 @@ pub fn run_app(dir: &Path) -> Result<()> {
         shoot(&mut cx, "palette", &|_, w, cx| {
             w.dispatch_action(Box::new(TogglePalette), cx)
         })?;
-        // The palette closes; Tab twice: the focus ring on Study all.
+        // The palette closes; Tab twice: the focus ring on Browse.
         shoot(&mut cx, "decks-focus", &|_, w, cx| {
             w.dispatch_action(Box::new(TogglePalette), cx);
             // After this update: a key dispatch updates the app.
@@ -464,17 +466,11 @@ pub fn run_app(dir: &Path) -> Result<()> {
             "study-typed-cloze-back",
             &study(|s, w, cx| s.reveal(w, cx)),
         )?;
-        cx.update_window(handle, |_, window, cx| {
-            app.update(cx, |a, cx| {
-                if let Some(s) = a.study().cloned() {
-                    s.update(cx, |s, cx| {
-                        for _ in 0..skipped {
-                            s.undo(window, cx);
-                        }
-                    });
-                }
-            })
-        })?;
+        // One at a time: an undo runs off the main thread, and the window
+        // closes next.
+        for _ in 0..skipped {
+            on_app(&mut cx, &study(|s, w, cx| s.undo(w, cx)))?;
+        }
         close(&mut cx, handle);
     }
 
