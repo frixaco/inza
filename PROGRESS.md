@@ -6,9 +6,9 @@ item is done or found. It is not a log: remove items that are done.
 ## State
 
 - All 7 components (core, server, CLI, web, desktop, iOS, Android) exist and
-  pass their own suites. Rounds 1–8 of 10 review passes are merged into
-  local `main`. Rounds 9 (slop, UX, fidelity to the docs and the design
-  system) and 10 (final hostile audit) remain.
+  pass their own suites. Rounds 1–9 of 10 review passes are merged into
+  local `main`, and round 10 (final hostile audit) for the server. The
+  CLI's round 10 is on branch `p10-cli`.
 - Nothing from these passes is pushed to `origin`.
 
 ## How to check
@@ -30,8 +30,6 @@ item is done or found. It is not a log: remove items that are done.
 - Cold study index load: about 47 ms at 30k notes on a laptop, about 1 s on
   the Android emulator. Faster needs a schema decision (a narrow queue
   table).
-- `inza status`: `missing_media` now reads only the assets field (45 → 7 ms
-  at 10k notes); the CLI benchmark was not run again.
 - `add_asset` streams audio and video; an image file is still held whole
   while its header is read (as in an import scan).
 - Import: a note that comes back with its deck (or by `restore_deleted`)
@@ -86,6 +84,14 @@ item is done or found. It is not a log: remove items that are done.
   The app and the CLI import locally and are not limited.
 
 ## Open: clients
+
+- CLI: a table's grid can have millions of columns (`colspan` up to 1000
+  per cell: a 500 KB note has 20 million grid places). The CLI painter
+  prints only the columns where a cell starts; the web, desktop, iOS, and
+  Android painters were not checked with such a table.
+- CLI: when the issuer rotates the refresh token and `config.json` cannot
+  be written then (a full disk), the new token is lost and the next sync
+  needs `inza login`.
 
 - Desktop: the Windows sleep detection was never compiled (no Windows
   target). Media that arrives for the card on screen is read on the main
