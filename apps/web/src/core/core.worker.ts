@@ -133,6 +133,9 @@ async function runJob(job: MediaJob): Promise<{ downloaded: number }> {
       const reqs = db().mediaNext(job) as HttpRequest[]
       if (!reqs.length) return json(job.report())
       const results = await Promise.all(reqs.map(send))
+      for (const r of results) {
+        if ('status' in r && r.status === 429) mediaPausedUntil = performance.now() + (r.retryAfterMs ?? 60_000)
+      }
       db().mediaAnswer(job, results)
     }
   } finally {
@@ -140,12 +143,20 @@ async function runJob(job: MediaJob): Promise<{ downloaded: number }> {
   }
 }
 
+/** No media request before this time (`performance.now()`): a media route
+ *  answered 429, the account's rate limit (SYNC §9.7), with Retry-After
+ *  (else a minute). Syncs, pushes and cards on screen would ask again at
+ *  once. */
+let mediaPausedUntil = 0
+
 /** The media sync running now, and the one asked for while it ran: a
  *  request during a sync runs one more after it, for blobs added since. */
 let mediaRunning: Promise<{ downloaded: number }> | null = null
 let mediaQueued: Promise<{ downloaded: number }> | null = null
 
 function syncMedia(download: string): Promise<{ downloaded: number }> {
+  const wait = mediaPausedUntil - performance.now()
+  if (wait > 0) fail({ kind: 'sync', message: 'The server asked to wait (HTTP 429).', status: 429, retryAfterMs: Math.ceil(wait) })
   if (!mediaRunning) {
     mediaRunning = runJob(db().mediaSync(text({ download }))).finally(() => (mediaRunning = null))
     return mediaRunning
@@ -165,7 +176,7 @@ const fetching = new Map<string, Promise<unknown>>()
  *  device has uploaded it, or when the download failed. */
 async function media(sha256: string, download: boolean) {
   const local = db().getMedia(sha256)
-  if (local || !download) return buffer(local)
+  if (local || !download || performance.now() < mediaPausedUntil) return buffer(local)
   let p = fetching.get(sha256)
   if (!p) {
     p = runJob(db().mediaFetch(sha256)).finally(() => fetching.delete(sha256))

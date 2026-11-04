@@ -458,6 +458,40 @@ test('the sign-in server never answers a token renewal: sync goes on with the to
   issuer.release()
 })
 
+test('HTTP 429 on media: no media request goes out until Retry-After is over', async ({ browser }) => {
+  test.setTimeout(120_000)
+  const name = account('media-429')
+  const a = await device(browser)
+  await signIn(a.page, name)
+  await importFolder(a.page, MEDIA)
+  await expectSynced(a.page)
+  // The server limits B's account (SYNC §9.7): every media route answers
+  // 429 for an hour.
+  const b = await device(browser)
+  let asked = 0
+  await b.ctx.route('**/v1/media/**', (route) => {
+    asked++
+    return route.fulfill({ status: 429, headers: { 'Retry-After': '3600' }, body: 'slow down' })
+  })
+  await signIn(b.page, name)
+  await b.page.goto(notePath('e2e/fault-media', 'pic'))
+  await expectSynced(b.page)
+  await expect.poll(() => asked, { timeout: 15_000 }).toBeGreaterThan(0)
+  await b.page.waitForTimeout(1_000)
+  const first = asked
+  // More syncs, and a card whose image is not here (in-app navigation: a
+  // page load starts a new core): none of them asks.
+  for (const text of ['Red one', 'Red two', 'Red three']) {
+    await saveField(b.page, 'Answer', text)
+    await expectSynced(b.page)
+  }
+  await go(b.page, 'Decks')
+  await b.page.getByRole('link', { name: 'Study all' }).click()
+  await expect(front(b.page)).toContainText('Which colour?')
+  await b.page.waitForTimeout(3_000)
+  expect(asked).toBe(first)
+})
+
 test('a media request that never gets an answer does not hold the app', async ({ browser }) => {
   test.setTimeout(120_000)
   const name = account('stuck-media')
