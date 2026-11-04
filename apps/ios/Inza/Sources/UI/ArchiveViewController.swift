@@ -70,7 +70,10 @@ final class ArchiveViewController: ScrollingFormViewController {
             })
         }
         for (deck, notes) in content.notes {
-            addSection("Archived notes · \(deck.title)", notes.map { note in
+            // A row each for thousands of notes took the main thread for
+            // minutes (it lays out again after every sync): the first ones
+            // only; the next show as these are restored.
+            var rows = notes.prefix(Self.notesPerDeck).map { note in
                 let key = note["key"]?.string ?? ""
                 let id = note["note_id"]?.string ?? key
                 let text = Self.preview(note["note"] ?? .null)
@@ -78,9 +81,16 @@ final class ArchiveViewController: ScrollingFormViewController {
                                   control: restoreButton("Restore \(id)") { [core] in
                                       try await core.restoreNote(key: key)
                                   })
-            })
+            }
+            if notes.count > Self.notesPerDeck {
+                rows.append(settingRow("… and \((notes.count - Self.notesPerDeck).formatted()) more"))
+            }
+            addSection("Archived notes · \(deck.title)", rows)
         }
     }
+
+    /// The most archived notes drawn per deck.
+    static let notesPerDeck = 50
 
     private func restoreButton(_ label: String, _ action: @escaping @Sendable () async throws -> Void) -> InzaButton {
         let button = InzaButton("Restore", size: .sm)

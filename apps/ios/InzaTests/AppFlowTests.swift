@@ -130,6 +130,29 @@ final class AppFlowTests: XCTestCase {
         XCTAssertTrue(left.isEmpty)
     }
 
+    /// A re-import removed 3000 notes. The archive drew a row with a
+    /// Restore button for each, on the main thread, and again after each
+    /// sync; it now draws the first 50 per deck and says how many more.
+    func testLargeArchiveDrawsTheFirstNotes() async throws {
+        let deck = try await importDeck(at: try writeDeck(in: dir, id: "big/archive", title: "Big", count: 3000), into: core)
+        var choices = ImportChoices()
+        choices.allMissing = "remove"
+        _ = try await core.applyImport(try prepareImport(path: try writeDeck(in: dir, id: deck, title: "Big", count: 0).path), choices: choices)
+
+        let vc = ArchiveViewController(core: core)
+        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
+        window.windowScene = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first
+        window.rootViewController = UINavigationController(rootViewController: vc)
+        window.isHidden = false
+        defer { window.isHidden = true }
+        let start = Date()
+        await eventually("the archive", timeout: 30) { vc.view.labels.contains { $0.text?.hasPrefix("Archived notes") == true } }
+        recordNumber("archive, 3000 notes: first draw", Date().timeIntervalSince(start) * 1000, "ms")
+        let restores = vc.view.allSubviews.filter { $0.accessibilityLabel?.hasPrefix("Restore ") == true }
+        XCTAssertEqual(restores.count, 50)
+        XCTAssertTrue(vc.view.labels.contains { $0.text == "… and \(2950.formatted()) more" })
+    }
+
     /// An archived deck leaves study and counts and is in the archive;
     /// Restore brings it back with its cards.
     func testArchivedDeckRestores() async throws {
