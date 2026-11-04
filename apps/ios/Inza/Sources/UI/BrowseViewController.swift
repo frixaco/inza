@@ -1,7 +1,8 @@
 // Browse: every card that matches a search, filtered by state with underline
 // tabs (`.tabs`) that show their counts. A card opens its front and back;
-// its menu edits the note, suspends it, sets its due date, or deletes its
-// history, and an archived card can be restored.
+// its menu edits the note and has the card actions (`CardActions`), and an
+// archived card can be restored. Select picks several cards for the
+// actions in the Actions menu: suspend, set due date, reposition, forget.
 //
 // The list holds pages of the search, not every match: a collection can
 // have hundreds of thousands of cards. The list has an item for every match;
@@ -42,6 +43,10 @@ final class BrowseViewController: UICollectionViewController, UISearchResultsUpd
     private var searching = false
     /// True while a search or a page of it loads.
     var loading: Bool { searching || !pagesLoading.isEmpty }
+    /// While selecting: the chosen cards by ID. A card stays chosen when
+    /// its page leaves memory or the list loads again.
+    private var selected: [String: CardRow] = [:]
+    private lazy var selectItem = UIBarButtonItem(title: "Select", primaryAction: UIAction { [weak self] _ in self?.setEditing(true, animated: true) })
 
     init(deckId: String?) {
         self.deckId = deckId
@@ -66,7 +71,12 @@ final class BrowseViewController: UICollectionViewController, UISearchResultsUpd
         searchController.searchBar.placeholder = "Search cards"
         navigationItem.searchController = searchController
         navigationItem.hidesSearchBarWhenScrolling = false
-        tabs.onSelect = { [weak self] _ in self?.search(fromTop: true) }
+        tabs.onSelect = { [weak self] _ in
+            self?.setEditing(false, animated: true)
+            self?.search(fromTop: true)
+        }
+        collectionView.allowsMultipleSelectionDuringEditing = true
+        navigationItem.rightBarButtonItems = [selectItem]
         NotificationCenter.default.addObserver(self, selector: #selector(refresh), name: AppCore.didChange, object: nil)
         search(fromTop: true)
     }
@@ -144,6 +154,7 @@ final class BrowseViewController: UICollectionViewController, UISearchResultsUpd
     private func show(_ fresh: SearchResults, fromTop: Bool) {
         results = fresh
         tabs.setCounts(Self.tabStates.map { results.counts[$0.state ?? "all"] })
+        selectItem.isHidden = archived
         collectionView.reloadData()
         if fromTop {
             collectionView.setContentOffset(CGPoint(x: 0, y: -collectionView.adjustedContentInset.top), animated: false)
@@ -183,7 +194,7 @@ final class BrowseViewController: UICollectionViewController, UISearchResultsUpd
     override func collectionView(_ collectionView: UICollectionView, cellForItemAt indexPath: IndexPath) -> UICollectionViewCell {
         let cell = collectionView.dequeueReusableCell(withReuseIdentifier: CardRowCell.id, for: indexPath) as! CardRowCell
         if let row = results.row(indexPath.item) {
-            cell.configure(row, deck: deckId == nil ? deckTitles[row.deckId] : nil)
+            cell.configure(row, deck: deckId == nil ? deckTitles[row.deckId] : nil, archived: archived)
         } else {
             cell.configureLoading()
             loadPage(of: indexPath.item)
@@ -207,19 +218,75 @@ final class BrowseViewController: UICollectionViewController, UISearchResultsUpd
     }
 
     override func collectionView(_ collectionView: UICollectionView, didSelectItemAt indexPath: IndexPath) {
-        collectionView.deselectItem(at: indexPath, animated: true)
         guard let row = results.row(indexPath.item) else { return }
+        if isEditing {
+            selected[row.cardId] = row
+            return updateSelection()
+        }
+        collectionView.deselectItem(at: indexPath, animated: true)
         navigationController?.pushViewController(CardPreviewViewController(row: row, archived: archived), animated: true)
     }
 
+    override func collectionView(_ collectionView: UICollectionView, didDeselectItemAt indexPath: IndexPath) {
+        guard isEditing, let row = results.row(indexPath.item) else { return }
+        selected[row.cardId] = nil
+        updateSelection()
+    }
+
+    override func collectionView(_ collectionView: UICollectionView, willDisplay cell: UICollectionViewCell, forItemAt indexPath: IndexPath) {
+        guard isEditing, let id = results.row(indexPath.item)?.cardId, selected[id] != nil else { return }
+        collectionView.selectItem(at: indexPath, animated: false, scrollPosition: [])
+    }
+
+    // MARK: Select
+
+    override func setEditing(_ editing: Bool, animated: Bool) {
+        guard editing != isEditing else { return }
+        super.setEditing(editing, animated: animated)
+        selected = [:]
+        updateSelection()
+    }
+
+    /// The title says how many cards are chosen; Actions has what can be
+    /// done to them (Reposition only when all are new).
+    private func updateSelection() {
+        guard isEditing else {
+            title = "Browse"
+            navigationItem.rightBarButtonItems = [selectItem]
+            return
+        }
+        let rows = Array(selected.values)
+        title = rows.isEmpty ? "Select cards" : "\(rows.count.formatted()) selected"
+        let cards = rows.map(\.cardId)
+        let done: () -> Void = { [weak self] in self?.setEditing(false, animated: true) }
+        let allNew = !rows.isEmpty && rows.allSatisfy { $0.phase == .new }
+        let actions = UIBarButtonItem(title: "Actions", menu: UIMenu(children: [
+            CardActions.suspendAction(rows, from: self, done: done),
+            UIAction(title: "Set due date…", image: UIImage(systemName: "calendar")) { [weak self] _ in
+                if let self { CardActions.askDue(cards, from: self, done: done) }
+            },
+            UIAction(title: "Reposition…", image: UIImage(systemName: "arrow.up.arrow.down"), attributes: allNew ? [] : .disabled) { [weak self] _ in
+                if let self { CardActions.askPosition(cards, from: self, done: done) }
+            },
+            UIAction(title: "Forget…", image: UIImage(systemName: "arrow.counterclockwise")) { [weak self] _ in
+                if let self { CardActions.askForget(cards, from: self, done: done) }
+            },
+        ]))
+        actions.isEnabled = !rows.isEmpty
+        navigationItem.rightBarButtonItems = [
+            UIBarButtonItem(systemItem: .done, primaryAction: UIAction { [weak self] _ in self?.setEditing(false, animated: true) }),
+            actions,
+        ]
+    }
+
     private func swipeActions(for indexPath: IndexPath) -> UISwipeActionsConfiguration? {
-        guard let row = results.row(indexPath.item) else { return nil }
+        guard !isEditing, let row = results.row(indexPath.item) else { return nil }
         let action = archived
             ? UIContextualAction(style: .normal, title: "Restore") { [weak self] _, _, done in
-                self?.run("Could not restore the note", done) { try await CardActions.restore(row) }
+                self?.run("Could not restore the note", done) { try await AppCore.shared.restoreNote(key: row.noteKey) }
             }
             : UIContextualAction(style: .normal, title: row.suspended ? "Unsuspend" : "Suspend") { [weak self] _, _, done in
-                self?.run("Could not change the card", done) { try await CardActions.setSuspended(row, !row.suspended) }
+                self?.run("Could not change the card", done) { try await AppCore.shared.suspend(cards: [row.cardId], !row.suspended) }
             }
         action.backgroundColor = Palette.ink2
         return UISwipeActionsConfiguration(actions: [action])
@@ -227,7 +294,7 @@ final class BrowseViewController: UICollectionViewController, UISearchResultsUpd
 
     override func collectionView(_ collectionView: UICollectionView, contextMenuConfigurationForItemsAt indexPaths: [IndexPath],
                                  point: CGPoint) -> UIContextMenuConfiguration? {
-        guard indexPaths.count == 1, let row = results.row(indexPaths[0].item) else { return nil }
+        guard !isEditing, indexPaths.count == 1, let row = results.row(indexPaths[0].item) else { return nil }
         let archived = archived
         return UIContextMenuConfiguration(actionProvider: { [weak self] _ in
             UIMenu(children: CardActions.menu(row, archived: archived, from: self))
@@ -238,6 +305,7 @@ final class BrowseViewController: UICollectionViewController, UISearchResultsUpd
         Task {
             do {
                 try await body()
+                AppCore.localChange()
                 done(true)
             } catch {
                 done(false)
@@ -316,6 +384,7 @@ private final class CardRowCell: UICollectionViewListCell {
             row.trailingAnchor.constraint(equalTo: readable.trailingAnchor),
             separatorLayoutGuide.leadingAnchor.constraint(equalTo: row.leadingAnchor),
         ])
+        accessories = [.multiselect(displayed: .whenEditing)]
     }
 
     required init?(coder: NSCoder) { fatalError() }
@@ -326,7 +395,7 @@ private final class CardRowCell: UICollectionViewListCell {
         backgroundConfiguration = background
     }
 
-    func configure(_ row: CardRow, deck: String?) {
+    func configure(_ row: CardRow, deck: String?, archived: Bool) {
         title.text = row.sortField.isEmpty ? row.noteKey : row.sortField
         var parts: [String] = []
         if let deck { parts.append(deck) }
@@ -335,7 +404,9 @@ private final class CardRowCell: UICollectionViewListCell {
         if !row.tags.isEmpty { parts.append(row.tags.joined(separator: " ")) }
         sub.text = parts.joined(separator: " · ")
         badge.isHidden = false
-        if row.suspended {
+        if archived {
+            badge.set("archived", tone: .suspended)
+        } else if row.suspended {
             badge.set("suspended", tone: .suspended)
         } else {
             switch row.phase {

@@ -229,6 +229,26 @@ final class AppFlowTests: XCTestCase {
         XCTAssertEqual(restored, 7)
     }
 
+    /// Browse actions on several cards: reposition puts the chosen new
+    /// cards first, in the order asked; forget makes a reviewed card new
+    /// again and keeps its history unless the counts are reset.
+    func testRepositionAndForgetChosenCards() async throws {
+        let before = try await core.queue(decks: []).main.map(\.cardId)
+        let chosen = [before[4], before[2]]
+        try await core.reposition(cards: chosen, RepositionSpec(start: 0, step: 1, randomize: false, seed: 0, shiftExisting: true))
+        let after = try await core.queue(decks: []).main.map(\.cardId)
+        XCTAssertEqual(Array(after.prefix(2)), [before[2], before[4]], "the chosen cards come first, in their old order")
+
+        let card = before[0]
+        _ = try await core.answer(card: card, grade: 4, durationMs: 1000, decks: [])
+        try await core.forget(cards: [card], resetCounts: false)
+        var row = try await core.search(SearchQuery(state: "new")).rows.first { $0.cardId == card }
+        XCTAssertEqual(row?.reps, 1, "the history stays")
+        try await core.forget(cards: [card], resetCounts: true)
+        row = try await core.search(SearchQuery(state: "new")).rows.first { $0.cardId == card }
+        XCTAssertEqual(row?.reps, 0)
+    }
+
     /// A deck with the same ID but another title: the preview warns and
     /// defaults to a separate deck.
     func testSameIDOtherTitleDefaultsToSeparate() async throws {
@@ -260,6 +280,55 @@ final class AppFlowTests: XCTestCase {
         _ = try await core.applyImport(package, choices: choices)
         let saved = try await core.note(key: key)
         XCTAssertEqual(saved["note"]?["prompt"]?.editableHTML, "Theirs?")
+    }
+
+    /// "All package" for one note takes the package version of each of
+    /// its conflicting fields, and only of that note.
+    func testNoteChoiceTakesEveryConflictOfTheNote() async throws {
+        let key = "example/kaishi:oxygen"
+        let view = try await core.note(key: key)
+        var note = try XCTUnwrap(view["note"])
+        note["prompt"] = [["html": "Mine?"]]
+        note["answer"] = [["html": "Mine"]]
+        try await core.editNote(key: key, note: note)
+        let package = try samplePackage(in: dir, replacing: oxygenLine,
+                                        with: "  - {id: oxygen, type: prompt_response, prompt: \"Theirs?\", answer: Theirs}\n")
+        var choices = ImportChoices()
+        choices.noteConflicts["oxygen"] = "package"
+        let preview = try await core.previewImport(package, choices: choices)
+        let conflicts = try XCTUnwrap(preview.conflictNotes.first { $0.noteId == "oxygen" }).conflicts
+        XCTAssertEqual(conflicts.map(\.field).sorted(), ["answer", "prompt"])
+        XCTAssertEqual(conflicts.map(\.chosen), ["package", "package"])
+        XCTAssertTrue(preview.updated.first { $0.noteId == "oxygen" }?.changes == true, "a package choice changes the note")
+        _ = try await core.applyImport(package, choices: choices)
+        let saved = try await core.note(key: key)
+        XCTAssertEqual(saved["note"]?["prompt"]?.editableHTML, "Theirs?")
+        XCTAssertEqual(saved["note"]?["answer"]?.editableHTML, "Theirs")
+    }
+
+    /// A note type change lists the old and new cards; mapping the old
+    /// forward card to the new cloze card moves its history there.
+    func testTypeMapMovesTheHistoryToTheChosenCard() async throws {
+        let old = "example/kaishi:oxygen:"
+        _ = try await core.answer(card: old, grade: 3, durationMs: 1000, decks: [])
+        let package = try samplePackage(in: dir, replacing: oxygenLine,
+                                        with: "  - {id: oxygen, type: cloze, text: '<span data-cloze=\"c1\">O</span> is oxygen.'}\n")
+        let preview = try await core.previewImport(package, choices: ImportChoices())
+        let change = try XCTUnwrap(preview.updated.first { $0.noteId == "oxygen" }?.typeChange)
+        XCTAssertEqual(change.oldCards, [""])
+        XCTAssertEqual(change.newCards, ["c1"])
+        XCTAssertEqual(change.mapping, [:], "no equal variant IDs: unmapped by default")
+        XCTAssertEqual(variantName(type: change.from, variant: ""), "Forward card")
+        XCTAssertEqual(variantName(type: change.to, variant: "c1"), "Cloze c1")
+
+        var choices = ImportChoices()
+        choices.typeMaps["oxygen"] = ["": "c1"]
+        let mapped = try await core.previewImport(package, choices: choices)
+        XCTAssertEqual(mapped.updated.first { $0.noteId == "oxygen" }?.typeChange?.mapping, ["": "c1"])
+        _ = try await core.applyImport(package, choices: choices)
+        let rows = try await core.search(SearchQuery(deck: "example/kaishi", text: "oxygen")).rows
+        let cloze = try XCTUnwrap(rows.first { $0.cardId == "example/kaishi:oxygen:c1" })
+        XCTAssertEqual(cloze.reps, 1, "the answer moved to the cloze card")
     }
 
     // MARK: Editor
@@ -337,6 +406,28 @@ final class AppFlowTests: XCTestCase {
         XCTAssertEqual(saved.timezone, "Asia/Tashkent")
         XCTAssertEqual(saved.dayStartHour, 6)
         XCTAssertFalse(saved.typedAnswers)
+    }
+
+    /// The study settings of every deck: learn ahead, limits over all
+    /// decks (empty: none) and spread reviews reach the core, and a new
+    /// limit caps the queue.
+    func testStudySettingsOverAllDecks() async throws {
+        var settings = try await core.userSettings()
+        XCTAssertNil(settings.newPerDay)
+        settings.learnAheadMins = 45
+        settings.newPerDay = 2
+        settings.loadBalancing = false
+        try await core.setUserSettings(settings)
+        settings = try await core.userSettings()
+        XCTAssertEqual(settings.learnAheadMins, 45)
+        XCTAssertEqual(settings.newPerDay, 2)
+        XCTAssertFalse(settings.loadBalancing)
+        let capped = try await core.queue(decks: []).counts.new
+        XCTAssertEqual(capped, 2)
+        settings.newPerDay = nil
+        try await core.setUserSettings(settings)
+        let all = try await core.queue(decks: []).counts.new
+        XCTAssertEqual(all, 7)
     }
 }
 

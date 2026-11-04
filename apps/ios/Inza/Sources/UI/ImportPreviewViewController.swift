@@ -1,8 +1,10 @@
 // The import preview (DECK_DESIGN §11 Import and update): the target deck,
-// what changes, conflicts side by side (learner version by default), notes
-// missing from the package (Keep or Remove), deleted notes (Skip or
-// Restore), and possible renames (move history or keep separate). Each
-// choice runs the preview again. Apply writes all of it in one transaction.
+// what changes, conflicts side by side (learner version by default; per
+// field, per note or all at once), notes missing from the package (Keep or
+// Remove), deleted notes (Skip or Restore), possible renames (move history
+// or keep separate), and a card map for each note type change. Each choice
+// runs the preview again. Apply writes all of it in one transaction. A
+// package the validator refuses lists each problem in a row of its own.
 
 import InzaCardView
 import UIKit
@@ -43,7 +45,7 @@ final class ImportPreviewViewController: ScrollingFormViewController {
                     presenter?.present(nav, animated: true)
                 }
             } catch {
-                reading.dismiss(animated: true) { presenter?.showError(error, title: "Could not import the package") }
+                reading.dismiss(animated: true) { presenter.map { ImportProblemsViewController.show(error, from: $0) } }
             }
         }
     }
@@ -127,12 +129,11 @@ final class ImportPreviewViewController: ScrollingFormViewController {
             let count = conflicted.reduce(0) { $0 + $1.conflicts.count }
             let all = segmented(["All mine", "All package"], selected: nil) { [weak self] i in
                 self?.choices.conflicts = [:]
+                self?.choices.noteConflicts = [:]
                 self?.choices.allConflicts = i == 0 ? "learner" : "package"
             }
             var rows = [settingRow("\(count) conflict\(count == 1 ? "" : "s")", hint: "Your edit is kept unless you choose the package.", control: all)]
-            for note in conflicted {
-                for conflict in note.conflicts { rows.append(conflictRow(note, conflict)) }
-            }
+            rows += conflicted.map(conflictRows)
             addSection("Conflicts · your edit and the package changed the same field", rows)
         }
 
@@ -169,6 +170,18 @@ final class ImportPreviewViewController: ScrollingFormViewController {
                 })
             }
             addSection("Possible renames · same content, new ID", rows)
+        }
+
+        let typeChanges = p.updated.filter { $0.typeChange != nil }
+        if !typeChanges.isEmpty {
+            addSection("Note type changes · a mapped card keeps its schedule and history; an answered card with no new card is archived",
+                       typeChanges.map(typeMapRows))
+        }
+
+        if !p.added.isEmpty {
+            var rows = p.added.prefix(8).map { settingRow($0) }
+            if p.added.count > 8 { rows.append(settingRow("… and \((p.added.count - 8).formatted()) more")) }
+            addSection("Added notes", rows)
         }
 
         if !updated.isEmpty {
@@ -229,28 +242,66 @@ final class ImportPreviewViewController: ScrollingFormViewController {
         return stack
     }
 
-    /// One conflicting field: your version and the package version, side
-    /// by side on a wide screen. Tap one to keep it.
-    private func conflictRow(_ note: ImportPreview.NoteUpdate, _ conflict: ImportPreview.FieldConflict) -> UIView {
-        let pick = { [weak self] (choice: String) in
-            self?.choices.conflicts[note.noteId, default: [:]][conflict.field] = choice
-            self?.refresh()
+    /// The conflicts of one note: its ID, a choice for all of them when
+    /// there are several, and per field your version and the package
+    /// version, side by side on a wide screen. Tap one to keep it.
+    private func conflictRows(_ note: ImportPreview.NoteUpdate) -> UIView {
+        var head: [UIView] = [label(note.noteId, .legendInk, lines: 1), UIView()]
+        if note.conflicts.count > 1 {
+            let first = note.conflicts[0].chosen
+            let same = note.conflicts.allSatisfy { $0.chosen == first }
+            head.append(segmented(["All mine", "All package"], selected: same ? (first == "learner" ? 0 : 1) : nil) { [weak self] i in
+                self?.choices.conflicts[note.noteId] = nil
+                self?.choices.noteConflicts[note.noteId] = i == 0 ? "learner" : "package"
+            })
         }
-        let sides = UIStackView(arrangedSubviews: [
-            VersionButton(title: "Your version", value: conflict.learner, selected: conflict.chosen == "learner") { _ in pick("learner") },
-            VersionButton(title: "Package version", value: conflict.package, selected: conflict.chosen == "package") { _ in pick("package") },
-        ])
+        let top = UIStackView(arrangedSubviews: head)
+        top.spacing = 8
+        top.alignment = .center
+        var views: [UIView] = [top]
         let wide = traitCollection.horizontalSizeClass == .regular
-        sides.axis = wide ? .horizontal : .vertical
-        sides.distribution = wide ? .fillEqually : .fill
-        sides.spacing = 8
-        let field = conflict.field == "*" ? "whole note" : conflict.field
-        let head = UIStackView(arrangedSubviews: [label(note.noteId, .legendInk, lines: 1), Badge(field), UIView()])
-        head.spacing = 8
-        head.alignment = .center
-        var views: [UIView] = [head, sides]
+        for conflict in note.conflicts {
+            let pick = { [weak self] (choice: String) in
+                self?.choices.conflicts[note.noteId, default: [:]][conflict.field] = choice
+                self?.refresh()
+            }
+            let sides = UIStackView(arrangedSubviews: [
+                VersionButton(title: "Your version", value: conflict.learner, selected: conflict.chosen == "learner") { _ in pick("learner") },
+                VersionButton(title: "Package version", value: conflict.package, selected: conflict.chosen == "package") { _ in pick("package") },
+            ])
+            sides.axis = wide ? .horizontal : .vertical
+            sides.distribution = wide ? .fillEqually : .fill
+            sides.spacing = 8
+            let field = UIStackView(arrangedSubviews: [Badge(conflict.field == "*" ? "whole note" : conflict.field), UIView()])
+            views += [field, sides]
+        }
         if note.mergeInvalid {
             views.append(label("The merged note broke a format rule, so your version is kept.", .small))
+        }
+        let stack = block(views)
+        stack.alignment = .fill
+        return stack
+    }
+
+    /// A note whose type the package changes: which new card each old card
+    /// becomes (DECK §11 Note type changes). Without a choice, cards with
+    /// the same variant ID map to each other.
+    private func typeMapRows(_ note: ImportPreview.NoteUpdate) -> UIView {
+        guard let t = note.typeChange else { return UIView() }
+        var views: [UIView] = [label("\(note.noteId) · \(t.from) → \(t.to)", .legendInk)]
+        for old in t.oldCards {
+            let taken = Set(t.mapping.filter { $0.key != old }.map(\.value))
+            let options = t.newCards.map { (value: $0, title: variantName(type: t.to, variant: $0)) } + [(value: "", title: "No card")]
+            let select = SelectButton(options: options, selected: t.mapping[old] ?? "", disabled: taken)
+            let name = "\(variantName(type: t.from, variant: old)) becomes"
+            select.accessibilityLabel = name
+            select.onChange = { [weak self] new in
+                var map = t.mapping
+                map[old] = new.isEmpty ? nil : new
+                self?.choices.typeMaps[note.noteId] = map
+                self?.refresh()
+            }
+            views.append(settingRow(name, control: select))
         }
         let stack = block(views)
         stack.alignment = .fill
@@ -267,8 +318,85 @@ final class ImportPreviewViewController: ScrollingFormViewController {
                 dismiss(animated: true) { self.onApplied(deckId) }
             } catch {
                 applyButton.isEnabled = true
-                showError(error, title: "Could not import the deck")
+                ImportProblemsViewController.show(error, from: self)
             }
         }
+    }
+}
+
+/// Why a package was not imported. A package the validator refuses lists
+/// every problem in a row of its own: the place (file, note ID, field,
+/// line), what is wrong, and the corrected text (DECK §11 Validation).
+/// Other errors are an alert.
+final class ImportProblemsViewController: ScrollingFormViewController {
+    private struct Report: Decodable { var problems: [Problem] }
+
+    struct Problem: Decodable {
+        var file: String?
+        var noteId: String?
+        var field: String?
+        var line: Int?
+        var message: String
+        var fix: String?
+    }
+
+    private let problems: [Problem]
+
+    init(problems: [Problem]) {
+        self.problems = problems
+        super.init(nibName: nil, bundle: nil)
+        title = "Not imported"
+    }
+
+    required init?(coder: NSCoder) { fatalError() }
+
+    /// The problems of a refused package as a sheet over `presenter`; any
+    /// other error as an alert.
+    static func show(_ error: Error, from presenter: UIViewController) {
+        guard case let InzaError.Failed("deck", _, json) = error,
+              let problems = try? Card.decoder().decode(Report.self, from: Data(json.utf8)).problems, !problems.isEmpty
+        else { return presenter.showError(error, title: "Could not import the package") }
+        let nav = UINavigationController(rootViewController: ImportProblemsViewController(problems: problems))
+        nav.modalPresentationStyle = .formSheet
+        presenter.present(nav, animated: true)
+    }
+
+    override func viewDidLoad() {
+        super.viewDidLoad()
+        navigationItem.rightBarButtonItem = UIBarButtonItem(systemItem: .done, primaryAction: UIAction { [weak self] _ in
+            self?.dismiss(animated: true)
+        })
+        let n = problems.count
+        let summary = label("The package has \(n.formatted()) problem\(n == 1 ? "" : "s"). Nothing was imported.", .body)
+        summary.textColor = Palette.againInk
+        column.addArrangedSubview(summary)
+        addSection(nil, problems.map(Self.row))
+    }
+
+    private static func row(_ p: Problem) -> UIView {
+        var place = [p.file, p.noteId, p.field].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " · ")
+        if let line = p.line { place += ":\(line)" }
+        var views: [UIView] = []
+        if !place.isEmpty {
+            let l = label(place, .num)
+            l.textColor = Palette.ink3
+            views.append(l)
+        }
+        let message = label(p.message, .small)
+        message.textColor = Palette.ink
+        views.append(message)
+        if let fix = p.fix {
+            let f = label(fix, .num)
+            f.textColor = Palette.goodInk
+            views.append(f)
+        }
+        let stack = UIStackView(arrangedSubviews: views)
+        stack.axis = .vertical
+        stack.spacing = 2
+        stack.isLayoutMarginsRelativeArrangement = true
+        stack.directionalLayoutMargins = NSDirectionalEdgeInsets(top: 12, leading: 0, bottom: 12, trailing: 0)
+        stack.isAccessibilityElement = true
+        stack.accessibilityLabel = [place, p.message, p.fix.map { "Fix: \($0)" }].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: ". ")
+        return stack
     }
 }

@@ -105,7 +105,7 @@ extension XCUIApplication {
     func openSettings() {
         showDecks()
         navigationBars["Decks"].buttons["Settings"].tap()
-        XCTAssertTrue(staticTexts["Sync"].appears(within: 10))
+        XCTAssertTrue(staticTexts["Account and sync"].appears(within: 10))
     }
 
     /// The deck row titled `title` (a cell whose label is the title).
