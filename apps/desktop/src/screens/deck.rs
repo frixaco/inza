@@ -766,11 +766,18 @@ pub fn export_to(
     opts: &ExportOptions,
     path: &Path,
 ) -> Result<(), String> {
-    use std::io::Write as _;
     let name = path.file_name().unwrap_or_default().to_string_lossy();
-    let tmp = path.with_file_name(format!(".{name}.inza-export-{}", std::process::id()));
+    // A name nobody can guess, created only if nothing is there: in a
+    // shared folder another user could else plant a link at it and have
+    // the export write over a file of the learner.
+    let mut r = [0u8; 8];
+    getrandom::fill(&mut r).map_err(|e| e.to_string())?;
+    let tmp = path.with_file_name(format!(
+        ".{name}.inza-export-{:016x}",
+        u64::from_le_bytes(r)
+    ));
+    let file = std::fs::File::create_new(&tmp).map_err(|e| format!("{}: {e}", path.display()))?;
     let write = || -> Result<(), String> {
-        let file = std::fs::File::create(&tmp).map_err(|e| format!("{}: {e}", path.display()))?;
         let mut out = std::io::BufWriter::new(file);
         store
             .export_zip_to(deck_id, opts, &mut out)
@@ -778,7 +785,9 @@ pub fn export_to(
                 inza_core::Error::Io(e) => format!("{}: {e}", path.display()),
                 e => e.to_string(),
             })?;
-        out.flush()
+        out.into_inner()
+            .map_err(|e| e.into_error())
+            .and_then(|f| f.sync_all())
             .and_then(|()| std::fs::rename(&tmp, path))
             .map_err(|e| format!("{}: {e}", path.display()))
     };
@@ -802,6 +811,35 @@ mod tests {
         assert!(parse_steps("NaN").is_err());
         assert_eq!(steps_text(&[1.0, 10.0]), "1 10");
         assert_eq!(steps_text(&[0.333_33, 1440.0]), "0.33 1440");
+    }
+
+    /// An export into a shared folder (such as /tmp): another user who
+    /// plants a link at the temporary name cannot make the export write
+    /// over a file of the learner. The ZIP still arrives.
+    #[cfg(unix)]
+    #[test]
+    fn an_export_does_not_follow_a_planted_link() {
+        let dir = crate::tests::TempDir::new();
+        let acct = crate::account::Account::open(dir.0.join("account")).unwrap();
+        let mut store = acct.open_store().unwrap();
+        let pkg = crate::tests::plain_deck("t/d", "D", "d", 3).write(&dir.0.join("p"));
+        let prepared = inza_core::import::prepare_path(pkg).unwrap();
+        store.apply_import(&prepared, &Default::default()).unwrap();
+        let shared = dir.0.join("shared");
+        std::fs::create_dir(&shared).unwrap();
+        let victim = dir.0.join("victim");
+        std::fs::write(&victim, "keep").unwrap();
+        let out = shared.join("d.zip");
+        let planted = shared.join(format!(".d.zip.inza-export-{}", std::process::id()));
+        std::os::unix::fs::symlink(&victim, &planted).unwrap();
+        super::export_to(&store, "t/d", &Default::default(), &out).unwrap();
+        assert_eq!(std::fs::read_to_string(&victim).unwrap(), "keep");
+        assert!(inza_core::import::prepare_path(&out).is_ok());
+        let left: Vec<_> = std::fs::read_dir(&shared)
+            .unwrap()
+            .map(|e| e.unwrap().file_name())
+            .collect();
+        assert_eq!(left.len(), 2, "the ZIP and the planted link: {left:?}");
     }
 
     #[test]
