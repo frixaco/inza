@@ -241,6 +241,28 @@ impl PackageAsset {
         }
     }
 
+    /// A file as an asset: its info from one streamed read, its bytes left
+    /// in the file. A link is resolved to its target. A file larger than
+    /// [`MAX_FILE_BYTES`](crate::MAX_FILE_BYTES) fails with
+    /// [`io::ErrorKind::FileTooLarge`].
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn from_file(path: &std::path::Path) -> io::Result<PackageAsset> {
+        let path = std::fs::canonicalize(path)?;
+        let file = crate::fs::open_regular(&path)?;
+        let mut info = InfoBuilder::new();
+        stream(file.take(crate::MAX_FILE_BYTES + 1), &mut |chunk| {
+            info.update(chunk);
+            Ok(())
+        })?;
+        if info.size() > crate::MAX_FILE_BYTES {
+            return Err(io::ErrorKind::FileTooLarge.into());
+        }
+        Ok(PackageAsset {
+            info: info.finish(),
+            source: AssetSource::File(path),
+        })
+    }
+
     /// Streams the asset to `sink`. Fails with `InvalidData` when the
     /// bytes are not the ones the scan read (the file changed since).
     pub fn copy_to(&self, sink: &mut dyn FnMut(&[u8]) -> io::Result<()>) -> io::Result<()> {

@@ -15,7 +15,7 @@ use crate::model::{self, AssetRef, Assets, CardRecordView, PresetView, UserSetti
 use crate::schema::{
     self, CARD, DECK, NOTE, NOTE_TYPE, PRESET, USER, card as cf, deck as df, note as nf,
 };
-use crate::store::Store;
+use crate::store::{MEDIA_PRESENT, Store};
 
 /// Changes to a deck's metadata. `None` leaves a field as it is; for the
 /// optional fields, `Some(None)` clears them.
@@ -297,14 +297,19 @@ impl Store {
         Ok(out)
     }
 
-    /// Stores a media file and describes it (natural size for images).
-    pub fn add_asset(&mut self, bytes: &[u8]) -> Result<AssetRef> {
-        let sha256 = self.put_media(bytes)?;
-        let info = deck::image_info(bytes);
+    /// Stores a media file, streamed from its source and checked against
+    /// its info, and describes it (natural size for images).
+    pub fn add_asset(&mut self, asset: &deck::PackageAsset) -> Result<AssetRef> {
+        let info = &asset.info;
+        self.atomically(|s| {
+            s.store_blob_from(&info.sha256, info.size, MEDIA_PRESENT, |sink| {
+                asset.copy_to(sink).map_err(Error::Io)
+            })
+        })?;
         Ok(AssetRef {
-            sha256,
-            width: info.map(|i| i.width),
-            height: info.map(|i| i.height),
+            sha256: info.sha256.clone(),
+            width: info.image.map(|i| i.width),
+            height: info.image.map(|i| i.height),
         })
     }
 
