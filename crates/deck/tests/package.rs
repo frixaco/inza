@@ -368,6 +368,13 @@ fn zip_root_or_one_top_level_directory() {
     evil.insert("../evil.txt".into(), b"x".to_vec());
     let r = files_from_zip(&files_to_zip(&evil)).unwrap_err();
     assert_eq!(r.problems[0].code, ErrorCode::PackageZipLayout);
+    // An entry with no name (which claims to be larger than any file) is
+    // a broken archive, not a file named ``.
+    let mut unnamed = files.clone();
+    unnamed.insert(String::new(), b"x".to_vec());
+    let r = files_from_zip(&files_to_zip(&unnamed)).unwrap_err();
+    assert_eq!(r.problems[0].code, ErrorCode::PackageZipInvalid, "{r}");
+    assert_eq!(r.problems[0].file, None);
 }
 
 /// `files_from_zip` reads the limit from `MAX_FILE_BYTES` and has no

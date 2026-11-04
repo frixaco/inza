@@ -38,11 +38,15 @@ fuzz_target!(|data: &[u8]| {
                         ErrorCode::PackageZipInvalid
                             | ErrorCode::PackageZipLayout
                             | ErrorCode::PackageUnreadable
+                            | ErrorCode::PackageTooLarge
                     ),
                     "unexpected ZIP problem: {p:?}"
                 );
                 if p.code != ErrorCode::PackageZipInvalid {
-                    assert!(p.file.is_some(), "problem without its entry: {p:?}");
+                    assert!(
+                        p.file.as_deref().is_some_and(|f| !f.is_empty()),
+                        "problem without its entry: {p:?}"
+                    );
                 }
             }
             return;

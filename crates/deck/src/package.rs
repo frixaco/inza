@@ -165,6 +165,13 @@ pub(crate) fn walk_zip<R: Read + Seek>(
             Ok(n) => n.to_string(),
             Err(e) => return Err(fail(e.to_string())),
         };
+        if name.is_empty() {
+            problems.push(Problem::new(
+                ErrorCode::PackageZipInvalid,
+                "The ZIP has an entry with no name. Pack the folder again.",
+            ));
+            continue;
+        }
         if name.contains('\\') || name.starts_with('/') || name.split('/').any(|s| s == "..") {
             problems.push(
                 Problem::new(
