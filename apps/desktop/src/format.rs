@@ -145,6 +145,29 @@ pub fn content_text(v: &serde_json::Value) -> String {
     }
 }
 
+/// A core message as a sentence: "not undone: …" → "Not undone: ….".
+pub fn sentence(s: &str) -> String {
+    let mut c = s.chars();
+    let mut out: String = c
+        .next()
+        .map(|f| f.to_uppercase().chain(c).collect())
+        .unwrap_or_default();
+    if !out.ends_with('.') {
+        out.push('.');
+    }
+    out
+}
+
+/// The undo button for a core undo label: "Answer" → "Undo answer".
+pub fn undo_text(label: &str) -> String {
+    let mut c = label.chars();
+    let rest: String = c
+        .next()
+        .map(|f| f.to_lowercase().chain(c).collect())
+        .unwrap_or_default();
+    format!("Undo {rest}")
+}
+
 /// `1 card`, `2,000 cards`.
 pub fn plural(n: usize, word: &str) -> String {
     format!(

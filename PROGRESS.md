@@ -78,6 +78,12 @@ item is done or found. It is not a log: remove items that are done.
 - Desktop: the Windows sleep detection was never compiled (no Windows
   target). Media that arrives for the card on screen is read on the main
   thread.
+- Desktop (pass 9 found, not done): Browse has no Archived tab and no
+  actions on selected cards (set due date, reposition, forget), as web has;
+  the note editor has no archive, delete, restore, Make cloze, or per-card
+  suspend; conflicts cannot take a new written value (SYNC §6.2); the
+  import error box shows the joined `Report` text, not the problems as
+  structured rows; package errors print `[code]` and `fix:` as raw text.
 - iOS: a real suspension cannot be tested on the simulator. Performance
   baselines exist only for one Mac and simulator.
 - Android: `LiveTest` and the tablet AVD were not run in the last rounds.

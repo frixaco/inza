@@ -3,7 +3,7 @@
 
 use gpui_kit::TestAppContext;
 use inza_core::StateFilter;
-use inza_core::sched::Phase;
+use inza_core::sched::{DueDateSpec, LeechAction, Phase};
 
 use super::{Pkg, keys_deck, open, open_with, plain_deck};
 use crate::account::Account;
@@ -114,6 +114,9 @@ fn bury_and_suspend_from_the_palette_come_back_with_undo(cx: &mut TestAppContext
     assert_eq!(h.count(StateFilter::Buried), 0);
     assert_eq!(h.card(), (first.clone(), false, [0; 4]));
     assert_eq!(study_counts(&mut h), 3);
+    let study = h.study();
+    let info = study.read_with(h.cx, |s, _| s.info().map(str::to_string));
+    assert_eq!(info.as_deref(), Some("Undone: Bury."));
 
     h.keys("secondary-k");
     h.type_text("suspend");
@@ -548,4 +551,59 @@ fn undo_never_takes_back_another_programs_change(cx: &mut TestAppContext) {
         rows.iter().map(|r| r.reps).sum()
     });
     assert_eq!(reps, 1, "the first answer stays");
+}
+
+/// A lapse that makes a card a leech says so, as on web: the answer
+/// result names the leech, and the learner dismisses the notice.
+#[gpui_kit::test]
+fn a_leech_is_named_after_the_answer(cx: &mut TestAppContext) {
+    let mut h = open_with(cx, &[plain_deck("test/leech", "Leech", "l", 1)]);
+    h.store(|s| {
+        let mut p = s.deck_preset("test/leech").unwrap();
+        p.preset.leech_threshold = 1;
+        p.preset.leech_action = LeechAction::Suspend;
+        s.set_preset(&p).unwrap();
+    });
+    h.go(Route::Study(None));
+    // Easy graduates the new card; due today again, Again is a lapse.
+    h.keys("space 4");
+    h.store(|s| {
+        let spec = DueDateSpec {
+            min_days: 0,
+            max_days: 0,
+            reset_interval: false,
+        };
+        s.set_due(&["test/leech:l-000:".to_string()], spec).unwrap();
+    });
+    h.go(Route::Study(None));
+    h.keys("space 1");
+    let study = h.study();
+    let info = study.read_with(h.cx, |s, _| s.info().map(str::to_string));
+    assert_eq!(
+        info.as_deref(),
+        Some("That card is a leech: it was suspended. Edit it or unsuspend it in its note.")
+    );
+    assert_eq!(h.suspended(), 1);
+    h.click("button dismiss");
+    assert_eq!(
+        study.read_with(h.cx, |s, _| s.info().map(str::to_string)),
+        None
+    );
+}
+
+/// An import stops undo (core: undo never crosses an import). Z then
+/// says so in a sentence, not as a raw core error.
+#[gpui_kit::test]
+fn undo_after_an_import_says_it_stops_there(cx: &mut TestAppContext) {
+    let mut h = open(cx);
+    h.go(Route::Study(None));
+    h.keys("z");
+    let study = h.study();
+    let notice = study.read_with(h.cx, |s, _| s.notice().map(str::to_string));
+    let notice = notice.expect("a notice");
+    assert!(
+        notice.starts_with("Not undone: the last change (") && notice.ends_with('.'),
+        "{notice}"
+    );
+    assert_eq!(h.card().2, [0; 4]);
 }

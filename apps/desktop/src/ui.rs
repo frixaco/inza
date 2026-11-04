@@ -480,6 +480,19 @@ pub fn error_notice(message: impl Into<SharedString>, p: &Palette) -> Div {
     notice(Some(p.again), p).child(error_text(message, p).flex_1().min_w(px(0.0)))
 }
 
+/// A warning-toned [`notice`] the learner dismisses (a leech, an undo).
+pub fn dismissible_notice(
+    message: impl Into<SharedString>,
+    on_dismiss: OnClick,
+    p: &Palette,
+) -> Div {
+    notice(Some(p.hard), p)
+        .items_center()
+        .debug_selector(|| "info-notice".into())
+        .child(small(message, p).text_color(p.ink).flex_1().min_w(px(0.0)))
+        .child(button("dismiss", "Dismiss", Btn::Ghost, Size::Sm, p).on_click(on_dismiss))
+}
+
 /// One `.tab`: its label, a count in its colour, and whether it is on.
 pub struct Tab {
     pub label: SharedString,
@@ -810,8 +823,14 @@ pub fn reveal_button(p: &Palette) -> Stateful<Div> {
 }
 
 /// `.grades`: Again, Hard, Good, Easy (keys 1–4); Good is the solid, wider
-/// button. `next`: the next interval under each grade's label.
-pub fn grade_bar(next: Option<[String; 4]>, on_grade: OnGrade, p: &Palette) -> Div {
+/// button. `next`: the next interval under each grade's label. `pressed`
+/// fills with its grade's colour (`.is-pressed`), as a press does.
+pub fn grade_bar(
+    next: Option<[String; 4]>,
+    pressed: Option<inza_core::sched::Grade>,
+    on_grade: OnGrade,
+    p: &Palette,
+) -> Div {
     use inza_core::sched::Grade;
     let buttons = Grade::ALL.into_iter().enumerate().map(|(i, grade)| {
         let n = grade.as_number();
@@ -829,10 +848,12 @@ pub fn grade_bar(next: Option<[String; 4]>, on_grade: OnGrade, p: &Palette) -> D
             Grade::Good => (p.on_good, p.good_press, p.good_press, p.on_good),
             Grade::Easy => (p.easy_ink, p.easy, p.easy_press, p.on_easy),
         };
-        let (face, edge, sub, hover) = if good {
-            (p.good, p.good, p.on_good, p.good_press)
+        let (face, edge, tone, sub, hover) = if pressed == Some(grade) {
+            (fill, fill_edge, on, on, fill)
+        } else if good {
+            (p.good, p.good, tone, p.on_good, p.good_press)
         } else {
-            (p.surface, p.line_strong, p.ink2, p.hover)
+            (p.surface, p.line_strong, tone, p.ink2, p.hover)
         };
         let on_grade = on_grade.clone();
         div()
@@ -852,7 +873,7 @@ pub fn grade_bar(next: Option<[String; 4]>, on_grade: OnGrade, p: &Palette) -> D
             .border_1()
             .border_color(edge)
             .rounded(px(10.0))
-            .shadow(shadow(p))
+            .when(pressed != Some(grade), |b| b.shadow(shadow(p)))
             .text_color(tone)
             .cursor_pointer()
             .hover(move |s| s.bg(hover))

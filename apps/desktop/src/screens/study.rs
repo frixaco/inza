@@ -138,6 +138,11 @@ pub struct StudyView {
     /// A change that failed (the disk is full, another program holds the
     /// database): the card stays, and the learner can try again.
     notice: Option<String>,
+    /// What the last answer or undo did besides the obvious: a leech, or
+    /// the change an undo took back. The learner dismisses it.
+    info: Option<String>,
+    /// The grade being saved, shown pressed until the next card shows.
+    pressed: Option<Grade>,
     /// Store calls run off the main thread; meanwhile keys wait.
     wait: Option<Wait>,
     keys: Vec<Key>,
@@ -190,6 +195,8 @@ impl StudyView {
             typed_slots: Vec::new(),
             error: None,
             notice: None,
+            info: None,
+            pressed: None,
             wait: None,
             keys: Vec::new(),
             work: None,
@@ -205,6 +212,12 @@ impl StudyView {
     #[cfg(test)]
     pub fn notice(&self) -> Option<&str> {
         self.notice.as_deref()
+    }
+
+    /// The dismissible notice (a leech, an undo), for tests.
+    #[cfg(test)]
+    pub fn info(&self) -> Option<&str> {
+        self.info.as_deref()
     }
 
     pub fn is_revealed(&self) -> bool {
@@ -332,6 +345,7 @@ impl StudyView {
             this.update_in(cx, |this, window, cx| {
                 this.work = None;
                 this.wait = None;
+                this.pressed = None;
                 match r {
                     Ok((t, next)) => {
                         this.notice = None;
@@ -599,14 +613,23 @@ impl StudyView {
         let ms = card.shown_at.elapsed().as_millis().min(MAX_ANSWER_MS) as u32;
         let entry = card.entry.clone();
         let id = entry.card_id.clone();
+        self.pressed = Some(grade);
         self.run(
             move |store, filter| {
                 let res = store.answer(&id, grade, ms, filter)?;
+                let leech = if res.suspended {
+                    Some("That card is a leech: it was suspended. Edit it or unsuspend it in its note.")
+                } else if res.leeched {
+                    Some("That card is a leech: it was tagged leech. Rewriting it often helps.")
+                } else {
+                    None
+                };
                 // The answer is saved; a failure to read the next card is
                 // the screen's error, not the answer's.
-                Ok(((), finish(store, res.next, res.counts)))
+                Ok((leech, finish(store, res.next, res.counts)))
             },
-            move |this, (), cx| {
+            move |this, leech, cx| {
+                this.info = leech.map(str::to_string);
                 this.tally[grade.as_number() as usize - 1] += 1;
                 this.steps.push(Step {
                     label: "Answer",
@@ -675,6 +698,7 @@ impl StudyView {
                 Ok((label, read_card(store, filter, pick)))
             },
             |this, label, cx| {
+                this.info = (label != "Answer").then(|| format!("Undone: {label}."));
                 this.state.update(cx, |s, cx| s.changed(cx));
                 if let Some(step) = this.steps.pop_if(|s| s.label == label)
                     && let Some(g) = step.grade
@@ -685,15 +709,15 @@ impl StudyView {
             },
             |this, e, cx| {
                 this.undo_label = None;
-                match e {
-                    inza_core::Error::NothingToUndo => {}
-                    inza_core::Error::UndoBlocked => {
-                        this.notice = Some(
-                            "Not undone: another program changed this account after your last change here. Undo takes back only your own last change."
-                                .into(),
-                        )
-                    }
-                    e => this.notice = Some(this.state.read(cx).problem("undo", &e)),
+                this.notice = match e {
+                    inza_core::Error::NothingToUndo => None,
+                    inza_core::Error::UndoBlocked => Some(
+                        "Not undone: another program or a sync changed this account after your last change here. Undo takes back only your own last change."
+                            .into(),
+                    ),
+                    // An import or a delete of review history stops undo.
+                    inza_core::Error::Invalid(m) => Some(format::sentence(&m)),
+                    e => Some(this.state.read(cx).problem("undo", &e)),
                 }
             },
             window,
@@ -839,12 +863,12 @@ impl StudyView {
 
 /// Reads the card a store call shows after it, with the queue counts.
 fn read_card(store: &mut Store, filter: &StudyFilter, pick: Pick) -> inza_core::Result<Next> {
-    let q = store.queue(filter)?;
+    let s = store.study_next(filter)?;
     let entry = match pick {
-        Pick::Next => inza_core::sched::next_card(&q, format::now_ms()),
+        Pick::Next => s.next,
         Pick::Card(e) => Some(e),
     };
-    finish(store, entry, q.counts)
+    finish(store, entry, s.queue.counts)
 }
 
 /// The front of `entry` and the undo label, with counts the caller read.
@@ -906,9 +930,9 @@ impl StudyView {
                 |_, window, cx| window.dispatch_action(Box::new(Navigate(Route::Decks)), cx),
             ),
         );
-        if self.undo_label.is_some() {
+        if let Some(label) = &self.undo_label {
             row = row.child(ui::hint_side(
-                ui::button("undo", "Undo", Btn::Ghost, Size::Md, p)
+                ui::button("undo", format::undo_text(label), Btn::Ghost, Size::Md, p)
                     .on_click(cx.listener(|this, _, window, cx| this.undo(window, cx))),
                 "Z",
                 p,
@@ -916,18 +940,33 @@ impl StudyView {
         }
         ui::page(
             "study",
-            div().child(ui::page_head(self.title.clone(), p)).child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .items_start()
-                    .gap(px(16.0))
-                    .py(px(32.0))
-                    .child(ui::heading("Done for now.", p))
-                    .child(ui::body(line, p))
-                    .child(row),
-            ),
+            div()
+                .child(ui::page_head(self.title.clone(), p))
+                .children(self.info_notice(p, cx))
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .items_start()
+                        .gap(px(16.0))
+                        .py(px(32.0))
+                        .child(ui::heading("Done for now.", p))
+                        .child(ui::body(line, p))
+                        .child(row),
+                ),
         )
+    }
+
+    fn info_notice(&self, p: &Palette, cx: &mut Context<Self>) -> Option<Div> {
+        let info = self.info.clone()?;
+        Some(ui::dismissible_notice(
+            info,
+            Box::new(cx.listener(|this, _: &ClickEvent, _, cx| {
+                this.info = None;
+                cx.notify();
+            })),
+            p,
+        ))
     }
 
     /// The session count, the queue counts with the current queue marked,
@@ -1004,7 +1043,7 @@ impl StudyView {
         let on_grade: ui::OnGrade = Rc::new(move |grade, window, cx| {
             let _ = this.update(cx, |v, cx| v.answer(grade, window, cx));
         });
-        ui::grade_bar(Some(next), on_grade, p)
+        ui::grade_bar(Some(next), self.pressed, on_grade, p)
     }
 }
 
@@ -1123,8 +1162,9 @@ impl Render for StudyView {
                 .max_w_full()
                 .child(card::face(&shown.card, &ctx)),
         );
+        let note_id = shown.note_key.split_once(':').map_or("", |(_, n)| n);
         let card_el = card::chrome_with(
-            shown.deck_title.clone(),
+            format!("{} · {note_id}", shown.deck_title),
             ui::badge(badge_text, badge_kind, &p).into_any_element(),
             face.into_any_element(),
             true,
@@ -1153,7 +1193,7 @@ impl Render for StudyView {
             ));
         }
         let undo = match &self.undo_label {
-            Some(_) => ui::button("undo", "Undo", Btn::Ghost, Size::Sm, &p)
+            Some(label) => ui::button("undo", format::undo_text(label), Btn::Ghost, Size::Sm, &p)
                 .on_click(cx.listener(|this, _, window, cx| this.undo(window, cx))),
             None => ui::button_disabled("undo", "Undo", Size::Sm, &p),
         };
@@ -1167,31 +1207,27 @@ impl Render for StudyView {
             .notice
             .clone()
             .map(|n| ui::error_notice(n, &p).debug_selector(|| "study-notice".into()));
-        let dock = div()
-            .w_full()
-            .flex()
-            .justify_center()
-            .border_t_1()
-            .border_color(p.line)
-            .bg(p.bg)
-            .child(
-                div()
-                    .w_full()
-                    .max_w(px(760.0))
-                    .px(px(24.0))
-                    .pt(px(12.0))
-                    .pb(px(16.0))
-                    .flex()
-                    .flex_col()
-                    .gap(px(12.0))
-                    .children(notice)
-                    .child(bar)
-                    .child(tools),
-            );
+        let dock = div().w_full().flex().justify_center().bg(p.bg).child(
+            div()
+                .w_full()
+                .max_w(px(760.0))
+                .px(px(24.0))
+                .pt(px(12.0))
+                .pb(px(16.0))
+                .flex()
+                .flex_col()
+                .gap(px(12.0))
+                .children(notice)
+                .child(bar)
+                .child(tools),
+        );
         root.child(
             ui::page(
                 "study",
-                div().child(self.head(card.entry.kind, &p)).child(card_el),
+                div()
+                    .child(self.head(card.entry.kind, &p))
+                    .children(self.info_notice(&p, cx))
+                    .child(card_el),
             )
             .pb(px(0.0)),
         )
