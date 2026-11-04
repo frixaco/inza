@@ -42,6 +42,14 @@ item is done or found. It is not a log: remove items that are done.
   streamed export; the in-memory one remains for wasm.
 - Web per-tab undo cannot see writes with no undo entry (for example an
   import) from another tab.
+- `Store::undo` (the CLI's `inza undo`) skips a change without an undo
+  record: after `note add`, then `deck import` or `card delete-history`,
+  `inza undo` takes back the `note add`. The server's undo log stops at
+  such a change (migration 0009); the core's `core_undo` needs the same
+  stop entry.
+- `edit_deck`, `delete_deck_bodies`, `archive_deck`, and `restore_deck`
+  (ops.rs:381, 410, 510, 525) return `not_found(id)` without `deck `, so
+  the message is `not found: me/x` and the CLI cannot add its hint.
 
 ## Open: server
 
