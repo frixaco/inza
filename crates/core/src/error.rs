@@ -43,7 +43,7 @@ impl fmt::Display for Error {
             Error::NothingToUndo => write!(f, "nothing to undo"),
             Error::UndoBlocked => write!(
                 f,
-                "not undone: another program changed this account after your last change here"
+                "not undone: another program or a sync changed this account after your last change here"
             ),
         }
     }

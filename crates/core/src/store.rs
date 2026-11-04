@@ -49,9 +49,10 @@ pub struct Store {
 #[derive(Clone, Debug, Default)]
 struct Own {
     /// The device ID and next `device_seq` after this connection's last
-    /// commit. When the database has others, another connection
-    /// committed since.
-    mark: Option<(inza_sync::types::DeviceId, u64)>,
+    /// commit, and [`crate::index::foreign_changes`] then. When the
+    /// database has others, another connection committed since, or a sync
+    /// applied another device's change.
+    mark: Option<(inza_sync::types::DeviceId, u64, i64)>,
     /// The `core_undo` rows that this connection wrote.
     rows: Vec<i64>,
 }
@@ -226,12 +227,14 @@ INSERT INTO core_undo SELECT * FROM core_undo_old; DROP TABLE core_undo_old; COM
         let group = group && bodies.len() > 1;
         let ids = self.device.commit(bodies, group)?;
         if let (Some(first), Some(last)) = (ids.first(), ids.last()) {
-            // Another connection committed since this one's last commit:
-            // its earlier changes can no longer be undone as its own.
-            if self.own.mark != Some((first.device, first.seq)) {
+            // Another connection committed, or a sync applied another
+            // device's change, since this one's last commit: its earlier
+            // changes can no longer be undone as its own.
+            let foreign = crate::index::foreign_changes(self.device.connection())?;
+            if self.own.mark != Some((first.device, first.seq, foreign)) {
                 self.own.rows.clear();
             }
-            self.own.mark = Some((last.device, last.seq + 1));
+            self.own.mark = Some((last.device, last.seq + 1, foreign));
         }
         Ok(ids)
     }
@@ -856,7 +859,8 @@ INSERT INTO core_undo SELECT * FROM core_undo_old; DROP TABLE core_undo_old; COM
 
     /// Undoes this connection's last undoable operation and returns its
     /// label. When another connection (another app window, a CLI run on
-    /// the same database) changed the store after it, nothing changes and
+    /// the same database) or a sync of another device's change changed the
+    /// store after it, nothing changes and
     /// the error is [`Error::UndoBlocked`]: undo would else take back that
     /// change, or this one on top of a newer change. With nothing of this
     /// connection's to undo, the error is [`Error::NothingToUndo`].
@@ -895,7 +899,8 @@ INSERT INTO core_undo SELECT * FROM core_undo_old; DROP TABLE core_undo_old; COM
             return Err(Error::NothingToUndo);
         }
         let st = self.device.state()?;
-        let unchanged = self.own.mark == Some((st.device_id, st.next_device_seq));
+        let foreign = crate::index::foreign_changes(c)?;
+        let unchanged = self.own.mark == Some((st.device_id, st.next_device_seq, foreign));
         if unchanged && top.is_some_and(|t| self.own.rows.contains(&t)) {
             Ok(())
         } else {
