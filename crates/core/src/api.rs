@@ -22,6 +22,7 @@
 //! | `queue` | `filter?` | `StudyQueue` |
 //! | `deck_counts` | | `[DeckCounts]`: per live deck, the counts of `queue` for that deck alone, `reviews_today`, and `total_cards` (as `stats` of the deck) |
 //! | `next_card` | `filter?` | `QueueEntry` or null |
+//! | `study_next` | `filter?` | `StudyNext`: `queue` and its `next` card (one queue build) |
 //! | `show_card` | `card`, `back?` | `ShownCard` |
 //! | `preview_answers` | `card` | `AllAnswers` |
 //! | `answer` | `card`, `grade` (1–4), `duration_ms?`, `filter?` | `AnswerResult` |
@@ -119,6 +120,7 @@ pub fn call(s: &mut Store, op: &str, a: &Value) -> Result<Value> {
         "queue" => out(s.queue(&filter()?)?),
         "deck_counts" => out(s.deck_counts()?),
         "next_card" => out(s.next_card(&filter()?)?),
+        "study_next" => out(s.study_next(&filter()?)?),
         "show_card" => {
             let side = if opt::<bool>(a, "back")? {
                 inza_render::Side::Back

@@ -6238,7 +6238,7 @@ SPLdev/inza/ffi/AccountStore;-><init>(Ldev/inza/ffi/UniffiWithHandle;J)V
 SPLdev/inza/ffi/AccountStore;->access$getCallCounter$p(Ldev/inza/ffi/AccountStore;)Ljava/util/concurrent/atomic/AtomicLong;
 PLdev/inza/ffi/AccountStore;->answer-Q1xmrio(Ljava/lang/String;BILjava/lang/String;)Ljava/lang/String;
 SPLdev/inza/ffi/AccountStore;->call(Ljava/lang/String;Ljava/lang/String;)Ljava/lang/String;
-PLdev/inza/ffi/AccountStore;->nextCard(Ljava/lang/String;)Ljava/lang/String;
+PLdev/inza/ffi/AccountStore;->studyNext(Ljava/lang/String;)Ljava/lang/String;
 PLdev/inza/ffi/AccountStore;->previewAnswers(Ljava/lang/String;)Ljava/lang/String;
 PLdev/inza/ffi/AccountStore;->renderCard(Ljava/lang/String;Z)Ljava/lang/String;
 SPLdev/inza/ffi/AccountStore;->studyQueue(Ljava/lang/String;)Ljava/lang/String;

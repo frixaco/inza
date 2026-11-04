@@ -331,10 +331,11 @@ impl AccountStore {
         Ok(to_json(&self.lock().queue(&f)?))
     }
 
-    /// The card ID to show next, if any.
-    pub fn next_card(&self, filter_json: String) -> R<Option<String>> {
+    /// The study queue and the card to show now from it (`StudyNext`
+    /// JSON: `queue`, `next`), with one queue build.
+    pub fn study_next(&self, filter_json: String) -> R<String> {
         let f: StudyFilter = parse(&filter_json)?;
-        Ok(self.lock().next_card(&f)?.map(|e| e.card_id))
+        Ok(to_json(&self.lock().study_next(&f)?))
     }
 
     /// Renders one side of a card: `ShownCard` JSON, whose `card` is the

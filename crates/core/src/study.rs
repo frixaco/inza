@@ -65,6 +65,15 @@ pub struct AnswerResult {
     pub counts: sched::DueCounts,
 }
 
+/// A study queue and the card to show now from it, read together so they
+/// agree.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct StudyNext {
+    pub queue: StudyQueue,
+    /// The card to show now (`sched::next_card`), if any.
+    pub next: Option<sched::QueueEntry>,
+}
+
 /// The due counts of one deck, for the deck list.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DeckCounts {
@@ -165,9 +174,14 @@ impl Store {
 
     /// The next card of a queue.
     pub fn next_card(&mut self, filter: &StudyFilter) -> Result<Option<sched::QueueEntry>> {
-        let q = self.queue(filter)?;
-        let now = self.now();
-        Ok(sched::next_card(&q, now))
+        Ok(self.study_next(filter)?.next)
+    }
+
+    /// The queue and its next card, with one queue build.
+    pub fn study_next(&mut self, filter: &StudyFilter) -> Result<StudyNext> {
+        let queue = self.queue(filter)?;
+        let next = sched::next_card(&queue, self.now());
+        Ok(StudyNext { queue, next })
     }
 
     /// The queue request of a filter with no cards: the cards come from
@@ -406,15 +420,14 @@ impl Store {
             store.commit_undoable("Answer", bodies, false)?;
             Ok(out)
         })?;
-        let q = self.queue(filter)?;
-        let now = self.now();
+        let StudyNext { queue, next } = self.study_next(filter)?;
         Ok(AnswerResult {
             card_id: card_id.to_string(),
             schedule: out.schedule,
             leeched: out.leeched,
             suspended: out.suspend,
-            next: sched::next_card(&q, now),
-            counts: q.counts,
+            next,
+            counts: queue.counts,
         })
     }
 
