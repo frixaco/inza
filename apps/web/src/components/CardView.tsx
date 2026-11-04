@@ -10,7 +10,7 @@ import '@fontsource/zen-kaku-gothic-new/500.css'
 import '@fontsource/zen-kaku-gothic-new/700.css'
 import { Fragment, type ReactNode, useState } from 'react'
 import type {
-  Block, CardTree, Inline, MediaInfo, MediaSlot, OcclusionNode, PartNode, Section, Style, TableCell, TableRow, TypedComparison,
+  Block, CardTree, Inline, MediaInfo, MediaSlot, OcclusionNode, PartNode, Section, Style, TypedComparison,
 } from '../core/types'
 
 export interface CardViewProps {
@@ -253,20 +253,18 @@ function BlockView({ b, tail, ...p }: { b: Block; tail?: ReactNode } & CardViewP
           {tail}
         </>
       )
-    case 'table': {
-      const span = colspans(b)
+    case 'table':
       return (
         <>
           <table {...attrs}>
             {b.caption?.length ? <caption><Blocks bs={b.caption} {...p} /></caption> : null}
-            {b.head?.length ? <thead>{b.head.map((r, i) => <Row key={i} r={r} span={span} {...p} />)}</thead> : null}
-            {b.body?.length ? <tbody>{b.body.map((r, i) => <Row key={i} r={r} span={span} {...p} />)}</tbody> : null}
-            {b.foot?.length ? <tfoot>{b.foot.map((r, i) => <Row key={i} r={r} span={span} {...p} />)}</tfoot> : null}
+            {b.head?.length ? <thead>{b.head.map((r, i) => <Row key={i} r={r} {...p} />)}</thead> : null}
+            {b.body?.length ? <tbody>{b.body.map((r, i) => <Row key={i} r={r} {...p} />)}</tbody> : null}
+            {b.foot?.length ? <tfoot>{b.foot.map((r, i) => <Row key={i} r={r} {...p} />)}</tfoot> : null}
           </table>
           {tail}
         </>
       )
-    }
     case 'math':
       return <><span className={styleClass(b.style)}><MathML src={b.mathml} block /></span>{tail}</>
     case 'rule':
@@ -278,30 +276,13 @@ function Blocks({ bs, ...p }: { bs: Block[] } & CardViewProps) {
   return <>{bs.map((b, i) => <BlockView key={i} b={b} {...p} />)}</>
 }
 
-/** Grid columns a browser lays out quickly; colspan alone allows 1000 per
- *  cell, so a note of a few hundred KB can name millions (the tab then
- *  freezes for many seconds). */
-const MAX_COLUMNS = 1_000
-
-/** The colspan of each cell. A grid wider than `MAX_COLUMNS` keeps only the
- *  columns where a cell starts or ends, as the CLI painter does: no cell
- *  moves against another, and the empty columns between go. */
-function colspans(b: Extract<Block, { type: 'table' }>): (c: TableCell) => number {
-  if (b.columns <= MAX_COLUMNS) return (c) => c.colspan
-  const rows = [...(b.head ?? []), ...(b.body ?? []), ...(b.foot ?? [])]
-  const edges = [...new Set(rows.flatMap((r) => r.cells.flatMap((c) => [c.column, c.column + c.colspan])))].sort((x, y) => x - y)
-  const at = new Map(edges.map((e, i) => [e, i]))
-  return (c) => at.get(c.column + c.colspan)! - at.get(c.column)!
-}
-
-function Row({ r, span, ...p }: { r: TableRow; span: (c: TableCell) => number } & CardViewProps) {
+function Row({ r, ...p }: { r: import('../core/types').TableRow } & CardViewProps) {
   return (
     <tr>
       {r.cells.map((c, i) => {
         const C = c.header ? 'th' : 'td'
-        const colspan = span(c)
         return (
-          <C key={i} colSpan={colspan > 1 ? colspan : undefined} rowSpan={c.rowspan > 1 ? c.rowspan : undefined} scope={c.scope}>
+          <C key={i} colSpan={c.colspan > 1 ? c.colspan : undefined} rowSpan={c.rowspan > 1 ? c.rowspan : undefined} scope={c.scope}>
             <Blocks bs={c.blocks} {...p} />
           </C>
         )

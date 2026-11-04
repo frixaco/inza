@@ -78,12 +78,6 @@ item is done or found. It is not a log: remove items that are done.
 
 ## Open: clients
 
-- CLI: a table's grid can have millions of columns (`colspan` up to 1000
-  per cell: a 500 KB note has 20 million grid places). The CLI painter
-  prints only the columns where a cell starts, and the web painter keeps
-  only the columns where a cell starts or ends above 1000 columns (12 000
-  cells of colspan 1000: 21.5 s to show, now 0.3 s). The desktop, iOS,
-  and Android painters were not checked with such a table.
 - CLI: when the issuer rotates the refresh token and `config.json` cannot
   be written then (a full disk), the new token is lost and the next sync
   needs `inza login`.
