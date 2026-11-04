@@ -671,3 +671,39 @@ fn playing_audio_does_not_wait_for_the_database(cx: &mut TestAppContext) {
     );
     holder.join().unwrap();
 }
+
+/// Media that a sync brings for the card on screen: the card's media are
+/// read again off the main thread. Before, two card reads ran on the
+/// main thread (about 50 ms each for a large note) and waited for the
+/// app's connection while another thread held it.
+#[gpui_kit::test]
+fn arrived_media_are_read_off_the_main_thread(cx: &mut TestAppContext) {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::{Arc, mpsc};
+    let mut h = open(cx);
+    h.go(Route::Study(None));
+    h.keys("space");
+    let store = h.state.read_with(h.cx, |s, _| s.store_handle());
+    let released = Arc::new(AtomicBool::new(false));
+    let (held_tx, held) = mpsc::channel();
+    let holder = std::thread::spawn({
+        let released = released.clone();
+        move || {
+            let guard = crate::lock(&store);
+            held_tx.send(()).unwrap();
+            std::thread::sleep(std::time::Duration::from_secs(2));
+            released.store(true, Ordering::SeqCst);
+            drop(guard);
+        }
+    });
+    held.recv().unwrap();
+    h.state
+        .update(h.cx, |_, cx| cx.emit(StateEvent::MediaFetched));
+    assert!(
+        !released.load(Ordering::SeqCst),
+        "the main thread waited for the database"
+    );
+    holder.join().unwrap();
+    h.run();
+    assert!(h.card().1, "the card stays revealed");
+}
