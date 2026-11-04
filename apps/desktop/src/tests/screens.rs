@@ -109,6 +109,35 @@ fn unsaved_edits_need_a_second_escape(cx: &mut TestAppContext) {
     assert_eq!(h.showing(), Screen::Decks);
 }
 
+/// Unsaved edits are not lost to another way out of the editor: a top bar
+/// screen key, a click on a tab, or ⌘Q first warn as Esc does.
+#[gpui_kit::test]
+fn every_way_out_of_the_editor_warns_about_unsaved_edits(cx: &mut TestAppContext) {
+    let mut h = open(cx);
+    h.go(Route::Edit("test/keys:oxygen".into()));
+    let edit = h.page::<EditView>();
+    let prompt = edit.read_with(h.cx, |e, _| e.part_input(0));
+    h.focus(&prompt);
+    h.type_text("!");
+    h.keys("secondary-1");
+    assert_eq!(h.showing(), Screen::Edit);
+    assert!(edit.read_with(h.cx, |e, _| e.warned()));
+    // A second try leaves.
+    h.keys("secondary-1");
+    assert_eq!(h.showing(), Screen::Decks);
+
+    h.go(Route::Edit("test/keys:oxygen".into()));
+    let edit = h.page::<EditView>();
+    let prompt = edit.read_with(h.cx, |e, _| e.part_input(0));
+    h.focus(&prompt);
+    h.type_text("!");
+    h.click("button nav-Stats");
+    assert_eq!(h.showing(), Screen::Edit);
+    h.cx.dispatch_action(crate::app::Quit);
+    assert_eq!(h.showing(), Screen::Edit);
+    assert!(edit.read_with(h.cx, |e, _| e.warned()));
+}
+
 /// A save the core refuses (an empty required field) shows the error and
 /// keeps the edit unsaved, so leaving still warns.
 #[gpui_kit::test]

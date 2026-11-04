@@ -746,7 +746,10 @@ impl Render for EditView {
         }
         if self.warned {
             col = col.child(ui::notice(Some(p.hard), p).child(ui::small(
-                "You have unsaved changes. Press Esc again to leave without saving.",
+                format!(
+                    "You have unsaved changes. Leave again to discard them, or press {} to save.",
+                    crate::app::mod_key("↵")
+                ),
                 p,
             )));
         }

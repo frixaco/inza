@@ -192,6 +192,10 @@ impl InzaApp {
         };
         app.apply_theme(window, cx);
         app.page.focus.focus(window, cx);
+        let this = cx.weak_entity();
+        window.on_window_should_close(cx, move |_, cx| {
+            this.update(cx, |a, cx| a.may_leave(cx)).unwrap_or(true)
+        });
         app
     }
 
@@ -246,6 +250,9 @@ impl InzaApp {
     // ---- navigation ----
 
     pub fn navigate(&mut self, route: Route, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.may_leave(cx) {
+            return;
+        }
         let state = self.state.clone();
         let page = match route {
             Route::Decks => Page::new(Screen::Decks, cx.new(|cx| DecksView::new(state, cx)), cx),
@@ -345,6 +352,16 @@ impl InzaApp {
             }
         } else if self.page.screen != Screen::Decks {
             self.navigate(Route::Decks, window, cx);
+        }
+    }
+
+    /// Whether the screen may close: the note editor with unsaved edits
+    /// warns on the first way out (Esc, a screen key, a tab, the palette,
+    /// ⌘Q, closing the window) and lets go on the next.
+    fn may_leave(&mut self, cx: &mut Context<Self>) -> bool {
+        match self.page.get::<EditView>() {
+            Some(edit) => edit.update(cx, |e, cx| e.confirm_leave(cx)),
+            None => true,
         }
     }
 
@@ -625,6 +642,11 @@ impl Render for InzaApp {
                 .id("inza")
                 .key_context("Inza")
                 .track_focus(&self.focus)
+                .on_action(cx.listener(|this, _: &Quit, _, cx| {
+                    if this.may_leave(cx) {
+                        cx.quit();
+                    }
+                }))
                 .on_action(cx.listener(|this, Navigate(route): &Navigate, window, cx| {
                     this.navigate(route.clone(), window, cx)
                 }))
