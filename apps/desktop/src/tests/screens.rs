@@ -644,6 +644,43 @@ fn each_package_problem_is_a_row(cx: &mut TestAppContext) {
     assert!(!h.drawn("problem 2"));
 }
 
+/// A change the server rejected shows its reason and the value it lost
+/// (SYNC §9.5), so the learner can write it again; before, only the
+/// reason showed and the value was gone from view.
+#[gpui_kit::test]
+fn a_rejected_change_shows_the_value_it_lost(cx: &mut TestAppContext) {
+    let mut h = open(cx);
+    let key = "test/keys:oxygen";
+    h.store(|s| {
+        make_conflict(
+            s,
+            |_| {},
+            |s| {
+                use inza_core::{codec, deck, schema, sync::types::RecordKey};
+                let k = RecordKey::new(schema::NOTE, key);
+                let bad = vec![deck::Part::html(r#"<p class="x">Oxygen, written here</p>"#)];
+                let body = s
+                    .device()
+                    .edit_body(&k, vec![(schema::note::ANSWER, codec::enc(&bad))])
+                    .unwrap();
+                // An old or broken build that sends what this one refuses.
+                s.device_mut().config_mut().check_commits = false;
+                s.device_mut().commit(vec![body], false).unwrap();
+                s.device_mut().config_mut().check_commits = true;
+            },
+        )
+    });
+    h.go(Route::Conflicts);
+    assert!(h.drawn("rejected 0"));
+    assert!(h.drawn("lost 0"));
+    let view = h.page::<crate::screens::conflicts::ConflictsView>();
+    let lost = view.read_with(h.cx, |v, _| v.lost_text(0));
+    assert_eq!(
+        lost,
+        vec![("answer".to_string(), "Oxygen, written here".to_string())]
+    );
+}
+
 /// A learner writes a new value for a conflicting field (SYNC §6.2): it
 /// starts as the kept value and replaces both versions.
 #[gpui_kit::test]
