@@ -144,7 +144,8 @@ pub(crate) fn walk_zip<R: Read + Seek>(
     if let Some((count, dups)) = directory
         && count > archive.len()
     {
-        for name in dups {
+        // An entry with no name gets its own problem below.
+        for name in dups.into_iter().filter(|n| !n.is_empty()) {
             problems.push(
                 Problem::new(
                     ErrorCode::PackageZipLayout,

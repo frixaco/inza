@@ -877,6 +877,32 @@ mod properties {
     }
 }
 
+/// Two entries with no name are one broken archive, not two entries
+/// named `` (found by the deck_zip fuzz target).
+#[test]
+fn a_zip_with_two_unnamed_entries_is_invalid() {
+    let mut files = std::collections::BTreeMap::new();
+    files.insert("a".to_string(), b"x".to_vec());
+    files.insert("b".to_string(), b"y".to_vec());
+    let mut zip = files_to_zip(&files);
+    // In each central directory header, move the name into the comment.
+    let mut i = 0;
+    while i + 34 <= zip.len() {
+        if zip[i..i + 4] == *b"PK\x01\x02" {
+            assert_eq!(zip[i + 30..i + 34], [0; 4], "no extra field or comment");
+            let name = [zip[i + 28], zip[i + 29]];
+            zip[i + 28..i + 30].copy_from_slice(&[0, 0]);
+            zip[i + 32..i + 34].copy_from_slice(&name);
+        }
+        i += 1;
+    }
+    let r = files_from_zip(&zip).unwrap_err();
+    assert!(!r.problems.is_empty());
+    for p in &r.problems {
+        assert_eq!((p.code, p.file.as_deref()), (ErrorCode::PackageZipInvalid, None), "{r}");
+    }
+}
+
 #[test]
 fn a_zip_with_two_entries_of_one_name_is_refused() {
     // Two entries, then the second renamed to the first name in the bytes
