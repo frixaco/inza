@@ -629,3 +629,45 @@ fn a_huge_table_draws_its_first_cells_and_says_so(cx: &mut TestAppContext) {
     assert!(!h.drawn("table-cell 4999"));
     assert!(h.drawn("table-cut"));
 }
+
+/// Playing a card's audio read each file whole (up to 100 MiB) from the
+/// app's database connection on the main thread, so the window froze
+/// while the file loaded, and longer when a sync or an export held the
+/// connection. The audio thread now reads the files on a connection of
+/// its own: play returns while another thread holds the app's
+/// connection.
+#[gpui_kit::test]
+fn playing_audio_does_not_wait_for_the_database(cx: &mut TestAppContext) {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::{Arc, mpsc};
+    let mut pkg = plain_deck("test/audio", "Audio", "a", 0);
+    pkg.notes = "notes:\n  - id: a\n    type: prompt_response\n    prompt:\n      - html: one\n        media: [{kind: audio, src: assets/audio/a.mp3}]\n    answer: x\n".into();
+    pkg.assets = vec![("assets/audio/a.mp3", vec![1u8; 4096])];
+    let mut h = open_with(cx, &[pkg]);
+    h.state.update(h.cx, |s, _| s.start_audio());
+    let shown = h.store(|s| {
+        s.show_card("test/audio:a:", inza_core::render::Side::Front)
+            .unwrap()
+    });
+    let store = h.state.read_with(h.cx, |s, _| s.store_handle());
+    let released = Arc::new(AtomicBool::new(false));
+    let (held_tx, held) = mpsc::channel();
+    let holder = std::thread::spawn({
+        let released = released.clone();
+        move || {
+            let guard = crate::lock(&store);
+            held_tx.send(()).unwrap();
+            std::thread::sleep(std::time::Duration::from_secs(2));
+            released.store(true, Ordering::SeqCst);
+            drop(guard);
+        }
+    });
+    held.recv().unwrap();
+    h.state
+        .read_with(h.cx, |s, _| s.play(&shown, &["assets/audio/a.mp3".into()]));
+    assert!(
+        !released.load(Ordering::SeqCst),
+        "play waited for the database"
+    );
+    holder.join().unwrap();
+}
