@@ -381,7 +381,9 @@ pub fn build_queue<'a>(
             let preset = &req.decks[deck].preset;
             let bury = match kind {
                 QueueEntryKind::Review => preset.bury_reviews,
-                _ => preset.bury_interday_learning,
+                // A step shorter than one day that ends after the day
+                // boundary is due on a day, but is never buried (DECK §11).
+                _ => preset.bury_interday_learning && c.schedule.step_secs >= 86_400,
             };
             // Mark the note even when burying is off, as Anki does.
             if burying.sibling_seen(c) && bury {
