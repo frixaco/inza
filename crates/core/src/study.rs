@@ -510,18 +510,16 @@ impl Store {
     /// Deletes the review history of cards permanently
     /// (`review_history_delete`, SYNC §5.2): every review and schedule
     /// event of each card. With no live event left, a card is new again
-    /// (§7). An explicit learner action that cannot be undone; the undo log
-    /// forgets the deleted reviews and schedule changes of these cards.
+    /// (§7). An explicit learner action that cannot be undone: undo stops
+    /// at it.
     pub fn delete_review_history(&mut self, card_ids: &[String]) -> Result<()> {
         self.atomically(|store| {
             let mut cards: Vec<RecordId> = Vec::new();
-            let mut events = BTreeSet::new();
             for id in card_ids {
                 let rid = RecordId::from(id.as_str());
                 if store.record(&RecordKey::new(CARD, id.as_str()))?.is_none() {
                     return Err(not_found(format!("card {id}")));
                 }
-                events.extend(store.card_events(&rid)?.into_iter().map(|e| e.id));
                 if !cards.contains(&rid) {
                     cards.push(rid);
                 }
@@ -535,7 +533,7 @@ impl Store {
                 }],
                 false,
             )?;
-            store.drop_undo_of(&cards, &events)
+            store.push_undo_stop("Delete review history")
         })
     }
 

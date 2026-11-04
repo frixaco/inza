@@ -465,7 +465,9 @@ impl Store {
                 self.store_asset(path, a)?;
             }
         }
-        self.commit(bodies, true)?;
+        if !self.commit(bodies, true)?.is_empty() {
+            self.push_undo_stop("Import")?;
+        }
         Ok(ImportReport {
             deck_id: preview.target.deck_id.clone(),
             preview,

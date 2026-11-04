@@ -724,61 +724,28 @@ INSERT INTO core_undo SELECT * FROM core_undo_old; DROP TABLE core_undo_old; COM
         Ok(())
     }
 
-    /// Removes from the undo log the reviews in `events` and the schedule
-    /// changes of `cards` (their history is gone, so they cannot be undone);
-    /// an entry with nothing left is dropped. The caller holds the
-    /// transaction.
-    pub(crate) fn drop_undo_of(
-        &mut self,
-        cards: &[RecordId],
-        events: &BTreeSet<EventId>,
-    ) -> Result<()> {
-        let rows: Vec<(i64, Vec<u8>)> = {
-            let mut st = self
-                .device
-                .connection()
-                .prepare("SELECT id, ops FROM core_undo")?;
-            st.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
-                .collect::<rusqlite::Result<_>>()?
-        };
-        for (id, bytes) in rows {
-            let ops: Vec<UndoOp> = codec::dec(&bytes)?;
-            let n = ops.len();
-            let kept: Vec<UndoOp> = ops
-                .into_iter()
-                .filter(|op| match op {
-                    UndoOp::Review { device, seq } => {
-                        !inza_sync::types::DeviceId::from_slice(device)
-                            .is_some_and(|d| events.contains(&EventId::new(d, *seq)))
-                    }
-                    UndoOp::Schedule { card, .. } => !cards.iter().any(|c| c.0 == *card),
-                    UndoOp::Record { .. } => true,
-                })
-                .collect();
-            let c = self.device.connection();
-            if kept.is_empty() {
-                c.execute("DELETE FROM core_undo WHERE id=?1", params![id])?;
-            } else if kept.len() != n {
-                c.execute(
-                    "UPDATE core_undo SET ops=?2 WHERE id=?1",
-                    params![id, codec::enc(&kept)],
-                )?;
-            }
-        }
-        Ok(())
+    /// Records that the operation `label` cannot be undone; the caller
+    /// holds the transaction.
+    pub(crate) fn push_undo_stop(&mut self, label: &str) -> Result<()> {
+        self.push_undo(label, &[UndoOp::Stop])
     }
 
-    /// The label of the operation that [`Store::undo`] would undo.
+    /// The label of the operation that [`Store::undo`] would undo; `None`
+    /// also when the newest operation cannot be undone.
     pub fn undo_label(&self) -> Result<Option<String>> {
-        Ok(self
+        let top: Option<(String, Vec<u8>)> = self
             .device
             .connection()
             .query_row(
-                "SELECT label FROM core_undo ORDER BY id DESC LIMIT 1",
+                "SELECT label, ops FROM core_undo ORDER BY id DESC LIMIT 1",
                 [],
-                |r| r.get(0),
+                |r| Ok((r.get(0)?, r.get(1)?)),
             )
-            .optional()?)
+            .optional()?;
+        Ok(match top {
+            Some((label, ops)) if !is_stop(&ops)? => Some(label),
+            _ => None,
+        })
     }
 
     /// Commits `bodies` and records how to undo them, in one transaction.
@@ -926,6 +893,11 @@ INSERT INTO core_undo SELECT * FROM core_undo_old; DROP TABLE core_undo_old; COM
         let Some((id, label, ops)) = row else {
             return Err(Error::NothingToUndo);
         };
+        if is_stop(&ops)? {
+            return Err(Error::Invalid(format!(
+                "not undone: the last change ({label}) cannot be undone; change or delete what it did instead"
+            )));
+        }
         let ops: Vec<UndoOp> = codec::dec(&ops)?;
         let mut bodies = Vec::new();
         for op in ops {
@@ -937,6 +909,7 @@ INSERT INTO core_undo SELECT * FROM core_undo_old; DROP TABLE core_undo_old; COM
                         review: EventId::new(d, seq),
                     });
                 }
+                UndoOp::Stop => {}
                 UndoOp::Schedule { card, state } => bodies.push(Body::ScheduleSet {
                     card: RecordId(card),
                     op: inza_sync::event::ScheduleOp::SetDueDate,
@@ -1060,6 +1033,10 @@ pub(crate) enum UndoOp {
     Review { device: Vec<u8>, seq: u64 },
     /// Put back a card's schedule state.
     Schedule { card: Vec<u8>, state: Vec<u8> },
+    /// An operation that cannot be undone (an import, a review history
+    /// delete): undo stops here, so it never takes back an older change
+    /// over it.
+    Stop,
     /// Put back fields, tags, and status of a record.
     Record {
         rtype: u16,
@@ -1069,6 +1046,14 @@ pub(crate) enum UndoOp {
         remove: Vec<String>,
         status: Option<u8>,
     },
+}
+
+/// Whether encoded undo ops are a [`UndoOp::Stop`].
+fn is_stop(ops: &[u8]) -> Result<bool> {
+    Ok(matches!(
+        codec::dec::<Vec<UndoOp>>(ops)?.as_slice(),
+        [UndoOp::Stop]
+    ))
 }
 
 fn body_key(b: &Body) -> Option<RecordKey> {
