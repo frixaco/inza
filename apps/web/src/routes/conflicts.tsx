@@ -4,7 +4,7 @@ import { core } from '../core/client'
 import { errorMessage } from '../core/errors'
 import { useCore } from '../core/hooks'
 import type { ConflictEntry, FieldChoice, Issues } from '../core/types'
-import { contentText } from '../lib/format'
+import { contentText, fmtInt } from '../lib/format'
 import { ErrorNotice } from '../components/Notice'
 
 export const Route = createFileRoute('/conflicts')({ component: Conflicts })
@@ -17,6 +17,18 @@ const KIND: Record<ConflictEntry['kind'], string> = {
   whole_record: 'Whole note changed on two devices',
   edit_on_deleted: 'Deleted on one device, edited on another',
   stale_delete: 'Deleted after an edit on another device',
+}
+
+/** Rejected changes with the same reason, in order of the first: a
+ *  rejected import is one reason for each of its thousands of events. */
+function byReason(rs: Issues['rejected']): [string, Issues['rejected']][] {
+  const m = new Map<string, Issues['rejected']>()
+  for (const r of rs) {
+    const same = m.get(r.reason)
+    if (same) same.push(r)
+    else m.set(r.reason, [r])
+  }
+  return [...m]
 }
 
 function Conflicts() {
@@ -37,10 +49,10 @@ function Conflicts() {
         <section className="section">
           <div className="section__head"><span className="legend legend--ink">Rejected changes</span><span className="legend">the server kept its value</span></div>
           <div className="list">
-            {rejected.map((r) => (
-              <div key={`${r.event_device}:${r.event_seq}`} className="list__item">
-                <span className="list__title">{r.reason}</span>
-                <span className="t-meta mono">#{r.seq}</span>
+            {byReason(rejected).map(([reason, rs]) => (
+              <div key={`${rs[0].event_device}:${rs[0].event_seq}`} className="list__item">
+                <span className="list__title">{reason}</span>
+                <span className="t-meta mono">{rs.length > 1 ? `${fmtInt(rs.length)} changes` : `#${rs[0].seq}`}</span>
               </div>
             ))}
           </div>

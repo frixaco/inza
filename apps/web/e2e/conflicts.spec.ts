@@ -162,3 +162,21 @@ test('deleted on one device, edited on the other: keep deleted', async ({ browse
     await expect(d.page.getByText('This note does not exist any more.')).toBeVisible()
   }
 })
+
+test('an import the server rejects shows its reason once, with the number of changes', async ({ browser }) => {
+  // The server refuses an ID over 1 KiB (SYNC §9.5), and with it every
+  // event of the import's group: one reason for each of them.
+  const { page } = await device(browser)
+  await signIn(page, account('rejected'))
+  const notes = Array.from({ length: 50 }, (_, i) => `  - {id: n${i}, type: prompt_response, prompt: 'Q${i}', answer: A${i}}`).join('\n')
+  await importFolder(page, writeDeck({
+    'deck.yaml': manifest('e2e/long-id', 'Long ID deck'),
+    'notes/a.yaml': `notes:\n  - {id: n${'x'.repeat(1100)}, type: prompt_response, prompt: Long, answer: L}\n${notes}\n`,
+  }))
+  await expectSynced(page)
+  await go(page, 'Sync issues')
+  const rows = page.locator('.section').filter({ hasText: 'Rejected changes' }).locator('.list__item')
+  await expect(rows).toHaveCount(1)
+  await expect(rows).toContainText('an ID is longer than 1024 bytes')
+  await expect(rows.locator('.t-meta')).toHaveText(/^\d+ changes$/)
+})
