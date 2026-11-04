@@ -19,6 +19,7 @@ import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
@@ -35,6 +36,7 @@ import dev.inza.app.core.TargetChoice
 import dev.inza.app.core.TargetMode
 import dev.inza.app.core.UserError
 import dev.inza.app.core.toUserError
+import dev.inza.app.ui.components.Badge
 import dev.inza.app.ui.components.Btn
 import dev.inza.app.ui.components.BtnKind
 import dev.inza.app.ui.components.BtnSize
@@ -44,6 +46,7 @@ import dev.inza.app.ui.components.Divider
 import dev.inza.app.ui.components.EmptyState
 import dev.inza.app.ui.components.ErrorText
 import dev.inza.app.ui.components.Panel
+import dev.inza.app.ui.components.Picker
 import dev.inza.app.ui.components.Screen
 import dev.inza.app.ui.components.SectionHeading
 import dev.inza.app.ui.components.Segmented
@@ -216,7 +219,6 @@ private fun FailedContent(error: UserError, onBack: () -> Unit) {
                 Spacer(Modifier.height(16.dp))
                 T("Nothing was imported", Type.title, c.ink)
                 Spacer(Modifier.height(4.dp))
-                if (error.problems.isNotEmpty()) T("The package breaks ${count(error.problems.size, "rule")} of the deck format.", Type.body, c.ink2)
                 Spacer(Modifier.height(16.dp))
                 ErrorText(error)
                 Spacer(Modifier.height(24.dp))
@@ -242,7 +244,7 @@ fun ImportPreviewContent(preview: ImportPreview, choices: ImportChoices, onChoic
             }
         }
         conflictSection(preview.conflicted, choices, onChoices)
-        typeChangeSection(preview.updated.filter { it.typeChange != null })
+        typeChangeSection(preview.updated.filter { it.typeChange != null }, onChoices)
         renameSection(preview, choices, onChoices)
         missingSection(preview, choices, onChoices)
         deletedSection(preview.deleted, choices, onChoices)
@@ -319,53 +321,75 @@ private fun SummarySection(preview: ImportPreview) {
     }
 }
 
-/** Learner edits that the package also changed: one choice per field, side by side. */
+/** Learner edits that the package also changed: a choice per field, side by side, per note, or for all at once. */
 private fun LazyListScope.conflictSection(notes: List<NoteUpdate>, choices: ImportChoices, onChoices: (ChoiceChange) -> Unit) {
     if (notes.isEmpty()) return
     item {
         Centered {
             SectionHeading("Your edits and the package differ", "Your version stays unless you pick the package's.")
             ButtonRow {
-                Btn("Keep all mine", { onChoices { pickAll(notes, Pick.Learner) } }, size = BtnSize.Sm)
-                Btn("Take all from the package", { onChoices { pickAll(notes, Pick.Package) } }, size = BtnSize.Sm)
+                Btn("All mine", { onChoices { pickAll(Pick.Learner) } }, size = BtnSize.Sm)
+                Btn("All package", { onChoices { pickAll(Pick.Package) } }, size = BtnSize.Sm)
             }
         }
     }
     for (note in notes) {
+        item(key = "conflicts:${note.noteId}") {
+            Centered(Modifier.padding(top = 16.dp)) {
+                val c = LocalInzaColors.current
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    T(note.noteId, Type.mono, c.ink, Modifier.weight(1f))
+                    if (note.conflicts.size > 1) {
+                        val all = note.conflicts.map { it.chosen }.distinct().singleOrNull()
+                        Segmented(listOf(Pick.Learner to "All mine", Pick.Package to "All package"), all, { pick -> if (pick != null) onChoices { pickNote(note.noteId, pick) } })
+                    }
+                }
+            }
+        }
         items(note.conflicts, key = { "conflict:${note.noteId}:${it.field}" }) { conflict ->
-            Centered(Modifier.padding(top = 12.dp)) {
-                ConflictChoice(note.noteId, conflict) { pick -> onChoices { pick(note.noteId, conflict.field, pick) } }
+            Centered(Modifier.padding(top = 8.dp)) {
+                ConflictChoice(conflict) { pick -> onChoices { pick(note.noteId, conflict.field, pick) } }
             }
         }
     }
 }
 
 @Composable
-private fun ConflictChoice(noteId: String, conflict: FieldConflict, onPick: (Pick) -> Unit) {
-    val c = LocalInzaColors.current
-    val field = if (conflict.field == "*") "whole note" else conflict.field
-    T("$noteId · $field", Type.mono, c.ink3)
+private fun ConflictChoice(conflict: FieldConflict, onPick: (Pick) -> Unit) {
+    Badge(if (conflict.field == "*") "whole note" else conflict.field)
     Spacer(Modifier.height(6.dp))
     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        Version("Yours", jsonText(conflict.learner), conflict.chosen == Pick.Learner, Modifier.weight(1f)) { onPick(Pick.Learner) }
-        Version("Package", jsonText(conflict.`package`), conflict.chosen == Pick.Package, Modifier.weight(1f)) { onPick(Pick.Package) }
+        Version("Your version", contentText(conflict.learner), conflict.chosen == Pick.Learner, Modifier.weight(1f)) { onPick(Pick.Learner) }
+        Version("Package version", contentText(conflict.`package`), conflict.chosen == Pick.Package, Modifier.weight(1f)) { onPick(Pick.Package) }
     }
 }
 
-private fun LazyListScope.typeChangeSection(notes: List<NoteUpdate>) {
+/** The new type's cards for each old card: a mapped card keeps its schedule and history (DECK_DESIGN §11). */
+private fun LazyListScope.typeChangeSection(notes: List<NoteUpdate>, onChoices: (ChoiceChange) -> Unit) {
     if (notes.isEmpty()) return
     item {
         Centered {
             val c = LocalInzaColors.current
-            SectionHeading("Note types change", "Cards move to the new type's cards with their progress. Cards with no match are archived.")
+            SectionHeading("Note types change", "A mapped card keeps its schedule and history; an answered card with no new card is archived.")
             Panel {
                 notes.forEachIndexed { i, note ->
                     val change = note.typeChange ?: return@forEachIndexed
                     if (i > 0) Divider()
-                    Column(Modifier.padding(vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                        T(note.noteId, Type.name, c.ink)
-                        T("${change.from} → ${change.to}", Type.small, c.ink2)
-                        if (change.mapping.isNotEmpty()) T(change.mapping.entries.joinToString("  ") { "${it.key} → ${it.value}" }, Type.mono, c.ink3)
+                    Column(Modifier.padding(vertical = 8.dp)) {
+                        Row(Modifier.padding(top = 4.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            T(note.noteId, Type.mono, c.ink, Modifier.weight(1f, fill = false))
+                            T("${change.from} → ${change.to}", Type.meta, c.ink3)
+                        }
+                        for (old in change.oldCards) {
+                            val taken = change.mapping.filterKeys { it != old }.values.toSet()
+                            val options = change.newCards.filter { it !in taken }.map { it to variantName(change.to, it) } + (null to "No card")
+                            SettingRow("${variantName(change.from, old)} becomes") {
+                                Picker(options, change.mapping[old], { new ->
+                                    val map = if (new == null) change.mapping - old else change.mapping + (old to new)
+                                    onChoices { copy(typeMaps = typeMaps + (note.noteId to map)) }
+                                }, "${variantName(change.from, old)} of ${note.noteId}")
+                            }
+                        }
                     }
                 }
             }
@@ -399,8 +423,8 @@ private fun LazyListScope.missingSection(preview: ImportPreview, choices: Import
         Centered {
             SectionHeading("Missing from the package", "Keep leaves a note and its cards as they are. Remove archives it with its history.")
             ButtonRow {
-                Btn("Keep all", { onChoices { copy(missing = asked.associate { it.noteId to MissingChoice.Keep }) } }, size = BtnSize.Sm)
-                Btn("Remove all", { onChoices { copy(missing = asked.associate { it.noteId to MissingChoice.Remove }) } }, size = BtnSize.Sm)
+                Btn("Keep all", { onChoices { missingAll(MissingChoice.Keep) } }, size = BtnSize.Sm)
+                Btn("Remove all", { onChoices { missingAll(MissingChoice.Remove) } }, size = BtnSize.Sm)
             }
         }
     }
@@ -441,9 +465,16 @@ private fun Fact(name: String, value: String) {
     }
 }
 
-/** One side of a conflict, side by side with the other. The chosen side has an ink edge. */
+/** One side of a conflict, side by side with the other: [text], or [content] such as a field to write in. The chosen side has an ink edge. */
 @Composable
-fun Version(label: String, text: String, chosen: Boolean, modifier: Modifier = Modifier, onClick: () -> Unit) {
+fun Version(
+    label: String,
+    text: String?,
+    chosen: Boolean,
+    modifier: Modifier = Modifier,
+    content: (@Composable () -> Unit)? = null,
+    onClick: () -> Unit,
+) {
     val c = LocalInzaColors.current
     val shape = RoundedCornerShape(InzaTokens.r3)
     Column(
@@ -454,7 +485,8 @@ fun Version(label: String, text: String, chosen: Boolean, modifier: Modifier = M
         verticalArrangement = Arrangement.spacedBy(6.dp),
     ) {
         T(label, Type.legend, if (chosen) c.ink else c.ink3, maxLines = 1)
-        T(text, Type.body, if (chosen) c.ink else c.ink2, maxLines = 12)
+        if (text != null) T(text, Type.body, if (chosen) c.ink else c.ink2, maxLines = 12)
+        content?.invoke()
     }
 }
 

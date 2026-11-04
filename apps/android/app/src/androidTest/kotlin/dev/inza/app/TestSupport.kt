@@ -43,6 +43,11 @@ class Driver(private val compose: AndroidComposeTestRule<*, *>) {
     val server: String? = InstrumentationRegistry.getArguments().getString("server")
     val proxy: String? = InstrumentationRegistry.getArguments().getString("proxy")
 
+    init {
+        // Each replica is a whole copy of the account; those of earlier tests would fill the disk.
+        instrumentation.targetContext.cacheDir.listFiles { f -> f.name.startsWith("replica-") }?.forEach { it.deleteRecursively() }
+    }
+
     fun arg(name: String): String? = InstrumentationRegistry.getArguments().getString(name)
 
     fun shell(command: String) {

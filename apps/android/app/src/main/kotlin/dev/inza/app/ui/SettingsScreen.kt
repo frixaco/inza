@@ -134,7 +134,7 @@ fun SettingsScreen(ctx: ScreenContext) {
                             Switch(view.typedAnswers, { saveSettings(view.copy(typedAnswers = it)) }, "Typed answers")
                         }
                         Divider()
-                        SettingRow("New day starts at", "Cards due today stay due until this hour.") {
+                        SettingRow("Next day starts at", "Cards due “today” and burying use this hour. Default 4.") {
                             NumberField(s.dayStartHour, { v -> saveSettings(view.copy(settings = s.copy(dayStartHour = v!!))) }, 0..23, ":00", "Day start hour")
                         }
                         Divider()
@@ -147,11 +147,11 @@ fun SettingsScreen(ctx: ScreenContext) {
                             NumberField(s.learnAheadMins, { v -> saveSettings(view.copy(settings = s.copy(learnAheadMins = v!!))) }, 0..1_440, "min", "Learn ahead minutes")
                         }
                         Divider()
-                        SettingRow("New cards, all decks", "A limit across decks; empty for none.") {
+                        SettingRow("New cards, all decks", "A limit across all decks; empty for none.") {
                             NumberField(s.newPerDay, { v -> saveSettings(view.copy(settings = s.copy(newPerDay = v))) }, 0..9_999, "/ day", "New cards per day for all decks", allowEmpty = true)
                         }
                         Divider()
-                        SettingRow("Reviews, all decks", "A limit across decks; empty for none.") {
+                        SettingRow("Reviews, all decks", "A limit across all decks; empty for none.") {
                             NumberField(s.reviewsPerDay, { v -> saveSettings(view.copy(settings = s.copy(reviewsPerDay = v))) }, 0..99_999, "/ day", "Reviews per day for all decks", allowEmpty = true)
                         }
                         Divider()

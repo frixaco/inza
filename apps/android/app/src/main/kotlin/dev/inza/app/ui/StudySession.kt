@@ -13,6 +13,8 @@ import dev.inza.app.core.QueueEntry
 import dev.inza.app.core.QueueKind
 import dev.inza.app.core.ShownCard
 import dev.inza.app.core.StudyQueue
+import dev.inza.app.core.NOTHING_TO_UNDO
+import dev.inza.app.core.UNDO_BLOCKED
 import dev.inza.app.core.UserError
 import dev.inza.app.core.toUserError
 import dev.inza.app.media.Playback
@@ -51,9 +53,18 @@ class StudySession(private val core: Core, private val playback: Playback, priva
         private set
     var counts by mutableStateOf(DueCounts())
         private set
-    var canUndo by mutableStateOf(false)
+    /** The change undo would take back (the core's `own_undo_label`, such as `Answer`); null when undo would refuse. */
+    var undoLabel by mutableStateOf<String?>(null)
         private set
     var error by mutableStateOf<UserError?>(null)
+        private set
+
+    /** What the last action did besides the obvious (a leech, an undo, a refused undo); stays until [dismissNotice]. */
+    var notice by mutableStateOf<String?>(null)
+        private set
+
+    /** The grade being saved: its button stays pressed until the next card shows. */
+    var pressed by mutableStateOf<Grade?>(null)
         private set
 
     /** Typed answers and open hints of the shown card; kept across the reveal. */
@@ -74,6 +85,10 @@ class StudySession(private val core: Core, private val playback: Playback, priva
     /** Cards answered in this session, latest last, so undoing an answer shows its card again. */
     private val answered = ArrayDeque<String>()
 
+    /** The number of answers in this session (less the undone ones). */
+    var answeredCount by mutableStateOf(0)
+        private set
+
     /** Runs [block] alone; with [onlyIfChanged], only when the account changed since this session last read it. */
     private suspend fun run(onlyIfChanged: Boolean = false, block: suspend () -> Unit) = lock.withLock {
         // Checked under the lock: a change this session made itself is seen by the time it is released.
@@ -87,7 +102,11 @@ class StudySession(private val core: Core, private val playback: Playback, priva
             error = e.toUserError()
         }
         seen = core.changes.value
-        canUndo = runCatching { core.undoLabel() != null }.getOrDefault(false)
+        undoLabel = runCatching { core.undoLabel() }.getOrNull()
+    }
+
+    fun dismissNotice() {
+        notice = null
     }
 
     /** Shows the next card, or [cardId] when given. */
@@ -107,6 +126,7 @@ class StudySession(private val core: Core, private val playback: Playback, priva
 
     private suspend fun show(id: String, kind: QueueKind) {
         val front = core.show(id, back = false)
+        pressed = null
         cardState = CardViewState()
         view = StudyView.Card(front, kind, revealed = false)
         shownAtMs = System.currentTimeMillis()
@@ -157,19 +177,20 @@ class StudySession(private val core: Core, private val playback: Playback, priva
         autoplay(b.shown)
     }
 
-    /** Answers the shown card and moves on; returns a note about a leech, if the answer made one. */
-    suspend fun grade(grade: Grade): String? = traceAsync("study.grade", 0) { gradeNow(grade) }
+    /** Answers the shown card and moves on; a leech says so in [notice]. */
+    suspend fun grade(grade: Grade) = traceAsync("study.grade", 0) { gradeNow(grade) }
 
-    private suspend fun gradeNow(grade: Grade): String? {
-        var leech: String? = null
+    private suspend fun gradeNow(grade: Grade) {
         run {
             val v = view as? StudyView.Card ?: return@run
             if (!v.revealed) return@run
+            pressed = grade
             val result = core.answer(v.shown.cardId, grade, System.currentTimeMillis() - shownAtMs, deckId)
             answered.addLast(v.shown.cardId)
-            leech = when {
-                result.suspended -> "This card is a leech and is now suspended."
-                result.leeched -> "This card is a leech: its note is tagged leech."
+            answeredCount = answered.size
+            notice = when {
+                result.suspended -> "That card is a leech: it was suspended. Edit it or unsuspend it in Browse."
+                result.leeched -> "That card is a leech: it was tagged leech. Rewriting it often helps."
                 else -> null
             }
             // The answer already built the queue: its next card and counts, with no second read
@@ -182,18 +203,30 @@ class StudySession(private val core: Core, private val playback: Playback, priva
                 show(following.cardId, following.kind)
             }
         }
-        return leech
+        pressed = null
     }
 
-    /** Undoes the last change and returns its label; an undone answer shows its card again. */
-    suspend fun undo(): String? {
-        var label: String? = null
-        run {
-            label = core.undo()
-            val card = if (label == "Answer") answered.removeLastOrNull() else null
-            next(card)
+    /**
+     * Undoes this app's last change. An undone answer shows its card again;
+     * another change says what it was, and a refused undo why, in [notice].
+     */
+    suspend fun undo() = run {
+        val label = try {
+            core.undo()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            val refused = e.toUserError()
+            // The core refuses after another program's or a sync's change, and at an import or a history delete.
+            if (refused.kind != UNDO_BLOCKED && refused.kind != NOTHING_TO_UNDO && !refused.message.startsWith("Not undone")) throw e
+            notice = refused.message
+            return@run
         }
-        return label
+        // The core labels an undone review "Answer" (crates/core study.rs); the card on screen again says what it did.
+        val card = if (label == "Answer") answered.removeLastOrNull() else null
+        answeredCount = answered.size
+        notice = if (label == "Answer") null else "Undone: $label."
+        next(card)
     }
 
     /** Suspends or buries the shown card and moves on. */

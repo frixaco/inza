@@ -38,6 +38,8 @@ import dev.inza.app.core.UserError
 import dev.inza.app.core.userMessage
 import dev.inza.app.sync.SyncOutcome
 import dev.inza.app.sync.SyncStatus
+import dev.inza.app.ui.components.Badge
+import dev.inza.app.ui.components.BadgeKind
 import dev.inza.app.ui.components.Btn
 import dev.inza.app.ui.components.BtnKind
 import dev.inza.app.ui.components.BtnSize
@@ -49,7 +51,6 @@ import dev.inza.app.ui.components.DeckRow
 import dev.inza.app.ui.components.DialogPanel
 import dev.inza.app.ui.components.EmptyState
 import dev.inza.app.ui.components.ErrorText
-import dev.inza.app.ui.components.Led
 import dev.inza.app.ui.components.SettingRow
 import dev.inza.app.ui.components.Switch
 import dev.inza.app.ui.components.T
@@ -210,9 +211,10 @@ fun HomeContent(state: HomeState, actions: HomeActions, selected: String?) {
                         T(line.text, Type.small, if (line.warn) c.hardInk else c.ink3)
                     }
                     if (state.issues > 0) {
+                        // Conflicts and rejected changes (SYNC §8.5), so one that a sync brought is not missed.
                         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            Led(c.hard)
-                            T(count(state.issues, "sync issue") + " to settle", Type.small, c.hardInk)
+                            Badge(number(state.issues), BadgeKind.Warn)
+                            T(if (state.issues == 1) "sync issue to settle" else "sync issues to settle", Type.small, c.ink2)
                             Btn("Review", actions.issues, kind = BtnKind.Ghost, size = BtnSize.Sm)
                         }
                     }

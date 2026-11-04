@@ -104,7 +104,13 @@ fun StatsContent(stats: Stats, days: Int, onDays: (Int) -> Unit) {
             SectionHeading("Due ahead", "Learning and review cards due each day, from today.")
             Segmented(listOf(7 to "Week", 30 to "Month", 90 to "3 months"), days, onDays)
             Spacer(Modifier.height(12.dp))
-            Panel { Forecast(stats.forecast) }
+            Panel {
+                if (stats.forecast.all { it.learning + it.review == 0 }) {
+                    T("Nothing is due in the next ${stats.forecast.size} days.", Type.small, c.ink2, Modifier.padding(vertical = 14.dp))
+                } else {
+                    Forecast(stats.forecast)
+                }
+            }
             Spacer(Modifier.height(48.dp))
         }
     }

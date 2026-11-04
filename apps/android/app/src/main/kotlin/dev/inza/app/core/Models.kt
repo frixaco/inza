@@ -326,7 +326,12 @@ data class ImportChoices(
     val target: Target = Target(TargetChoice.Auto),
     /** Note → field → pick. */
     val conflicts: Map<String, Map<String, Pick>> = emptyMap(),
+    /** Note → a pick for every conflict of the note. */
+    @SerialName("note_conflicts") val noteConflicts: Map<String, Pick> = emptyMap(),
+    /** A pick for every conflict at once. */
+    @SerialName("all_conflicts") val allConflicts: Pick? = null,
     val missing: Map<String, MissingChoice> = emptyMap(),
+    @SerialName("all_missing") val allMissing: MissingChoice? = null,
     /** Added note IDs whose possible rename the learner rejects. */
     @SerialName("rejected_renames") val rejectedRenames: Set<String> = emptySet(),
     /** Note → old variant → new variant. */
@@ -339,8 +344,13 @@ data class ImportChoices(
     fun pick(note: String, field: String, pick: Pick) =
         copy(conflicts = conflicts + (note to (conflicts[note].orEmpty() + (field to pick))))
 
-    fun pickAll(notes: List<NoteUpdate>, pick: Pick) =
-        copy(conflicts = notes.associate { n -> n.noteId to n.conflicts.associate { it.field to pick } })
+    /** One pick for every conflict of [note]; it replaces the note's picks per field. */
+    fun pickNote(note: String, pick: Pick) = copy(conflicts = conflicts - note, noteConflicts = noteConflicts + (note to pick))
+
+    /** One pick for every conflict; it replaces every other pick. */
+    fun pickAll(pick: Pick) = copy(conflicts = emptyMap(), noteConflicts = emptyMap(), allConflicts = pick)
+
+    fun missingAll(choice: MissingChoice) = copy(missing = emptyMap(), allMissing = choice)
 
     fun toJson(): String = AppJson.encodeToString(serializer(), this)
 }
@@ -383,7 +393,13 @@ data class CardRow(
     val lapses: Int = 0,
     val suspended: Boolean = false,
     val buried: Boolean = false,
+    val status: RecordStatus = RecordStatus.Live,
+    val position: Int = 0,
 )
+
+/** A card of a note (`CardRecordView`). */
+@Serializable
+data class NoteCard(val id: String, val variant: String = "", val suspended: Boolean = false, val status: RecordStatus = RecordStatus.Live)
 
 /** Matches of a search per state filter ([all]: no filter). */
 @Serializable
@@ -461,11 +477,19 @@ data class Conflict(
     val open: Boolean = true,
 )
 
-/** One side of a conflict field: the server's value or the other device's. */
-enum class ConflictSide(val wire: String) { Current("current"), Proposed("proposed") }
+/** The learner's choice for one conflict field (`FieldChoice`): the server's value, the other device's, or a new one. */
+sealed interface FieldChoice {
+    data object Current : FieldChoice
 
+    data object Proposed : FieldChoice
+
+    /** A value in the field's shape; null removes it. */
+    data class Value(val value: JsonElement) : FieldChoice
+}
+
+/** An event the server refused (SYNC_DESIGN §9.5): its server `seq` and the reason. */
 @Serializable
-data class Rejection(val kind: Int = 0, val reason: String = "")
+data class Rejection(val seq: Long = 0, val reason: String = "")
 
 @Serializable
 data class SyncIssues(val rejected: List<Rejection> = emptyList(), val conflicts: List<Conflict> = emptyList())

@@ -173,8 +173,30 @@ class Core(
 
     suspend fun unbury(ids: List<String>) = write("unbury") { op("unbury", cards(ids)) }
 
-    /** Makes the cards new again; their review history stays. */
-    suspend fun forget(ids: List<String>) = write("forget") { op("forget", cards(ids)) }
+    /** Makes the cards new again; their review history stays. [resetCounts] also zeroes their review and lapse counts. */
+    suspend fun forget(ids: List<String>, resetCounts: Boolean = false) = write("forget") {
+        op("forget", JsonObject(cards(ids) + ("reset_counts" to JsonPrimitive(resetCounts))))
+    }
+
+    /** Makes the cards due in [minDays]..[maxDays] days (0 is today); [resetInterval] also sets the interval to that delay. */
+    suspend fun setDue(ids: List<String>, minDays: Int, maxDays: Int, resetInterval: Boolean) = write("setDue") {
+        op("set_due", JsonObject(cards(ids) + ("spec" to buildJsonObject {
+            put("min_days", minDays)
+            put("max_days", maxDays)
+            put("reset_interval", resetInterval)
+        })))
+    }
+
+    /** Gives new cards the positions [start], [start] + [step], … (0-based), shuffled when [randomize]. */
+    suspend fun reposition(ids: List<String>, start: Int, step: Int, randomize: Boolean, shiftExisting: Boolean) = write("reposition") {
+        op("reposition", JsonObject(cards(ids) + ("spec" to buildJsonObject {
+            put("start", start)
+            put("step", step)
+            put("randomize", randomize)
+            put("seed", kotlin.random.Random.nextLong(0, 1L shl 32))
+            put("shift_existing", shiftExisting)
+        })))
+    }
 
     // ── Notes and browsing ─────────────────────────────────────────────
 
@@ -194,6 +216,16 @@ class Core(
     }
 
     suspend fun deleteNote(key: String) = write("deleteNote") { op("delete_note", buildJsonObject { put("key", key) }) }
+
+    /** Moves the note to the archive: its cards keep their history and leave study (DECK_DESIGN §11 Cards). */
+    suspend fun archiveNote(key: String) = write("archiveNote") { op("archive_note", buildJsonObject { put("key", key) }) }
+
+    suspend fun restoreNote(key: String) = write("restoreNote") { op("restore_note", buildJsonObject { put("key", key) }) }
+
+    /** The note's cards, in card order. */
+    suspend fun noteCards(key: String): List<NoteCard> = read("noteCards") {
+        decode(ListSerializer(NoteCard.serializer()), op("note_cards", buildJsonObject { put("key", key) }))
+    }
 
     suspend fun stats(deck: String?, days: Int): Stats = read("stats") {
         val args = AppJson.parseToJsonElement(filter(deck)).let { buildJsonObject { put("filter", it); put("days", days) } }
@@ -225,12 +257,23 @@ class Core(
 
     suspend fun issues(): SyncIssues = read("issues") { decode(SyncIssues.serializer(), op("issues")) }
 
-    /** Keeps one side of each field; [restore] brings back a deleted record with its edit. */
-    suspend fun resolveConflict(conflict: Conflict, choices: Map<Int, ConflictSide>, restore: Boolean = false) = write("resolveConflict") {
+    /** Settles each field as chosen (SYNC_DESIGN §6.2); [restore] brings back a deleted record with its edit. */
+    suspend fun resolveConflict(conflict: Conflict, choices: Map<Int, FieldChoice>, restore: Boolean = false) = write("resolveConflict") {
         op("resolve_conflict", buildJsonObject {
             put("id", conflict.id)
             putJsonObject("choices") {
-                for ((field, side) in choices) putJsonObject(field.toString()) { put("choice", side.wire) }
+                for ((field, choice) in choices) {
+                    putJsonObject(field.toString()) {
+                        when (choice) {
+                            FieldChoice.Current -> put("choice", "current")
+                            FieldChoice.Proposed -> put("choice", "proposed")
+                            is FieldChoice.Value -> {
+                                put("choice", "value")
+                                put("value", choice.value)
+                            }
+                        }
+                    }
+                }
             }
             put("restore", restore)
         })
