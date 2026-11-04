@@ -393,7 +393,13 @@ data class CardRow(
     val lapses: Int = 0,
     val suspended: Boolean = false,
     val buried: Boolean = false,
+    val status: RecordStatus = RecordStatus.Live,
+    val position: Int = 0,
 )
+
+/** A card of a note (`CardRecordView`). */
+@Serializable
+data class NoteCard(val id: String, val variant: String = "", val suspended: Boolean = false, val status: RecordStatus = RecordStatus.Live)
 
 /** Matches of a search per state filter ([all]: no filter). */
 @Serializable

@@ -5,7 +5,9 @@ import dev.inza.app.core.Grade
 import dev.inza.app.core.ImportChoices
 import dev.inza.app.core.Pick
 import dev.inza.app.core.QueueKind
+import dev.inza.app.core.RecordStatus
 import dev.inza.app.core.SearchQuery
+import dev.inza.app.core.StateFilter
 import dev.inza.app.core.TargetChoice
 import dev.inza.app.core.TargetMode
 import dev.inza.app.core.toUserError
@@ -117,6 +119,32 @@ class CoreTest {
         assertEquals(mapOf("answer" to Pick.Package, "prompt" to Pick.Learner), picks(note.pick(key.substringAfter(':'), "answer", Pick.Package)))
         // A wider pick made later replaces the narrower ones.
         assertEquals(mapOf("answer" to Pick.Package, "prompt" to Pick.Package), picks(note.pickAll(Pick.Package)))
+    }
+
+    /** Browse's actions on marked cards reach the core: set due date, reposition, forget, and archive with restore. */
+    @Test
+    fun markedCardActionsChangeTheCards() = runBlocking<Unit> {
+        val deckId = importSample()
+        fun rows(state: StateFilter? = null) = runBlocking { core.search(SearchQuery(deck = deckId, state = state)).rows }
+        val new = rows(StateFilter.New).take(2).map { it.cardId }
+
+        core.reposition(new, start = 900, step = 10, randomize = false, shiftExisting = false)
+        assertEquals(listOf(900, 910), rows().filter { it.cardId in new }.map { it.position }.sorted())
+
+        core.setDue(new, 0, 0, resetInterval = false)
+        assertEquals(new.toSet(), rows(StateFilter.Review).map { it.cardId }.toSet())
+        assertEquals("due today", new.size, core.queue(deckId).counts.review)
+
+        core.forget(new, resetCounts = true)
+        assertTrue(rows(StateFilter.Review).isEmpty())
+
+        val key = rows().first { it.cardId == new[0] }.noteKey
+        core.archiveNote(key)
+        assertEquals(RecordStatus.Archived, core.note(key).status)
+        assertTrue(rows().none { it.noteKey == key })
+        core.restoreNote(key)
+        assertEquals(RecordStatus.Live, core.note(key).status)
+        assertTrue(core.noteCards(key).isNotEmpty() && core.noteCards(key).all { it.status == RecordStatus.Live })
     }
 
     @Test

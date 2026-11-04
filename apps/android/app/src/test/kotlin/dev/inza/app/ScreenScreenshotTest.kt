@@ -245,7 +245,11 @@ class PhoneScreenScreenshotTest {
     @Test fun importPreview() = capture(compose, "phone_import") { ImportPreviewContent(preview, ImportChoices(), {}, {}) }
 
     @Test fun browse() = capture(compose, "phone_browse") {
-        BrowseList("", {}, 0, {}, listOf(4, 1, 1, 1, 1), rows.size, rows::getOrNull, null, null, { _, _ -> })
+        BrowseList("", {}, 0, {}, listOf(4, 1, 1, 1, 1, 0), rows.size, rows::getOrNull, null, null, { _, _ -> })
+    }
+
+    @Test fun browseSelecting() = capture(compose, "phone_browse_select") {
+        BrowseList("", {}, 0, {}, listOf(4, 1, 1, 1, 1, 0), rows.size, rows::getOrNull, null, null, { _, _ -> }, marked = setOf("c2", "c3"))
     }
 
     @Test fun stats() = capture(compose, "phone_stats") { StatsContent(stats, 30) {} }
