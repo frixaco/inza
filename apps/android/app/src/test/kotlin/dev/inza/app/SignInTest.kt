@@ -13,6 +13,7 @@ import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertThrows
+import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -105,6 +106,105 @@ class SignInTest {
         assertThrows(IOException::class.java) { runBlocking { signIn.accessToken() } }
         server.shutdown()
         assertThrows(IOException::class.java) { runBlocking { signIn.accessToken() } }
+    }
+
+    /**
+     * The issuer names any `expires_in` it likes. A fraction, a huge or an
+     * infinite number did not decode as a whole number, so a renewal "had
+     * no token" and the learner had to sign in again; a huge whole number
+     * overflowed the expiry. It is now kept to 0 s … 1 day, and a value
+     * that is not a number means no known expiry.
+     */
+    @Test
+    fun aHostileExpiresInKeepsTheSignIn() = runBlocking<Unit> {
+        val endpoint = server.url("/token").toString()
+        val day = 86_400_000L
+        for ((ttl, expect) in listOf("-1e400" to 0L, "-5" to 0L, "1e300" to day, "9223372036854775807" to day, "2.5" to 2_000L, "\"soon\"" to null)) {
+            account.storeTokens(Tokens("old", expiresInSecs = 0, refreshToken = "r1"), account = "acct-7", tokenEndpoint = endpoint)
+            server.enqueue(json("""{"access_token": "new", "refresh_token": "r2", "expires_in": $ttl}"""))
+            val before = System.currentTimeMillis()
+            assertEquals("expires_in $ttl", "new", signIn.accessToken())
+            server.takeRequest()
+            assertEquals("expires_in $ttl", "acct-7", account.session.value?.account)
+            val left = account.session.value?.expiresAtMs?.let { it - before }
+            if (expect == null) assertNull("expires_in $ttl", left) else assertEquals("expires_in $ttl", expect.toDouble(), left!!.toDouble(), 2_000.0)
+        }
+    }
+
+    /**
+     * An http:// server on the network was saved, then every sign-in and
+     * sync failed with "the connection failed" (the network security
+     * config refuses cleartext there, else the tokens went in the clear).
+     * Now the address is refused when it is saved, with what to write.
+     */
+    @Test
+    fun anHttpServerIsOnlyThisMachineOrTheEmulatorsHost() {
+        val refused = account.setServerUrl("http://inza.example.com").exceptionOrNull()?.message
+        assertEquals("Use https:// for this server. Inza sends your sign-in only over an encrypted connection.", refused)
+        assertEquals(base, account.serverUrl)
+        for (ok in listOf("https://inza.example.com", "http://10.0.2.2:8080", "http://localhost:18530", "http://127.0.0.1:1")) {
+            assertEquals(ok, account.setServerUrl(ok).getOrNull())
+        }
+        assertTrue(account.setServerUrl("ftp://inza.example.com").isFailure)
+    }
+
+    /** A browser sign-in against [issuer]'s metadata [meta] (the issuer's own path on the mock server). */
+    private fun browserIssuer(meta: (issuer: String) -> String): Pair<SignIn, String> {
+        val issuer = "$base/issuer"
+        server.enqueue(json("""{"resource": "$base", "authorization_servers": ["$issuer"]}"""))
+        server.enqueue(json(meta(issuer)))
+        return SignIn(account, OkHttpClient(), clientId = "cid") to issuer
+    }
+
+    /**
+     * RFC 8414 §3.3: the metadata names the issuer it came from. Metadata
+     * that names another issuer (a mix-up, or a hostile host) sent the
+     * learner to its sign-in page and the code to its token endpoint.
+     */
+    @Test
+    fun issuerMetadataOfAnotherIssuerIsRefused() {
+        val (evil, issuer) = browserIssuer {
+            """{"issuer": "https://evil.example.com", "authorization_endpoint": "https://evil.example.com/authorize", "token_endpoint": "https://evil.example.com/token"}"""
+        }
+        assertEquals("$issuer sent the sign-in details of https://evil.example.com.", failure { evil.begin("") })
+        assertNull(account.pendingSignIn)
+
+        // The same issuer with a trailing slash.
+        val (same, _) = browserIssuer { """{"issuer": "$it/", "authorization_endpoint": "https://auth.example.com/authorize", "token_endpoint": "$it/token"}""" }
+        val started = runBlocking { same.begin("") }
+        assertTrue("$started", started is SignIn.Started.OpenBrowser)
+    }
+
+    /** The issuer names the page the browser opens: only a web page, never an app's link (`intent:`) or a file. */
+    @Test
+    fun onlyAWebPageOpensForSignIn() {
+        for (page in listOf("intent://evil#Intent;scheme=x;end", "file:///sdcard/a.html", "javascript:alert(1)", "dev.inza.app://oauth/callback?code=x")) {
+            val (signIn, issuer) = browserIssuer { """{"issuer": "$it", "authorization_endpoint": "$page", "token_endpoint": "$it/token"}""" }
+            assertEquals(page, "$issuer offers no browser sign-in.", failure { signIn.begin("") })
+        }
+        val (signIn, issuer) = browserIssuer { """{"issuer": "$it", "authorization_endpoint": "https://auth.example.com/a", "token_endpoint": "file:///token"}""" }
+        assertEquals("$issuer names no token endpoint.", failure { signIn.begin("") })
+    }
+
+    /**
+     * Any app or web page can open `dev.inza.app://oauth/callback`. Only
+     * the answer with this sign-in's state counts: another one (here with
+     * an error) no longer ends the sign-in that waits in the browser.
+     */
+    @Test
+    fun aRedirectWithAnotherStateDoesNotEndTheSignIn() = runBlocking<Unit> {
+        val (signIn, issuer) = browserIssuer { """{"issuer": "$it", "authorization_endpoint": "$it/authorize", "token_endpoint": "$it/token"}""" }
+        val url = (signIn.begin("") as SignIn.Started.OpenBrowser).url
+        val state = url.getQueryParameter("state")!!
+        val forged = android.net.Uri.parse("${SignIn.REDIRECT_URI}?error=access_denied&state=forged")
+        assertEquals("The sign-in did not match. Try again.", failure { signIn.complete(forged) })
+
+        server.enqueue(json("""{"access_token": "t1", "expires_in": 3600}"""))
+        server.enqueue(json("""{"account": "acct-7"}"""))
+        assertEquals("acct-7", signIn.complete(android.net.Uri.parse("${SignIn.REDIRECT_URI}?code=c1&state=$state")))
+        server.takeRequest()
+        server.takeRequest()
+        assertEquals("$issuer/token".removePrefix(base), server.takeRequest().path)
     }
 
     /**
