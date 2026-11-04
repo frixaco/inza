@@ -76,7 +76,7 @@ impl From<inza_core::Error> for Error {
             E::Sqlite(sq) | E::Sync(inza_core::sync::Error::Sqlite(sq)) => return storage(&sq),
             // The core prefixes these for logs; the CLI shows the plain
             // sentence.
-            E::NotFound(s) => return Error::new("not_found", format!("not found: {s}")),
+            E::NotFound(s) => return not_found(&s),
             E::Invalid(s) => return Error::new("invalid", s),
             E::Decode(_) => "decode",
             E::Sync(_) => "sync",
@@ -94,6 +94,21 @@ impl From<inza_core::sync::Error> for Error {
     fn from(e: inza_core::sync::Error) -> Error {
         inza_core::Error::from(e).into()
     }
+}
+
+/// `not found: <what>`, with the command that lists what exists.
+fn not_found(what: &str) -> Error {
+    let hint = match what.split_once(' ').map(|(kind, _)| kind) {
+        Some("deck") => "; `inza deck list` lists the decks",
+        Some("note") => {
+            "; `inza note list DECK` lists a deck's notes (a note key is `<deck>:<note>`)"
+        }
+        Some("card") => {
+            "; `inza card list` lists the cards (a card ID is `<deck>:<note>:<variant>`, and the forward card's ends in `:`)"
+        }
+        _ => "",
+    };
+    Error::new("not_found", format!("not found: {what}{hint}"))
 }
 
 /// A local store error, with what to do for the ones a person can fix.

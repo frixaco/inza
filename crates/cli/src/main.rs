@@ -34,23 +34,47 @@ use crate::output::{Ansi, Out, print_json, stderr_line};
 use crate::profile::Profile;
 
 fn main() -> ExitCode {
-    let cli = Cli::parse();
+    let cli = match Cli::try_parse() {
+        Ok(cli) => cli,
+        // With --json, arguments that do not parse are a `usage` error in
+        // JSON too; the exit status stays 2.
+        Err(e) if e.use_stderr() && json_asked() => {
+            let message = e.render().to_string();
+            let message = message.trim().trim_start_matches("error: ");
+            print_error(&Error::usage(message));
+            return ExitCode::from(2);
+        }
+        Err(e) => e.exit(),
+    };
     let json = cli.json;
     match run(cli) {
         Ok(code) => code,
         Err(e) => {
             if json {
-                #[derive(Serialize)]
-                struct Envelope<'a> {
-                    error: &'a Error,
-                }
-                print_json(&Envelope { error: &e });
+                print_error(&e);
             } else {
                 stderr_line(format_args!("{} {e}", Ansi::stderr().sgr("1;31", "error:")));
             }
             ExitCode::FAILURE
         }
     }
+}
+
+/// `--json` among the arguments that clap could not parse.
+fn json_asked() -> bool {
+    std::env::args_os()
+        .skip(1)
+        .take_while(|a| a != "--")
+        .any(|a| a == "--json")
+}
+
+/// `{"error": {...}}` on stdout.
+fn print_error(e: &Error) {
+    #[derive(Serialize)]
+    struct Envelope<'a> {
+        error: &'a Error,
+    }
+    print_json(&Envelope { error: e });
 }
 
 /// What a command needs: the output, and the profile, opened on first use

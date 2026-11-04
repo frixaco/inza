@@ -107,8 +107,13 @@ fn errors_are_json_on_stdout_with_a_kind() {
     assert!(o.stdout.is_empty());
     let err = String::from_utf8_lossy(&o.stderr);
     assert!(err.starts_with("error: not found: note me/none:x"), "{err}");
+    // A missing deck, note, or card names the command that lists them.
+    assert!(err.contains("inza note list"), "{err}");
+    let msg = e.err(&["card", "show", "me/d:x"], "not_found");
+    assert!(msg.contains("inza card list"), "{msg}");
 
-    // Arguments that do not parse exit 2.
+    // Arguments that do not parse exit 2; with --json, the error is JSON
+    // on stdout too, of kind `usage`.
     for args in [
         &["study", "--grade", "5"][..],
         &["stats", "--days", "0"],
@@ -116,7 +121,22 @@ fn errors_are_json_on_stdout_with_a_kind() {
         &["frobnicate"],
     ] {
         assert_eq!(e.run(args).status.code(), Some(2), "{args:?}");
+        let o = e.run(&[args, &["--json"]].concat());
+        assert_eq!(o.status.code(), Some(2), "{args:?}");
+        let v = json(&o);
+        assert_eq!(v["error"]["kind"], "usage", "{args:?}: {v}");
+        assert!(
+            !v["error"]["message"]
+                .as_str()
+                .unwrap()
+                .starts_with("error:"),
+            "{v}"
+        );
     }
+    // `--json` after `--` is a value, not the flag.
+    let o = e.run(&["note", "show", "--", "--json", "x"]);
+    assert_eq!(o.status.code(), Some(2));
+    assert!(o.stdout.is_empty());
 }
 
 #[test]
@@ -995,6 +1015,11 @@ fn help_shows_topics_and_commands() {
             .unwrap()
             .contains("Usage: inza deck import")
     );
+    // The JSON Schemas of DECK_DESIGN §11 (Authoring help) for editors.
+    let d = e.ok(&["deck", "schema", "deck"]);
+    assert_eq!(d["required"], serde_json::json!(["format", "id", "title"]));
+    let n = json(&e.run(&["deck", "schema", "notes"]));
+    assert!(n["$schema"].as_str().unwrap().contains("2020-12"), "{n}");
     let msg = e.err(&["help", "nonsense"], "usage");
     assert!(msg.contains("cloze"), "{msg}");
     // The help commands need no profile.
