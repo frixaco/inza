@@ -37,16 +37,28 @@ const val STORAGE_FULL = "storage_full"
 /** [UserError.kind] of an account database that is not a database or has malformed pages. */
 const val DAMAGED = "damaged"
 
-/** [UserError.kind] of an undo that the core refused: another connection changed the account after this one's last change. */
+/** [UserError.kind] of an undo that the core refused: another connection or a sync changed the account after this one's last change. */
 const val UNDO_BLOCKED = "undo_blocked"
 
+/** [UserError.kind] of an undo with nothing of this app's to take back. */
+const val NOTHING_TO_UNDO = "nothing_to_undo"
+
 private fun String.saysDiskFull() = lowercase().let { "disk is full" in it || "no space left" in it || "enospc" in it }
+
+/** The core's message as a sentence, without its kind: `invalid: not undone: …` → `Not undone: ….` */
+private fun sentence(message: String): String {
+    val text = message.removePrefix("invalid: ")
+    if (text.isEmpty()) return text
+    val s = text.replaceFirstChar { it.uppercaseChar() }
+    return if (s.last() in ".?!") s else "$s."
+}
 
 /** The core's own message (not the binding's debug text), or the platform's. */
 fun Throwable.toUserError(): UserError = when (this) {
     is InzaException.Failed -> {
         val parsed = runCatching { AppJson.decodeFromString(ErrorJson.serializer(), json) }.getOrNull()
         val message = parsed?.message?.ifBlank { null } ?: detail
+        val problems = parsed?.problems.orEmpty()
         // SQLite's text ("sqlite: database or disk is full") says nothing to the learner. It comes as
         // kind storage from the core and as kind sync from the event log under it (an import's commit).
         val sqlite = kind == "storage" || (kind == "sync" && "sqlite:" in message)
@@ -54,8 +66,10 @@ fun Throwable.toUserError(): UserError = when (this) {
             sqlite && message.saysDiskFull() -> UserError(STORAGE_FULL, DISK_FULL)
             sqlite && ("not a database" in message || "malformed" in message) ->
                 UserError(DAMAGED, "The account's database on this device is damaged.")
-            kind == UNDO_BLOCKED -> UserError(UNDO_BLOCKED, "Not undone: the account changed after your last change here.")
-            else -> UserError(kind, message, parsed?.problems.orEmpty())
+            kind == UNDO_BLOCKED -> UserError(UNDO_BLOCKED, sentence(message) + " Undo takes back only your own last change.")
+            // The message of a deck error is its problems again, one per line; they show as rows.
+            problems.isNotEmpty() -> UserError(kind, "${problems.size} ${if (problems.size == 1) "problem" else "problems"} with the deck format.", problems)
+            else -> UserError(kind, sentence(message))
         }
     }
     // A full disk while copying a package or media: not the network's fault.

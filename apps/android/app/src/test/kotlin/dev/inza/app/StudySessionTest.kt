@@ -7,7 +7,6 @@ import dev.inza.app.core.Core
 import dev.inza.app.core.DueCounts
 import dev.inza.app.core.Grade
 import dev.inza.app.core.ImportChoices
-import dev.inza.app.core.UNDO_BLOCKED
 import dev.inza.app.media.MediaRepository
 import dev.inza.app.media.Playback
 import dev.inza.app.ui.StudySession
@@ -104,7 +103,7 @@ class StudySessionTest {
     /**
      * Undo takes back only the screens' own change (`undo_own`). After a
      * commit on another connection, the session's undo changes nothing and
-     * says why, and both changes stay; `undo` took back the other change.
+     * the notice gives the core's reason; both changes stay.
      */
     @Test
     fun aWriteOnAnotherConnectionBlocksUndo() = runBlocking<Unit> {
@@ -112,17 +111,54 @@ class StudySessionTest {
         session.start()
         session.reveal()
         session.grade(Grade.Good)
-        assertTrue(session.canUndo)
+        assertEquals("Answer", session.undoLabel)
 
         AccountStore.open(File(dir, "inza.sqlite").absolutePath).use { store ->
             val other = Core(store)
             other.bury(listOf(other.next(deck).second!!.cardId))
         }
         val both = core.queue(deck).counts
-        assertNull(session.undo())
-        assertEquals(UNDO_BLOCKED, session.error?.kind)
-        assertFalse(session.canUndo)
+        session.undo()
+        assertNull(session.error)
+        assertEquals(
+            "Not undone: another program or a sync changed this account after your last change here. Undo takes back only your own last change.",
+            session.notice,
+        )
+        assertNull(session.undoLabel)
         assertEquals("the answer and the other connection's change stay", both, core.queue(deck).counts)
+    }
+
+    /** An undone answer shows its card again, unanswered, and says nothing more: the card is the message. */
+    @Test
+    fun undoingAnAnswerShowsItsCardAgain() = runBlocking<Unit> {
+        val (core, session, deck) = sessionOn(real)
+        session.start()
+        val first = (session.view as StudyView.Card).shown.cardId
+        val before = core.queue(deck).counts
+        session.reveal()
+        session.grade(Grade.Again)
+        assertEquals(1, session.answeredCount)
+
+        session.undo()
+        val shown = session.view as StudyView.Card
+        assertEquals(first, shown.shown.cardId)
+        assertFalse(shown.revealed)
+        assertEquals(0, session.answeredCount)
+        assertNull(session.notice)
+        assertEquals(before, core.queue(deck).counts)
+    }
+
+    /** Undo stops at an import (core round 9): the notice says why, and nothing is undone. */
+    @Test
+    fun undoRightAfterAnImportSaysItCannotBeUndone() = runBlocking<Unit> {
+        val (core, session, deck) = sessionOn(real)
+        session.start()
+        assertNull("the button is off", session.undoLabel)
+        val before = core.queue(deck).counts
+        session.undo()
+        assertNull(session.error)
+        assertEquals("Not undone: the last change (Import) cannot be undone; change or delete what it did instead.", session.notice)
+        assertEquals(before, core.queue(deck).counts)
     }
 
     @Test

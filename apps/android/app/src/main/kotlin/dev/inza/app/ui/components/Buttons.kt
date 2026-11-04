@@ -198,12 +198,12 @@ private fun Kbd(key: String, onSolid: Boolean = false) {
     }
 }
 
-/** The four grades, Good primary and wider (`.grades`). */
+/** The four grades, Good primary and wider (`.grades`); the [pressed] grade, being saved, stays filled. */
 @Composable
-fun GradeBar(intervals: Map<Grade, String>, onGrade: (Grade) -> Unit, modifier: Modifier = Modifier) {
+fun GradeBar(intervals: Map<Grade, String>, onGrade: (Grade) -> Unit, modifier: Modifier = Modifier, pressed: Grade? = null) {
     Row(modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         for (grade in Grade.entries) {
-            GradeButton(grade, intervals[grade], Modifier.weight(if (grade == Grade.Good) 1.4f else 1f)) { onGrade(grade) }
+            GradeButton(grade, intervals[grade], grade == pressed, Modifier.weight(if (grade == Grade.Good) 1.4f else 1f)) { onGrade(grade) }
         }
     }
 }
@@ -218,10 +218,10 @@ private fun tones(grade: Grade, c: InzaColors) = when (grade) {
 }
 
 @Composable
-private fun GradeButton(grade: Grade, interval: String?, modifier: Modifier, onClick: () -> Unit) {
+private fun GradeButton(grade: Grade, interval: String?, saving: Boolean, modifier: Modifier, onClick: () -> Unit) {
     val c = LocalInzaColors.current
     val interaction = remember { MutableInteractionSource() }
-    val pressed by interaction.collectIsPressedAsState()
+    val pressed = interaction.collectIsPressedAsState().value || saving
     val focused by interaction.collectIsFocusedAsState()
     val shape = RoundedCornerShape(InzaTokens.r3)
     val good = grade == Grade.Good

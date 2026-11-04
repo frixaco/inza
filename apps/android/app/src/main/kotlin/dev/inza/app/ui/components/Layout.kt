@@ -40,12 +40,15 @@ import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.compositeOver
 import androidx.compose.ui.layout.boundsInWindow
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
@@ -345,4 +348,23 @@ fun NoticeBar(text: String, action: Pair<String, () -> Unit>?, modifier: Modifie
 @Composable
 fun Led(color: Color) {
     Box(Modifier.size(6.dp).background(color, CircleShape))
+}
+
+/** `.notice--warn`: what the last action did besides the obvious (a leech, an undo), with Dismiss. */
+@Composable
+fun DismissibleNotice(text: String, onDismiss: () -> Unit, modifier: Modifier = Modifier) {
+    val c = LocalInzaColors.current
+    val shape = RoundedCornerShape(InzaTokens.r3)
+    Row(
+        modifier
+            .background(c.surface, shape)
+            .border(1.dp, c.hard.copy(alpha = 0.5f).compositeOver(c.line), shape)
+            .padding(start = 16.dp, end = 4.dp, top = 4.dp, bottom = 4.dp)
+            .semantics { liveRegion = LiveRegionMode.Polite },
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        T(text, Type.small, c.ink, Modifier.weight(1f).padding(vertical = 8.dp))
+        Btn("Dismiss", onDismiss, kind = BtnKind.Ghost, size = BtnSize.Sm)
+    }
 }

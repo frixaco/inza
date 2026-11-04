@@ -99,11 +99,20 @@ private fun Home(selected: String? = null, state: HomeState = homeState) = HomeC
 private val intervals = mapOf(Grade.Again to "1m", Grade.Hard to "6m", Grade.Good to "10m", Grade.Easy to "4d")
 
 @Composable
-private fun Study(view: StudyView, wide: Boolean, counts: DueCounts = DueCounts(18, 6, 83)) = StudyContent(
+private fun Study(
+    view: StudyView,
+    wide: Boolean,
+    counts: DueCounts = DueCounts(18, 6, 83),
+    notice: String? = null,
+    pressed: Grade? = null,
+) = StudyContent(
     title = "Kaishi 1.5k",
     view = view,
     counts = counts,
-    canUndo = true,
+    answered = 37,
+    undoLabel = "Answer",
+    notice = notice,
+    pressed = pressed,
     error = null,
     cardState = CardViewState(),
     hooks = testHooks,
@@ -221,6 +230,11 @@ class PhoneScreenScreenshotTest {
     @Test fun studyFront() = capture(compose, "phone_study_front") { Study(card(Side.Front), wide = false) }
 
     @Test fun studyBack() = capture(compose, "phone_study_back") { Study(card(Side.Back), wide = false) }
+
+    /** A leech after the last answer, and the grade being saved, pressed. */
+    @Test fun studyBackLeech() = capture(compose, "phone_study_back_leech") {
+        Study(card(Side.Back), wide = false, notice = "That card is a leech: it was tagged leech. Rewriting it often helps.", pressed = Grade.Hard)
+    }
 
     @Test fun studyWaiting() = capture(compose, "phone_study_waiting") {
         Study(StudyView.Waiting(System.currentTimeMillis() + 7 * 60_000), wide = false, counts = DueCounts(0, 0, 0))

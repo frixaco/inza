@@ -41,6 +41,17 @@ import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
+import androidx.compose.foundation.text.BasicText
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.withStyle
+import androidx.compose.ui.unit.em
+import androidx.compose.ui.unit.sp
+import dev.inza.app.ui.components.DismissibleNotice
+import dev.inza.app.ui.components.Meter
 import dev.inza.app.core.CoreTypedComparer
 import dev.inza.app.core.DueCounts
 import dev.inza.app.core.Grade
@@ -100,10 +111,11 @@ fun StudyScreen(ctx: ScreenContext, deckId: String, title: String, onBack: (() -
 
     val actions = StudyActions(
         reveal = { scope.launch { session.reveal() } },
-        grade = { g -> scope.launch { session.grade(g)?.let(ctx::notify) } },
-        undo = { scope.launch { session.undo()?.let { ctx.notify("Undid: $it") } } },
+        grade = { g -> scope.launch { session.grade(g) } },
+        undo = { scope.launch { session.undo() } },
         replay = session::replay,
         menu = { menu = true },
+        dismissNotice = session::dismissNotice,
     )
     val shown = (session.view as? StudyView.Card)?.shown
     val hooks = remember(shown, revision) {
@@ -118,7 +130,10 @@ fun StudyScreen(ctx: ScreenContext, deckId: String, title: String, onBack: (() -
         title = title,
         view = session.view,
         counts = session.counts,
-        canUndo = session.canUndo,
+        answered = session.answeredCount,
+        undoLabel = session.undoLabel,
+        notice = session.notice,
+        pressed = session.pressed,
         error = session.error,
         cardState = session.cardState,
         hooks = hooks,
@@ -146,7 +161,11 @@ class StudyActions(
     val undo: () -> Unit = {},
     val replay: () -> Unit = {},
     val menu: () -> Unit = {},
+    val dismissNotice: () -> Unit = {},
 )
+
+/** The undo button for a core undo label: `Answer` → `Undo answer`. */
+fun undoText(label: String): String = "Undo " + label.replaceFirstChar { it.lowercaseChar() }
 
 /**
  * The study keys (a hardware keyboard): Space or Enter shows the answer,
@@ -197,7 +216,10 @@ fun StudyContent(
     title: String,
     view: StudyView,
     counts: DueCounts,
-    canUndo: Boolean,
+    answered: Int,
+    undoLabel: String?,
+    notice: String?,
+    pressed: Grade?,
     error: UserError?,
     cardState: CardViewState,
     hooks: CardViewHooks,
@@ -210,33 +232,35 @@ fun StudyContent(
     val maxCard = if (wide) 760.dp else 640.dp
     val card = view as? StudyView.Card
     Column(modifier.fillMaxSize().imePadding().testTag("study")) {
-        TopBar(title, onBack, backLabel = "Decks") {
+        // On a phone, the card's bar names the deck and the top bar keeps its room for the tools.
+        TopBar(title.takeIf { wide || card == null }, onBack, backLabel = "Decks") {
             if (card?.shown?.card?.autoplay?.isNotEmpty() == true) Btn("Replay", actions.replay, kind = BtnKind.Ghost, size = BtnSize.Sm, shortcut = "R")
-            Btn("Undo", actions.undo, kind = BtnKind.Ghost, size = BtnSize.Sm, enabled = canUndo, shortcut = "Z")
+            Btn(undoLabel?.let(::undoText) ?: "Undo", actions.undo, kind = BtnKind.Ghost, size = BtnSize.Sm, enabled = undoLabel != null, shortcut = "Z")
             if (card != null) Btn("More", actions.menu, kind = BtnKind.Ghost, size = BtnSize.Sm)
         }
-        Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp), horizontalArrangement = Arrangement.Center) {
-            val current = when (card?.kind) {
-                QueueKind.New -> 0
-                QueueKind.Learning, QueueKind.InterdayLearning -> 1
-                QueueKind.Review -> 2
-                null -> -1
-            }
-            CountsRow(counts, cell = 64.dp, fontSize = 20, current = current)
+        val current = when (card?.kind) {
+            QueueKind.New -> 0
+            QueueKind.Learning, QueueKind.InterdayLearning -> 1
+            QueueKind.Review -> 2
+            null -> -1
         }
+        if (card != null) SessionBar(answered, counts, current, Modifier.widthIn(max = maxCard + 32.dp).fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp).align(Alignment.CenterHorizontally))
         if (error != null) ErrorText(error, Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp))
+        if (notice != null) {
+            DismissibleNotice(notice, actions.dismissNotice, Modifier.widthIn(max = maxCard + 32.dp).fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp).align(Alignment.CenterHorizontally))
+        }
         Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.TopCenter) {
             when (view) {
                 StudyView.Loading -> {}
                 StudyView.Done -> EmptyState(
                     "Done for today",
-                    "Every card due in this deck today is studied. New reviews come tomorrow.",
-                    action = onBack?.let { back -> { Btn("Back to decks", back) } },
+                    sessionLine(answered) + "Every card due in this deck today is studied. New reviews come tomorrow.",
+                    action = onBack?.let { back -> { Btn("Back to decks", back, kind = BtnKind.Solid) } },
                 )
                 is StudyView.Waiting -> EmptyState(
                     "Learning cards come back ${inLabel(view.atMs, rememberClock())}",
-                    "They show here by themselves. Nothing else is due in this deck today.",
-                    action = onBack?.let { back -> { Btn("Back to decks", back) } },
+                    sessionLine(answered) + "They show here by themselves. Nothing else is due in this deck today.",
+                    action = onBack?.let { back -> { Btn("Back to decks", back, kind = BtnKind.Solid) } },
                 )
                 is StudyView.Card -> CardArea(view, cardState, hooks, maxCard)
             }
@@ -244,7 +268,7 @@ fun StudyContent(
         if (card != null) {
             Box(Modifier.fillMaxWidth().keepClearOfNotices().padding(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 12.dp), contentAlignment = Alignment.Center) {
                 if (card.revealed) {
-                    GradeBar(card.intervals, actions.grade, Modifier.widthIn(max = maxCard).testTag("grades"))
+                    GradeBar(card.intervals, actions.grade, Modifier.widthIn(max = maxCard).testTag("grades"), pressed = pressed)
                 } else {
                     Btn(
                         "Show answer",
@@ -257,6 +281,33 @@ fun StudyContent(
                 }
             }
         }
+    }
+}
+
+private fun sessionLine(answered: Int): String = if (answered == 0) "" else count(answered, "card") + " answered this session. "
+
+/**
+ * Answers so far of all the session will have, the cards left per queue
+ * with the current one marked, and the session meter (design system B.5, B.6).
+ */
+@Composable
+private fun SessionBar(answered: Int, counts: DueCounts, current: Int, modifier: Modifier) {
+    val c = LocalInzaColors.current
+    val all = answered + counts.total
+    Column(modifier, verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.Bottom) {
+            BasicText(
+                buildAnnotatedString {
+                    append(number(answered))
+                    withStyle(SpanStyle(fontSize = 16.sp, fontWeight = FontWeight.Normal, color = c.ink3)) { append(" / ${number(all)}") }
+                },
+                Modifier.weight(1f).semantics { contentDescription = "${count(answered, "card")} of ${number(all)} answered" },
+                style = Type.title.copy(fontWeight = FontWeight.SemiBold, letterSpacing = (-0.01).em, fontFeatureSettings = "tnum", color = c.ink),
+                maxLines = 1,
+            )
+            CountsRow(counts, cell = 64.dp, fontSize = 20, current = current)
+        }
+        Meter(if (all == 0) 0f else answered.toFloat() / all)
     }
 }
 
