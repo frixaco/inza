@@ -607,3 +607,25 @@ fn undo_after_an_import_says_it_stops_there(cx: &mut TestAppContext) {
     );
     assert_eq!(h.card().2, [0; 4]);
 }
+
+/// A card with a huge table (a 450 KB note holds 90 000 cells) froze the
+/// app: each frame laid out every cell, 2 s per frame and over 1 GB in a
+/// release build. The painter draws the first cells of a table and says
+/// how many it leaves out.
+#[gpui_kit::test]
+fn a_huge_table_draws_its_first_cells_and_says_so(cx: &mut TestAppContext) {
+    let cells = "<td>x".repeat(5000);
+    let wide = Pkg {
+        id: "test/wide",
+        title: "Wide",
+        notes: format!(
+            "notes:\n  - {{id: w, type: prompt_response, prompt: '<table><tr>{cells}</tr></table>', answer: a}}\n"
+        ),
+        ..Pkg::default()
+    };
+    let mut h = open_with(cx, &[wide]);
+    h.go(Route::Study(None));
+    assert!(h.drawn("table-cell 0"));
+    assert!(!h.drawn("table-cell 4999"));
+    assert!(h.drawn("table-cut"));
+}

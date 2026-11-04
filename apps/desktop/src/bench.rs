@@ -35,7 +35,7 @@ const DECKS: usize = 5;
 const HEAVY_DECK: &str = "bench/heavy";
 
 /// Heavy notes: (id, what it stresses).
-const HEAVY: [&str; 6] = ["deep", "math", "table", "matrix", "long", "image"];
+const HEAVY: [&str; 7] = ["deep", "math", "table", "matrix", "wide", "long", "image"];
 
 struct Report {
     rows: Vec<(String, String)>,
@@ -549,6 +549,8 @@ fn heavy_notes() -> String {
     let matrix = format!(
         "<math display=\"block\"><mrow><mo>(</mo><mtable>{mrows}</mtable><mo>)</mo></mrow></math>"
     );
+    // The most cells a note holds: 90 000 in one row (450 KB).
+    let wide = format!("<table><tr>{}</tr></table>", "<td>x".repeat(90_000));
     let long: String = (0..400)
         .map(|i| format!("<p>Paragraph {i} with <b>bold</b> and <i>italic</i> words, <ruby>漢字<rt>かんじ</rt></ruby> and more text.</p>"))
         .collect();
@@ -558,6 +560,7 @@ fn heavy_notes() -> String {
         ("math", math),
         ("table", table),
         ("matrix", matrix),
+        ("wide", wide),
         ("long", long),
     ] {
         out.push_str(&format!(
