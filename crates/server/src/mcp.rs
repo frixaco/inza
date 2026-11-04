@@ -7,8 +7,9 @@
 //!
 //! Authorization follows the MCP authorization spec: a request without a
 //! valid token gets HTTP 401 with `WWW-Authenticate: Bearer
-//! resource_metadata="…/.well-known/oauth-protected-resource/mcp"`, which
-//! names the authorization server (the OIDC issuer). The token's `aud` must
+//! resource_metadata="…/.well-known/oauth-protected-resource/mcp",
+//! scope="…"` (the scope only when `SCOPES_SUPPORTED` is set); the
+//! metadata names the authorization server (the OIDC issuer). The token's `aud` must
 //! be one of the configured audiences (set `AUDIENCE` to include
 //! `$PUBLIC_URL/mcp` for resource-bound tokens).
 

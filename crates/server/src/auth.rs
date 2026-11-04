@@ -288,9 +288,14 @@ impl AuthContext {
     }
 
     /// HTTP 401 with `WWW-Authenticate` (RFC 6750 §3, RFC 9728 §5.1)
-    /// naming `metadata_url`, or 503 when the keys are unavailable.
+    /// naming `metadata_url` and the scopes to request (MCP authorization,
+    /// Scope Selection Strategy), or 503 when the keys are unavailable.
     pub fn reject(&self, metadata_url: &str, err: Option<&AuthError>) -> Response {
         let mut v = format!("Bearer resource_metadata=\"{metadata_url}\"");
+        let scopes = &self.verifier.config().scopes_supported;
+        if !scopes.is_empty() {
+            v.push_str(&format!(", scope=\"{}\"", scopes.join(" ")));
+        }
         match err {
             None => {}
             Some(AuthError::Invalid(reason)) => {

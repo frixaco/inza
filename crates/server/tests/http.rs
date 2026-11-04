@@ -199,6 +199,8 @@ fn auth_rejections_and_metadata() {
         www.starts_with("Bearer ") && www.contains(&format!("resource_metadata=\"{prm}\"")),
         "{www}"
     );
+    // The scopes to request (MCP authorization spec, Scope Selection).
+    assert!(www.contains(", scope=\"sync\""), "{www}");
 
     // Garbage, expired, unsigned and HMAC tokens: on every route, in
     // `every_account_route_needs_a_valid_token`. Wrong audience:
