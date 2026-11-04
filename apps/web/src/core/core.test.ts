@@ -80,6 +80,12 @@ describe('failedStatus', () => {
     expect(failedStatus({ kind: 'sync', message: 'x', status: 503 }, prev).message).toContain('503')
   })
 
+  test('a rate limit says how long Inza waits', () => {
+    expect(failedStatus({ kind: 'sync', message: 'x', status: 429, retryAfterMs: 90_000 }, prev).message)
+      .toBe('This account sent too many requests. Inza tries again in 2m.')
+    expect(failedStatus({ kind: 'sync', message: 'x', status: 429 }, prev).message).toContain('tries again soon')
+  })
+
   test('keeps the last sync time and the unsent count', () => {
     const s = failedStatus({ kind: 'sync', message: 'x', status: 500 }, prev)
     expect([s.lastSync, s.unacked]).toEqual([123, 4])
