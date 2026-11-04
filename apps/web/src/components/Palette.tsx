@@ -37,7 +37,18 @@ export function Palette({ onClose, onUndo }: { onClose: () => void; onUndo: () =
       })
       if (live) setDecks(out)
     })().catch(() => {})
+    // A click on the list leaves focus on the page: Escape still closes,
+    // and Tab goes back to the search field.
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') onClose()
+      else if (e.key === 'Tab') {
+        e.preventDefault()
+        input.current?.focus()
+      }
+    }
+    window.addEventListener('keydown', onKey)
     return () => {
+      window.removeEventListener('keydown', onKey)
       live = false
       ;(last.current as HTMLElement | null)?.focus?.()
     }
@@ -102,6 +113,9 @@ export function Palette({ onClose, onUndo }: { onClose: () => void; onUndo: () =
               } else if (e.key === 'ArrowUp') {
                 e.preventDefault()
                 if (items.length) setSel((cur - 1 + items.length) % items.length)
+              } else if (e.key === 'Tab') {
+                // The search field is the dialog's only control: focus stays.
+                e.preventDefault()
               } else if (e.key === 'Escape') onClose()
               else if (e.key === 'Enter') items[cur]?.run()
               else if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {

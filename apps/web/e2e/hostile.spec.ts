@@ -53,3 +53,16 @@ test('the page refuses script that is not one of its own files (Content Security
   await page.goto('/settings')
   await expect(page.getByLabel('Account name')).toBeVisible()
 })
+
+test('the command palette keeps focus while open; Tab does not move behind it, and Escape closes it', async ({ browser }) => {
+  const { page } = await device(browser)
+  await page.keyboard.press('ControlOrMeta+k')
+  const dialog = page.getByRole('dialog', { name: 'Command palette' })
+  await expect(dialog).toBeVisible()
+  for (const key of ['Tab', 'Shift+Tab', 'Tab']) {
+    await page.keyboard.press(key)
+    expect(await page.evaluate(() => !!document.activeElement?.closest('.palette')), `focus after ${key}`).toBe(true)
+  }
+  await page.keyboard.press('Escape')
+  await expect(dialog).toBeHidden()
+})
