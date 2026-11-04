@@ -449,6 +449,35 @@ final class AppFlowTests: XCTestCase {
         await eventually("the access ends with the screen") { held == nil }
     }
 
+    /// A package with 3000 broken notes: the validator lists 3000
+    /// problems, and the sheet drew a row for each on the main thread.
+    /// It now lists the first 100 and says how many more there are.
+    func testThousandsOfProblemsListTheFirstHundred() async throws {
+        let package = try writeDeck(in: dir, id: "broken/many", title: "Broken", count: 3000) { i in "  - {id: n\(i), type: nope}\n" }
+        do {
+            _ = try prepareImport(path: package.path)
+            return XCTFail("a broken package was prepared")
+        } catch {
+            guard case let InzaError.Failed("deck", _, json) = error else { return XCTFail("\(error)") }
+            let all = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(json.utf8)) as? [String: Any])["problems"] as? [Any]
+            XCTAssertGreaterThanOrEqual(all?.count ?? 0, 3000)
+            let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
+            window.windowScene = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first
+            let root = UIViewController()
+            window.rootViewController = root
+            window.isHidden = false
+            defer { window.isHidden = true }
+            let start = Date()
+            ImportProblemsViewController.show(error, from: root)
+            let sheet = try XCTUnwrap((root.presentedViewController as? UINavigationController)?.topViewController)
+            sheet.view.layoutIfNeeded()
+            recordNumber("import problems, \(all?.count ?? 0): first draw", Date().timeIntervalSince(start) * 1000, "ms")
+            let rows = sheet.view.allSubviews.filter { $0.isAccessibilityElement && $0 is UIStackView }
+            XCTAssertEqual(rows.count, 100)
+            XCTAssertTrue(sheet.view.labels.contains { $0.text?.hasPrefix("… and \(((all?.count ?? 0) - 100).formatted()) more problems") == true })
+        }
+    }
+
     /// A re-import that drops 3000 notes. The preview drew a Keep/Remove
     /// row for each, and drew them all again after every choice: seconds
     /// on the main thread. Long lists now show their first 50 rows; the

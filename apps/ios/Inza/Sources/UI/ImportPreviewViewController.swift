@@ -6,7 +6,8 @@
 // separate), and a card map for each note type change. Long lists show
 // their first 50 rows; the choice for all covers the rest. Each choice
 // runs the preview again. Apply writes all of it in one transaction. A
-// package the validator refuses lists each problem in a row of its own.
+// package the validator refuses lists each problem (the first 100) in a row
+// of its own.
 
 import InzaCardView
 import UIKit
@@ -404,9 +405,9 @@ final class ScopedAccess: @unchecked Sendable {
 }
 
 /// Why a package was not imported. A package the validator refuses lists
-/// every problem in a row of its own: the place (file, note ID, field,
-/// line), what is wrong, and the corrected text (DECK §11 Validation).
-/// Other errors are an alert.
+/// each problem (the first 100) in a row of its own: the place (file,
+/// note ID, field, line), what is wrong, and the corrected text (DECK §11
+/// Validation). Other errors are an alert.
 final class ImportProblemsViewController: ScrollingFormViewController {
     private struct Report: Decodable { var problems: [Problem] }
 
@@ -449,8 +450,17 @@ final class ImportProblemsViewController: ScrollingFormViewController {
         let summary = label("The package has \(n.formatted()) problem\(n == 1 ? "" : "s"). Nothing was imported.", .body)
         summary.textColor = Palette.againInk
         column.addArrangedSubview(summary)
-        addSection(nil, problems.map(Self.row))
+        // A row each for thousands of problems held the main thread for
+        // minutes: the first ones; fixing them shows the next.
+        var rows = problems.prefix(Self.problemLimit).map(Self.row)
+        if problems.count > Self.problemLimit {
+            rows.append(label("… and \((problems.count - Self.problemLimit).formatted()) more problems. Fix these and import again to see the rest.", .small))
+        }
+        addSection(nil, rows)
     }
+
+    /// The most problems listed.
+    static let problemLimit = 100
 
     private static func row(_ p: Problem) -> UIView {
         var place = [p.file, p.noteId, p.field].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " · ")
