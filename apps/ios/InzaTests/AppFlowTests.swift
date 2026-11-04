@@ -430,8 +430,3 @@ final class AppFlowTests: XCTestCase {
         XCTAssertEqual(all, 7)
     }
 }
-
-private extension UIView {
-    /// The labels in this view and its subviews.
-    var labels: [UILabel] { ((self as? UILabel).map { [$0] } ?? []) + subviews.flatMap(\.labels) }
-}

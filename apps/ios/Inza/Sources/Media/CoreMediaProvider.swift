@@ -7,6 +7,7 @@
 
 import AVFoundation
 import AVKit
+import ImageIO
 import InzaCardView
 import UIKit
 
@@ -37,12 +38,51 @@ final class CoreMediaProvider: NSObject, CardMediaProvider {
 
     func loadImage(src: String, completion: @escaping @MainActor (UIImage?) -> Void) {
         Task {
-            if let data = await bytes(for: src), let image = UIImage(data: data) {
-                completion(image)
+            if let data = await bytes(for: src) {
+                // A file that does not decode (or is too large) keeps the
+                // placeholder; it does not wait for another copy.
+                completion(await Self.decode(data))
             } else if media[src] != nil {
                 waiting[src, default: []].append(completion)
             }
         }
+    }
+
+    /// The most pixels an image may have to be decoded: 50 megapixels,
+    /// more than a 48 MP phone photo. A file of 50 KB can claim 20 000 ×
+    /// 20 000 pixels (gigabytes once decoded); such an image stays a
+    /// placeholder, as on desktop.
+    nonisolated static let maxPixels = 50_000_000
+    /// The longest side of a decoded image. A card draws images at most
+    /// 640 pt wide (occlusion), so this is sharp at 3x.
+    nonisolated static let maxSide = 2048
+    /// Decodes run one at a time, off the main thread.
+    private nonisolated static let decoder = DispatchQueue(label: "app.inza.image-decode", qos: .userInitiated)
+
+    /// The image in `data`, decoded now (not when it first draws, on the
+    /// main thread) at most `maxSide` on its longest side. Nil when it
+    /// does not decode or has more than `maxPixels`; the header says so
+    /// before any pixel is decoded.
+    nonisolated static func decode(_ data: Data) async -> UIImage? {
+        await withCheckedContinuation { continuation in
+            decoder.async {
+                continuation.resume(returning: decodeNow(data))
+            }
+        }
+    }
+
+    private nonisolated static func decodeNow(_ data: Data) -> UIImage? {
+        guard let source = CGImageSourceCreateWithData(data as CFData, [kCGImageSourceShouldCache: false] as CFDictionary),
+              let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
+              let width = properties[kCGImagePropertyPixelWidth] as? Int, let height = properties[kCGImagePropertyPixelHeight] as? Int,
+              width > 0, height > 0, width <= maxPixels / height else { return nil }
+        let options: [CFString: Any] = [
+            kCGImageSourceCreateThumbnailFromImageAlways: true,
+            kCGImageSourceCreateThumbnailWithTransform: true,
+            kCGImageSourceShouldCacheImmediately: true,
+            kCGImageSourceThumbnailMaxPixelSize: maxSide,
+        ]
+        return CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary).map { UIImage(cgImage: $0) }
     }
 
     /// The bytes of `src`: local, else fetched from the server. nil while

@@ -1,9 +1,10 @@
-// Cards at the edge: very long and deeply nested HTML, a large table, deep
-// and long MathML, and odd Unicode (stacked combining marks, mixed
+// Cards at the edge: very long and deeply nested HTML, a large table, a
+// table of 1000-column spans, deep and long MathML, and odd Unicode (stacked combining marks, mixed
 // right-to-left text, ZWJ emoji, a bidi override, astral CJK, a 5000-letter
 // word). Each one goes through the real path (import, the core's card tree,
 // the painter) at the phone width and at the largest Dynamic Type size; it
-// must lay out in finite time with a finite size and never crash.
+// must lay out in finite time with a finite size and never crash. A table
+// of 20 000 cells and images that claim gigabytes of pixels are bounded.
 //
 // With TEST_RUNNER_INZA_STRESS_DIR set, the renders are written there as
 // PNG (<name>-<size>-<light|dark>.png) for a person to look at.
@@ -31,9 +32,12 @@ final class HeavyCardTests: XCTestCase {
         for i in 0..<30 { frac = "<mfrac><mrow>\(frac)</mrow><mn>\(i)</mn></mfrac>" }
         let deepMath = "<math display=\"block\">\(frac)</math>"
         let longMath = "<math display=\"block\"><mrow>" + String(repeating: "<mi>a</mi><mo>+</mo>", count: 600) + "<mn>1</mn></mrow></math>"
+        // The core cuts spans at 1000 grid columns: 1500 columns here.
+        let spans = "<table><tr>" + String(repeating: "<td colspan=\"1000\" rowspan=\"0\">x</td>", count: 500)
+            + String(repeating: "<tr><td>y</td>", count: 500) + "</table>"
         let roots = "<math>" + String(repeating: "<msqrt>", count: 25) + "<mi>y</mi>" + String(repeating: "</msqrt>", count: 25) + "</math>"
         return [("zalgo", zalgo), ("mixed-rtl", mixed), ("emoji", emoji), ("bidi-controls", bidi), ("astral", astral),
-                ("long-word", word), ("deep-html", deep), ("deep-list", deepList), ("long-html", long), ("big-table", table),
+                ("long-word", word), ("deep-html", deep), ("deep-list", deepList), ("long-html", long), ("big-table", table), ("wide-spans", spans),
                 ("deep-math", deepMath), ("long-math", longMath), ("nested-roots", roots)]
     }()
 
@@ -117,6 +121,103 @@ final class HeavyCardTests: XCTestCase {
             XCTAssertEqual(first, second)
             XCTAssertLessThan(again, max(0.02, measure / 10), "\(row.noteKey) measured everything again")
         }
+    }
+
+    /// A note of 100 KB holds 20 000 table cells. The painter made a view
+    /// for each (seconds on the main thread, and memory in proportion); a
+    /// card face now draws the first 2000 and says how many more there
+    /// are, as desktop does.
+    func testHugeTableDrawsItsFirstCells() async throws {
+        let dir = try temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let core = makeCore(in: dir)
+        let wide = "<table><tr>" + String(repeating: "<td>x", count: 20_000) + "</tr></table>"
+        let package = try writeDeck(in: dir, id: "stress/wide", title: "Wide", count: 1) { _ in
+            "  - id: wide\n    type: prompt_response\n    prompt: |\n        \(wide)\n    answer: A\n"
+        }
+        let deck = try await importDeck(at: package, into: core)
+        let rows = try await core.search(SearchQuery(deck: deck, limit: 1)).rows
+        let row = try XCTUnwrap(rows.first)
+        let shown = try await core.show(card: row.cardId, back: true)
+        let start = Date()
+        let view = CardView(frame: .zero)
+        view.show(shown.card)
+        let height = view.sizeThatFits(CGSize(width: 358, height: 0)).height
+        view.frame = CGRect(x: 0, y: 0, width: 358, height: height)
+        view.layoutIfNeeded()
+        let t = Date().timeIntervalSince(start)
+        recordNumber("heavy card wide (20 000 cells): build and layout", t * 1000, "ms")
+        let views = view.allSubviews
+        let grid = try XCTUnwrap(views.first { String(describing: type(of: $0)) == "TableGridView" })
+        XCTAssertEqual(grid.subviews.count, 2000)
+        let texts = views.compactMap { ($0 as? UILabel)?.text }
+        XCTAssertTrue(texts.contains("\(18_000.formatted()) more cells of this table are not shown."), "\(texts.suffix(3))")
+        XCTAssertLessThan(t, 5)
+    }
+
+    /// A black PNG of `w`×`h` pixels, 1 bit each: 20 000 × 20 000 is a
+    /// file of about 50 KB that decodes to 400 MB or more.
+    static func blackPNG(_ w: UInt32, _ h: UInt32) throws -> Data {
+        func be(_ v: UInt32) -> [UInt8] { withUnsafeBytes(of: v.bigEndian, Array.init) }
+        func crc32(_ bytes: [UInt8]) -> UInt32 {
+            var c: UInt32 = 0xFFFF_FFFF
+            for b in bytes {
+                c ^= UInt32(b)
+                for _ in 0..<8 { c = c & 1 == 1 ? (c >> 1) ^ 0xEDB8_8320 : c >> 1 }
+            }
+            return ~c
+        }
+        func chunk(_ type: String, _ body: [UInt8]) -> [UInt8] {
+            let typed = Array(type.utf8) + body
+            return be(UInt32(body.count)) + typed + be(crc32(typed))
+        }
+        // Each row: filter 0 and w/8 zero bytes. zlib: a header, raw
+        // deflate, and the Adler-32 of all zeros (a = 1, b = length).
+        let raw = Int(h) * (1 + (Int(w) + 7) / 8)
+        let deflated = try (Data(count: raw) as NSData).compressed(using: .zlib) as Data
+        let zlib = [0x78, 0x01] + [UInt8](deflated) + be(UInt32(raw % 65521) << 16 | 1)
+        let header = be(w) + be(h) + [1, 0, 0, 0, 0]
+        return Data([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A] + chunk("IHDR", header) + chunk("IDAT", zlib) + chunk("IEND", []))
+    }
+
+    /// A small file can claim a huge picture: a PNG of 50 KB with 20 000
+    /// × 20 000 pixels decodes to gigabytes, on the main thread when the
+    /// card draws. Such an image stays a placeholder; others decode at
+    /// most 2048 px on their longest side (the card draws them smaller).
+    func testTinyFileWithAHugePictureIsNotDecoded() async throws {
+        let dir = try temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let core = makeCore(in: dir)
+        let images = ["bomb": try Self.blackPNG(20_000, 20_000), "small": try Self.blackPNG(300, 200), "photo": try Self.blackPNG(8000, 6000)]
+        let package = try writeDeck(in: dir, id: "stress/images", title: "Images", count: 1,
+                                    assets: Dictionary(uniqueKeysWithValues: images.map { ("images/\($0.key).png", $0.value) })) { _ in
+            "  - id: pictures\n    type: prompt_response\n    prompt:\n      - html: Pictures\n        media:\n"
+                + images.keys.sorted().map { "          - {kind: image, src: assets/images/\($0).png, alt: \($0)}\n" }.joined()
+                + "    answer: A\n"
+        }
+        let deck = try await importDeck(at: package, into: core)
+        let rows = try await core.search(SearchQuery(deck: deck, limit: 1)).rows
+        let row = try XCTUnwrap(rows.first)
+        let shown = try await core.show(card: row.cardId, back: false)
+        XCTAssertEqual(Set(shown.media.keys), Set(images.keys.map { "assets/images/\($0).png" }))
+        for (src, info) in shown.media {
+            let bytes = await core.media(sha256: info.sha256)
+            XCTAssertNotNil(bytes, src)
+        }
+        let settings = isolatedSettings()
+        defer { settings.destroy() }
+        let provider = CoreMediaProvider(core: core, sync: SyncController(core: core, settings: settings))
+        provider.media = shown.media
+        var sizes: [String: CGSize] = [:]
+        for name in images.keys {
+            provider.loadImage(src: "assets/images/\(name).png") { image in
+                sizes[name] = image.map { CGSize(width: $0.size.width * $0.scale, height: $0.size.height * $0.scale) } ?? .zero
+            }
+        }
+        await eventually("every image answered") { sizes.count == 3 }
+        XCTAssertEqual(sizes["bomb"], .zero, "not decoded")
+        XCTAssertEqual(sizes["small"], CGSize(width: 300, height: 200))
+        XCTAssertEqual(sizes["photo"], CGSize(width: 2048, height: 1536))
     }
 
     /// The card at 358 pt (a 390 pt phone with 16 pt margins) and its

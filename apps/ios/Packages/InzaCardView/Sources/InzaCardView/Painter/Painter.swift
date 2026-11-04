@@ -329,9 +329,20 @@ final class Painter: InlineViewFactory {
             captionEnv.alignment = .center
             captionView = blocksColumn(table.caption, env: captionEnv, align: .center)
         }
-        let grid = TableGridView(columns: table.columns, caption: captionView)
+        // The cells this card may still draw; the rest are counted.
+        var rows: [(row: TableRow, cells: [TableCell])] = []
+        var cut = 0
+        var columns = 1
         for row in table.head + table.body + table.foot {
-            grid.addRow(row.cells.map { cell in
+            let shown = Array(row.cells.prefix(cellsLeft))
+            cellsLeft -= shown.count
+            cut += row.cells.count - shown.count
+            if !shown.isEmpty || cut == 0 { rows.append((row, shown)) }
+            for cell in shown { columns = max(columns, cell.column + max(1, cell.colspan)) }
+        }
+        let grid = TableGridView(columns: min(columns, max(1, table.columns)), caption: captionView)
+        for (row, cells) in rows {
+            grid.addRow(cells.map { cell in
                 var env = cellEnv.with(row.attrs).with(cell.attrs)
                 if cell.header {
                     env.weight = .bold
@@ -340,8 +351,24 @@ final class Painter: InlineViewFactory {
                 return (blocksColumn(cell.blocks, env: env, align: cell.header ? .center : .fill), cell)
             })
         }
-        return grid
+        guard cut > 0 else { return grid }
+        let column = ColumnView()
+        column.add(grid, align: .leading)
+        let note = UILabel()
+        note.text = cut == 1 ? "1 more cell of this table is not shown." : "\(cut.formatted()) more cells of this table are not shown."
+        note.font = CardFonts.ui(s(13), weight: 400)
+        note.textColor = Palette.ink3
+        note.numberOfLines = 0
+        column.add(note, spacing: s(8), align: .leading)
+        return column
     }
+
+    /// The most table cells one card draws. A note of 100 KB holds 20 000
+    /// cells, a view each: 1.4 s to lay out on a Mac's simulator, and
+    /// memory in proportion. Cells past it are left out with a line that
+    /// says how many, as on desktop.
+    static let maxCells = 2000
+    private var cellsLeft = Painter.maxCells
 
     private func unsupported(_ what: String) -> UIView {
         let label = UILabel()
