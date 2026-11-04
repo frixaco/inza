@@ -306,6 +306,122 @@ final class AppFlowTests: XCTestCase {
         XCTAssertEqual(saved["note"]?["answer"]?.editableHTML, "Theirs")
     }
 
+    /// The preview screen over `core`, laid out in a phone window; its
+    /// texts once the first preview is drawn.
+    private func previewTexts(_ package: PreparedPackage, wait: String) async throws -> (ImportPreviewViewController, UIWindow, [String]) {
+        let vc = ImportPreviewViewController(package: package) { _ in }
+        vc.core = core
+        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
+        window.windowScene = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first
+        window.rootViewController = UINavigationController(rootViewController: vc)
+        window.isHidden = false
+        await eventually(wait, timeout: 20) { vc.view.labels.contains { $0.text == wait } }
+        return (vc, window, vc.view.labels.compactMap(\.text))
+    }
+
+    /// Deck fields that the learner and the package both changed are
+    /// conflicts with the learner's version by default (DECK §11); each
+    /// conflict says what the last import had. Before, the app neither
+    /// showed them nor sent a choice, so the package title could not be
+    /// taken.
+    func testDeckFieldConflictShowsTheLastImportAndTakesThePackage() async throws {
+        try await core.renameDeck("example/kaishi", to: "My Japanese")
+        let copy = dir.appendingPathComponent("kaishi-title", isDirectory: true)
+        try FileManager.default.copyItem(at: try sampleDeckURL, to: copy)
+        let manifest = copy.appendingPathComponent("deck.yaml")
+        try String(contentsOf: manifest, encoding: .utf8).replacingOccurrences(of: "Kaishi 1.5k", with: "Kaishi 2k")
+            .write(to: manifest, atomically: true, encoding: .utf8)
+        let package = try prepareImport(path: copy.path)
+        var choices = ImportChoices()
+        choices.target = .update("example/kaishi")
+        let preview = try await core.previewImport(package, choices: choices)
+        let title = try XCTUnwrap(preview.deckConflicts.first)
+        XCTAssertEqual([title.field, title.chosen], ["title", "learner"])
+        XCTAssertEqual(title.base, .string("Kaishi 1.5k"))
+
+        // The titles differ, so the screen starts with a separate deck.
+        let (vc, window, _) = try await previewTexts(package, wait: "Imported as a separate deck.")
+        defer { window.isHidden = true }
+        let target = try XCTUnwrap(vc.view.allSubviews.compactMap { $0 as? UISegmentedControl }.first { $0.titleForSegment(at: 0) == "Update this deck" })
+        target.selectedSegmentIndex = 0
+        target.sendActions(for: .valueChanged)
+        await eventually("the deck conflict", timeout: 10) { vc.view.labels.contains { $0.text == "Last import: Kaishi 1.5k" } }
+        let texts = vc.view.labels.compactMap(\.text)
+        XCTAssertTrue(texts.contains("1 conflict") && texts.contains("My Japanese") && texts.contains("Kaishi 2k"), "\(texts)")
+
+        choices.deckConflicts["title"] = "package"
+        _ = try await core.applyImport(package, choices: choices)
+        let saved = try await deck("example/kaishi")
+        XCTAssertEqual(saved.title, "Kaishi 2k")
+    }
+
+    /// A note field conflict also says what the last import had.
+    func testNoteConflictShowsTheLastImport() async throws {
+        let key = "example/kaishi:oxygen"
+        let view = try await core.note(key: key)
+        var note = try XCTUnwrap(view["note"])
+        note["prompt"] = [["html": "Mine?"]]
+        try await core.editNote(key: key, note: note)
+        let package = try samplePackage(in: dir, replacing: oxygenLine, with: oxygenLine.replacingOccurrences(of: "Symbol for oxygen?", with: "Theirs?"))
+        let (_, window, texts) = try await previewTexts(package, wait: "Last import: Symbol for oxygen?")
+        defer { window.isHidden = true }
+        XCTAssertTrue(texts.contains("Mine?") && texts.contains("Theirs?"), "\(texts)")
+    }
+
+    /// Apply reads the asset files of the package again (the core streams
+    /// them into the store), so the package must stay readable until then.
+    /// A package from the document picker is readable only while its
+    /// security-scoped access lasts; the app ended it right after the
+    /// prepare. The preview now holds the access until it closes.
+    func testPreviewKeepsThePackageReadableUntilItCloses() async throws {
+        let copy = dir.appendingPathComponent("kaishi-gone", isDirectory: true)
+        try FileManager.default.copyItem(at: try sampleDeckURL, to: copy)
+        let gone = try prepareImport(path: copy.path)
+        try FileManager.default.removeItem(at: copy)
+        do {
+            // A new store: this one has the sample's media already.
+            _ = try await makeCore(in: dir, name: "fresh.sqlite").applyImport(gone, choices: ImportChoices())
+            XCTFail("applied without the package files")
+        } catch {}
+
+        final class Access {}
+        weak var held: Access?
+        do {
+            var access: Access? = Access()
+            held = access
+            let package = try prepareImport(path: try sampleDeckURL.path)
+            let vc = ImportPreviewViewController(package: package, holding: access) { _ in }
+            access = nil
+            vc.core = core
+            let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
+            window.windowScene = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first
+            window.rootViewController = UINavigationController(rootViewController: vc)
+            window.isHidden = false
+            await eventually("the preview") { vc.view.labels.contains { $0.text == "Changes" } }
+            XCTAssertNotNil(held, "the open screen holds the access")
+            window.isHidden = true
+            window.rootViewController = nil
+        }
+        await eventually("the access ends with the screen") { held == nil }
+    }
+
+    /// A re-import that drops 3000 notes. The preview drew a Keep/Remove
+    /// row for each, and drew them all again after every choice: seconds
+    /// on the main thread. Long lists now show their first 50 rows; the
+    /// choice for all of them covers the rest.
+    func testLongListsInThePreviewStayShort() async throws {
+        let deck = try await importDeck(at: try writeDeck(in: dir, id: "big/drop", title: "Drop", count: 3000), into: core)
+        XCTAssertEqual(deck, "big/drop")
+        let package = try prepareImport(path: try writeDeck(in: dir, id: "big/drop", title: "Drop", count: 0).path)
+        let start = Date()
+        let (vc, window, texts) = try await previewTexts(package, wait: "… and \(2950.formatted()) more")
+        defer { window.isHidden = true }
+        recordNumber("import preview, 3000 missing notes: first draw", Date().timeIntervalSince(start) * 1000, "ms")
+        XCTAssertTrue(texts.contains("\(3000.formatted()) notes"), "\(texts.prefix(20))")
+        let rows = vc.view.allSubviews.filter { $0 is UISegmentedControl }
+        XCTAssertLessThanOrEqual(rows.count, 60)
+    }
+
     /// A note type change lists the old and new cards; mapping the old
     /// forward card to the new cloze card moves its history there.
     func testTypeMapMovesTheHistoryToTheChosenCard() async throws {
