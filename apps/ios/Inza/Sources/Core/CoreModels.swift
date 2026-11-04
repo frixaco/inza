@@ -182,6 +182,10 @@ struct ImportPreview: Decodable {
     struct TypeChange: Decodable {
         var from: String
         var to: String
+        var oldCards: [String]
+        var newCards: [String]
+        /// Old variant → new variant (default: equal variant IDs).
+        var mapping: [String: String]
     }
 
     struct NoteUpdate: Decodable {
@@ -196,9 +200,11 @@ struct ImportPreview: Decodable {
         var mergeInvalid: Bool
 
         /// The import changes this note (an update with no change only
-        /// moves its position).
+        /// moves its position; a conflict that keeps the learner's version
+        /// changes nothing).
         var changes: Bool {
             !packageFields.isEmpty || !tagsAdded.isEmpty || !tagsRemoved.isEmpty || typeChange != nil || restored || personalFilled
+                || conflicts.contains { $0.chosen == "package" }
         }
     }
 
@@ -248,6 +254,37 @@ struct ImportPreview: Decodable {
     }
 }
 
+/// A card by its note type and variant ID (DECK §9): "Forward card",
+/// "Reverse card", "Cloze c1", "Mask acl".
+func variantName(type: String, variant: String) -> String {
+    switch type {
+    case "prompt_response": variant == "reverse" ? "Reverse card" : "Forward card"
+    case "cloze": "Cloze \(variant)"
+    default: "Mask \(variant)"
+    }
+}
+
+/// `inza_sched::RepositionSpec`.
+struct RepositionSpec {
+    /// The first position, 0-based.
+    var start: Int
+    var step: Int
+    /// Shuffle the cards (deterministic for `seed`).
+    var randomize: Bool
+    var seed: UInt32
+    /// Move other new cards at or after `start` back to make room.
+    var shiftExisting: Bool
+}
+
+/// `inza_core::CardRecordView`: one card of a note.
+struct NoteCard: Decodable, Sendable {
+    var id: String
+    var variant: String
+    var suspended: Bool
+    /// `live` or `archived`.
+    var status: String
+}
+
 /// `inza_core::import::ImportReport`.
 struct ImportReport: Decodable {
     var deckId: String
@@ -264,6 +301,8 @@ struct ImportChoices: Encodable {
     var target: Target = .auto
     /// Note ID → field → `learner` / `package`.
     var conflicts: [String: [String: String]] = [:]
+    /// Note ID → every conflict of the note.
+    var noteConflicts: [String: String] = [:]
     var allConflicts: String?
     /// Note ID → `keep` / `remove`.
     var missing: [String: String] = [:]
@@ -271,10 +310,12 @@ struct ImportChoices: Encodable {
     var restoreDeleted: Set<String> = []
     /// Added note IDs whose possible rename the learner rejects.
     var rejectedRenames: Set<String> = []
+    /// Note type changes: note ID → old variant → new variant.
+    var typeMaps: [String: [String: String]] = [:]
 
     enum CodingKeys: String, CodingKey {
-        case target, conflicts, allConflicts = "all_conflicts", missing, allMissing = "all_missing"
-        case restoreDeleted = "restore_deleted", rejectedRenames = "rejected_renames"
+        case target, conflicts, noteConflicts = "note_conflicts", allConflicts = "all_conflicts", missing, allMissing = "all_missing"
+        case restoreDeleted = "restore_deleted", rejectedRenames = "rejected_renames", typeMaps = "type_maps"
     }
 
     func encode(to encoder: Encoder) throws {
@@ -285,11 +326,13 @@ struct ImportChoices: Encodable {
         case .separate: try c.encode(["mode": "separate"], forKey: .target)
         }
         try c.encode(conflicts, forKey: .conflicts)
+        try c.encode(noteConflicts, forKey: .noteConflicts)
         try c.encodeIfPresent(allConflicts, forKey: .allConflicts)
         try c.encode(missing, forKey: .missing)
         try c.encodeIfPresent(allMissing, forKey: .allMissing)
         try c.encode(restoreDeleted.sorted(), forKey: .restoreDeleted)
         try c.encode(rejectedRenames.sorted(), forKey: .rejectedRenames)
+        try c.encode(typeMaps, forKey: .typeMaps)
     }
 
     var json: String {
@@ -436,6 +479,30 @@ struct UserSettings: Sendable {
     var timezone: String {
         get { raw["settings"]?["timezone"]?.string ?? "UTC" }
         set { raw["settings"]?["timezone"] = .string(newValue) }
+    }
+
+    /// Learning cards due this many minutes ahead show when nothing else
+    /// is left.
+    var learnAheadMins: Int {
+        get { raw["settings"]?["learn_ahead_mins"]?.int ?? 20 }
+        set { raw["settings"]?["learn_ahead_mins"] = JSONValue(newValue) }
+    }
+
+    /// Daily limits over all decks; nil: none.
+    var newPerDay: Int? {
+        get { raw["settings"]?["new_per_day"]?.int }
+        set { raw["settings"]?["new_per_day"] = newValue.map { JSONValue($0) } ?? .null }
+    }
+
+    var reviewsPerDay: Int? {
+        get { raw["settings"]?["reviews_per_day"]?.int }
+        set { raw["settings"]?["reviews_per_day"] = newValue.map { JSONValue($0) } ?? .null }
+    }
+
+    /// Spread review due dates to even out busy days.
+    var loadBalancing: Bool {
+        get { raw["settings"]?["load_balancing"]?.bool ?? true }
+        set { raw["settings"]?["load_balancing"] = .bool(newValue) }
     }
 }
 

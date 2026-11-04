@@ -68,8 +68,8 @@ final class StudyHeader: UIView {
     }
 }
 
-/// `.card__bar`: the deck title on the leading side, the queue badge on the
-/// trailing side.
+/// `.card__bar`: the deck title and note ID on the leading side, the queue
+/// badge on the trailing side.
 final class CardBar: UIView {
     private let deck = label(nil, .legend)
     private let badge = Badge("")
@@ -83,8 +83,9 @@ final class CardBar: UIView {
 
     required init?(coder: NSCoder) { fatalError() }
 
-    func set(deck title: String, kind: QueueKind) {
-        deck.text = title
+    /// `note`: the note key (`deck:note`); the bar shows its note ID.
+    func set(deck title: String, note: String, kind: QueueKind) {
+        deck.text = "\(title) · \(note.split(separator: ":", maxSplits: 1).last ?? "")"
         switch kind {
         case .new: badge.set("new", tone: .new)
         case .learning, .interdayLearning: badge.set("learning", tone: .learn)
@@ -108,13 +109,13 @@ final class CardBar: UIView {
 }
 
 /// Nothing to study now: what the session did, when a learning card comes
-/// back, Back to decks, and Undo last answer while undo can.
+/// back, Back to decks, and an undo button that names its change.
 final class StudyDoneView: UIStackView {
     private let body = label(nil, .body)
     private let undo: InzaButton
 
     init(onBack: @escaping () -> Void, onUndo: @escaping () -> Void) {
-        undo = InzaButton("Undo last answer", kind: .ghost, action: onUndo)
+        undo = InzaButton("Undo", kind: .ghost, action: onUndo)
         super.init(frame: .zero)
         axis = .vertical
         alignment = .center
@@ -130,7 +131,7 @@ final class StudyDoneView: UIStackView {
 
     required init(coder: NSCoder) { fatalError() }
 
-    func set(answered n: Int, nextLearningAt: Date?, canUndo: Bool) {
+    func set(answered n: Int, nextLearningAt: Date?, undoLabel: String?) {
         var lines: [String] = []
         if n > 0 { lines.append("You answered \(n) card\(n == 1 ? "" : "s") in this session.") }
         if let at = nextLearningAt {
@@ -139,6 +140,12 @@ final class StudyDoneView: UIStackView {
             lines.append("Nothing else is due today.")
         }
         body.text = lines.joined(separator: " ")
-        undo.isHidden = !canUndo
+        undo.isHidden = undoLabel == nil
+        if let undoLabel { undo.setTitle(undoText(undoLabel)) }
     }
+}
+
+/// The undo button for a core undo label: "Answer" → "Undo answer".
+func undoText(_ label: String) -> String {
+    "Undo \(label.prefix(1).lowercased())\(label.dropFirst())"
 }

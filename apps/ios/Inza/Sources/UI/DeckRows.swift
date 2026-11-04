@@ -6,21 +6,27 @@ import UIKit
 
 /// The deck list header: open sync issues, Study all, and the column legend.
 final class DeckListHeader: UIStackView {
-    var onConflicts: (() -> Void)?
+    var onIssues: (() -> Void)?
     var onStudyAll: (() -> Void)?
 
-    init(conflicts: Int, due: Int, decks: Int) {
+    /// `issues`: open conflicts and rejected changes (SYNC §8.5).
+    init(issues: Int, due: Int, decks: Int) {
         super.init(frame: .zero)
         axis = .vertical
         spacing = 12
         isLayoutMarginsRelativeArrangement = true
         insetsLayoutMarginsFromSafeArea = false
         directionalLayoutMargins = NSDirectionalEdgeInsets(top: 4, leading: 0, bottom: 4, trailing: 0)
-        if conflicts > 0 {
-            let button = InzaButton("\(conflicts) sync issue\(conflicts == 1 ? "" : "s") to resolve", kind: .normal, size: .sm,
-                                    image: "exclamationmark.triangle") { [weak self] in self?.onConflicts?() }
-            button.tintColor = Palette.hardInk
-            addArrangedSubview(row(button))
+        if issues > 0 {
+            // As on web: Sync issues with the open count in a warn badge.
+            let button = InzaButton("Sync issues", kind: .normal, size: .sm) { [weak self] in self?.onIssues?() }
+            button.accessibilityValue = "\(issues) open"
+            let count = Badge(issues.formatted(), tone: .warn, dot: false)
+            count.isAccessibilityElement = false
+            let line = UIStackView(arrangedSubviews: [button, count])
+            line.spacing = 8
+            line.alignment = .center
+            addArrangedSubview(row(line))
         }
         if decks > 1, due > 0 {
             addArrangedSubview(row(InzaButton("Study all · \(due.formatted())", kind: .solid) { [weak self] in self?.onStudyAll?() }))

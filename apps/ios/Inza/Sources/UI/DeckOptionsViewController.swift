@@ -13,6 +13,7 @@ final class DeckOptionsViewController: ScrollingFormViewController {
     private var sharedWith: [DeckInfo] = []
     private let titleField: TextField
     private let saveButton = InzaButton("Save options", kind: .solid, size: .lg)
+    private let unsaved = Badge("Unsaved", tone: .warn)
     private let status = StatusLabel()
     private let optimizeStatus = StatusLabel()
     private var learnSteps = TextField(text: nil)
@@ -37,6 +38,7 @@ final class DeckOptionsViewController: ScrollingFormViewController {
         saveButton.addAction(UIAction { [weak self] _ in self?.save() }, for: .primaryActionTriggered)
         titleField.accessibilityLabel = "Deck title"
         titleField.addAction(UIAction { [weak self] _ in self?.edited() }, for: .editingChanged)
+        navigationItem.backAction = UIAction { [weak self] _ in self?.leave() }
         load()
     }
 
@@ -79,7 +81,7 @@ final class DeckOptionsViewController: ScrollingFormViewController {
             number("Maximum reviews per day", "reviews_per_day", unit: "/ day", range: 0...9999),
             steps("Learning steps", "learning_steps_mins", field: learnSteps),
             steps("Relearning steps", "relearning_steps_mins", field: relearnSteps),
-            number("Desired retention", "desired_retention", hint: "0.70 to 0.99. Higher means more reviews", range: 0.7...0.99, decimals: 2),
+            retention(),
             number("Maximum interval", "maximum_interval_days", unit: "days", range: 1...36500),
             number("Leech threshold", "leech_threshold", hint: "Lapses. 0 turns leech detection off", unit: "lapses", range: 0...99),
             select("Leech action", "leech_action", [("tag", "Tag only"), ("suspend", "Suspend")]),
@@ -108,7 +110,10 @@ final class DeckOptionsViewController: ScrollingFormViewController {
         addSection(head, rows)
 
         column.setCustomSpacing(16, after: column.arrangedSubviews.last!)
-        column.addArrangedSubview(saveButton)
+        let saveRow = UIStackView(arrangedSubviews: [saveButton, unsaved, UIView()])
+        saveRow.spacing = 12
+        saveRow.alignment = .center
+        column.addArrangedSubview(saveRow)
         column.addArrangedSubview(status)
         edited()
 
@@ -132,16 +137,28 @@ final class DeckOptionsViewController: ScrollingFormViewController {
     }
 
     private func number(_ name: String, _ key: String, hint: String? = nil, unit: String? = nil,
-                        range: ClosedRange<Double>, decimals: Int = 0) -> UIView {
-        let field = NumberField(value: preset?[key]?.double ?? range.lowerBound, unit: unit, range: range, decimals: decimals)
+                        range: ClosedRange<Double>) -> UIView {
+        let field = NumberField(value: preset?[key]?.double ?? range.lowerBound, unit: unit, range: range)
         field.accessibilityLabel = name
         field.widthAnchor.constraint(equalToConstant: Self.controlWidth).isActive = true
         field.onChange = { [weak self] v in
-            let rounded = decimals == 0 ? v.rounded() : (v * 100).rounded() / 100
-            self?.preset?[key] = .number(rounded)
+            self?.preset?[key] = .number(v.rounded())
             self?.edited()
         }
         return settingRow(name, hint: hint, control: field)
+    }
+
+    /// Desired retention as a percent, 70 to 99 (stored as 0.70–0.99).
+    private func retention() -> UIView {
+        let name = "Desired retention"
+        let field = NumberField(value: ((preset?["desired_retention"]?.double ?? 0.9) * 100).rounded(), unit: "%", range: 70...99)
+        field.accessibilityLabel = name
+        field.widthAnchor.constraint(equalToConstant: Self.controlWidth).isActive = true
+        field.onChange = { [weak self] v in
+            self?.preset?["desired_retention"] = .number(v.rounded() / 100)
+            self?.edited()
+        }
+        return settingRow(name, hint: "The chance to remember a card when it is due, 70 to 99%. Higher means more reviews", control: field)
     }
 
     /// Steps in minutes, as text: "1 10".
@@ -203,7 +220,22 @@ final class DeckOptionsViewController: ScrollingFormViewController {
 
     private func edited() {
         saveButton.isEnabled = hasChanges
-        status.show(hasChanges ? "Unsaved changes" : nil)
+        unsaved.isHidden = !hasChanges
+        if hasChanges { status.show(nil) }
+    }
+
+    /// Back: asks first when there are unsaved changes.
+    private func leave() {
+        guard hasChanges else {
+            navigationController?.popViewController(animated: true)
+            return
+        }
+        let alert = UIAlertController(title: "Leave without saving the options?", message: nil, preferredStyle: .alert)
+        alert.addAction(UIAlertAction(title: "Keep editing", style: .cancel))
+        alert.addAction(UIAlertAction(title: "Leave", style: .destructive) { [weak self] _ in
+            self?.navigationController?.popViewController(animated: true)
+        })
+        present(alert, animated: true)
     }
 
     private func save() {

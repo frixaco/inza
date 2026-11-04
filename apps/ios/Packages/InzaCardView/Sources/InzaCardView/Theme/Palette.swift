@@ -34,8 +34,6 @@ public enum Palette {
     /// `--shadow`: 0 1px 2px, #1c1b19 at 8% in light, black at 40% in dark.
     public static let shadow = UIColor { $0.userInterfaceStyle == .dark
         ? UIColor(white: 0, alpha: 0x66 / 255.0) : UIColor(hex: 0x1c1b19, alpha: 0x14 / 255.0) }
-    public static let scrim = UIColor { $0.userInterfaceStyle == .dark
-        ? UIColor(white: 0, alpha: 0xa6 / 255.0) : UIColor(hex: 0x1c1b19, alpha: 0x66 / 255.0) }
 
     // Accent: brand, focus, today. Never a surface.
     public static let orange = UIColor(hex: 0xff5a00)
@@ -51,10 +49,7 @@ public enum Palette {
     public static let hardPress = UIColor.lightDark(0xdba224, 0xcf9719)
     public static let goodPress = UIColor.lightDark(0x21613a, 0x23663a)
     public static let easyPress = UIColor.lightDark(0x174fa6, 0x1d52ab)
-    public static let onAgain = UIColor.white
     public static let onHard = UIColor(hex: 0x1c1b19)
-    public static let onGood = UIColor.white
-    public static let onEasy = UIColor.white
     public static let againInk = UIColor.lightDark(0xa81f24, 0xff8077)
     public static let hardInk = UIColor.lightDark(0x7a4f00, 0xf2c14e)
     public static let goodInk = UIColor.lightDark(0x1d6535, 0x73d394)
@@ -75,14 +70,9 @@ public enum Palette {
 
 /// Radii, control heights and the type scale (tokens.css).
 public enum Metrics {
-    public static let radiusKbd: CGFloat = 4
     public static let radiusRow: CGFloat = 8
     public static let radiusControl: CGFloat = 10
-    public static let radiusCard: CGFloat = 14
-
-    public static let heightSmall: CGFloat = 36
     public static let heightMedium: CGFloat = 44
-    public static let heightLarge: CGFloat = 52
     public static let heightAnswerBar: CGFloat = 60
     public static let heightGrade: CGFloat = 56
 }

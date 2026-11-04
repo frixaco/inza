@@ -1,6 +1,7 @@
 // Settings: the sync server and sign-in, sync now, media, the per-user
-// study settings (typed answers, day boundary, time zone: ABOUT, one
-// setting per user on the server), and the debug fixture gallery.
+// study settings (day boundary and time zone: ABOUT, one setting per user
+// on the server; typed answers, learn ahead, limits over all decks, spread
+// reviews), and the debug fixture gallery.
 
 import InzaCardView
 import UIKit
@@ -85,7 +86,7 @@ final class SettingsViewController: ScrollingFormViewController, UITextFieldDele
             let signIn = InzaButton("Sign in", kind: .solid, size: .md) { [weak self] in self?.signIn() }
             account.append(settingRow("Sign in", hint: "Opens the server's sign-in page. A development server signs in the account name.", control: signIn))
         }
-        addSection("Sync", account)
+        addSection("Account and sync", account)
         status.show(nil)
         column.addArrangedSubview(status)
 
@@ -132,13 +133,30 @@ final class SettingsViewController: ScrollingFormViewController, UITextFieldDele
             zone.accessibilityValue = settings.timezone
             zone.addAction(UIAction { [weak self] _ in self?.pickTimeZone() }, for: .primaryActionTriggered)
             let device = TimeZone.current.identifier
-            addSection("Study", [
-                settingRow("Typed answers", hint: "Type the answer on cards that ask for it", control: typed),
-                settingRow("Next day starts at", hint: "Cards due today and buried cards change at this hour", control: hourControl),
+            let learnAhead = number("Learn ahead", Double(settings.learnAheadMins), unit: "min", range: 0...1440) { [weak self] v in
+                self?.settings?.learnAheadMins = Int(v ?? 0)
+            }
+            let newLimit = number("New cards, all decks", settings.newPerDay.map(Double.init), unit: "/ day", range: 0...9999, optional: true) { [weak self] v in
+                self?.settings?.newPerDay = v.map { Int($0) }
+            }
+            let reviewLimit = number("Reviews, all decks", settings.reviewsPerDay.map(Double.init), unit: "/ day", range: 0...99999, optional: true) { [weak self] v in
+                self?.settings?.reviewsPerDay = v.map { Int($0) }
+            }
+            let spread = inzaSwitch(settings.loadBalancing, label: "Spread reviews") { [weak self] on in
+                self?.settings?.loadBalancing = on
+                self?.save()
+            }
+            addSection("Study · all decks and devices", [
+                settingRow("Next day starts at", hint: "Cards due “today” and burying use this hour. Default 4", control: hourControl),
                 settingRow("Time zone", hint: settings.timezone == device
                     ? "The same on every device of this account"
                     : "This device is in \(device). Every device of this account uses one time zone.",
                     control: zone),
+                settingRow("Typed answers", hint: "Type the answer on cards that ask for it", control: typed),
+                settingRow("Learn ahead", hint: "Show learning cards this early when nothing else is due", control: learnAhead),
+                settingRow("New cards, all decks", hint: "A limit across all decks; empty for none", control: newLimit),
+                settingRow("Reviews, all decks", hint: "A limit across all decks; empty for none", control: reviewLimit),
+                settingRow("Spread reviews", hint: "Moves reviews by a day or so to even out busy days", control: spread),
             ])
         }
 
@@ -163,6 +181,22 @@ final class SettingsViewController: ScrollingFormViewController, UITextFieldDele
             self.render()
         }
         navigationController?.pushViewController(picker, animated: true)
+    }
+
+    /// A number setting, saved when the field loses focus.
+    private func number(_ name: String, _ value: Double?, unit: String, range: ClosedRange<Double>, optional: Bool = false,
+                        set: @escaping (Double?) -> Void) -> NumberField {
+        let field = NumberField(value: value, unit: unit, range: range, optional: optional)
+        field.accessibilityLabel = name
+        field.widthAnchor.constraint(equalToConstant: 140).isActive = true
+        var saved = value
+        field.onCommit = { [weak self] v in
+            guard v != saved else { return }
+            saved = v
+            set(v)
+            self?.save()
+        }
+        return field
     }
 
     private func labeled(_ name: String, _ control: UIView) -> UIView {

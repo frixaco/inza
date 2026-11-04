@@ -90,12 +90,17 @@ final class NumberField: UIView, UITextFieldDelegate {
     private let field = UITextField()
     private let unit = label(nil, .small)
     let range: ClosedRange<Double>
-    let decimals: Int
+    /// Optional: an empty field means no value ("None").
+    let optional: Bool
+    /// On every change, with the value clamped into its range.
     var onChange: ((Double) -> Void)?
+    /// When editing ends, with the clamped value; nil for an empty
+    /// optional field.
+    var onCommit: ((Double?) -> Void)?
 
-    init(value: Double, unit text: String? = nil, range: ClosedRange<Double>, decimals: Int = 0) {
+    init(value: Double?, unit text: String? = nil, range: ClosedRange<Double>, optional: Bool = false) {
         self.range = range
-        self.decimals = decimals
+        self.optional = optional
         super.init(frame: .zero)
         backgroundColor = Palette.surface
         layer.cornerRadius = Metrics.radiusControl
@@ -106,9 +111,10 @@ final class NumberField: UIView, UITextFieldDelegate {
         field.textColor = Palette.ink
         field.tintColor = Palette.focus
         field.textAlignment = .right
-        field.keyboardType = decimals > 0 ? .decimalPad : .numberPad
+        field.keyboardType = .numberPad
         field.delegate = self
-        field.text = format(value)
+        field.text = value.map(format)
+        if optional { field.placeholder = "None" }
         field.addAction(UIAction { [weak self] _ in self?.changed() }, for: .editingChanged)
         unit.text = text
         let stack = UIStackView(arrangedSubviews: [field] + (text == nil ? [] : [unit]))
@@ -135,16 +141,16 @@ final class NumberField: UIView, UITextFieldDelegate {
     }
 
     var value: Double {
-        get { Double(field.text?.replacingOccurrences(of: ",", with: ".") ?? "") ?? range.lowerBound }
+        get { Double(field.text ?? "") ?? range.lowerBound }
         set { field.text = format(newValue) }
     }
 
     private func format(_ v: Double) -> String {
-        decimals == 0 ? String(Int(v.rounded())) : String(format: "%.\(decimals)f", v)
+        String(Int(v.rounded()))
     }
 
     private func changed() {
-        guard let v = Double(field.text?.replacingOccurrences(of: ",", with: ".") ?? "") else { return }
+        guard let v = Double(field.text ?? "") else { return }
         onChange?(min(range.upperBound, max(range.lowerBound, v)))
     }
 
@@ -152,10 +158,16 @@ final class NumberField: UIView, UITextFieldDelegate {
 
     /// On leaving the field, clamp the value into its range and show it.
     func textFieldDidEndEditing(_ textField: UITextField) {
+        updateBorder()
+        if optional, (field.text ?? "").trimmingCharacters(in: .whitespaces).isEmpty {
+            field.text = nil
+            onCommit?(nil)
+            return
+        }
         let v = min(range.upperBound, max(range.lowerBound, value))
         value = v
         onChange?(v)
-        updateBorder()
+        onCommit?(v)
     }
 
     private func updateBorder() {
@@ -211,12 +223,14 @@ final class TextField: UITextField {
 final class SelectButton: UIButton {
     var onChange: ((String) -> Void)?
 
-    /// A pick from a flat list; the button shows the chosen title.
-    convenience init(options: [(value: String, title: String)], selected: String?) {
+    /// A pick from a flat list; the button shows the chosen title. The
+    /// `disabled` values show but cannot be chosen.
+    convenience init(options: [(value: String, title: String)], selected: String?, disabled: Set<String> = []) {
         self.init(style: ())
         changesSelectionAsPrimaryAction = true
         menu = UIMenu(children: options.map { option in
-            UIAction(title: option.title, state: option.value == selected ? .on : .off) { [weak self] _ in
+            UIAction(title: option.title, attributes: disabled.contains(option.value) ? .disabled : [],
+                     state: option.value == selected ? .on : .off) { [weak self] _ in
                 self?.onChange?(option.value)
             }
         })

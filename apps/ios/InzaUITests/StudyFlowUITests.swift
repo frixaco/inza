@@ -31,6 +31,8 @@ final class StudyFlowUITests: XCTestCase {
             // After the import the deck opens for study.
             let reveal = app.buttons["Show answer"]
             XCTAssertTrue(reveal.appears(within: 30))
+            // XCUITest does not wait for the push animation to end.
+            Thread.sleep(forTimeInterval: 0.6)
             shot(app, "3-study-front", appearance)
             reveal.tap()
 
@@ -43,7 +45,7 @@ final class StudyFlowUITests: XCTestCase {
             // The next card; undo brings the first one back to its front.
             XCTAssertTrue(reveal.appears(within: 10))
             shot(app, "5-next-card", appearance)
-            let undo = app.navigationBars.buttons["Undo"]
+            let undo = app.navigationBars.buttons["Undo answer"]
             XCTAssertTrue(undo.appears(within: 5))
             waitUntil(5, "Undo is enabled") { undo.isEnabled }
             undo.tap()

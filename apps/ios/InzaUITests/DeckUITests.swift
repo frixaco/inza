@@ -166,6 +166,30 @@ final class DeckUITests: XCTestCase {
         app.terminate()
     }
 
+    /// Browse: Select picks two cards; Suspend in Actions suspends both
+    /// and ends the selection, and the Suspended tab counts them.
+    @MainActor
+    func testSuspendSelectedCardsFromBrowse() throws {
+        let app = launch(appearance: appearance)
+        app.importSampleFromEmptyState()
+        app.decksMenu("Browse cards")
+        let first = app.staticTexts["Symbol for oxygen?"]
+        XCTAssertTrue(first.appears(within: 10))
+        app.navigationBars.buttons["Select"].tap()
+        first.tap()
+        app.cells.element(boundBy: 1).tap()
+        XCTAssertTrue(app.navigationBars["2 selected"].appears(within: 5))
+        shot(app, "72-browse-selected", appearance)
+        app.navigationBars.buttons["Actions"].tap()
+        XCTAssertTrue(app.buttons["Reposition…"].isEnabled, "both cards are new")
+        shot(app, "73-browse-actions", appearance)
+        app.buttons["Suspend"].tap()
+        XCTAssertTrue(app.navigationBars["Browse"].appears(within: 10), "the selection ends")
+        let suspended = app.buttons["Suspended"]
+        waitUntil(10, "two cards are suspended") { suspended.value as? String == "2 cards" }
+        app.terminate()
+    }
+
     private var appearance: String { ProcessInfo.processInfo.environment["INZA_APPEARANCE"] ?? "light" }
 
     /// The back of the Japanese card: meaning, reading, the example with

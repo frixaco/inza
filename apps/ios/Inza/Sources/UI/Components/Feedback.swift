@@ -1,4 +1,4 @@
-// What the app tells the learner: queue counts, progress meters, short
+// What the app tells the learner: queue counts, progress meters,
 // notices, the status line of a form, and error alerts.
 
 import InzaCardView
@@ -108,11 +108,12 @@ final class Meter: UIView {
     }
 }
 
-/// A short message that appears above the bottom of the screen and goes
-/// away by itself (`.notice`: surface, 1pt line border, 10pt corners).
-final class NoticeView: UIView {
+/// `.notice--warn`: what the last action did besides the obvious (a leech,
+/// an undo), with Dismiss. It stays until the learner dismisses it or the
+/// next action replaces it.
+final class DismissibleNotice: UIView {
     private let text = label(nil, .small)
-    private var hideWork: DispatchWorkItem?
+    var onDismiss: (() -> Void)?
 
     override init(frame: CGRect) {
         super.init(frame: frame)
@@ -120,47 +121,42 @@ final class NoticeView: UIView {
         layer.cornerRadius = Metrics.radiusControl
         layer.cornerCurve = .continuous
         layer.borderWidth = 1
-        layer.shadowOffset = CGSize(width: 0, height: 1)
-        layer.shadowRadius = 2
-        layer.shadowOpacity = 1
         text.textColor = Palette.ink
-        text.textAlignment = .center
-        addSubview(text)
-        alpha = 0
-        isUserInteractionEnabled = false
-        registerForTraitChanges([UITraitUserInterfaceStyle.self]) { (v: NoticeView, _: UITraitCollection) in v.updateColors() }
-        updateColors()
+        let dismiss = InzaButton("Dismiss", kind: .ghost, size: .sm) { [weak self] in self?.onDismiss?() }
+        dismiss.setContentHuggingPriority(.required, for: .horizontal)
+        dismiss.setContentCompressionResistancePriority(.required, for: .horizontal)
+        let row = UIStackView(arrangedSubviews: [text, dismiss])
+        row.spacing = 12
+        row.alignment = .center
+        row.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(row)
+        NSLayoutConstraint.activate([
+            row.topAnchor.constraint(equalTo: topAnchor, constant: 6),
+            row.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -6),
+            row.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 16),
+            row.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -8),
+        ])
+        registerForTraitChanges([UITraitUserInterfaceStyle.self]) { (v: DismissibleNotice, _: UITraitCollection) in v.updateBorder() }
+        updateBorder()
     }
 
     required init?(coder: NSCoder) { fatalError() }
 
-    private func updateColors() {
-        layer.borderColor = Palette.line.resolvedColor(with: traitCollection).cgColor
-        layer.shadowColor = Palette.shadow.resolvedColor(with: traitCollection).cgColor
-    }
+    var message: String? { text.text }
 
-    override func sizeThatFits(_ size: CGSize) -> CGSize {
-        let fit = text.sizeThatFits(CGSize(width: size.width - 32, height: .greatestFiniteMagnitude))
-        return CGSize(width: min(size.width, ceil(fit.width) + 32), height: ceil(fit.height) + 20)
-    }
-
-    override func layoutSubviews() {
-        super.layoutSubviews()
-        text.frame = bounds.insetBy(dx: 16, dy: 10)
+    /// The border: `--hard` mixed half with `--line`.
+    private func updateBorder() {
+        let hard = Palette.hard.resolvedColor(with: traitCollection)
+        let line = Palette.line.resolvedColor(with: traitCollection)
+        var (r1, g1, b1, r2, g2, b2): (CGFloat, CGFloat, CGFloat, CGFloat, CGFloat, CGFloat) = (0, 0, 0, 0, 0, 0)
+        hard.getRed(&r1, green: &g1, blue: &b1, alpha: nil)
+        line.getRed(&r2, green: &g2, blue: &b2, alpha: nil)
+        layer.borderColor = UIColor(red: (r1 + r2) / 2, green: (g1 + g2) / 2, blue: (b1 + b2) / 2, alpha: 1).cgColor
     }
 
     func show(_ message: String) {
         text.text = message
-        superview?.setNeedsLayout()
         UIAccessibility.post(notification: .announcement, argument: message)
-        hideWork?.cancel()
-        let reduce = UIAccessibility.isReduceMotionEnabled
-        UIView.animate(withDuration: reduce ? 0 : 0.15) { self.alpha = 1 }
-        let work = DispatchWorkItem { [weak self] in
-            UIView.animate(withDuration: reduce ? 0 : 0.2) { self?.alpha = 0 }
-        }
-        hideWork = work
-        DispatchQueue.main.asyncAfter(deadline: .now() + 2.5, execute: work)
     }
 }
 

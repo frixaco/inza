@@ -28,15 +28,18 @@ final class StudySession {
         var revealed: Bool { back != nil }
     }
 
-    /// What happened, for a short notice.
+    /// What happened, for a notice.
     enum Notice: Equatable {
         case leechSuspended
         case leechTagged
         case buried
         case suspended
+        /// The label of a change undo took back that was not an answer.
         case undone(String)
-        /// Undo refused: the account changed after this app's last change.
-        case undoBlocked
+        /// Undo refused, with the core's reason: the account changed after
+        /// this app's last change, or the last change was an import or a
+        /// delete of review history, which stop undo.
+        case notUndone(String)
     }
 
     let core: AppCore
@@ -46,12 +49,13 @@ final class StudySession {
     /// The grades of this session's answers, oldest first. Undo removes
     /// the last one.
     private var grades: [Int] = []
-    /// Whether undo would take back a change of this app (the core's
-    /// `undo_own`); never another writer's.
-    private(set) var canUndo = false
+    /// The change undo would take back (the core's `own_undo_label`),
+    /// always one of this app's; nil: none.
+    private(set) var undoLabel: String?
+    var canUndo: Bool { undoLabel != nil }
     private var busy = false
 
-    /// Called after every change of `state`, `counts`, or `canUndo`.
+    /// Called after every change of `state`, `counts`, or `undoLabel`.
     var onChange: (() -> Void)?
     /// Called once per notice.
     var onNotice: ((Notice) -> Void)?
@@ -78,7 +82,7 @@ final class StudySession {
     /// has no next card, to know when a learning card comes back) the
     /// queue is read.
     private func load(after answered: AnswerResult? = nil) async throws {
-        canUndo = await core.undoLabel() != nil
+        undoLabel = await core.undoLabel()
         if let answered, let next = answered.next {
             counts = answered.counts
             return try await show(next)
@@ -140,16 +144,24 @@ final class StudySession {
 
     /// Undoes this app's last change (usually the last answer) and shows
     /// the card the core picks next, which is the undone card. When the
-    /// account changed after it, the core refuses and nothing changes.
+    /// core refuses (another writer changed the account after it, or it
+    /// was an import or a delete of review history), nothing changes and
+    /// the notice says why.
     func undo() async throws {
         try await change {
             do {
                 let label = try await $0.undo()
-                // The core labels an undone review "Answer" (crates/core study.rs).
-                if label == "Answer", !self.grades.isEmpty { self.grades.removeLast() }
-                self.onNotice?(.undone(label))
-            } catch let InzaError.Failed(kind, _, _) where kind == "undo_blocked" {
-                self.onNotice?(.undoBlocked)
+                // The core labels an undone review "Answer" (crates/core study.rs);
+                // the card on screen again says what an answer undo did.
+                if label == "Answer" {
+                    if !self.grades.isEmpty { self.grades.removeLast() }
+                } else {
+                    self.onNotice?(.undone(label))
+                }
+            } catch let InzaError.Failed(kind, message, json) where kind == "undo_blocked" || message.contains("not undone:") {
+                var reason = describe(InzaError.Failed(kind: kind, message: message, json: json))
+                if kind == "undo_blocked" { reason += " Undo takes back only your own last change." }
+                self.onNotice?(.notUndone(reason))
             }
             return nil
         }
@@ -186,8 +198,8 @@ final class StudySession {
         try await load(after: answered)
     }
 
-    /// After a sync, an edit elsewhere, or a new study day: new counts and
-    /// the same card while it is still due or revealed (what the learner
+    /// After a sync, an edit elsewhere, or a new study day: new counts, the
+    /// undo label, and the same card while it is still due or revealed (what the learner
     /// typed stays), else the next card; when the session was done, the
     /// next card if one is due now.
     func refresh() async throws {
@@ -199,8 +211,10 @@ final class StudySession {
             let queue = try await core.queue(decks: decks)
             let stillDue = (queue.learning + queue.main).contains { $0.cardId == c.entry.cardId }
             if c.revealed || stillDue {
-                // Keep the card (and what the learner typed); new counts.
+                // Keep the card (and what the learner typed); new counts,
+                // and undo off when another writer changed the account.
                 counts = queue.counts
+                undoLabel = await core.undoLabel()
                 onChange?()
             } else {
                 // Another device answered it.

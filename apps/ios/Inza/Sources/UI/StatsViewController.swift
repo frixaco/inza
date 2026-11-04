@@ -64,17 +64,26 @@ final class StatsViewController: ScrollingFormViewController {
             ("Answered", r.answered.formatted(), nil),
         ])])
 
-        let total = s.forecast.reduce(0) { $0 + $1.learning + $1.review }
-        let chart = ForecastView(days: s.forecast.map { $0.learning + $0.review })
-        chart.isAccessibilityElement = true
-        chart.accessibilityLabel = "Cards due per day for \(s.forecast.count) days, \(total) in total"
-        let legend = UIStackView(arrangedSubviews: [label("Today", .meta), UIView(), label("\(s.forecast.count) days", .meta)])
-        let box = UIStackView(arrangedSubviews: [chart, legend])
+        let days = s.forecast.map { $0.learning + $0.review }
+        let total = days.reduce(0, +)
+        let busiest = days.max() ?? 0
+        let box: UIStackView
+        if total == 0 {
+            box = UIStackView(arrangedSubviews: [label("Nothing is due in the next \(days.count) days.", .small)])
+        } else {
+            let chart = ForecastView(days: days)
+            chart.isAccessibilityElement = true
+            chart.accessibilityLabel = "Cards due per day for \(days.count) days, \(total) in total, at most \(busiest) in one day"
+            let legend = UIStackView(arrangedSubviews: [label("Today", .meta), label("Busiest day \(busiest.formatted())", .meta),
+                                                        label("\(days.count) days", .meta)])
+            legend.distribution = .equalSpacing
+            box = UIStackView(arrangedSubviews: [chart, legend])
+        }
         box.axis = .vertical
         box.spacing = 8
         box.isLayoutMarginsRelativeArrangement = true
         box.directionalLayoutMargins = NSDirectionalEdgeInsets(top: 16, leading: 0, bottom: 12, trailing: 0)
-        addSection("Forecast · \(total.formatted()) due in \(s.forecast.count) days", [box])
+        addSection("Forecast · \(total.formatted()) due in \(days.count) days", [box])
     }
 
     /// `.stats`: four values in a row, each with its legend.

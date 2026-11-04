@@ -170,6 +170,21 @@ extension AppCore {
         try await perform("set_due", ["cards": cards, "spec": spec])
     }
 
+    /// SYNC §5.2 `schedule_set`: new cards take positions from
+    /// `spec.start` (0-based) in steps.
+    func reposition(cards: [String], _ spec: RepositionSpec) async throws {
+        try await perform("reposition", ["cards": cards, "spec": [
+            "start": spec.start, "step": spec.step, "randomize": spec.randomize,
+            "seed": Int(spec.seed), "shift_existing": spec.shiftExisting,
+        ] as [String: any Sendable]])
+    }
+
+    /// SYNC §5.2 `schedule_set`: the cards become new again; their review
+    /// history stays. `resetCounts` also zeroes the review and lapse counts.
+    func forget(cards: [String], resetCounts: Bool) async throws {
+        try await perform("forget", ["cards": cards, "reset_counts": resetCounts])
+    }
+
     /// SYNC §5.2 `review_history_delete`: permanent, only after the learner
     /// confirmed (ABOUT, DECK §11). The cards are new again (SYNC §7).
     func deleteReviewHistory(cards: [String]) async throws {
@@ -188,6 +203,11 @@ extension AppCore {
         try await perform("edit_note", ["key": key, "note": note])
     }
 
+    /// The cards of a note, in card order.
+    func noteCards(key: String) async throws -> [NoteCard] {
+        try await call("note_cards", ["key": key])
+    }
+
     func deleteNote(key: String) async throws {
         try await perform("delete_note", ["key": key])
     }
@@ -202,10 +222,6 @@ extension AppCore {
     /// The open conflicts and the events the server rejected (SYNC §9.5).
     func syncIssues() async throws -> SyncIssues {
         try await call("issues")
-    }
-
-    func openConflictCount() async throws -> Int {
-        try await call("conflicts", ["open_only": true], as: [ConflictEntry].self).count
     }
 
     func resolve(conflict id: String, _ resolution: ConflictResolution) async throws {

@@ -53,11 +53,53 @@ final class StudySessionTests: XCTestCase {
         _ = try await core.transfers.run { try $0.call(op: "suspend", argsJson: args) }
 
         try await session.undo()
-        XCTAssertEqual(notices, [.undoBlocked])
+        XCTAssertEqual(notices, [.notUndone("Not undone: another program or a sync changed this account after your last change here. Undo takes back only your own last change.")])
         XCTAssertEqual(session.answered, 1)
         XCTAssertFalse(session.canUndo)
         let counts = try await core.queue(decks: []).counts
         XCTAssertEqual(counts.new, 5, "7 new cards: one answered, one suspended, and neither undone")
+    }
+
+    /// An import stops undo (the core cannot take one back). Undo then
+    /// says so in a notice, as a sentence, instead of failing with the
+    /// core's error; the answer before the import stays.
+    func testUndoStopsAtAnImportWithANotice() async throws {
+        let session = StudySession(core: core, decks: ["example/kaishi"])
+        var notices: [StudySession.Notice] = []
+        session.onNotice = { notices.append($0) }
+        try await session.start()
+        try await session.reveal(typed: [:])
+        try await session.answer(3)
+        XCTAssertEqual(session.undoLabel, "Answer")
+        let package = try samplePackage(in: dir, replacing: oxygenLine, with: oxygenLine.replacingOccurrences(of: "Symbol for oxygen?", with: "Oxygen?"))
+        _ = try await core.applyImport(package)
+        try await session.refresh()
+        XCTAssertNil(session.undoLabel, "the import is not undoable")
+
+        try await session.undo()
+        XCTAssertEqual(notices, [.notUndone("Not undone: the last change (Import) cannot be undone; change or delete what it did instead.")])
+        XCTAssertEqual(session.answered, 1)
+        let counts = try await core.queue(decks: []).counts
+        XCTAssertEqual(counts.new, 6, "the answer stays")
+    }
+
+    /// Undoing an answer brings the card back with no notice; undoing
+    /// another change names it.
+    func testUndoNamesAChangeThatIsNotAnAnswer() async throws {
+        let session = StudySession(core: core, decks: ["example/kaishi"])
+        var notices: [StudySession.Notice] = []
+        session.onNotice = { notices.append($0) }
+        try await session.start()
+        try await session.reveal(typed: [:])
+        try await session.answer(3)
+        try await session.undo()
+        XCTAssertEqual(notices, [])
+        try await session.buryCurrent()
+        XCTAssertEqual(session.undoLabel, "Bury")
+        try await session.undo()
+        XCTAssertEqual(notices, [.buried, .undone("Bury")])
+        XCTAssertEqual(StudyViewController.text(.undone("Bury")), "Undone: Bury.")
+        XCTAssertEqual(undoText("Delete note"), "Undo delete note")
     }
 
     /// The unit tests' host app holds no account and no sign-in of the app
@@ -119,6 +161,15 @@ final class StudySessionTests: XCTestCase {
         let saved = try await core.note(key: key)
         XCTAssertEqual(saved["note"]?["prompt"]?.array?.first?["html"], "watashi")
         XCTAssertNil(saved["note"]?["reverse"])
+    }
+
+    /// Make cloze takes the next unused cloze ID of the whole text, so a
+    /// gap in the IDs is never filled (DECK §10: IDs are not renumbered).
+    func testMakeClozeTakesTheNextUnusedID() {
+        XCTAssertEqual(NoteEditorViewController.nextClozeId(["no cloze yet"]), "c1")
+        XCTAssertEqual(NoteEditorViewController.nextClozeId([
+            #"<span data-cloze="c1">a</span> <span data-cloze='c3'>b</span>"#, #"<span data-cloze = "c2">c</span>"#,
+        ]), "c4")
     }
 
     /// Answers Easy until the card on screen belongs to `note`.
