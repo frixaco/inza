@@ -47,6 +47,13 @@ item is done or found. It is not a log: remove items that are done.
   `inza undo` takes back the `note add`. The server's undo log stops at
   such a change (migration 0009); the core's `core_undo` needs the same
   stop entry.
+- The import preview cannot show what each side changed from the base
+  (DECK_DESIGN §11 Learner edits): `FieldConflict` (import.rs:234) has
+  the learner and package values only, no base value.
+- The sync issues list cannot show the lost value of a rejected change
+  (SYNC §9.5): the `issues` rejected entries have the reason only.
+- No reviews per day or streak for the design system's ReviewHeatmap
+  (B.9): no client shows it.
 - `edit_deck`, `delete_deck_bodies`, `archive_deck`, and `restore_deck`
   (ops.rs:381, 410, 510, 525) return `not_found(id)` without `deck `, so
   the message is `not found: me/x` and the CLI cannot add its hint.
@@ -72,6 +79,11 @@ item is done or found. It is not a log: remove items that are done.
 - iOS: a real suspension cannot be tested on the simulator. Performance
   baselines exist only for one Mac and simulator.
 - Android: `LiveTest` and the tablet AVD were not run in the last rounds.
+- Web: tags are a text field; DECK_DESIGN §11 names tag pickers (the core
+  has `tags`). The import preview does not show deck field changes
+  (`deck_fields`) or a package change kept back because the merged note
+  broke a format rule (`merge_invalid`). A route change does not move
+  focus to the new page, so a screen reader does not announce it.
 - Not run on `main` after the last merges: the full Playwright, iOS and
   Android suites (they passed in each branch).
 
