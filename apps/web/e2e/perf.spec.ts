@@ -123,7 +123,9 @@ let page: Page
 const pageErrors: string[] = []
 
 test.beforeAll(async ({ browser }) => {
-  ctx = await browser.newContext()
+  // `afterNav` evaluates its condition with `new Function`, which the app's
+  // Content Security Policy refuses.
+  ctx = await browser.newContext({ bypassCSP: true })
   await ctx.addInitScript(instrument, MODE)
   page = await ctx.newPage()
   page.on('pageerror', (e) => {

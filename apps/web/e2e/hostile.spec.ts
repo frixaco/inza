@@ -35,3 +35,21 @@ test('an SVG image with a script cannot run it in the app origin, also when open
   await tab.waitForTimeout(500)
   expect(await tab.title().catch(() => '')).not.toMatch(/^origin:/)
 })
+
+test('the page refuses script that is not one of its own files (Content Security Policy)', async ({ browser }) => {
+  const { page } = await device(browser)
+  const ran = await page.evaluate(() => {
+    const s = document.createElement('script')
+    s.textContent = 'window.__injected = 1'
+    document.body.append(s)
+    const img = document.createElement('img')
+    img.setAttribute('onerror', 'window.__handler = 1')
+    img.src = 'data:,x'
+    document.body.append(img)
+    return new Promise((ok) => setTimeout(() => ok([(window as any).__injected ?? null, (window as any).__handler ?? null]), 300))
+  })
+  expect(ran).toEqual([null, null])
+  // The app itself still works under the policy: the core (WASM) runs.
+  await page.goto('/settings')
+  await expect(page.getByLabel('Account name')).toBeVisible()
+})

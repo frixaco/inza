@@ -34,6 +34,48 @@ function serviceWorker(): Plugin {
   }
 }
 
+/** Puts a Content Security Policy into the app shell (dist/client/index.html,
+ *  written by the SPA prerender): script only from the app's own files and
+ *  the shell's inline scripts, by hash. A card is drawn from the core's
+ *  sanitized tree, so this is the second wall: markup that got past the
+ *  sanitizer still cannot run script next to the sign-in tokens.
+ *  Requests (`connect-src`) may go to any origin: the sync server, the
+ *  sign-in provider and the media bucket are set where the app is
+ *  deployed. */
+function contentSecurityPolicy(): Plugin {
+  return {
+    name: 'inza-csp',
+    apply: 'build',
+    // After the prerender: TanStack Start's `post` plugin, `post` step.
+    enforce: 'post',
+    buildApp: {
+      order: 'post',
+      handler(builder) {
+        const client = builder.environments.client.config
+        const file = join(client.root, client.build.outDir, 'index.html')
+        const html = readFileSync(file, 'utf8')
+        const hashes = [...html.matchAll(/<script(?![^>]*\bsrc=)[^>]*>([\s\S]*?)<\/script>/g)]
+          .map((m) => `'sha256-${createHash('sha256').update(m[1]).digest('base64')}'`)
+        const policy = [
+          "default-src 'self'",
+          `script-src 'self' ${[...new Set(hashes)].join(' ')}`,
+          // Inline style stays allowed: CSS cannot run script.
+          "style-src 'self' 'unsafe-inline'",
+          // Media are blob URLs, SVG images data URLs (src/lib/media.ts).
+          "img-src 'self' blob: data:",
+          "media-src 'self' blob:",
+          "connect-src 'self' blob: https: http: wss: ws:",
+          "object-src 'none'",
+          "base-uri 'none'",
+          "form-action 'self'",
+        ].join('; ')
+        if (!html.includes('<meta charSet="utf-8"/>')) throw new Error('inza-csp: no charset meta in index.html')
+        writeFileSync(file, html.replace('<meta charSet="utf-8"/>', `$&<meta http-equiv="Content-Security-Policy" content="${policy}"/>`))
+      },
+    },
+  }
+}
+
 export default defineConfig({
   resolve: {
     alias: {
@@ -62,5 +104,6 @@ export default defineConfig({
     }),
     viteReact(),
     serviceWorker(),
+    contentSecurityPolicy(),
   ],
 })
