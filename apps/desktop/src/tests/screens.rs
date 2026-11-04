@@ -236,6 +236,49 @@ fn the_preview_shows_deck_field_changes_and_conflicts(cx: &mut TestAppContext) {
     );
 }
 
+/// A choice in the import preview computes the preview again off the
+/// main thread. Before, the window froze for it: 527 ms per click on a
+/// deck of 15 000 notes (release, --bench), longer while another thread
+/// held the app's connection.
+#[gpui_kit::test]
+fn an_import_choice_is_previewed_off_the_main_thread(cx: &mut TestAppContext) {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::{Arc, mpsc};
+    let mut h = open(cx);
+    let path = keys_deck().write(&h.dir.0.join("again"));
+    h.go(Route::Import(Some(path)));
+    h.run();
+    let page = h.page::<ImportView>();
+    let store = h.state.read_with(h.cx, |s, _| s.store_handle());
+    let released = Arc::new(AtomicBool::new(false));
+    let (held_tx, held) = mpsc::channel();
+    let holder = std::thread::spawn({
+        let released = released.clone();
+        move || {
+            let guard = crate::lock(&store);
+            held_tx.send(()).unwrap();
+            std::thread::sleep(std::time::Duration::from_secs(2));
+            released.store(true, Ordering::SeqCst);
+            drop(guard);
+        }
+    });
+    held.recv().unwrap();
+    page.update(h.cx, |v, cx| {
+        v.set_choices(
+            |c| c.target = inza_core::import::DeckTarget::Separate { deck_id: None },
+            cx,
+        )
+    });
+    assert!(
+        !released.load(Ordering::SeqCst),
+        "the main thread waited for the database"
+    );
+    holder.join().unwrap();
+    h.run();
+    let mode = page.read_with(h.cx, |v, _| v.preview_mode());
+    assert_eq!(mode, Some(inza_core::import::TargetMode::Separate));
+}
+
 /// Dropping a package opens its preview; ⌘↵ updates the deck that has
 /// its ID, and a learner edit stays (DECK §11).
 #[gpui_kit::test]

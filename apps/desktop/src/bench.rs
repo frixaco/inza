@@ -300,6 +300,30 @@ fn bench(run_dir: &Path, r: &mut Report) -> Result<()> {
     r.ms("stats: open (total)", total);
     cx.update_window(handle, |_, window, _| window.remove_window())?;
 
+    // ---- import preview (it runs again on each choice) ----
+    let n = state.read_with(&cx, |s, _| {
+        s.overview
+            .decks
+            .iter()
+            .find(|d| d.deck.id == "bench/deck-0")
+            .map_or(0, |d| d.cards as usize)
+    });
+    let pkg = write_pkg(
+        &run_dir.join("again"),
+        "bench/deck-0",
+        "Bench deck 0",
+        &plain_notes(0, n),
+        &[],
+    )?;
+    let prepared = inza_core::import::prepare_path(&pkg)?;
+    let t = Instant::now();
+    state.read_with(&cx, |s, _| {
+        s.store()
+            .preview_import(&prepared, &Default::default())
+            .map(|_| ())
+    })?;
+    r.ms(&format!("import: preview of {n} notes"), t.elapsed());
+
     // ---- heavy cards ----
     let mut photo = None;
     for id in HEAVY {

@@ -53,6 +53,9 @@ pub struct ImportView {
     show_all_added: bool,
     /// The read or the write in progress; dropping it drops its result.
     task: Option<Task<()>>,
+    /// The preview of the latest choices, computed off the main thread
+    /// (a large deck takes half a second); a newer choice drops it.
+    previewing: Option<Task<()>>,
 }
 
 impl ImportView {
@@ -67,7 +70,14 @@ impl ImportView {
             error: None,
             show_all_added: false,
             task: None,
+            previewing: None,
         }
+    }
+
+    /// The target mode of the preview on show, for tests.
+    #[cfg(test)]
+    pub fn preview_mode(&self) -> Option<TargetMode> {
+        self.preview.as_ref().map(|p| p.target.mode.clone())
     }
 
     /// The stage, for tests.
@@ -145,33 +155,45 @@ impl ImportView {
         }));
     }
 
-    /// Recomputes the preview for the current choices.
+    /// Recomputes the preview for the current choices, off the main
+    /// thread.
     fn update_preview(&mut self, cx: &mut Context<Self>) {
-        let Some(prepared) = &self.prepared else {
+        let Some(prepared) = self.prepared.clone() else {
             return;
         };
-        let r = self
-            .state
-            .read(cx)
-            .store()
-            .preview_import(prepared, &self.choices);
-        match r {
-            Ok(p) => {
-                self.preview = Some(p);
-                self.error = None;
-            }
-            Err(e) => self.error = Some(e),
-        }
-        cx.notify();
+        let (store, choices) = (self.state.read(cx).store_handle(), self.choices.clone());
+        let read = cx
+            .background_executor()
+            .spawn(async move { lock(&store).preview_import(&prepared, &choices) });
+        self.previewing = Some(cx.spawn(async move |this, cx| {
+            let r = read.await;
+            this.update(cx, |this, cx| {
+                this.previewing = None;
+                match r {
+                    Ok(p) => {
+                        this.preview = Some(p);
+                        this.error = None;
+                    }
+                    Err(e) => this.error = Some(e),
+                }
+                cx.notify();
+            })
+            .ok();
+        }));
     }
 
-    fn set_choices(&mut self, f: impl FnOnce(&mut ImportChoices), cx: &mut Context<Self>) {
+    pub(crate) fn set_choices(
+        &mut self,
+        f: impl FnOnce(&mut ImportChoices),
+        cx: &mut Context<Self>,
+    ) {
         f(&mut self.choices);
         self.update_preview(cx);
     }
 
     fn apply(&mut self, _: &Apply, window: &mut Window, cx: &mut Context<Self>) {
-        if !matches!(self.stage, Stage::Preview) {
+        // Not before the learner has seen a preview.
+        if !matches!(self.stage, Stage::Preview) || self.preview.is_none() {
             return;
         }
         let Some(prepared) = self.prepared.clone() else {
@@ -179,6 +201,7 @@ impl ImportView {
         };
         let choices = self.choices.clone();
         let store = self.state.read(cx).store_handle();
+        self.previewing = None;
         self.stage = Stage::Applying;
         cx.notify();
         let write = cx
