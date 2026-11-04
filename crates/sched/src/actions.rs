@@ -204,22 +204,9 @@ pub fn with_position(schedule: &Schedule, position: u32) -> Schedule {
     s
 }
 
-/// Bury a card until the next day starts. Burying never changes the schedule.
-pub fn bury_manually(flags: CardFlags, day: &DayContext) -> CardFlags {
-    CardFlags {
-        buried_until_day: Some(day.today + 1),
-        ..flags
-    }
-}
-
-pub fn unbury(flags: CardFlags) -> CardFlags {
-    CardFlags {
-        buried_until_day: None,
-        ..flags
-    }
-}
-
-/// True while a manual bury is in effect.
+/// True while a manual bury is in effect. A bury lasts until the next
+/// day starts (`buried_until_day` is the day after it) and never changes
+/// the schedule.
 pub fn is_buried(flags: CardFlags, today: i32) -> bool {
     flags.buried_until_day.is_some_and(|d| today < d)
 }

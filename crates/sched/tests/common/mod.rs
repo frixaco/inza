@@ -169,3 +169,11 @@ pub fn counts(r: &Req) -> DueCounts {
 pub fn main_ids(q: &StudyQueue) -> Vec<&str> {
     q.main.iter().map(|e| e.card_id.as_str()).collect()
 }
+
+/// The flags of a card buried on `day`: until the next day starts.
+pub fn bury_flags(day: &DayContext) -> CardFlags {
+    CardFlags {
+        buried_until_day: Some(day.today + 1),
+        ..CardFlags::default()
+    }
+}
