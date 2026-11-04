@@ -234,7 +234,7 @@ const MiB = 2 ** 20
 // the worker's memory. The core checks the limits again as it reads.
 
 function tooLarge(problems: { file?: string; message: string }[]): never {
-  fail({ kind: 'invalid', message: problems[0].message, problems: problems.map((p) => ({ code: 'package.unreadable', ...p })) })
+  fail({ kind: 'invalid', message: problems[0].message, problems: problems.map((p) => ({ code: 'package.too_large', ...p })) })
 }
 
 function checkZipSize(f: File) {

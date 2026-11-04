@@ -151,15 +151,18 @@ fn invalid_parameters_are_errors() {
     let mut nan = default_parameters();
     nan[4] = f32::NAN;
     for params in [vec![1.0, 2.0], nan] {
-        assert_eq!(
+        assert!(matches!(
             check_parameters(&params),
-            Err(SchedError::InvalidParameters)
-        );
-        assert_eq!(
+            Err(SchedError::InvalidParameters { .. })
+        ));
+        assert!(matches!(
             replay_memory(&[rv(0, Grade::Good)], &params),
-            Err(SchedError::InvalidParameters)
-        );
+            Err(SchedError::InvalidParameters { .. })
+        ));
     }
+    // The message says what is wrong and what to do.
+    let m = check_parameters(&[1.0, 2.0]).unwrap_err().to_string();
+    assert!(m.contains("2 values") && m.contains("defaults"), "{m}");
     assert_eq!(check_parameters(&[]), Ok(()));
     assert_eq!(check_parameters(&default_parameters()), Ok(()));
 }

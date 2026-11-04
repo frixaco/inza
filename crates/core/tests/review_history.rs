@@ -56,11 +56,10 @@ fn deleted_history_makes_the_card_new_again() {
     assert_eq!(row(&mut s, b), b_row);
     assert_eq!(history(&s, b), b_history);
 
-    // The deleted reviews and schedule changes cannot be undone; undo goes
-    // on with the operations before them and never brings them back.
-    assert_eq!(s.undo().unwrap(), "Answer");
-    assert!(history(&s, b).iter().all(|e| !e.3));
-    assert_eq!(s.undo().unwrap(), "Add note");
+    // The delete cannot be undone, and undo stops at it: the changes
+    // before it stay (as the server's undo log does).
+    assert!(s.undo().is_err());
+    assert_eq!(history(&s, b), b_history);
     assert!(history(&s, a).is_empty());
     assert_eq!(phase(&mut s, a), Phase::New);
     assert_eq!(s.device().check_local_view().unwrap(), None);

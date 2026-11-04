@@ -177,13 +177,6 @@ pub enum Version {
 
 impl Version {
     pub const ZERO: Version = Version::Seq(0);
-
-    pub fn seq(&self) -> Option<Seq> {
-        match self {
-            Version::Seq(s) => Some(*s),
-            Version::Event(_) => None,
-        }
-    }
 }
 
 /// Record status (§6.3).

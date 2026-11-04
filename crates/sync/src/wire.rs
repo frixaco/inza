@@ -26,10 +26,6 @@ pub const MAX_RETIRED_IDS: usize = 1000;
 
 /// WebSocket close code when the JWT expires (§8.1).
 pub const CLOSE_TOKEN_EXPIRED: u16 = 4001;
-/// Debounce after the last local change before the client sends (§8.7).
-pub const DEBOUNCE_MS: u64 = 2_000;
-/// Poll interval while the app is open and no socket is up (§8.8).
-pub const POLL_INTERVAL_MS: u64 = 5 * 60 * 1000;
 
 /// An encoded body with its content type.
 #[derive(Clone, PartialEq, Eq, Debug)]

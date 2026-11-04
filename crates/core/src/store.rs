@@ -49,9 +49,10 @@ pub struct Store {
 #[derive(Clone, Debug, Default)]
 struct Own {
     /// The device ID and next `device_seq` after this connection's last
-    /// commit. When the database has others, another connection
-    /// committed since.
-    mark: Option<(inza_sync::types::DeviceId, u64)>,
+    /// commit, and [`crate::index::foreign_changes`] then. When the
+    /// database has others, another connection committed since, or a sync
+    /// applied another device's change.
+    mark: Option<(inza_sync::types::DeviceId, u64, i64)>,
     /// The `core_undo` rows that this connection wrote.
     rows: Vec<i64>,
 }
@@ -107,7 +108,13 @@ INSERT INTO core_undo SELECT * FROM core_undo_old; DROP TABLE core_undo_old; COM
             // Another process may have moved it while this one waited.
             let moved = without_rowid(&conn)
                 .map_err(Error::from)
-                .and_then(|old| if old { move_media(&conn, media) } else { Ok(()) })
+                .and_then(|old| {
+                    if old {
+                        move_media(&conn, media)
+                    } else {
+                        Ok(())
+                    }
+                })
                 .and_then(|()| Ok(conn.execute_batch("COMMIT")?));
             if let Err(e) = moved {
                 let _ = conn.execute_batch("ROLLBACK");
@@ -226,12 +233,14 @@ INSERT INTO core_undo SELECT * FROM core_undo_old; DROP TABLE core_undo_old; COM
         let group = group && bodies.len() > 1;
         let ids = self.device.commit(bodies, group)?;
         if let (Some(first), Some(last)) = (ids.first(), ids.last()) {
-            // Another connection committed since this one's last commit:
-            // its earlier changes can no longer be undone as its own.
-            if self.own.mark != Some((first.device, first.seq)) {
+            // Another connection committed, or a sync applied another
+            // device's change, since this one's last commit: its earlier
+            // changes can no longer be undone as its own.
+            let foreign = crate::index::foreign_changes(self.device.connection())?;
+            if self.own.mark != Some((first.device, first.seq, foreign)) {
                 self.own.rows.clear();
             }
-            self.own.mark = Some((last.device, last.seq + 1));
+            self.own.mark = Some((last.device, last.seq + 1, foreign));
         }
         Ok(ids)
     }
@@ -600,19 +609,33 @@ INSERT INTO core_undo SELECT * FROM core_undo_old; DROP TABLE core_undo_old; COM
     /// Blob IDs that live notes reference and this device does not have
     /// (to download on demand, §10).
     pub fn missing_media(&self) -> Result<Vec<String>> {
+        // Only the `assets` field of each note: reading whole records took
+        // most of `inza status`.
+        let c = self.device.connection();
+        let mut st = c.prepare_cached(
+            "SELECT f.value FROM l_fields f JOIN l_records r ON r.rtype=f.rtype AND r.id=f.id
+             WHERE f.rtype=?1 AND f.field=?2 AND r.status<>?3",
+        )?;
+        let rows = st.query_map(
+            params![NOTE, schema::note::ASSETS, Status::Deleted as u8],
+            |r| r.get::<_, Vec<u8>>(0),
+        )?;
         let mut want = BTreeSet::new();
-        for r in self.records(NOTE)?.values() {
-            if r.status != Status::Deleted {
-                want.extend(
-                    model::decode_assets(r.value(schema::note::ASSETS))
-                        .into_values()
-                        .map(|a| a.sha256),
-                );
-            }
+        for v in rows {
+            want.extend(
+                model::decode_assets(Some(&v?))
+                    .into_values()
+                    .map(|a| a.sha256),
+            );
         }
+        let mut local = c.prepare_cached("SELECT 1 FROM core_media WHERE sha256=?1")?;
         let mut out = Vec::new();
         for s in want {
-            if !self.has_media(&s)? {
+            let have = match codec::unhex(&s) {
+                Some(h) => local.exists(params![h.to_vec()])?,
+                None => false,
+            };
+            if !have {
                 out.push(s);
             }
         }
@@ -689,71 +712,40 @@ INSERT INTO core_undo SELECT * FROM core_undo_old; DROP TABLE core_undo_old; COM
             "INSERT INTO core_undo(label, ops, time) VALUES (?1, ?2, ?3)",
             params![label, codec::enc(ops), now],
         )?;
+        // The new row has the highest ID, so the rows the log keeps are
+        // those above `row - UNDO_LIMIT`.
         let row = c.last_insert_rowid();
-        self.own.rows.push(row);
-        let c = self.device.connection();
         c.execute(
-            "DELETE FROM core_undo WHERE id <= (SELECT MAX(id) FROM core_undo) - ?1",
-            params![UNDO_LIMIT],
+            "DELETE FROM core_undo WHERE id <= ?1",
+            params![row - UNDO_LIMIT],
         )?;
+        self.own.rows.retain(|r| *r > row - UNDO_LIMIT);
+        self.own.rows.push(row);
         Ok(())
     }
 
-    /// Removes from the undo log the reviews in `events` and the schedule
-    /// changes of `cards` (their history is gone, so they cannot be undone);
-    /// an entry with nothing left is dropped. The caller holds the
-    /// transaction.
-    pub(crate) fn drop_undo_of(
-        &mut self,
-        cards: &[RecordId],
-        events: &BTreeSet<EventId>,
-    ) -> Result<()> {
-        let rows: Vec<(i64, Vec<u8>)> = {
-            let mut st = self
-                .device
-                .connection()
-                .prepare("SELECT id, ops FROM core_undo")?;
-            st.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
-                .collect::<rusqlite::Result<_>>()?
-        };
-        for (id, bytes) in rows {
-            let ops: Vec<UndoOp> = codec::dec(&bytes)?;
-            let n = ops.len();
-            let kept: Vec<UndoOp> = ops
-                .into_iter()
-                .filter(|op| match op {
-                    UndoOp::Review { device, seq } => {
-                        !inza_sync::types::DeviceId::from_slice(device)
-                            .is_some_and(|d| events.contains(&EventId::new(d, *seq)))
-                    }
-                    UndoOp::Schedule { card, .. } => !cards.iter().any(|c| c.0 == *card),
-                    UndoOp::Record { .. } => true,
-                })
-                .collect();
-            let c = self.device.connection();
-            if kept.is_empty() {
-                c.execute("DELETE FROM core_undo WHERE id=?1", params![id])?;
-            } else if kept.len() != n {
-                c.execute(
-                    "UPDATE core_undo SET ops=?2 WHERE id=?1",
-                    params![id, codec::enc(&kept)],
-                )?;
-            }
-        }
-        Ok(())
+    /// Records that the operation `label` cannot be undone; the caller
+    /// holds the transaction.
+    pub(crate) fn push_undo_stop(&mut self, label: &str) -> Result<()> {
+        self.push_undo(label, &[UndoOp::Stop])
     }
 
-    /// The label of the operation that [`Store::undo`] would undo.
+    /// The label of the operation that [`Store::undo`] would undo; `None`
+    /// also when the newest operation cannot be undone.
     pub fn undo_label(&self) -> Result<Option<String>> {
-        Ok(self
+        let top: Option<(String, Vec<u8>)> = self
             .device
             .connection()
             .query_row(
-                "SELECT label FROM core_undo ORDER BY id DESC LIMIT 1",
+                "SELECT label, ops FROM core_undo ORDER BY id DESC LIMIT 1",
                 [],
-                |r| r.get(0),
+                |r| Ok((r.get(0)?, r.get(1)?)),
             )
-            .optional()?)
+            .optional()?;
+        Ok(match top {
+            Some((label, ops)) if !is_stop(&ops)? => Some(label),
+            _ => None,
+        })
     }
 
     /// Commits `bodies` and records how to undo them, in one transaction.
@@ -840,7 +832,8 @@ INSERT INTO core_undo SELECT * FROM core_undo_old; DROP TABLE core_undo_old; COM
 
     /// Undoes this connection's last undoable operation and returns its
     /// label. When another connection (another app window, a CLI run on
-    /// the same database) changed the store after it, nothing changes and
+    /// the same database) or a sync of another device's change changed the
+    /// store after it, nothing changes and
     /// the error is [`Error::UndoBlocked`]: undo would else take back that
     /// change, or this one on top of a newer change. With nothing of this
     /// connection's to undo, the error is [`Error::NothingToUndo`].
@@ -865,11 +858,10 @@ INSERT INTO core_undo SELECT * FROM core_undo_old; DROP TABLE core_undo_old; COM
     /// connection committed after this connection's last commit.
     fn check_own_undo(&self) -> Result<()> {
         let c = self.device.connection();
-        let top: Option<i64> =
-            c.query_row("SELECT max(id) FROM core_undo", [], |r| r.get(0))?;
+        let top: Option<i64> = c.query_row("SELECT max(id) FROM core_undo", [], |r| r.get(0))?;
         let mut mine = c.prepare_cached("SELECT 1 FROM core_undo WHERE id=?1")?;
         let mut any = false;
-        for id in &self.own.rows {
+        for id in self.own.rows.iter().rev() {
             if mine.exists(params![id])? {
                 any = true;
                 break;
@@ -879,7 +871,8 @@ INSERT INTO core_undo SELECT * FROM core_undo_old; DROP TABLE core_undo_old; COM
             return Err(Error::NothingToUndo);
         }
         let st = self.device.state()?;
-        let unchanged = self.own.mark == Some((st.device_id, st.next_device_seq));
+        let foreign = crate::index::foreign_changes(c)?;
+        let unchanged = self.own.mark == Some((st.device_id, st.next_device_seq, foreign));
         if unchanged && top.is_some_and(|t| self.own.rows.contains(&t)) {
             Ok(())
         } else {
@@ -900,6 +893,11 @@ INSERT INTO core_undo SELECT * FROM core_undo_old; DROP TABLE core_undo_old; COM
         let Some((id, label, ops)) = row else {
             return Err(Error::NothingToUndo);
         };
+        if is_stop(&ops)? {
+            return Err(Error::Invalid(format!(
+                "not undone: the last change ({label}) cannot be undone; change or delete what it did instead"
+            )));
+        }
         let ops: Vec<UndoOp> = codec::dec(&ops)?;
         let mut bodies = Vec::new();
         for op in ops {
@@ -911,6 +909,7 @@ INSERT INTO core_undo SELECT * FROM core_undo_old; DROP TABLE core_undo_old; COM
                         review: EventId::new(d, seq),
                     });
                 }
+                UndoOp::Stop => {}
                 UndoOp::Schedule { card, state } => bodies.push(Body::ScheduleSet {
                     card: RecordId(card),
                     op: inza_sync::event::ScheduleOp::SetDueDate,
@@ -1017,8 +1016,13 @@ fn insert_blob(
         "INSERT INTO core_media(sha256, bytes) VALUES (?1, zeroblob(?2))",
         params![sha, size as i64],
     )?;
-    let mut blob =
-        c.blob_open(rusqlite::MAIN_DB, "core_media", "bytes", c.last_insert_rowid(), false)?;
+    let mut blob = c.blob_open(
+        rusqlite::MAIN_DB,
+        "core_media",
+        "bytes",
+        c.last_insert_rowid(),
+        false,
+    )?;
     write(&mut |chunk| std::io::Write::write_all(&mut blob, chunk))
 }
 
@@ -1029,6 +1033,10 @@ pub(crate) enum UndoOp {
     Review { device: Vec<u8>, seq: u64 },
     /// Put back a card's schedule state.
     Schedule { card: Vec<u8>, state: Vec<u8> },
+    /// An operation that cannot be undone (an import, a review history
+    /// delete): undo stops here, so it never takes back an older change
+    /// over it.
+    Stop,
     /// Put back fields, tags, and status of a record.
     Record {
         rtype: u16,
@@ -1038,6 +1046,14 @@ pub(crate) enum UndoOp {
         remove: Vec<String>,
         status: Option<u8>,
     },
+}
+
+/// Whether encoded undo ops are a [`UndoOp::Stop`].
+fn is_stop(ops: &[u8]) -> Result<bool> {
+    Ok(matches!(
+        codec::dec::<Vec<UndoOp>>(ops)?.as_slice(),
+        [UndoOp::Stop]
+    ))
 }
 
 fn body_key(b: &Body) -> Option<RecordKey> {

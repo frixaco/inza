@@ -28,13 +28,19 @@ pub(crate) enum TagError {
     EmptyLevel(String),
 }
 
-/// Checks one hierarchical tag (§3). Returns a short reason when invalid.
+/// Checks one hierarchical tag (§3). Returns a short reason, with the
+/// corrected tag when there is one, when invalid.
 pub fn check_tag(tag: &str) -> Result<(), String> {
+    if tag.is_empty() {
+        return Err("a tag cannot be empty.".into());
+    }
     match tag_problem(tag) {
-        Ok(()) if tag.is_empty() => Err("a tag cannot be empty.".into()),
         Ok(()) => Ok(()),
-        Err(TagError::Whitespace(_)) => Err("tags cannot contain whitespace.".into()),
-        Err(TagError::EmptyLevel(_)) => Err("tag levels cannot be empty.".into()),
+        Err(TagError::Whitespace(f)) => {
+            Err(format!("tags cannot contain whitespace: write `{f}`."))
+        }
+        Err(TagError::EmptyLevel(f)) if f.is_empty() => Err("tag levels cannot be empty.".into()),
+        Err(TagError::EmptyLevel(f)) => Err(format!("tag levels cannot be empty: write `{f}`.")),
     }
 }
 
@@ -63,5 +69,19 @@ mod tests {
     fn suggested_ids() {
         assert_eq!(suggest_id("my note: one", "x"), "my-note-one");
         assert_eq!(suggest_id("{}", "c1"), "c1");
+    }
+
+    #[test]
+    fn an_empty_tag_is_named_as_empty() {
+        assert_eq!(check_tag(""), Err("a tag cannot be empty.".into()));
+        assert_eq!(
+            check_tag("a//b"),
+            Err("tag levels cannot be empty: write `a/b`.".into())
+        );
+        assert_eq!(check_tag("/"), Err("tag levels cannot be empty.".into()));
+        assert_eq!(
+            check_tag("jlpt n5"),
+            Err("tags cannot contain whitespace: write `jlpt-n5`.".into())
+        );
     }
 }

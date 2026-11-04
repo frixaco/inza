@@ -25,31 +25,40 @@ item is done or found. It is not a log: remove items that are done.
 
 ## Open: core
 
-- `own_undo_label` slows as a connection writes: the connection's own undo
-  rows are never pruned (61 µs → 202 µs after 3000 writes). Prune below the
-  `core_undo` limit.
 - No stepped version of the main sync. On web, a snapshot, repair or new
   device ID still blocks the worker for up to 30 s per request.
 - Cold study index load: about 47 ms at 30k notes on a laptop, about 1 s on
   the Android emulator. Faster needs a schema decision (a narrow queue
   table).
-- `StudySession.load` builds the queue twice (no single call for counts plus
-  the next entry outside an answer).
-- `inza status` takes 335 ms in `media_status` (`missing_media` reads every
-  record).
-- No streaming `add_asset`: `note add`/`edit` load media fully, up to 100 MiB.
+- `inza status`: `missing_media` now reads only the assets field (45 → 7 ms
+  at 10k notes); the CLI benchmark was not run again.
+- `add_asset` streams audio and video; an image file is still held whole
+  while its header is read (as in an import scan).
+- Web: the study page computes the next card in TypeScript (`nextOf`, a
+  copy of `sched::next_card`); the `study_next` op gives both in one call.
+- Import: a note that comes back with its deck (or by `restore_deleted`)
+  takes the package content whole; only `personal` is kept. DECK §11 wants
+  the per-field merge with the tombstone's base.
+- Import: deck title, description, language, and license changed by both
+  the learner and the package keep the learner value with no conflict in
+  the preview (ABOUT: show the conflict).
+- Import: cards of notes the learner created keep their old position when
+  a new package renumbers the package cards, so they can come before them.
+- SYNC §9.5: the sync issues list shows no lost value: the `issues` op
+  leaves out the event (`Device::issues` has it, unused).
+- SYNC §7, §9.4: a `review_undo` re-identified after a device ID clash
+  still names the old device ID and the server rejects it ("only its own
+  reviews"). The fix needs the requester's retired IDs in `check.rs`.
+- SYNC §5.3: a batch is filled to 1 MiB without regard to groups, so a
+  group that fits one batch can be split.
+- `sched::bury_manually`/`unbury` are used only by sched tests; the core
+  writes the same rule itself.
 - In-memory `export_zip` peaks at about 2.8× the deck size. Clients use the
   streamed export; the in-memory one remains for wasm.
-- Web per-tab undo cannot see writes with no undo entry (for example an
-  import) from another tab.
-- `Store::undo` (the CLI's `inza undo`) skips a change without an undo
-  record: after `note add`, then `deck import` or `card delete-history`,
-  `inza undo` takes back the `note add`. The server's undo log stops at
-  such a change (migration 0009); the core's `core_undo` needs the same
-  stop entry.
-- `edit_deck`, `delete_deck_bodies`, `archive_deck`, and `restore_deck`
-  (ops.rs:381, 410, 510, 525) return `not_found(id)` without `deck `, so
-  the message is `not found: me/x` and the CLI cannot add its hint.
+- Web undo calls the WASM `undo` (the newest change of the profile) behind
+  a per-tab check in TypeScript. An import or a history delete now stops
+  undo, but a sync of another device's change does not block it there
+  (ABOUT: undo is refused after a sync); native apps use `undo_own`.
 
 ## Open: server
 
@@ -74,6 +83,20 @@ item is done or found. It is not a log: remove items that are done.
 - Android: `LiveTest` and the tablet AVD were not run in the last rounds.
 - Not run on `main` after the last merges: the full Playwright, iOS and
   Android suites (they passed in each branch).
+
+## Decisions needed (document or code)
+
+- DECK §11 "Burying only delays a card; it never changes its schedule":
+  with "bury review siblings" on, load balancing avoids the siblings' due
+  days, as Anki does, so the setting changes intervals.
+- DECK §11 replay: on the back, `Card.autoplay` lists only the media that
+  the reveal shows, and clients replay that list, so replay skips front
+  audio still on screen.
+- SYNC §9.2 says a device sends again the events after `device_high_seq`;
+  it sends every retained event (safe; the server deduplicates). §13 lists
+  `outbox.confirmed_at`; the code has `acked_epoch`/`in_confirmed`. §9.1
+  lists fewer digest items than the code adds (status, schedule events,
+  remaps, rejections).
 
 ## Not verified
 

@@ -49,6 +49,12 @@ struct StudyQueue: Decodable {
     var learnAheadSecs: Int
 }
 
+/// `inza_core::StudyNext`.
+struct StudyNext: Decodable {
+    var queue: StudyQueue
+    var next: QueueEntry?
+}
+
 /// `inza_core::MediaInfo`.
 struct MediaInfo: Decodable {
     var sha256: String

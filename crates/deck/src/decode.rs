@@ -446,7 +446,20 @@ impl<'l> Decoder<'l> {
             return Some(*v);
         }
         let names: Vec<&str> = options.iter().map(|(n, _)| *n).collect();
-        let near = closest(&s, &names);
+        // Common other names of a shape or media kind, too far for
+        // `closest`.
+        let alias = match s.to_lowercase().as_str() {
+            "rectangle" | "square" | "box" => Some("rect"),
+            "circle" | "oval" => Some("ellipse"),
+            "poly" => Some("polygon"),
+            "img" | "picture" | "photo" => Some("image"),
+            "sound" => Some("audio"),
+            "movie" => Some("video"),
+            _ => None,
+        };
+        let near = alias
+            .filter(|a| names.contains(a))
+            .or_else(|| closest(&s, &names));
         let mut message = format!(
             "`{s}` is not a valid {what}. Use {}.",
             names
@@ -649,7 +662,13 @@ impl<'l> Decoder<'l> {
         if let Some(n) = f.get("format_version") {
             self.mark("format_version", n);
             match &n.kind {
-                NodeKind::Scalar(Scalar::Int(v)) => version = u32::try_from(*v).unwrap_or(u32::MAX),
+                NodeKind::Scalar(Scalar::Int(v)) => {
+                    version = if *v < 1 {
+                        0
+                    } else {
+                        u32::try_from(*v).unwrap_or(u32::MAX)
+                    }
+                }
                 NodeKind::Scalar(Scalar::Str(s)) if s.trim().parse::<i64>().is_ok() => {
                     self.err(
                         ErrorCode::FieldWrongType,

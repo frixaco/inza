@@ -83,12 +83,10 @@ final class StudySession {
             counts = answered.counts
             return try await show(next)
         }
-        let queue = try await core.queue(decks: decks)
+        let study = try await core.studyNext(decks: decks)
+        let queue = study.queue
         counts = queue.counts
-        // The core picks the next card from this queue; with no card in it
-        // there is none, and one call less.
-        let next = queue.learning.isEmpty && queue.main.isEmpty ? nil : try await core.nextCard(decks: decks)
-        guard let next else {
+        guard let next = study.next else {
             let soonest = queue.learning.compactMap(\.dueMs).min()
             state = .done(nextLearningAt: soonest.map {
                 Date(timeIntervalSince1970: TimeInterval($0) / 1000 - TimeInterval(queue.learnAheadSecs))

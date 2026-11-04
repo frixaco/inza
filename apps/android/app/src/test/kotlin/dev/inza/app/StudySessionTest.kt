@@ -60,7 +60,7 @@ class StudySessionTest {
         var queueReads = 0
         val (core, session, deck) = sessionOn(object : AccountStoreInterface by real {
             override fun studyQueue(filterJson: String): String = real.studyQueue(filterJson).also { queueReads++ }
-            override fun nextCard(filterJson: String): String? = real.nextCard(filterJson).also { queueReads++ }
+            override fun studyNext(filterJson: String): String = real.studyNext(filterJson).also { queueReads++ }
         })
         session.start()
         val first = (session.view as StudyView.Card).shown.cardId

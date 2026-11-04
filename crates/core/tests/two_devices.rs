@@ -730,3 +730,43 @@ fn a_review_of_a_card_deleted_elsewhere_archives_it() {
         b.device().confirmed_digest().unwrap()
     );
 }
+
+/// ABOUT (Sync and data): an app's undo is refused when a sync changed the
+/// account after its change; the sync of its own change does not block it.
+#[test]
+fn undo_own_is_refused_after_a_sync_of_another_devices_change() {
+    let mut server = new_server();
+    let clock = Arc::new(AtomicI64::new(T0));
+    let mut a = Store::open_in_memory(TestEnv::new(clock.clone(), 1)).unwrap();
+    let mut b = Store::open_in_memory(TestEnv::new(clock.clone(), 2)).unwrap();
+    a.apply_import(
+        &import::prepare_files(kaishi()).unwrap(),
+        &ImportChoices::default(),
+    )
+    .unwrap();
+    sync(&mut a, &mut server, T0);
+    sync(&mut b, &mut server, T0);
+    let all = StudyFilter::default();
+    let first = a.next_card(&all).unwrap().unwrap().card_id;
+    a.answer(&first, Grade::Good, 1_000, &all).unwrap();
+    sync(&mut a, &mut server, T0);
+    assert_eq!(a.own_undo_label().unwrap().as_deref(), Some("Answer"));
+
+    let other = b
+        .queue(&all)
+        .unwrap()
+        .main
+        .into_iter()
+        .find(|e| e.card_id != first)
+        .unwrap()
+        .card_id;
+    b.suspend(std::slice::from_ref(&other), true).unwrap();
+    sync(&mut b, &mut server, T0);
+    sync(&mut a, &mut server, T0);
+    assert!(a.card(&other).unwrap().suspended);
+    assert_eq!(a.own_undo_label().unwrap(), None);
+    assert!(matches!(a.undo_own(), Err(inza_core::Error::UndoBlocked)));
+    // A new change of A is its own again.
+    a.suspend(std::slice::from_ref(&first), true).unwrap();
+    assert_eq!(a.undo_own().unwrap(), "Suspend");
+}

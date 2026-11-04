@@ -1,7 +1,7 @@
 use inza_core::http::{HttpClient, HttpRequest, HttpResponse, HttpTransport};
 use inza_core::import::{self, PreparedImport};
-use inza_core::render::Side;
 use inza_core::media::MediaSync;
+use inza_core::render::Side;
 use inza_core::{ExportOptions, ImportChoices, MediaSyncOptions, Store, StudyFilter, api};
 use inza_sync::device::Env;
 use js_sys::{Function, Object, Reflect, Uint8Array};
@@ -95,11 +95,6 @@ impl MediaJob {
     pub fn report(&self) -> String {
         to_json(self.0.report())
     }
-
-    #[wasm_bindgen(js_name = isDone)]
-    pub fn is_done(&self) -> bool {
-        self.0.is_done()
-    }
 }
 
 /// A validated, hashed package.
@@ -163,8 +158,12 @@ pub fn prepare_import_files(files: &Object) -> R<PreparedPackage> {
         entries.push((path, Uint8Array::new(&pair.get(1))));
     }
     entries.sort_by(|a, b| a.0.cmp(&b.0));
-    inza_core::deck::check_sizes(entries.iter().map(|(p, b)| (p.as_str(), u64::from(b.length()))))
-        .map_err(|r| err(inza_core::Error::Deck(r)))?;
+    inza_core::deck::check_sizes(
+        entries
+            .iter()
+            .map(|(p, b)| (p.as_str(), u64::from(b.length()))),
+    )
+    .map_err(|r| err(inza_core::Error::Deck(r)))?;
     let map: inza_core::deck::Files = entries.into_iter().map(|(p, b)| (p, b.to_vec())).collect();
     Ok(PreparedPackage {
         inner: import::prepare_files(map).map_err(err)?,
@@ -175,19 +174,6 @@ pub fn prepare_import_files(files: &Object) -> R<PreparedPackage> {
 #[wasm_bindgen(js_name = compareTyped)]
 pub fn compare_typed(typed: &str, expected: &str) -> String {
     to_json(&inza_core::compare_typed(typed, expected))
-}
-
-/// Lays out MathML: `MathLayout` JSON.
-#[wasm_bindgen(js_name = mathLayout)]
-pub fn math_layout(mathml: &str, font_size: f32) -> R<String> {
-    let l = inza_math::layout(mathml, font_size).map_err(|e| invalid(e.to_string()))?;
-    Ok(to_json(&l))
-}
-
-/// The sanitized HTML of a fragment (web renders it in the DOM).
-#[wasm_bindgen(js_name = sanitizeHtml)]
-pub fn sanitize_html(html: &str) -> String {
-    inza_core::render::sanitize_html(html, false)
 }
 
 /// One account replica in this worker.
@@ -211,14 +197,6 @@ impl InzaStore {
         })
     }
 
-    /// An in-memory store (tests and previews).
-    #[wasm_bindgen(js_name = openMemory)]
-    pub fn open_memory() -> R<InzaStore> {
-        Ok(InzaStore {
-            store: Store::open_in_memory(Box::new(JsEnv)).map_err(err)?,
-        })
-    }
-
     /// Syncs until up to date. `request(method, path, contentType | null,
     /// range | null, body: Uint8Array)` (crate docs: `path` may be an
     /// absolute URL) must return synchronously
@@ -236,32 +214,11 @@ impl InzaStore {
         .to_string())
     }
 
-    /// Media sync (SYNC §10), after `sync`: uploads local blobs the server
-    /// lacks, then downloads what `options_json` names (`{"download":
-    /// "none" | "due_soon" | "all"}`, empty: `none`; `due_soon` = cards due
-    /// in the next 7 days). `request` as for `sync`; it also gets absolute
-    /// presigned URLs (see the crate docs). Returns `MediaSyncReport` JSON.
-    #[wasm_bindgen(js_name = syncMedia)]
-    pub fn sync_media(&mut self, request: Function, options_json: &str) -> R<String> {
-        let o: MediaSyncOptions = parse(options_json)?;
-        let r = self
-            .store
-            .sync_media(&mut JsHttp(request), &o)
-            .map_err(err)?;
-        Ok(to_json(&r))
-    }
-
-    /// One media blob on demand: the local bytes, else a download checked
-    /// against the SHA-256; `undefined` while the server has no copy yet.
-    #[wasm_bindgen(js_name = fetchMedia)]
-    pub fn fetch_media(&mut self, request: Function, sha256: &str) -> R<Option<Vec<u8>>> {
-        self.store
-            .fetch_media(&mut JsHttp(request), sha256)
-            .map_err(err)
-    }
-
-    /// Starts a media sync in steps (no synchronous XHR): as `syncMedia`,
-    /// but the worker stays free between steps. Loop: `mediaNext(job)`
+    /// Media sync (SYNC §10), after `sync`, in steps (no synchronous XHR):
+    /// uploads local blobs the server lacks, then downloads what
+    /// `options_json` names (`{"download": "none" | "due_soon" | "all"}`,
+    /// empty: `none`; `due_soon` = cards due in the next 7 days). The
+    /// worker stays free between steps. Loop: `mediaNext(job)`
     /// gives the requests to send now (`[{method, path, contentType,
     /// range, body}]`, same rules as `request`; when there are several they
     /// are presigned transfers to send in parallel); send them with
@@ -343,13 +300,6 @@ impl InzaStore {
         Ok(inza_core::http::next_name(next).to_string())
     }
 
-    /// `MediaStatus` JSON: `local`, `pending_upload`, `missing`,
-    /// `missing_due_soon`.
-    #[wasm_bindgen(js_name = mediaStatus)]
-    pub fn media_status(&mut self) -> R<String> {
-        Ok(to_json(&self.store.media_status().map_err(err)?))
-    }
-
     #[wasm_bindgen(js_name = studyQueue)]
     pub fn study_queue(&mut self, filter_json: &str) -> R<String> {
         let f: StudyFilter = parse(filter_json)?;
@@ -383,7 +333,7 @@ impl InzaStore {
         filter_json: &str,
     ) -> R<String> {
         let g = inza_core::sched::Grade::from_number(grade as u32)
-            .ok_or_else(|| invalid("grade is 1 to 4"))?;
+            .ok_or_else(|| invalid(format!("grade must be 1 (Again) to 4 (Easy), not {grade}")))?;
         let f: StudyFilter = parse(filter_json)?;
         Ok(to_json(
             &self
@@ -395,12 +345,6 @@ impl InzaStore {
 
     pub fn undo(&mut self) -> R<String> {
         self.store.undo().map_err(err)
-    }
-
-    /// Undoes this store's own last operation: see `Store::undo_own`.
-    #[wasm_bindgen(js_name = undoOwn)]
-    pub fn undo_own(&mut self) -> R<String> {
-        self.store.undo_own().map_err(err)
     }
 
     #[wasm_bindgen(js_name = previewImport)]
@@ -424,11 +368,6 @@ impl InzaStore {
         self.store
             .export_zip(deck_id, &ExportOptions { include_personal })
             .map_err(err)
-    }
-
-    #[wasm_bindgen(js_name = putMedia)]
-    pub fn put_media(&mut self, bytes: &[u8]) -> R<String> {
-        self.store.put_media(bytes).map_err(err)
     }
 
     #[wasm_bindgen(js_name = getMedia)]

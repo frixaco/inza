@@ -38,6 +38,7 @@ codes! {
     PackageNoNoteFile = "package.no_note_file",
     PackageNotUtf8 = "package.not_utf8",
     PackageUnreadable = "package.unreadable",
+    PackageTooLarge = "package.too_large",
     // YAML rules (§1).
     YamlSyntax = "yaml.syntax",
     YamlDuplicateKey = "yaml.duplicate_key",

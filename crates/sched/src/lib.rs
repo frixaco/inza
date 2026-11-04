@@ -42,7 +42,7 @@
 //!   [`current_retrievability`].
 //! - Actions: [`forget`], [`set_due_date`], [`reposition`], [`bury_manually`].
 //!   Suspend is the `suspended` field of [`CardFlags`].
-//! - Study queue: [`build_queue`], [`next_card`], [`due_counts`].
+//! - Study queue: [`build_queue`], [`next_card`].
 //! - Stats: [`forecast`], [`true_retention`].
 //! - Optimizer: [`optimize_parameters`], [`training_review_count`].
 //!
@@ -83,7 +83,7 @@ pub use optimizer::{
 };
 pub use queue::{
     DeckToday, DueCounts, QueueCard, QueueEntry, QueueEntryKind, QueueRequest, StudyQueue,
-    build_queue, due_counts, matches_tag_filter, next_card,
+    build_queue, matches_tag_filter, next_card,
 };
 pub use settings::{
     DeckPreset, LeechAction, MAX_INTERVAL_DAYS, NewGatherOrder, QueueOrder, ReviewMix, ReviewOrder,

@@ -134,14 +134,13 @@ class Core(
     suspend fun queue(deck: String?): StudyQueue = read("queue") { queueOf(deck) }
 
     /**
-     * The queue and the card to show now from it (sched `next_card`), read
-     * together so they agree. The entry is null when nothing is due within
-     * the learn-ahead limit.
+     * The queue and the card to show now from it (sched `next_card`), from
+     * one queue build. The entry is null when nothing is due within the
+     * learn-ahead limit.
      */
     suspend fun next(deck: String?): Pair<StudyQueue, QueueEntry?> = read("next") {
-        val queue = queueOf(deck)
-        val id = nextCard(filter(deck))
-        queue to id?.let { id -> (queue.learning + queue.main).firstOrNull { it.cardId == id } ?: QueueEntry(id) }
+        val n = decode(StudyNext.serializer(), studyNext(filter(deck)))
+        n.queue to n.next
     }
 
     suspend fun show(cardId: String, back: Boolean): ShownCard = read("show") { decodeShown(renderCard(cardId, back)) }

@@ -108,9 +108,10 @@ pub struct DeviceConfig {
     /// Kinds and kind versions that this build can apply (§9.6).
     pub supported: BTreeSet<(u16, u8)>,
     pub retention_ms: i64,
-    /// Run the validator on every committed event, so the device never
-    /// sends an event that the server rejects. The simulation and protocol
-    /// tests turn it off to send such events on purpose.
+    /// Run the validator hook on each committed event against the local
+    /// view, so a commit the shared core calls invalid fails at once. Off
+    /// by default (the simulation and protocol tests send such events on
+    /// purpose); the core turns it on.
     pub check_commits: bool,
 }
 
@@ -370,10 +371,6 @@ CREATE TABLE IF NOT EXISTS media_local(
 
     pub fn hooks(&self) -> &Hooks {
         &self.hooks
-    }
-
-    pub fn config(&self) -> &DeviceConfig {
-        &self.cfg
     }
 
     pub fn config_mut(&mut self) -> &mut DeviceConfig {

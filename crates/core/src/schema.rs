@@ -288,10 +288,6 @@ pub fn note_key(deck: &str, note: &str) -> RecordKey {
     RecordKey::new(NOTE, format!("{deck}:{note}"))
 }
 
-pub fn card_key(deck: &str, note: &str, variant: &str) -> RecordKey {
-    RecordKey::new(CARD, card_id(deck, note, variant))
-}
-
 /// The card ID string, also used as the scheduler's card ID (fuzz seed).
 pub fn card_id(deck: &str, note: &str, variant: &str) -> String {
     format!("{deck}:{note}:{variant}")

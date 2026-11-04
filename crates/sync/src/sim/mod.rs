@@ -45,9 +45,7 @@ use crate::protocol::{
 };
 use crate::record::Record;
 use crate::server::live::end_cursor;
-use crate::server::{
-    LiveHub, MemServerStore, Server, ServerConfig, ServerError, ServerStore, ServerTx,
-};
+use crate::server::{LiveHub, MemServerStore, Server, ServerConfig, ServerError, ServerStore};
 use crate::state::{dump, record_media_refs, state_digest};
 use crate::types::{AccountId, Epoch, EventId, Hash, RecordId, RecordKey};
 use crate::wire;
@@ -1581,9 +1579,7 @@ pub fn server_record(
 ) -> Option<Record> {
     use crate::state::StateRead;
     let mut tx = server.store.begin(account, false).ok()?;
-    let r = tx.record(key).ok()?;
-    let _ = tx.account();
-    r
+    tx.record(key).ok()?
 }
 
 /// A direct transport to an in-memory server, without faults, for tests.

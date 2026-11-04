@@ -619,7 +619,7 @@ fn may_show(note: &Note, field: Field, media_side: MediaSide, variant: &str, sid
         Field::Personal | Field::Extra | Field::Typed => back,
         Field::Answer => back,
         Field::Prompt => !reverse || back,
-        Field::Hint => !reverse,
+        Field::Hint => !reverse && !back,
         Field::Reverse => reverse,
         Field::Text | Field::OccPrompt | Field::NoteMedia => true,
         Field::MaskAnswer(i) => {

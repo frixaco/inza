@@ -12,10 +12,8 @@ use serde::{Deserialize, Serialize};
 use crate::codec::{NULL, enc};
 use crate::error::{Error, Result, invalid, not_found};
 use crate::model::{self, AssetRef, Assets, CardRecordView, PresetView, UserSettingsView};
-use crate::schema::{
-    self, CARD, DECK, NOTE, NOTE_TYPE, PRESET, USER, card as cf, deck as df, note as nf,
-};
-use crate::store::Store;
+use crate::schema::{self, CARD, DECK, NOTE, PRESET, USER, card as cf, deck as df, note as nf};
+use crate::store::{MEDIA_PRESENT, Store};
 
 /// Changes to a deck's metadata. `None` leaves a field as it is; for the
 /// optional fields, `Some(None)` clears them.
@@ -297,14 +295,19 @@ impl Store {
         Ok(out)
     }
 
-    /// Stores a media file and describes it (natural size for images).
-    pub fn add_asset(&mut self, bytes: &[u8]) -> Result<AssetRef> {
-        let sha256 = self.put_media(bytes)?;
-        let info = deck::image_info(bytes);
+    /// Stores a media file, streamed from its source and checked against
+    /// its info, and describes it (natural size for images).
+    pub fn add_asset(&mut self, asset: &deck::PackageAsset) -> Result<AssetRef> {
+        let info = &asset.info;
+        self.atomically(|s| {
+            s.store_blob_from(&info.sha256, info.size, MEDIA_PRESENT, |sink| {
+                asset.copy_to(sink).map_err(Error::Io)
+            })
+        })?;
         Ok(AssetRef {
-            sha256,
-            width: info.map(|i| i.width),
-            height: info.map(|i| i.height),
+            sha256: info.sha256.clone(),
+            width: info.image.map(|i| i.width),
+            height: info.image.map(|i| i.height),
         })
     }
 
@@ -378,7 +381,9 @@ impl Store {
                 ch.push((df::PRESET, enc(p)));
             }
             let key = schema::deck_key(id);
-            let rec = store.record(&key)?.ok_or_else(|| not_found(id))?;
+            let rec = store
+                .record(&key)?
+                .ok_or_else(|| not_found(format!("deck {id}")))?;
             let ch: Vec<_> = ch
                 .into_iter()
                 .filter(|(f, v)| rec.value(*f).unwrap_or(&NULL) != v.as_slice())
@@ -407,7 +412,7 @@ impl Store {
         let rec = self
             .record(&key)?
             .filter(|r| r.status != Status::Deleted)
-            .ok_or_else(|| not_found(id))?;
+            .ok_or_else(|| not_found(format!("deck {id}")))?;
         let mut bodies = Vec::new();
         let cards = self.records(CARD)?;
         let prefix = format!("{id}:");
@@ -507,7 +512,9 @@ impl Store {
     pub fn archive_deck(&mut self, id: &str) -> Result<()> {
         self.atomically(|store| {
             let key = schema::deck_key(id);
-            let rec = store.record(&key)?.ok_or_else(|| not_found(id))?;
+            let rec = store
+                .record(&key)?
+                .ok_or_else(|| not_found(format!("deck {id}")))?;
             store.commit_undoable(
                 "Archive deck",
                 vec![inza_sync::builder::archive(&key, &rec)],
@@ -522,7 +529,9 @@ impl Store {
     pub fn restore_deck(&mut self, id: &str) -> Result<()> {
         self.atomically(|store| {
             let key = schema::deck_key(id);
-            let rec = store.record(&key)?.ok_or_else(|| not_found(id))?;
+            let rec = store
+                .record(&key)?
+                .ok_or_else(|| not_found(format!("deck {id}")))?;
             let mut bodies = vec![inza_sync::builder::restore(&key, &rec)];
             if rec.status == Status::Deleted {
                 store.restore_deck_notes(id, &mut bodies)?;
@@ -609,8 +618,9 @@ impl Store {
             if rec.status == Status::Deleted {
                 return Err(invalid(format!("note {key} is deleted")));
             }
-            let (deck_id, note_id) =
-                schema::parse_note_id(&k.id).ok_or_else(|| invalid("note key"))?;
+            let (deck_id, note_id) = schema::parse_note_id(&k.id).ok_or_else(|| {
+                invalid(format!("`{key}` is not a note key: write `<deck>:<note>`"))
+            })?;
             n.id = note_id.clone();
             Self::check_note(&n)?;
             let old = model::note_from_fields(&note_id, &rec, &rec.tags)?;
@@ -665,8 +675,9 @@ impl Store {
                 .record(&k)?
                 .filter(|r| r.status != Status::Deleted)
                 .ok_or_else(|| not_found(format!("note {key}")))?;
-            let (deck_id, note_id) =
-                schema::parse_note_id(&k.id).ok_or_else(|| invalid("note key"))?;
+            let (deck_id, note_id) = schema::parse_note_id(&k.id).ok_or_else(|| {
+                invalid(format!("`{key}` is not a note key: write `<deck>:<note>`"))
+            })?;
             let mut bodies = Vec::new();
             let ch = store.plan_removed_cards(&deck_id, &note_id, &mut bodies)?;
             bodies.push(match to {
@@ -686,11 +697,20 @@ impl Store {
             let rec = store
                 .record(&k)?
                 .ok_or_else(|| not_found(format!("note {key}")))?;
-            let (deck_id, note_id) =
-                schema::parse_note_id(&k.id).ok_or_else(|| invalid("note key"))?;
+            let (deck_id, note_id) = schema::parse_note_id(&k.id).ok_or_else(|| {
+                invalid(format!("`{key}` is not a note key: write `<deck>:<note>`"))
+            })?;
             let n = model::note_from_fields(&note_id, &rec, &rec.tags)?;
             let mut bodies = vec![inza_sync::builder::restore(&k, &rec)];
             bodies.extend(store.clear_deleted_with_deck(&k, &rec)?);
+            // DECK §11: a note restored from the archive behaves as a kept
+            // note, so a later import does not ask about it again.
+            if rec
+                .value(nf::BASE)
+                .is_some_and(|v| !crate::codec::is_null(v))
+            {
+                bodies.extend(store.edit_body(&k, vec![(nf::KEEP, enc(&true))])?);
+            }
             let ch = store.plan_note_cards(
                 &deck_id,
                 &note_id,
@@ -901,59 +921,6 @@ impl Store {
         };
         self.commit(vec![body], false)?;
         Ok(())
-    }
-
-    /// The learner's display names of a note type and its fields.
-    pub fn note_type_names(&self, note_type: &str) -> Result<(String, BTreeMap<String, String>)> {
-        let rec = self.record(&RecordKey::new(NOTE_TYPE, note_type))?;
-        let name = rec.as_ref().and_then(|r| {
-            crate::codec::dec_opt::<String>(r.value(schema::note_type::NAME))
-                .ok()
-                .flatten()
-        });
-        let fields = rec
-            .as_ref()
-            .and_then(|r| {
-                crate::codec::dec_opt::<BTreeMap<String, String>>(
-                    r.value(schema::note_type::FIELD_NAMES),
-                )
-                .ok()
-                .flatten()
-            })
-            .unwrap_or_default();
-        Ok((name.unwrap_or_else(|| note_type.replace('_', " ")), fields))
-    }
-
-    /// Renames a note type or its fields for display (a `record_edit` on the
-    /// note type record; never a schema change).
-    pub fn set_note_type_names(
-        &mut self,
-        note_type: &str,
-        name: &str,
-        fields: &BTreeMap<String, String>,
-    ) -> Result<()> {
-        self.atomically(|store| {
-            deck::NoteType::parse(note_type)
-                .ok_or_else(|| invalid(format!("unknown note type {note_type}")))?;
-            let key = RecordKey::new(NOTE_TYPE, note_type);
-            let vals = vec![
-                (schema::note_type::NAME, enc(name)),
-                (schema::note_type::FIELD_NAMES, enc(fields)),
-            ];
-            let body = match store.record(&key)? {
-                None => Body::RecordCreate {
-                    key,
-                    fields: vals,
-                    tags: Vec::new(),
-                },
-                Some(_) => match store.edit_body(&key, vals)? {
-                    Some(b) => b,
-                    None => return Ok(()),
-                },
-            };
-            store.commit(vec![body], false)?;
-            Ok(())
-        })
     }
 
     /// Notes of a deck, live (and archived), in new-card order.

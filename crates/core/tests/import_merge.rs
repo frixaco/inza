@@ -205,6 +205,12 @@ fn personal_is_filled_only_when_empty() {
     s.apply_import(&v3, &ImportChoices::default()).unwrap();
     assert_eq!(personal(&s, "t/merge:p1"), "mine");
     assert_eq!(personal(&s, "t/merge:p2"), "pkg2");
+
+    // Also when a deck delete removed the note and the import brings it
+    // back.
+    s.delete_deck(D).unwrap();
+    s.apply_import(&v3, &ImportChoices::default()).unwrap();
+    assert_eq!(personal(&s, "t/merge:p1"), "mine");
 }
 
 #[test]
@@ -302,6 +308,11 @@ fn missing_notes_keep_remove_and_restore() {
     assert_eq!(snapshot(&mut s, &["t/merge:m1:c1"]), c1);
     assert_eq!(phase(&mut s, "t/merge:m1:c2"), Phase::New);
     assert_eq!(s.device().check_local_view().unwrap(), None);
+    // It then behaves as a kept note: Remove for all leaves it.
+    assert!(s.note("t/merge:m1").unwrap().keep);
+    let pv = s.preview_import(&v3, &all_remove).unwrap();
+    let m1 = pv.missing.iter().find(|m| m.note_id == "m1").unwrap();
+    assert_eq!((m1.choice, m1.remembered), (MissingChoice::Keep, true));
 }
 
 #[test]
@@ -358,6 +369,8 @@ fn note_type_changes_map_cards() {
     }
     set_answer(&mut s, "t/merge:e1", "L");
     set_answer(&mut s, "t/merge:e2", "L");
+    s.change_tags(&["t/merge:e1".to_string()], &["mine".to_string()], &[])
+        .unwrap();
     let before = snapshot(&mut s, &["t/merge:t1:c1", "t/merge:b1:", "t/merge:e1:"]);
     let b1_history = history(&s, "t/merge:b1:");
     let t1_c2 = snapshot(&mut s, &["t/merge:t1:c2"]);
@@ -371,7 +384,7 @@ fn note_type_changes_map_cards() {
       - {id: c1, answer: A, shapes: [{kind: rect, x: 0, y: 0, w: 1, h: 1}]}
       - {id: m9, answer: B, shapes: [{kind: rect, x: 0, y: 0, w: 1, h: 1}]}
   - {id: b1, type: cloze, text: '<span data-cloze="c1">A</span>'}
-  - {id: e1, type: cloze, text: '<span data-cloze="c1">A</span>'}
+  - {id: e1, type: cloze, tags: [pkg], text: '<span data-cloze="c1">A</span>'}
   - {id: e2, type: cloze, text: '<span data-cloze="c1">A</span>'}
 "#);
     v2.insert("assets/images/i.webp".into(), image_bytes());
@@ -434,6 +447,8 @@ fn note_type_changes_map_cards() {
         NoteType::PromptResponse
     );
     assert_eq!(answer_of(&s, "t/merge:e1"), "L");
+    // Tags still merge per tag in a whole-note conflict.
+    assert_eq!(s.note("t/merge:e1").unwrap().note.tags, ["mine", "pkg"]);
     // e2 took the package: a cloze now; its answered old card is archived
     // with its history; the new card is new.
     assert_eq!(
@@ -787,8 +802,29 @@ fn assets_are_replaced_and_removed() {
     assert_eq!(paths, ["assets/images/a.webp"]);
     let sha = &v2.assets["assets/images/a.webp"].sha256;
     assert_eq!(&n.assets["assets/images/a.webp"].sha256, sha);
-    assert_eq!(s.get_media(sha).unwrap(), Some(a2));
+    assert_eq!(s.get_media(sha).unwrap(), Some(a2.clone()));
     assert!(s.missing_media().unwrap().is_empty());
+
+    // An archived note still references its assets (SYNC §10): a later
+    // import does not list them as removed.
+    let extra = "  - {id: extra, type: prompt_response, prompt: [{media: [{kind: image, src: assets/images/b.png, alt: B}]}], answer: A}\n";
+    let mut v3 = v(&format!("{}{extra}", note(a_ref)));
+    v3.insert("assets/images/a.webp".into(), a2.clone());
+    v3.insert("assets/images/b.png".into(), b.clone());
+    import(&mut s, &v3, &ImportChoices::default());
+    let remove = ImportChoices {
+        all_missing: Some(MissingChoice::Remove),
+        ..Default::default()
+    };
+    let pv = s.preview_import(&v2, &remove).unwrap();
+    assert!(pv.assets.removed.is_empty(), "{:#?}", pv.assets);
+    s.apply_import(&v2, &remove).unwrap();
+    assert_eq!(
+        s.note("t/merge:extra").unwrap().status,
+        RecordStatus::Archived
+    );
+    let pv = s.preview_import(&v2, &ImportChoices::default()).unwrap();
+    assert!(pv.assets.removed.is_empty(), "{:#?}", pv.assets);
 }
 
 /// A note the learner created with an ID the package also has: the whole
