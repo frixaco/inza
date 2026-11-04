@@ -302,6 +302,11 @@ fn missing_notes_keep_remove_and_restore() {
     assert_eq!(snapshot(&mut s, &["t/merge:m1:c1"]), c1);
     assert_eq!(phase(&mut s, "t/merge:m1:c2"), Phase::New);
     assert_eq!(s.device().check_local_view().unwrap(), None);
+    // It then behaves as a kept note: Remove for all leaves it.
+    assert!(s.note("t/merge:m1").unwrap().keep);
+    let pv = s.preview_import(&v3, &all_remove).unwrap();
+    let m1 = pv.missing.iter().find(|m| m.note_id == "m1").unwrap();
+    assert_eq!((m1.choice, m1.remembered), (MissingChoice::Keep, true));
 }
 
 #[test]

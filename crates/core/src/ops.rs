@@ -696,6 +696,11 @@ impl Store {
             let n = model::note_from_fields(&note_id, &rec, &rec.tags)?;
             let mut bodies = vec![inza_sync::builder::restore(&k, &rec)];
             bodies.extend(store.clear_deleted_with_deck(&k, &rec)?);
+            // DECK §11: a note restored from the archive behaves as a kept
+            // note, so a later import does not ask about it again.
+            if rec.value(nf::BASE).is_some_and(|v| !crate::codec::is_null(v)) {
+                bodies.extend(store.edit_body(&k, vec![(nf::KEEP, enc(&true))])?);
+            }
             let ch = store.plan_note_cards(
                 &deck_id,
                 &note_id,
