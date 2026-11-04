@@ -187,6 +187,55 @@ fn import_from_the_dialog_applies_with_cmd_enter(cx: &mut TestAppContext) {
     assert_eq!(h.state.read_with(h.cx, |s, _| s.overview.decks.len()), 2);
 }
 
+/// A deck field that the learner and the package both changed is a
+/// conflict in the preview, with what the last import had (DECK §11);
+/// the learner can take the package version. Before, the preview did
+/// not show it, so the learner version was kept without a word, and the
+/// fields that take the package version were not listed either.
+#[gpui_kit::test]
+fn the_preview_shows_deck_field_changes_and_conflicts(cx: &mut TestAppContext) {
+    let mut h = open(cx);
+    let write = |dir: &std::path::Path, description: &str, license: &str| {
+        let root = keys_deck().write(dir);
+        std::fs::write(
+            root.join("deck.yaml"),
+            format!(
+                "format: open-deck\nid: test/keys\ntitle: Keys\ndescription: {description}\nlicense: {license}\n"
+            ),
+        )
+        .unwrap();
+        root
+    };
+    let v1 = write(&h.dir.0.join("v1"), "D1", "L1");
+    h.store(|s| {
+        let p = inza_core::import::prepare_path(v1).unwrap();
+        s.apply_import(&p, &Default::default()).unwrap();
+        let edit = inza_core::DeckEdit {
+            license: Some(Some("L1 mine".into())),
+            ..Default::default()
+        };
+        s.edit_deck("test/keys", &edit).unwrap();
+    });
+    let v2 = write(&h.dir.0.join("v2"), "D2", "L2");
+    h.go(Route::Import(Some(v2)));
+    h.run();
+    h.tall();
+    assert!(
+        h.drawn("deck-fields"),
+        "the description takes the package version"
+    );
+    assert!(h.drawn("deck-base license"));
+    assert!(h.drawn("version deck-mine-license"));
+    h.click("version deck-pkg-license");
+    h.keys("secondary-enter");
+    h.run();
+    let d = h.store(|s| s.deck("test/keys").unwrap());
+    assert_eq!(
+        (d.description.as_deref(), d.license.as_deref()),
+        (Some("D2"), Some("L2"))
+    );
+}
+
 /// Dropping a package opens its preview; ⌘↵ updates the deck that has
 /// its ID, and a learner edit stays (DECK §11).
 #[gpui_kit::test]

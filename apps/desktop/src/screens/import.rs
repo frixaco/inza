@@ -234,7 +234,8 @@ impl ImportView {
             .chain(&pv.learner_created)
             .filter(|u| !u.conflicts.is_empty())
             .collect();
-        let n_conflicts: usize = conflicts.iter().map(|u| u.conflicts.len()).sum();
+        let n_conflicts: usize =
+            conflicts.iter().map(|u| u.conflicts.len()).sum::<usize>() + pv.deck_conflicts.len();
         let changed: Vec<_> = pv
             .updated
             .iter()
@@ -244,6 +245,8 @@ impl ImportView {
                     || !u.tags_removed.is_empty()
                     || u.type_change.is_some()
                     || u.restored
+                    || u.personal_filled
+                    || u.merge_invalid
             })
             .collect();
         let mode = pv.target.mode.clone();
@@ -358,6 +361,80 @@ impl ImportView {
             }
         }
         col = col.child(ui::small(summary, p));
+        if !pv.deck_fields.is_empty() {
+            col = col.child(
+                ui::small(
+                    format!(
+                        "Deck {} take{} the package version.",
+                        pv.deck_fields.join(", "),
+                        if pv.deck_fields.len() == 1 { "s" } else { "" }
+                    ),
+                    p,
+                )
+                .debug_selector(|| "deck-fields".into()),
+            );
+        }
+
+        if !pv.deck_conflicts.is_empty() {
+            let mut list = ui::list(p);
+            for (i, c) in pv.deck_conflicts.iter().enumerate() {
+                let mut pick = |which: Pick| {
+                    let field = c.field.clone();
+                    self.on(cx, move |this, cx| {
+                        let field = field.clone();
+                        this.set_choices(
+                            |ch| {
+                                ch.deck_conflicts.insert(field, which);
+                            },
+                            cx,
+                        )
+                    })
+                };
+                let field = c.field.clone();
+                list = list.child(
+                    ui::list_item(i == 0, p)
+                        .flex_col()
+                        .items_stretch()
+                        .child(ui::badge(c.field.clone(), Badge::Neutral, p))
+                        .child(
+                            base_line(&c.base, p)
+                                .debug_selector(move || format!("deck-base {field}")),
+                        )
+                        .child(
+                            div()
+                                .flex()
+                                .gap(px(8.0))
+                                .child(ui::version(
+                                    format!("deck-mine-{}", c.field).into(),
+                                    "Your version",
+                                    format::content_text(&c.learner),
+                                    c.chosen == Pick::Learner,
+                                    pick(Pick::Learner),
+                                    p,
+                                ))
+                                .child(ui::version(
+                                    format!("deck-pkg-{}", c.field).into(),
+                                    "Package version",
+                                    format::content_text(&c.package),
+                                    c.chosen == Pick::Package,
+                                    pick(Pick::Package),
+                                    p,
+                                )),
+                        ),
+                );
+            }
+            col = col.child(
+                ui::section(
+                    "Deck details",
+                    Some(
+                        ui::legend("You and the package changed the same detail", p)
+                            .into_any_element(),
+                    ),
+                    p,
+                )
+                .child(list),
+            );
+        }
 
         if !conflicts.is_empty() {
             let meta = div()
@@ -433,6 +510,9 @@ impl ImportView {
                                         Badge::Neutral,
                                         p,
                                     )),
+                            )
+                            .child(
+                                base_line(&c.base, p).debug_selector(move || format!("base {i}")),
                             )
                             .child(
                                 div()
@@ -688,6 +768,12 @@ impl ImportView {
                 if u.restored {
                     what.push("restored".into());
                 }
+                if u.personal_filled {
+                    what.push("personal filled".into());
+                }
+                if u.merge_invalid {
+                    what.push("your version kept: the merged note broke a format rule".into());
+                }
                 list = list.child(
                     ui::list_item(i == 0, p)
                         .child(ui::mono(u.note_id.clone(), p.ink).flex_1())
@@ -849,4 +935,19 @@ impl Render for ImportView {
             .track_focus(&self.focus)
             .on_action(cx.listener(Self::apply))
     }
+}
+
+/// What the last import had for a conflicting field, so each side shows
+/// what it changed (DECK §11). Empty when the base is unknown or absent.
+fn base_line(base: &serde_json::Value, p: &Palette) -> Div {
+    let t = format::content_text(base);
+    let t = t.trim();
+    if base.is_null() || t.is_empty() {
+        return div();
+    }
+    div()
+        .flex()
+        .gap(px(6.0))
+        .child(ui::legend("Last import", p))
+        .child(ui::small(t.to_string(), p).text_color(p.ink3))
 }
