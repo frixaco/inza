@@ -55,6 +55,41 @@ fn a_package_cannot_link_to_files_outside_it() {
 
 #[cfg(unix)]
 #[test]
+fn a_note_cannot_link_to_media_outside_its_folder() {
+    // As in a package: a downloaded note file and its assets folder must
+    // not copy a file such as a private key into the account.
+    let outside = tempfile::tempdir().unwrap();
+    std::fs::write(outside.path().join("id_ed25519"), "secret").unwrap();
+    let e = Env::new();
+    e.ok(&["deck", "create", "me/h", "H"]);
+    std::fs::create_dir_all(e.dir().join("dl/assets")).unwrap();
+    std::os::unix::fs::symlink(
+        outside.path().join("id_ed25519"),
+        e.dir().join("dl/assets/a.mp3"),
+    )
+    .unwrap();
+    e.write(
+        "dl/n.yaml",
+        "{id: a, type: prompt_response, prompt: P, answer: A, media: [{kind: audio, src: assets/a.mp3}]}",
+    );
+    let m = e.err(&["note", "add", "me/h", "dl/n.yaml"], "usage");
+    assert!(m.contains("outside"), "{m}");
+    let m = e.err(
+        &["note", "add", "me/h", "dl/n.yaml", "--assets-dir", "dl"],
+        "usage",
+    );
+    assert!(m.contains("outside"), "{m}");
+    assert_eq!(e.ok(&["note", "list", "me/h"]), serde_json::json!([]));
+
+    // A link that stays inside the folder is fine.
+    e.write("dl/assets/real.mp3", "ID3");
+    std::fs::remove_file(e.dir().join("dl/assets/a.mp3")).unwrap();
+    std::os::unix::fs::symlink("real.mp3", e.dir().join("dl/assets/a.mp3")).unwrap();
+    e.ok(&["note", "add", "me/h", "dl/n.yaml"]);
+}
+
+#[cfg(unix)]
+#[test]
 fn pipes_and_devices_never_block_a_package_read() {
     let mkfifo = |p: &std::path::Path| {
         let c = std::ffi::CString::new(p.as_os_str().as_encoded_bytes()).unwrap();
