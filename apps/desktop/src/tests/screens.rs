@@ -1105,3 +1105,47 @@ fn tab_reaches_buttons_and_a_click_keeps_the_screen_keys(cx: &mut TestAppContext
     h.keys("down");
     assert_eq!(browse.read_with(h.cx, |b, _| b.selected_index()), Some(1));
 }
+
+/// Marking every card of a search and an action on the marked cards run
+/// off the main thread. Before, the window froze for them: 0.3 s to mark
+/// 75 000 cards and 2.1 s to suspend them (release, --bench), longer
+/// while another thread held the app's connection.
+#[gpui_kit::test]
+fn browse_marks_and_acts_off_the_main_thread(cx: &mut TestAppContext) {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::{Arc, mpsc};
+    let mut h = open_with(cx, &[plain_deck("test/many", "Many", "m", 5)]);
+    h.go(Route::Browse(None));
+    let browse = h.page::<BrowseView>();
+    let hold = |h: &mut super::Harness| {
+        let store = h.state.read_with(h.cx, |s, _| s.store_handle());
+        let released = Arc::new(AtomicBool::new(false));
+        let (held_tx, held) = mpsc::channel();
+        let holder = std::thread::spawn({
+            let released = released.clone();
+            move || {
+                let guard = crate::lock(&store);
+                held_tx.send(()).unwrap();
+                std::thread::sleep(std::time::Duration::from_secs(2));
+                released.store(true, Ordering::SeqCst);
+                drop(guard);
+            }
+        });
+        held.recv().unwrap();
+        (released, holder)
+    };
+    let (released, holder) = hold(&mut h);
+    browse.update(h.cx, |b, cx| b.toggle_mark_all(cx));
+    assert!(!released.load(Ordering::SeqCst), "marking waited");
+    holder.join().unwrap();
+    h.run();
+    assert_eq!(browse.read_with(h.cx, |b, _| b.marked_count()), 5);
+
+    let (released, holder) = hold(&mut h);
+    browse.update(h.cx, |b, cx| b.run(|s, ids| s.suspend(ids, true), cx));
+    assert!(!released.load(Ordering::SeqCst), "the action waited");
+    holder.join().unwrap();
+    h.run();
+    assert_eq!(h.suspended(), 5);
+    assert_eq!(browse.read_with(h.cx, |b, _| b.marked_count()), 0);
+}

@@ -185,6 +185,9 @@ pub struct BrowseView {
     scroll: UniformListScrollHandle,
     error: Option<String>,
     search_soon: Task<()>,
+    /// Marking every card, or an action on the marked cards, while it
+    /// runs.
+    acting: Option<Task<()>>,
     _subs: [Subscription; 2],
 }
 
@@ -232,8 +235,14 @@ impl BrowseView {
             scroll: UniformListScrollHandle::new(),
             error: None,
             search_soon: Task::ready(()),
+            acting: None,
             _subs: subs,
         }
+    }
+
+    #[cfg(test)]
+    pub fn marked_count(&self) -> usize {
+        self.marked.len()
     }
 
     #[cfg(test)]
@@ -545,28 +554,48 @@ impl BrowseView {
     }
 
     /// The header's check box: marks every card of the search, or none.
-    fn toggle_mark_all(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn toggle_mark_all(&mut self, cx: &mut Context<Self>) {
+        if self.acting.is_some() {
+            return;
+        }
         if self.marked.len() >= self.results.total {
             self.marked.clear();
-        } else if let Some(query) = self.query.clone() {
-            let q = SearchQuery {
-                limit: self.results.total as u32,
-                ..query
-            };
-            let r = self.state.read(cx).store().search(&q);
-            match r {
-                Ok(page) => {
-                    self.marked = page
-                        .rows
-                        .into_iter()
-                        .filter(|r| r.status == RecordStatus::Live)
-                        .map(|r| (r.card_id, (r.phase == Phase::New, r.suspended)))
-                        .collect()
-                }
-                Err(e) => self.error = Some(self.state.read(cx).problem("search the cards", &e)),
-            }
+            cx.notify();
+            return;
         }
-        cx.notify();
+        let Some(query) = self.query.clone() else {
+            return;
+        };
+        let q = SearchQuery {
+            limit: self.results.total as u32,
+            ..query
+        };
+        // Off the main thread: a search of every card takes a while.
+        let store = self.state.read(cx).store_handle();
+        let read = cx
+            .background_executor()
+            .spawn(async move { lock(&store).search(&q) });
+        self.acting = Some(cx.spawn(async move |this, cx| {
+            let r = read.await;
+            this.update(cx, |this, cx| {
+                this.acting = None;
+                match r {
+                    Ok(page) => {
+                        this.marked = page
+                            .rows
+                            .into_iter()
+                            .filter(|r| r.status == RecordStatus::Live)
+                            .map(|r| (r.card_id, (r.phase == Phase::New, r.suspended)))
+                            .collect()
+                    }
+                    Err(e) => {
+                        this.error = Some(this.state.read(cx).problem("search the cards", &e))
+                    }
+                }
+                cx.notify();
+            })
+            .ok();
+        }));
     }
 
     fn open_form(&mut self, kind: FormKind, window: &mut Window, cx: &mut Context<Self>) {
@@ -585,24 +614,42 @@ impl BrowseView {
         cx.notify();
     }
 
-    /// Runs an action on the marked cards; when it is done the marks go.
-    fn run(
+    /// Runs an action on the marked cards off the main thread (thousands
+    /// of cards take seconds); when it is done the marks go.
+    pub(crate) fn run(
         &mut self,
-        op: impl FnOnce(&mut Store, &[String]) -> inza_core::Result<()>,
+        op: impl FnOnce(&mut Store, &[String]) -> inza_core::Result<()> + Send + 'static,
         cx: &mut Context<Self>,
     ) {
-        let ids: Vec<String> = self.marked.keys().cloned().collect();
-        let r = op(&mut self.state.read(cx).store(), &ids);
-        match r {
-            Ok(()) => {
-                self.marked.clear();
-                self.form = None;
-                self.action_error = None;
-                self.state.update(cx, |s, cx| s.changed(cx));
-                self.search(cx);
-            }
-            Err(e) => self.action_error = Some(self.state.read(cx).problem("change the cards", &e)),
+        if self.acting.is_some() {
+            return;
         }
+        let ids: Vec<String> = self.marked.keys().cloned().collect();
+        let store = self.state.read(cx).store_handle();
+        let write = cx
+            .background_executor()
+            .spawn(async move { op(&mut lock(&store), &ids) });
+        self.acting = Some(cx.spawn(async move |this, cx| {
+            let r = write.await;
+            this.update(cx, |this, cx| {
+                this.acting = None;
+                match r {
+                    Ok(()) => {
+                        this.marked.clear();
+                        this.form = None;
+                        this.action_error = None;
+                        this.state.update(cx, |s, cx| s.changed(cx));
+                        this.search(cx);
+                    }
+                    Err(e) => {
+                        this.action_error =
+                            Some(this.state.read(cx).problem("change the cards", &e))
+                    }
+                }
+                cx.notify();
+            })
+            .ok();
+        }));
         cx.notify();
     }
 
