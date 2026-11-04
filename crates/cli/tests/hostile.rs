@@ -129,6 +129,100 @@ fn a_package_cannot_write_to_the_terminal_through_problems() {
     );
 }
 
+/// Runs `inza ARGS --json` with a link at `link_name` + the process ID,
+/// in the working directory, to `target`, made just before `inza` starts:
+/// a file name that another user could guess.
+#[cfg(unix)]
+fn with_link_at_pid(
+    e: &Env,
+    args: &[&str],
+    link_name: &str,
+    target: &std::path::Path,
+) -> std::process::Output {
+    use std::os::unix::process::CommandExt;
+    // Built before the fork: the child may not allocate.
+    let mut link = [0u8; 4096];
+    let prefix = e.dir().join(link_name);
+    let prefix = prefix.as_os_str().as_encoded_bytes();
+    link[..prefix.len()].copy_from_slice(prefix);
+    let mut to = std::ffi::CString::new(target.as_os_str().as_encoded_bytes())
+        .unwrap()
+        .into_bytes_with_nul();
+    to.shrink_to_fit();
+    let n = prefix.len();
+    let mut c = e.command("profile", args);
+    c.arg("--json");
+    unsafe {
+        c.pre_exec(move || {
+            let mut path = link;
+            let mut digits = [0u8; 20];
+            let mut pid = libc::getpid() as u32;
+            let mut k = 0;
+            loop {
+                digits[k] = b'0' + (pid % 10) as u8;
+                k += 1;
+                pid /= 10;
+                if pid == 0 {
+                    break;
+                }
+            }
+            for i in 0..k {
+                path[n + i] = digits[k - 1 - i];
+            }
+            path[n + k] = 0;
+            libc::symlink(to.as_ptr().cast(), path.as_ptr().cast());
+            Ok(())
+        });
+    }
+    c.output().unwrap()
+}
+
+#[cfg(unix)]
+#[test]
+fn an_export_never_writes_through_a_planted_link() {
+    let e = Env::new();
+    package(&e, "pkg");
+    e.ok(&["deck", "import", "pkg", "--yes"]);
+    e.write("victim.txt", "keep me");
+    let victim = e.dir().join("victim.txt");
+    let o = with_link_at_pid(
+        &e,
+        &["deck", "export", "me/h", "out.zip"],
+        ".out.zip.inza-export-",
+        &victim,
+    );
+    assert!(o.status.success(), "{}", common::stdout(&o));
+    assert_eq!(std::fs::read_to_string(&victim).unwrap(), "keep me");
+    assert!(
+        std::fs::symlink_metadata(e.dir().join("out.zip"))
+            .unwrap()
+            .is_file()
+    );
+
+    // A folder export, with a link to a folder.
+    std::fs::create_dir(e.dir().join("victim")).unwrap();
+    let o = with_link_at_pid(
+        &e,
+        &["deck", "export", "me/h", "out"],
+        ".out.inza-export-",
+        &e.dir().join("victim"),
+    );
+    assert!(o.status.success(), "{}", common::stdout(&o));
+    assert_eq!(
+        std::fs::read_dir(e.dir().join("victim")).unwrap().count(),
+        0
+    );
+    assert!(
+        std::fs::symlink_metadata(e.dir().join("out"))
+            .unwrap()
+            .is_dir()
+    );
+    assert_eq!(
+        json(&e.run(&["deck", "check", "out", "--json"]))["notes"],
+        1
+    );
+}
+
 #[test]
 fn values_may_start_with_a_hyphen_after_an_equals_sign() {
     let e = Env::new();
