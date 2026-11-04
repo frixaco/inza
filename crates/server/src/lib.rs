@@ -12,7 +12,7 @@
 //! - [`auth`]: JWT verification through JWKS; [`workos`]: WorkOS specifics;
 //!   [`dev_issuer`]: a local OIDC issuer for development (feature
 //!   `dev-issuer`).
-//! - [`push`]: APNs/FCM sender trait. [`domain`]: the seam to the core.
+//! - [`push`]: APNs/FCM sender trait.
 //! - [`web`]: the web app's static files. [`serve`]: the accept loop.
 //!   [`maintenance`]: the hourly media GC and log pruning.
 
@@ -23,7 +23,6 @@ pub mod config;
 pub mod db;
 #[cfg(feature = "dev-issuer")]
 pub mod dev_issuer;
-pub mod domain;
 pub mod live;
 pub mod maintenance;
 pub mod mcp;
@@ -64,7 +63,7 @@ pub fn now_ms() -> i64 {
 /// background tasks. Must run inside a multi-thread tokio runtime.
 pub async fn build(cfg: &Config, push: Arc<dyn PushSender>) -> Result<(Router, AppState), String> {
     let pool = db::connect(&cfg.database_url, cfg.database_max_connections).await?;
-    let hooks = domain::hooks();
+    let hooks = inza_core::core_hooks();
     let store =
         PgStore::new(pool.clone(), hooks.card_type()).with_query_timeout(cfg.timeouts.db_query);
     let objects = S3Store::new(&cfg.s3, cfg.timeouts.s3_request);

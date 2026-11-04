@@ -7,7 +7,8 @@ use std::time::Duration;
 
 use common::*;
 use futures_util::SinkExt;
-use inza_server::domain::{CARD_TYPE, hooks};
+use inza_core::core_hooks as hooks;
+use inza_core::schema::CARD as CARD_TYPE;
 use inza_server::push::{PushFuture, PushMessage, PushSender};
 use inza_sync::cbor::{self, MapR, MapW, as_array};
 use inza_sync::device::{Device, Next, Transport};

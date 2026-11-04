@@ -31,7 +31,7 @@ fn sync_request(batch: Vec<Vec<u8>>, cursor: u64) -> SyncRequest {
 
 /// Valid bodies of each request type, CBOR (`raw`) or as sent.
 fn seeds() -> Vec<Vec<u8>> {
-    let mut d = device(inza_server::domain::hooks(), 1);
+    let mut d = device(inza_core::core_hooks(), 1);
     d.commit(
         vec![inza_sync::event::Body::RecordCreate {
             key: inza_sync::types::RecordKey::new(inza_core::schema::DECK, "x"),
@@ -242,7 +242,7 @@ fn mutated_bodies_over_http_get_4xx_never_5xx() {
     }
     // Mutated events in a well-formed request: stored as rejected or
     // refused with 4xx, never a 5xx.
-    let mut d = device(inza_server::domain::hooks(), 2);
+    let mut d = device(inza_core::core_hooks(), 2);
     let base = d.build_request().unwrap();
     let ev = {
         d.commit(

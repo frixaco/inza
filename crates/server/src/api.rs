@@ -246,7 +246,7 @@ async fn call_op(
         // The server's undo log, not the working store's (it is new for
         // every call).
         if op == "undo" {
-            return ops.undo(&account).await;
+            return ops.undo(&account, Source::Api).await;
         }
         let op2 = op.clone();
         ops.write(&account, Source::Api, &op, move |s| {

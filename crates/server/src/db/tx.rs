@@ -184,26 +184,25 @@ fn event_id_from(b: Vec<u8>) -> Result<EventId> {
 const EVENT_COLS: &str = "seq, device_id, device_seq, kind, kind_version, group_id, group_end, device_time, server_time, body_hash, body, outcome";
 
 fn stored_event_from(r: &PgRow) -> Result<StoredEvent> {
-    let g = |e| pg(e);
-    let device: Vec<u8> = r.try_get(1).map_err(g)?;
-    let group: Option<Vec<u8>> = r.try_get(5).map_err(g)?;
-    let hash: Vec<u8> = r.try_get(9).map_err(g)?;
-    let body: Option<Vec<u8>> = r.try_get(10).map_err(g)?;
-    let outcome: Vec<u8> = r.try_get(11).map_err(g)?;
+    let device: Vec<u8> = r.try_get(1).map_err(pg)?;
+    let group: Option<Vec<u8>> = r.try_get(5).map_err(pg)?;
+    let hash: Vec<u8> = r.try_get(9).map_err(pg)?;
+    let body: Option<Vec<u8>> = r.try_get(10).map_err(pg)?;
+    let outcome: Vec<u8> = r.try_get(11).map_err(pg)?;
     Ok(StoredEvent {
-        seq: r.try_get::<i64, _>(0).map_err(g)? as u64,
+        seq: r.try_get::<i64, _>(0).map_err(pg)? as u64,
         id: EventId::new(
             DeviceId::from_slice(&device).ok_or_else(|| Error::Decode("device id".into()))?,
-            r.try_get::<i64, _>(2).map_err(g)? as u64,
+            r.try_get::<i64, _>(2).map_err(pg)? as u64,
         ),
-        kind: r.try_get::<i32, _>(3).map_err(g)? as u16,
-        kind_version: r.try_get::<i16, _>(4).map_err(g)? as u8,
+        kind: r.try_get::<i32, _>(3).map_err(pg)? as u16,
+        kind_version: r.try_get::<i16, _>(4).map_err(pg)? as u8,
         group_id: group
             .map(|g| GroupId::try_from(g.as_slice()).map_err(|_| Error::Decode("group id".into())))
             .transpose()?,
-        group_end: r.try_get(6).map_err(g)?,
-        device_time: r.try_get(7).map_err(g)?,
-        server_time: r.try_get(8).map_err(g)?,
+        group_end: r.try_get(6).map_err(pg)?,
+        device_time: r.try_get(7).map_err(pg)?,
+        server_time: r.try_get(8).map_err(pg)?,
         body_hash: hash
             .try_into()
             .map_err(|_| Error::Decode("body hash".into()))?,
@@ -229,47 +228,44 @@ const CARD_EVENT_COLS: &str =
     "event_id, card, seq, kind, time, grade, duration, state_before, state, live";
 
 fn card_event_from(r: &PgRow) -> Result<CardEvent> {
-    let g = |e| pg(e);
     Ok(CardEvent {
-        id: event_id_from(r.try_get(0).map_err(g)?)?,
-        card: RecordId(r.try_get(1).map_err(g)?),
-        seq: r.try_get::<i64, _>(2).map_err(g)? as u64,
-        kind: CardEventKind::from_code(r.try_get::<i16, _>(3).map_err(g)? as u8)
+        id: event_id_from(r.try_get(0).map_err(pg)?)?,
+        card: RecordId(r.try_get(1).map_err(pg)?),
+        seq: r.try_get::<i64, _>(2).map_err(pg)? as u64,
+        kind: CardEventKind::from_code(r.try_get::<i16, _>(3).map_err(pg)? as u8)
             .ok_or_else(|| Error::Decode("card event kind".into()))?,
-        time: r.try_get(4).map_err(g)?,
-        grade: r.try_get::<i16, _>(5).map_err(g)? as u8,
-        duration_ms: r.try_get::<i64, _>(6).map_err(g)? as u32,
-        state_before: r.try_get(7).map_err(g)?,
-        state: r.try_get(8).map_err(g)?,
-        live: r.try_get(9).map_err(g)?,
+        time: r.try_get(4).map_err(pg)?,
+        grade: r.try_get::<i16, _>(5).map_err(pg)? as u8,
+        duration_ms: r.try_get::<i64, _>(6).map_err(pg)? as u32,
+        state_before: r.try_get(7).map_err(pg)?,
+        state: r.try_get(8).map_err(pg)?,
+        live: r.try_get(9).map_err(pg)?,
     })
 }
 
 fn record_head_from(r: &PgRow, off: usize) -> Result<Record> {
-    let g = |e| pg(e);
     Ok(Record {
-        status: Status::from_u8(r.try_get::<i16, _>(off).map_err(g)? as u8)
+        status: Status::from_u8(r.try_get::<i16, _>(off).map_err(pg)? as u8)
             .ok_or_else(|| Error::Decode("status".into()))?,
         version: ver_from(
-            r.try_get(off + 1).map_err(g)?,
-            r.try_get(off + 2).map_err(g)?,
+            r.try_get(off + 1).map_err(pg)?,
+            r.try_get(off + 2).map_err(pg)?,
         )?,
-        last_event: ev_from(r.try_get(off + 3).map_err(g)?)?,
+        last_event: ev_from(r.try_get(off + 3).map_err(pg)?)?,
         ..Record::new()
     })
 }
 
 fn field_from(r: &PgRow, off: usize) -> Result<(u32, Field)> {
-    let g = |e| pg(e);
     Ok((
-        r.try_get::<i64, _>(off).map_err(g)? as u32,
+        r.try_get::<i64, _>(off).map_err(pg)? as u32,
         Field {
-            value: r.try_get(off + 1).map_err(g)?,
+            value: r.try_get(off + 1).map_err(pg)?,
             version: ver_from(
-                r.try_get(off + 2).map_err(g)?,
-                r.try_get(off + 3).map_err(g)?,
+                r.try_get(off + 2).map_err(pg)?,
+                r.try_get(off + 3).map_err(pg)?,
             )?,
-            last_event: ev_from(r.try_get(off + 4).map_err(g)?)?,
+            last_event: ev_from(r.try_get(off + 4).map_err(pg)?)?,
         },
     ))
 }
@@ -429,14 +425,13 @@ const RECORD_SQL: &str = "SELECT r.status, r.ver, r.ver_ev, r.last_ev, f.fs, f.v
      WHERE r.account_id = $1 AND r.rtype = $2 AND r.id = $3";
 
 fn record_from(r: &PgRow) -> Result<Record> {
-    let g = |e| pg(e);
     let mut rec = record_head_from(r, 0)?;
-    let fs: Option<Vec<i64>> = r.try_get(4).map_err(g)?;
-    let vals: Option<Vec<Vec<u8>>> = r.try_get(5).map_err(g)?;
-    let vers: Option<Vec<Option<i64>>> = r.try_get(6).map_err(g)?;
-    let vevs: Option<Vec<Option<Vec<u8>>>> = r.try_get(7).map_err(g)?;
-    let levs: Option<Vec<Option<Vec<u8>>>> = r.try_get(8).map_err(g)?;
-    let tags: Option<Vec<String>> = r.try_get(9).map_err(g)?;
+    let fs: Option<Vec<i64>> = r.try_get(4).map_err(pg)?;
+    let vals: Option<Vec<Vec<u8>>> = r.try_get(5).map_err(pg)?;
+    let vers: Option<Vec<Option<i64>>> = r.try_get(6).map_err(pg)?;
+    let vevs: Option<Vec<Option<Vec<u8>>>> = r.try_get(7).map_err(pg)?;
+    let levs: Option<Vec<Option<Vec<u8>>>> = r.try_get(8).map_err(pg)?;
+    let tags: Option<Vec<String>> = r.try_get(9).map_err(pg)?;
     let fields = fs
         .unwrap_or_default()
         .into_iter()

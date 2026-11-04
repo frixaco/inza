@@ -427,15 +427,14 @@ impl CoreOps {
         .await?;
         let bytes = Arc::new(bytes);
         let mut c = self.shared.cache.lock().unwrap();
-        if c.len() >= CACHE_ACCOUNTS && !c.contains_key(account) {
-            // Drop the least recently built image.
-            if let Some(oldest) = c
+        if c.len() >= CACHE_ACCOUNTS
+            && !c.contains_key(account)
+            && let Some(oldest) = c
                 .iter()
                 .min_by_key(|(_, e)| e.built)
                 .map(|(k, _)| k.clone())
-            {
-                c.remove(&oldest);
-            }
+        {
+            c.remove(&oldest);
         }
         c.insert(
             account.clone(),
@@ -648,7 +647,7 @@ impl CoreOps {
     /// undone yet. So two server instances never undo the same change: the
     /// second one finds the entry taken, writes nothing, and undoes the
     /// next entry.
-    pub async fn undo(&self, account: &AccountId) -> OpResult<Value> {
+    pub async fn undo(&self, account: &AccountId, source: Source) -> OpResult<Value> {
         loop {
             let row = self
                 .fetch(
@@ -687,15 +686,7 @@ impl CoreOps {
             let wrap =
                 move |info| json!({"undone": label, "tool": tool, "undo_id": id, "changes": info});
             let done = self
-                .commit_rows(
-                    account,
-                    Source::Api,
-                    "undo",
-                    ran.bodies,
-                    None,
-                    Some(id),
-                    wrap,
-                )
+                .commit_rows(account, source, "undo", ran.bodies, None, Some(id), wrap)
                 .await?;
             if let Some(v) = done {
                 return Ok(v);

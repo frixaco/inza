@@ -48,7 +48,7 @@ use axum::response::Response;
 use inza_sync::protocol::{Message, SyncRequest, SyncResponse};
 use inza_sync::server::live::end_cursor;
 use inza_sync::types::{AccountId, DeviceId};
-use inza_sync::wire::{self, CLOSE_TOKEN_EXPIRED, CONTENT_TYPE_CBOR, CONTENT_TYPE_CBOR_ZSTD};
+use inza_sync::wire::{self, CLOSE_TOKEN_EXPIRED};
 use sqlx_postgres::PgListener;
 use tokio::sync::broadcast;
 
@@ -57,8 +57,6 @@ use crate::auth::AuthedSocket;
 
 /// The Postgres notification channel.
 pub const CHANNEL: &str = "inza_sync";
-
-const ZSTD_MAGIC: [u8; 4] = [0x28, 0xB5, 0x2F, 0xFD];
 
 /// Read buffer per socket; a larger message grows it.
 const LIVE_READ_BUFFER: usize = 4 * 1024;
@@ -242,15 +240,6 @@ async fn send(socket: &mut WebSocket, m: WsMessage, limit: Duration) -> bool {
     )
 }
 
-fn decode_request(bytes: &[u8]) -> Result<SyncRequest, String> {
-    let ct = if bytes.starts_with(&ZSTD_MAGIC) {
-        CONTENT_TYPE_CBOR_ZSTD
-    } else {
-        CONTENT_TYPE_CBOR
-    };
-    wire::decode(ct, bytes).map_err(|e| e.to_string())
-}
-
 fn encode<M: Message>(m: &M) -> WsMessage {
     WsMessage::Binary(wire::encode(m).bytes.into())
 }
@@ -302,7 +291,7 @@ async fn run(st: AppState, account: AccountId, exp: u64, mut socket: WebSocket) 
                     Some(Ok(WsMessage::Ping(_) | WsMessage::Pong(_))) => continue,
                     Some(Ok(WsMessage::Close(_))) | None | Some(Err(_)) => break,
                 };
-                let req = match decode_request(&bytes) {
+                let req = match wire::decode::<SyncRequest>(wire::message_content_type(&bytes), &bytes) {
                     Ok(r) => r,
                     Err(e) => {
                         tracing::debug!("bad live message: {e}");

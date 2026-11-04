@@ -873,7 +873,7 @@ async fn write(
     a: Value,
 ) -> OpResult<Value> {
     match name {
-        "undo" => ops.undo(account).await,
+        "undo" => ops.undo(account, source).await,
         "import_package" => import(ops, account, source, a).await,
         "delete_review_history" => delete_history(ops, account, source, a).await,
         "create_note" | "edit_note" => {
