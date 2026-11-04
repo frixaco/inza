@@ -138,7 +138,7 @@ impl HttpClient for Http {
 
 /// A `Retry-After` value (RFC 9110 §10.2.3): seconds, or an HTTP date.
 /// A date in the past means no wait.
-fn retry_after_ms(v: &str) -> Option<u64> {
+pub fn retry_after_ms(v: &str) -> Option<u64> {
     let v = v.trim();
     if let Ok(s) = v.parse::<u64>() {
         return Some(s.saturating_mul(1000));

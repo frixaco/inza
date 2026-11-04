@@ -15,7 +15,7 @@ use serde_json::json;
 
 use crate::Ctx;
 use crate::error::{Error, Result};
-use crate::net::{client, reason};
+use crate::net::{client, reason, retry_after_ms};
 use crate::output::stderr_line;
 use crate::profile::{Profile, Token, normalize_server};
 use crate::text::now_ms;
@@ -89,12 +89,22 @@ impl std::fmt::Display for OAuthError {
 }
 
 /// Reads the JSON answer to a sign-in request. A non-2xx status is an
-/// error with the server's message when it sent one; 401 is `auth`.
+/// error with the server's message when it sent one; 401 is `auth`; 429
+/// says how long to wait.
 fn read_json<T: DeserializeOwned>(
     what: &str,
     r: reqwest::Result<reqwest::blocking::Response>,
 ) -> Result<T> {
-    let (status, body) = answer(r).map_err(|e| Error::network(format!("{what}: {e}")))?;
+    let (status, retry_after_ms, body) =
+        answer(r).map_err(|e| Error::network(format!("{what}: {e}")))?;
+    if status == reqwest::StatusCode::TOO_MANY_REQUESTS {
+        let wait = retry_after_ms.map_or(String::new(), |ms| {
+            format!(" in {} s", ms.div_ceil(1000).max(1))
+        });
+        return Err(Error::network(format!(
+            "{what}: the server asks to slow down (HTTP 429); try again{wait}"
+        )));
+    }
     if !status.is_success() {
         let detail = serde_json::from_slice::<OAuthError>(&body)
             .map(|e| e.to_string())
@@ -109,19 +119,24 @@ fn read_json<T: DeserializeOwned>(
         .map_err(|e| Error::network(format!("{what}: unexpected answer: {e}")))
 }
 
-/// The status and body of an answer to a sign-in request, at most
-/// [`ANSWER_LIMIT`] bytes of it: a broken or hostile issuer must not fill
-/// the memory.
+/// The status, `Retry-After`, and body of an answer to a sign-in request,
+/// at most [`ANSWER_LIMIT`] bytes of it: a broken or hostile issuer must
+/// not fill the memory.
 fn answer(
     r: reqwest::Result<reqwest::blocking::Response>,
-) -> std::result::Result<(reqwest::StatusCode, Vec<u8>), String> {
+) -> std::result::Result<(reqwest::StatusCode, Option<u64>, Vec<u8>), String> {
     let r = r.map_err(|e| reason(&e))?;
     let status = r.status();
+    let retry_after_ms = r
+        .headers()
+        .get(reqwest::header::RETRY_AFTER)
+        .and_then(|v| v.to_str().ok())
+        .and_then(retry_after_ms);
     let mut body = Vec::new();
     r.take(ANSWER_LIMIT)
         .read_to_end(&mut body)
         .map_err(|e| e.to_string())?;
-    Ok((status, body))
+    Ok((status, retry_after_ms, body))
 }
 
 #[derive(Deserialize)]
@@ -362,7 +377,7 @@ fn device_flow(
             .send();
         // A transient failure does not end the sign-in: poll again later
         // (RFC 8628 §3.5), until the code expires.
-        let (status, body) = match answer(r) {
+        let (status, _, body) = match answer(r) {
             Ok(x) => x,
             Err(e) => {
                 stderr_line(format_args!("sign-in: {e}; trying again"));
