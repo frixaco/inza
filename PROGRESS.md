@@ -88,7 +88,10 @@ item is done or found. It is not a log: remove items that are done.
   baselines exist only for one Mac and simulator.
 - iOS: no widget and no Dynamic Island (Live Activity) yet, though ABOUT
   names them; the app has no WidgetKit or ActivityKit target.
-- Android: `LiveTest` and the tablet AVD were not run in the last rounds.
+- Android: `LiveTest` and the tablet AVD were not run in the last rounds
+  (pass 9 ran `TabletTest` on the phone at 1600×2560, 280 dpi).
+- Android: no home screen widget, though ABOUT names widgets; the app has
+  no `AppWidgetProvider` or Glance target. Tags are a text field, as on web.
 - Web: tags are a text field; DECK_DESIGN §11 names tag pickers (the core
   has `tags`). The import preview does not show deck field changes
   (`deck_fields`) or a package change kept back because the merged note
