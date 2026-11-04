@@ -205,6 +205,12 @@ fn personal_is_filled_only_when_empty() {
     s.apply_import(&v3, &ImportChoices::default()).unwrap();
     assert_eq!(personal(&s, "t/merge:p1"), "mine");
     assert_eq!(personal(&s, "t/merge:p2"), "pkg2");
+
+    // Also when a deck delete removed the note and the import brings it
+    // back.
+    s.delete_deck(D).unwrap();
+    s.apply_import(&v3, &ImportChoices::default()).unwrap();
+    assert_eq!(personal(&s, "t/merge:p1"), "mine");
 }
 
 #[test]

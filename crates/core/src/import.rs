@@ -828,10 +828,10 @@ impl Store {
                     for (path, a) in &assets {
                         assets_after.insert(path.clone(), a.sha256.clone());
                     }
+                    // `personal` belongs to the learner (DECK §11): the
+                    // package fills it only when the note has none.
                     let mut content = model::note_content_fields(&p.note);
-                    if p.note.personal.is_none()
-                        && let Some(v) = s.rec.value(nf::PERSONAL)
-                    {
+                    if let Some(v) = s.rec.value(nf::PERSONAL).filter(|v| !codec::is_null(v)) {
                         content.insert(nf::PERSONAL, v.to_vec());
                     }
                     let mut changes = model::content_changes(&s.rec, &content);
