@@ -51,9 +51,14 @@ import dev.inza.cardview.theme.LocalInzaColors
 
 enum class BadgeKind { Neutral, New, Learn, Review, Warn, Suspended }
 
-/** `.badge`, with the queue dot for queue kinds. */
+/** `.badge`; [dot] is the `.led` before the text, on by default for queue kinds. */
 @Composable
-fun Badge(text: String, kind: BadgeKind = BadgeKind.Neutral, modifier: Modifier = Modifier) {
+fun Badge(
+    text: String,
+    kind: BadgeKind = BadgeKind.Neutral,
+    modifier: Modifier = Modifier,
+    dot: Boolean = kind == BadgeKind.New || kind == BadgeKind.Learn || kind == BadgeKind.Review,
+) {
     val c = LocalInzaColors.current
     val (fg, bg) = when (kind) {
         BadgeKind.New -> c.easyInk to c.easy.copy(alpha = 0.12f)
@@ -73,7 +78,7 @@ fun Badge(text: String, kind: BadgeKind = BadgeKind.Neutral, modifier: Modifier 
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(6.dp),
     ) {
-        if (kind in setOf(BadgeKind.New, BadgeKind.Learn, BadgeKind.Review)) Led(fg)
+        if (dot) Led(fg)
         T(text, TextStyle(fontFamily = InzaFonts.ui, fontWeight = FontWeight.Medium, fontSize = 13.sp, lineHeight = 13.sp), fg, maxLines = 1)
     }
 }

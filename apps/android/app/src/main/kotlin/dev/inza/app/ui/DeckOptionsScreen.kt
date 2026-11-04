@@ -24,6 +24,8 @@ import dev.inza.app.core.PresetView
 import dev.inza.app.core.QueueOrder
 import dev.inza.app.core.UserError
 import dev.inza.app.core.toUserError
+import dev.inza.app.ui.components.Badge
+import dev.inza.app.ui.components.BadgeKind
 import dev.inza.app.ui.components.Btn
 import dev.inza.app.ui.components.BtnKind
 import dev.inza.app.ui.components.BtnSize
@@ -127,6 +129,7 @@ private fun DeckOptions(ctx: ScreenContext, deck: DeckView, saved: PresetView, s
     }
 
     Screen("Options · ${deck.title}", ctx.nav::pop, "deck-options", actions = {
+        if (dirty) Badge("Unsaved", BadgeKind.Warn, dot = true)
         Btn("Save", { run { core.setPreset(candidate); ctx.notify("Saved the options.") } }, kind = BtnKind.Solid, size = BtnSize.Sm, enabled = dirty && valid && !busy)
     }) {
         Column(Modifier.fillMaxSize().imePadding().verticalScroll(rememberScrollState())) {
@@ -227,10 +230,6 @@ private fun DeckOptions(ctx: ScreenContext, deck: DeckView, saved: PresetView, s
                     SettingRow("Play audio and video by themselves", "In content order, on each side. Replay plays them again.") {
                         Switch(view.autoplay, { view = view.copy(autoplay = it) }, "Autoplay")
                     }
-                }
-                if (dirty) {
-                    Spacer(Modifier.height(16.dp))
-                    T("Unsaved changes.", Type.small, c.ink3)
                 }
                 Spacer(Modifier.height(48.dp))
             }

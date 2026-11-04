@@ -36,7 +36,9 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
+import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
@@ -158,6 +160,21 @@ fun Field(
 /** A multi-line text input, for note fields. */
 @Composable
 fun TextArea(value: String, onChange: (String) -> Unit, label: String, modifier: Modifier = Modifier, mono: Boolean = false) {
+    var field by remember { mutableStateOf(TextFieldValue(value)) }
+    val shown = if (field.text == value) field else TextFieldValue(value, TextRange(value.length))
+    TextArea(shown, { field = it; if (it.text != value) onChange(it.text) }, label, modifier, mono)
+}
+
+/** [TextArea] with its selection, for tools that act on the selected text. */
+@Composable
+fun TextArea(
+    value: TextFieldValue,
+    onChange: (TextFieldValue) -> Unit,
+    label: String,
+    modifier: Modifier = Modifier,
+    mono: Boolean = false,
+    readOnly: Boolean = false,
+) {
     val c = LocalInzaColors.current
     val interaction = remember { MutableInteractionSource() }
     val focused by interaction.collectIsFocusedAsState()
@@ -166,11 +183,12 @@ fun TextArea(value: String, onChange: (String) -> Unit, label: String, modifier:
         value,
         onChange,
         modifier.fillMaxWidth().semantics { contentDescription = label },
+        readOnly = readOnly,
         textStyle = style,
         cursorBrush = SolidColor(c.focus),
         interactionSource = interaction,
         minLines = 2,
-        decorationBox = { inner -> FieldFrame(focused, minHeight = 64.dp) { inner() } },
+        decorationBox = { inner -> FieldFrame(focused && !readOnly, minHeight = 64.dp) { inner() } },
     )
 }
 
@@ -222,10 +240,10 @@ fun NumberField(value: Int?, onChange: (Int?) -> Unit, range: IntRange, unit: St
 
 /** A setting whose value is one of a list: the current value, and a dialog to choose another. */
 @Composable
-fun <T> Picker(options: List<Pair<T, String>>, selected: T, onSelect: (T) -> Unit, title: String) {
+fun <T> Picker(options: List<Pair<T, String>>, selected: T, onSelect: (T) -> Unit, title: String, button: String? = null) {
     val c = LocalInzaColors.current
     var open by remember { mutableStateOf(false) }
-    Btn(options.firstOrNull { it.first == selected }?.second ?: "—", { open = true }, size = BtnSize.Sm)
+    Btn(button ?: options.firstOrNull { it.first == selected }?.second ?: "—", { open = true }, size = BtnSize.Sm)
     if (!open) return
     DialogPanel({ open = false }, Modifier.padding(vertical = 12.dp).verticalScroll(rememberScrollState())) {
         T(title, Type.heading, c.ink, Modifier.padding(horizontal = 20.dp, vertical = 8.dp))
