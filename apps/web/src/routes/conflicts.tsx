@@ -25,13 +25,13 @@ function Conflicts() {
   const rejected = issues.data?.rejected ?? []
   return (
     <main className="main">
-      <div className="page-head"><h1 className="t-title">Conflicts</h1></div>
+      <div className="page-head"><h1 className="t-title">Sync issues</h1></div>
       <p className="t-small">
         When two devices change the same field differently, the first one to sync wins on the server and Inza keeps both versions here.
         Nothing is overwritten until you choose. Open conflicts do not block study or sync.
       </p>
       {issues.error ? <ErrorNotice error={issues.error} /> : null}
-      {issues.data && open.length === 0 && rejected.length === 0 ? <p className="t-body">No open conflicts.</p> : null}
+      {issues.data && open.length === 0 && rejected.length === 0 ? <p className="t-body">No sync issues.</p> : null}
       {open.map((c) => <ConflictCard key={c.id} c={c} />)}
       {rejected.length ? (
         <section className="section">
@@ -80,7 +80,7 @@ function ConflictCard({ c }: { c: ConflictEntry }) {
     const choices: Record<number, FieldChoice> = {}
     for (const f of c.fields) {
       const p = pick[f.field_id] ?? 'current'
-      const t = (text[f.field_id] ?? '').trim()
+      const t = (text[f.field_id] ?? editableHtml(f.current) ?? '').trim()
       choices[f.field_id] = p === 'value' ? { choice: 'value', value: t ? [{ html: t }] : null } : { choice: p }
     }
     try {
@@ -146,6 +146,7 @@ function ConflictCard({ c }: { c: ConflictEntry }) {
         ) : (
           <button className="btn" disabled={busy || !all} onClick={() => resolve()}>Keep chosen versions</button>
         )}
+        {all ? null : <span className="t-meta">Choose a version of each field.</span>}
       </div>
     </section>
   )

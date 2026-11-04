@@ -54,7 +54,7 @@ export function Palette({ onClose, onUndo }: { onClose: () => void; onUndo: () =
       ...decks.map(({ d }) => ({ verb: 'Options', deck: d.title, meta: '', run: go(() => nav({ to: '/deck/$id', params: { id: d.id } })) })),
       { verb: 'Open', deck: 'stats', meta: '', run: go(() => nav({ to: '/stats', search: { deck: undefined } })) },
       { verb: 'Import', deck: 'deck package…', meta: '', run: go(() => nav({ to: '/import' })) },
-      { verb: 'Open', deck: 'conflicts', meta: '', run: go(() => nav({ to: '/conflicts' })) },
+      { verb: 'Open', deck: 'sync issues', meta: '', run: go(() => nav({ to: '/conflicts' })) },
       { verb: 'Open', deck: 'settings', meta: '', run: go(() => nav({ to: '/settings' })) },
       ...(undoLabel ? [{ verb: 'Undo', deck: undoLabel.toLowerCase(), meta: '', run: go(onUndo) }] : []),
       { verb: 'Sync', deck: 'now', meta: '', run: go(() => core.syncNow()) },
@@ -87,6 +87,8 @@ export function Palette({ onClose, onUndo }: { onClose: () => void; onUndo: () =
             aria-label="Search"
             role="combobox"
             aria-expanded="true"
+            aria-controls="palette-list"
+            aria-activedescendant={items.length ? `palette-item-${cur}` : undefined}
             value={q}
             onChange={(e) => {
               setQ(e.target.value)
@@ -111,11 +113,12 @@ export function Palette({ onClose, onUndo }: { onClose: () => void; onUndo: () =
           <kbd className="kbd">Esc</kbd>
         </div>
         <div className="palette__group legend">Decks and commands</div>
-        <ul className="palette__list" role="listbox">
+        <ul className="palette__list" role="listbox" id="palette-list" aria-label="Decks and commands">
           {items.length ? (
             items.map((c, i) => (
               <li
                 key={`${c.verb}${c.deck}${i}`}
+                id={`palette-item-${i}`}
                 className="palette__item"
                 role="option"
                 aria-selected={i === cur}
@@ -128,7 +131,7 @@ export function Palette({ onClose, onUndo }: { onClose: () => void; onUndo: () =
               </li>
             ))
           ) : (
-            <li className="palette__empty">No deck or command matches “{q}”.</li>
+            <li className="palette__empty" role="presentation">No deck or command matches “{q}”.</li>
           )}
         </ul>
         <div className="palette__foot">

@@ -72,7 +72,7 @@ test('the network drops after the server stored the push: the retry stores it on
   await expectAnswer(b.page, 'Sent twice')
   // One edit, not a conflict with itself.
   await b.page.goto('/conflicts')
-  await expect(b.page.getByText('No open conflicts.')).toBeVisible()
+  await expect(b.page.getByText('No sync issues.')).toBeVisible()
 })
 
 test('a slow network: answers that take seconds still sync, in order', async ({ browser }) => {
@@ -517,7 +517,7 @@ test('the tab closes while the server answers a sync: the change goes again and 
   await expectSynced(again, 30_000)
   await expectAnswer(b.page, 'Stored, then the tab closed')
   await b.page.goto('/conflicts')
-  await expect(b.page.getByText('No open conflicts.')).toBeVisible()
+  await expect(b.page.getByText('No sync issues.')).toBeVisible()
 })
 
 test('the clock jumps back during a backoff: sync runs when the wait is over', async ({ browser }) => {

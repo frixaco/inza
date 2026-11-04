@@ -55,8 +55,8 @@ test('edits to different fields of one note merge with no conflict', async ({ br
   await online(b)
   await expect.poll(() => values(a.page), { timeout: 15_000 }).toEqual(['Prompt from B', 'Answer from A'])
   expect(await values(b.page)).toEqual(['Prompt from B', 'Answer from A'])
-  await go(b.page, 'Conflicts')
-  await expect(b.page.getByText('No open conflicts.')).toBeVisible()
+  await go(b.page, 'Sync issues')
+  await expect(b.page.getByText('No sync issues.')).toBeVisible()
 })
 
 test('the same field: the first push wins, both devices show both, the choice syncs', async ({ browser }) => {
@@ -72,7 +72,7 @@ test('the same field: the first push wins, both devices show both, the choice sy
   // …and both devices list the conflict with both values.
   for (const d of [b, a]) {
     await expect(async () => {
-      await go(d.page, 'Conflicts')
+      await go(d.page, 'Sync issues')
       await expect(d.page.getByText('Edited on two devices')).toBeVisible({ timeout: 1_000 })
     }).toPass({ timeout: 15_000 })
     await expect(d.page.getByRole('button', { name: /Kept · synced first/ })).toContainText('Answer from A')
@@ -86,12 +86,33 @@ test('the same field: the first push wins, both devices show both, the choice sy
   await expect(a.page.getByRole('button', { name: 'Keep chosen versions' })).toBeDisabled()
   await a.page.getByLabel('New value for Answer').fill('Answer from <b>both</b>')
   await a.page.getByRole('button', { name: 'Keep chosen versions' }).click()
-  await expect(a.page.getByText('No open conflicts.')).toBeVisible()
+  await expect(a.page.getByText('No sync issues.')).toBeVisible()
   await expectSynced(a.page)
   await expect.poll(() => values(b.page), { timeout: 15_000 }).toEqual(['Original prompt', 'Answer from <b>both</b>'])
-  await go(b.page, 'Conflicts')
-  await expect(b.page.getByText('No open conflicts.')).toBeVisible()
+  await go(b.page, 'Sync issues')
+  await expect(b.page.getByText('No sync issues.')).toBeVisible()
   expect(await values(a.page)).toEqual(['Original prompt', 'Answer from <b>both</b>'])
+})
+
+test('the nav counts open sync issues; a new value taken as it is keeps its text', async ({ browser }) => {
+  const { a, b } = await twoDevices(browser)
+  await a.ctx.setOffline(true)
+  await b.ctx.setOffline(true)
+  await saveField(a.page, 'Answer', 'Answer from A')
+  await saveField(b.page, 'Answer', 'Answer from B')
+  await online(a)
+  await online(b)
+  const nav = b.page.getByRole('navigation', { name: 'Main' }).getByRole('link', { name: /Sync issues/ })
+  await expect(nav).toHaveAccessibleName(/1 open/, { timeout: 15_000 })
+  await go(b.page, 'Sync issues')
+  // The new value starts as the kept text; choosing it unchanged keeps
+  // that text (it once saved an empty field).
+  await expect(b.page.getByLabel('New value for Answer')).toHaveValue('Answer from A')
+  await b.page.getByLabel('New value for Answer').click()
+  await b.page.getByRole('button', { name: 'Keep chosen versions' }).click()
+  await expect(b.page.getByText('No sync issues.')).toBeVisible()
+  await expect(nav).toHaveAccessibleName('Sync issues')
+  expect(await values(b.page)).toEqual(['Original prompt', 'Answer from A'])
 })
 
 /** Deletes the note on A and edits it on B while both are offline, then
@@ -107,7 +128,7 @@ async function deleteAndEdit(browser: import('@playwright/test').Browser) {
   await saveField(b.page, 'Answer', 'Edited while deleted')
   await online(a)
   await online(b)
-  await go(b.page, 'Conflicts')
+  await go(b.page, 'Sync issues')
   await expect(b.page.getByText('Deleted on one device, edited on another')).toBeVisible()
   // The edit is the default for a restore.
   await expect(b.page.getByRole('button', { name: /Not kept · synced later/ })).toHaveAttribute('aria-pressed', 'true')
@@ -119,7 +140,7 @@ const KEY = `/edit/${encodeURIComponent('e2e/conflict:n')}`
 test('deleted on one device, edited on the other: restore with the edit, and the cards come back', async ({ browser }) => {
   const { a, b } = await deleteAndEdit(browser)
   await b.page.getByRole('button', { name: 'Restore with the edit' }).click()
-  await expect(b.page.getByText('No open conflicts.')).toBeVisible()
+  await expect(b.page.getByText('No sync issues.')).toBeVisible()
   await expectSynced(b.page)
   await go(b.page, 'Browse')
   await expect(b.page.getByRole('row', { name: /Original prompt/ })).toContainText('new')
@@ -134,7 +155,7 @@ test('deleted on one device, edited on the other: restore with the edit, and the
 test('deleted on one device, edited on the other: keep deleted', async ({ browser }) => {
   const { a, b } = await deleteAndEdit(browser)
   await b.page.getByRole('button', { name: 'Keep deleted' }).click()
-  await expect(b.page.getByText('No open conflicts.')).toBeVisible()
+  await expect(b.page.getByText('No sync issues.')).toBeVisible()
   await expectSynced(b.page)
   for (const d of [b, a]) {
     await d.page.goto(KEY)

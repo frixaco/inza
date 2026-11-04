@@ -19,7 +19,7 @@ as they are; `src/styles.css` only adds app layout.
 | `src/core/perf.ts` | Worker call timings for `e2e/perf.spec.ts`, only with localStorage `inza.perf`. |
 | `src/lib/media.ts` | Media for a card: local blob first, else `fetchMedia` (the core's `mediaFetch` steps: one presigned GET), shown when it arrives. |
 | `src/components/CardView.tsx` | Draws the card tree (`crates/render/src/tree.rs`) as DOM. Math is the tree's sanitized MathML, drawn by the browser. |
-| `src/routes/` | Decks, study, import, browse (rows load 200 at a time as the list scrolls), note editor, conflicts, settings, deck options and export (`deck.$id.tsx`), stats. `⌘K` palette in `src/components/Palette.tsx`. |
+| `src/routes/` | Decks, study, import, browse (rows load 200 at a time as the list scrolls), note editor, sync issues (`conflicts.tsx`), settings, deck options and export (`deck.$id.tsx`), stats. `⌘K` palette in `src/components/Palette.tsx`. |
 
 ## Run
 

@@ -3,7 +3,8 @@ import { type ReactNode, useEffect, useState } from 'react'
 import appCss from '../styles.css?url'
 import { themeBootScript } from '../lib/theme'
 import { core } from '../core/client'
-import { screenUndo, useSyncStatus } from '../core/hooks'
+import { screenUndo, useCore, useSyncStatus } from '../core/hooks'
+import type { Issues } from '../core/types'
 import { ago, fmtInt, modK } from '../lib/format'
 import { CoreCallError, errorMessage, fatalText } from '../core/errors'
 import { Palette } from '../components/Palette'
@@ -53,7 +54,7 @@ const NAV = [
   { to: '/browse', label: 'Browse' },
   { to: '/stats', label: 'Stats' },
   { to: '/import', label: 'Import' },
-  { to: '/conflicts', label: 'Conflicts' },
+  { to: '/conflicts', label: 'Sync issues', short: 'Issues' },
   { to: '/settings', label: 'Settings' },
 ] as const
 
@@ -121,7 +122,8 @@ function App() {
             const on = n.to === '/' ? path === '/' || path.startsWith('/study') : path.startsWith(n.to)
             return (
               <Link key={n.to} to={n.to} className="btn btn--ghost btn--sm" aria-current={on ? 'page' : undefined}>
-                {n.label}
+                {'short' in n ? <><span className="hide-sm">{n.label}</span><span className="show-sm">{n.short}</span></> : n.label}
+                {n.to === '/conflicts' ? <OpenIssues /> : null}
               </Link>
             )
           })}
@@ -140,6 +142,14 @@ function App() {
       {toast ? <div className="toast" role="status">{toast}</div> : null}
     </div>
   )
+}
+
+/** The number of open sync issues (SYNC §8.5), so a conflict that a sync
+ *  brought is not missed. */
+function OpenIssues() {
+  const { data } = useCore(() => core.call<Issues>('issues'), [], (ops) => ops.includes('sync') || ops.includes('call:resolve_conflict'))
+  const n = data ? data.conflicts.length + data.rejected.length : 0
+  return n ? <span className="badge badge--warn" aria-label={`, ${fmtInt(n)} open`}>{fmtInt(n)}</span> : null
 }
 
 function SyncBadge() {
