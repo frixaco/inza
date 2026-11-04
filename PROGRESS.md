@@ -44,9 +44,6 @@ item is done or found. It is not a log: remove items that are done.
   a new package renumbers the package cards, so they can come before them.
 - SYNC §9.5: the sync issues list shows no lost value: the `issues` op
   leaves out the event (`Device::issues` has it, unused).
-- SYNC §7, §9.4: a `review_undo` re-identified after a device ID clash
-  still names the old device ID and the server rejects it ("only its own
-  reviews"). The fix needs the requester's retired IDs in `check.rs`.
 - SYNC §5.3: a batch is filled to 1 MiB without regard to groups, so a
   group that fits one batch can be split.
 - `sched::bury_manually`/`unbury` are used only by sched tests; the core
@@ -75,6 +72,18 @@ item is done or found. It is not a log: remove items that are done.
 - A 10k-note group writes 190k field rows in about 400 ms, mostly index work.
 - Load test numbers (SYNC_DESIGN §14) were last taken in debug mode; the
   1000-socket run was not repeated.
+- A presigned PUT does not bind the size: `ObjectStore::presign_put`
+  (crates/sync/src/media.rs:52) has no size argument, so a device can
+  store up to 5 GiB per staging key (and per multipart part) until the
+  7-day staging cleanup. The commit reads at most the declared size + 1.
+- DECK §5 sets no ID length. Postgres cannot index a key over about
+  2.7 KB, so the server rejects an event that names a record or card ID
+  over 1 KiB (`MAX_ID_BYTES`), a review too, against SYNC §9.5 ("a review
+  is never rejected"). Needs a document decision: an ID length limit in
+  DECK §5, checked by the deck validator and the core.
+- `import_package` through the API or MCP takes a ZIP that unpacks to at
+  most the large body budget (256 MiB by default); DECK §1 allows 1 GiB.
+  The app and the CLI import locally and are not limited.
 
 ## Open: clients
 

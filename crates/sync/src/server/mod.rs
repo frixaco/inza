@@ -170,6 +170,47 @@ type SResult<T> = std::result::Result<T, ServerError>;
 /// The events of a server write with their outcomes ([`Server::write`]).
 pub type Written = Vec<(EventId, Outcome)>;
 
+/// The longest record or card ID that the server stores. Postgres cannot
+/// index a key of more than about 2.7 KB, and a tag (up to
+/// [`MAX_TAG_BYTES`](crate::check::MAX_TAG_BYTES)) shares an index entry
+/// with its record ID. Without the limit, an event with a longer ID failed
+/// its insert, and every retry of the device's batch failed with it.
+pub const MAX_ID_BYTES: usize = 1024;
+
+/// [`decide`], after the server's own limit: an event that names a record
+/// or card ID longer than [`MAX_ID_BYTES`] is rejected (§9.5), a review
+/// too, because the server cannot store it.
+fn decide_stored(
+    tx: &mut impl ServerTx,
+    hooks: &Hooks,
+    ev: &Event,
+    size: usize,
+    server_time: i64,
+    allowed: &BTreeSet<DeviceId>,
+) -> crate::Result<Outcome> {
+    let long = |id: &crate::types::RecordId| id.as_bytes().len() > MAX_ID_BYTES;
+    let too_long = match &ev.body {
+        Body::Review { card, .. } | Body::ScheduleSet { card, .. } => long(card),
+        Body::CardRemap { old, new } => long(old) || long(new),
+        Body::ReviewHistoryDelete { cards } => cards.iter().any(long),
+        Body::RecordCreate { key, .. }
+        | Body::RecordEdit { key, .. }
+        | Body::RecordDelete { key, .. }
+        | Body::RecordArchive { key, .. }
+        | Body::RecordRestore { key, .. }
+        | Body::TagsChange { key, .. } => long(&key.id),
+        Body::ConflictResolve { conflict, .. } => long(conflict),
+        Body::FsrsParamsSet { preset, .. } => long(preset),
+        Body::ReviewUndo { .. } => false,
+    };
+    if too_long {
+        return Ok(Outcome::rejected(format!(
+            "an ID is longer than {MAX_ID_BYTES} bytes"
+        )));
+    }
+    decide(tx, hooks, ev, size, server_time, allowed)
+}
+
 /// The reserved device ID of the server for an account (§3).
 pub fn server_device_id(account: &AccountId) -> DeviceId {
     let h = blake3_hash(format!("inza-server-device:{}", account.0).as_bytes());
@@ -326,7 +367,7 @@ fn complete_group(
             "group member {:?} is under a device ID that the sender does not hold",
             m.id
         )),
-        None => apply_members(hooks, tx, &all, seq, now)?,
+        None => apply_members(hooks, tx, &all, seq, allowed, now)?,
     };
     let mut outs = match applied {
         Ok(outs) => {
@@ -335,7 +376,7 @@ fn complete_group(
         }
         Err(reason) => {
             tx.rollback_to_savepoint()?;
-            reject_members(hooks, tx, &all, &reason, seq, now)?
+            reject_members(hooks, tx, &all, &reason, seq, allowed, now)?
         }
     };
     let (_, mut end) = outs.pop().expect("the last event is a member");
@@ -353,11 +394,13 @@ type Member = (Seq, Arc<[u8]>, i64);
 /// Decides and applies every member of a complete group, in order, at the
 /// version `seq` of its last event. `Err(reason)` at the first member that
 /// does not decode or is rejected; the caller rolls back what applied.
+/// `allowed`: the requester's device IDs (§9.4).
 fn apply_members(
     hooks: &Hooks,
     tx: &mut impl ServerTx,
     all: &[Member],
     seq: Seq,
+    allowed: &BTreeSet<DeviceId>,
     now: i64,
 ) -> SResult<Result<Vec<(EventId, Outcome)>, String>> {
     let mut outs = Vec::with_capacity(all.len());
@@ -366,7 +409,7 @@ fn apply_members(
             Ok(ev) => ev,
             Err(e) => return Ok(Err(format!("malformed group member: {e}"))),
         };
-        let out = decide(tx, hooks, &ev, b.len(), *stored)?;
+        let out = decide_stored(tx, hooks, &ev, b.len(), *stored, allowed)?;
         if let Some(r) = out.rejection() {
             return Ok(Err(format!("group member {} rejected: {r}", ev.id.seq)));
         }
@@ -387,12 +430,13 @@ fn reject_members(
     all: &[Member],
     reason: &str,
     seq: Seq,
+    allowed: &BTreeSet<DeviceId>,
     now: i64,
 ) -> SResult<Vec<(EventId, Outcome)>> {
     let mut outs = Vec::with_capacity(all.len());
     for (mseq, b, stored) in all {
         if let Some(ev) = Event::decode(b).ok().filter(|ev| ev.kind() == Kind::Review) {
-            let out = decide(tx, hooks, &ev, b.len(), *stored)?;
+            let out = decide_stored(tx, hooks, &ev, b.len(), *stored, allowed)?;
             apply_tracked(hooks, tx, now, |t| {
                 crate::state::apply_event(t, &ev, &out, Version::Seq(seq), *mseq)
             })?;
@@ -447,7 +491,7 @@ fn process_one(
         _ => {
             let out = match Event::decode(bytes) {
                 Err(e) => Outcome::rejected(format!("malformed event: {e}")),
-                Ok(ev) => decide(tx, hooks, &ev, bytes.len(), now)?,
+                Ok(ev) => decide_stored(tx, hooks, &ev, bytes.len(), now, allowed)?,
             };
             apply_tracked(hooks, tx, now, |t| {
                 apply_bytes(t, bytes, &out, Version::Seq(seq), seq)

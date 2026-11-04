@@ -75,6 +75,10 @@ pub const CLAIM_STALE_MS: i64 = 5 * 60 * 1000;
 /// a week covers that, and the table does not grow for ever.
 pub const IDEMPOTENCY_KEEP_MS: i64 = 7 * 24 * 3600 * 1000;
 
+/// The longest idempotency key. A key is part of the table's primary key,
+/// and Postgres cannot index an entry of more than about 2.7 KB.
+pub const MAX_IDEMPOTENCY_KEY_BYTES: usize = 255;
+
 /// Rows that one statement of [`delete_old_idempotency`] deletes, so that
 /// a large table is never locked for long.
 const IDEMPOTENCY_DELETE_BATCH: i64 = 1000;
@@ -201,6 +205,8 @@ pub enum OpError {
     Core(CoreError),
     /// Bad arguments.
     Invalid(String),
+    /// Arguments over a size limit of the server: HTTP 413.
+    TooLarge(String),
     /// The server rejected the events (§9.5), with the reasons.
     Rejected(Vec<String>),
     /// Another call took over this call's idempotency claim while it ran;
@@ -253,6 +259,7 @@ impl OpError {
                 v
             }
             OpError::Invalid(m) => json!({"kind": "invalid", "message": m}),
+            OpError::TooLarge(m) => json!({"kind": "too_large", "message": m}),
             OpError::Rejected(r) => {
                 json!({"kind": "rejected", "message": format!("the server rejected the change: {}", r.join("; ")), "reasons": r})
             }
@@ -277,6 +284,7 @@ impl OpError {
             )
             | OpError::Invalid(_) => StatusCode::UNPROCESSABLE_ENTITY,
             OpError::Rejected(_) | OpError::ClaimLost => StatusCode::CONFLICT,
+            OpError::TooLarge(_) => StatusCode::PAYLOAD_TOO_LARGE,
             OpError::Server(ServerError::TooManyRequests { .. }) => StatusCode::TOO_MANY_REQUESTS,
             _ => StatusCode::INTERNAL_SERVER_ERROR,
         }
@@ -334,7 +342,7 @@ pub struct CoreOps {
 }
 
 /// Runs blocking work (SQLite, FSRS) off the async threads.
-async fn blocking<T: Send + 'static>(
+pub(crate) async fn blocking<T: Send + 'static>(
     f: impl FnOnce() -> OpResult<T> + Send + 'static,
 ) -> OpResult<T> {
     tokio::task::spawn_blocking(f)
@@ -747,8 +755,16 @@ impl CoreOps {
     where
         F: Future<Output = OpResult<Value>>,
     {
+        let Some(key) = key else {
+            let _guard = self.lock(account).await;
+            return f.await;
+        };
+        if key.len() > MAX_IDEMPOTENCY_KEY_BYTES {
+            return Err(invalid(format!(
+                "the idempotency key is longer than {MAX_IDEMPOTENCY_KEY_BYTES} bytes"
+            )));
+        }
         let _guard = self.lock(account).await;
-        let Some(key) = key else { return f.await };
         let owner = loop {
             match self.claim(account, key, tool).await? {
                 Claim::Mine(owner) => break owner,
