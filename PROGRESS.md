@@ -7,8 +7,8 @@ item is done or found. It is not a log: remove items that are done.
 
 - All 7 components (core, server, CLI, web, desktop, iOS, Android) exist and
   pass their own suites. Rounds 1–9 of 10 review passes are merged into
-  local `main`, and round 10 (final hostile audit) for the server. The
-  CLI's round 10 is on branch `p10-cli`.
+  local `main`, and round 10 (final hostile audit) for the server and the
+  CLI. The web's round 10 is on branch `p10-web`.
 - Nothing from these passes is pushed to `origin`.
 
 ## How to check
@@ -78,7 +78,19 @@ item is done or found. It is not a log: remove items that are done.
   2.7 KB, so the server rejects an event that names a record or card ID
   over 1 KiB (`MAX_ID_BYTES`), a review too, against SYNC §9.5 ("a review
   is never rejected"). Needs a document decision: an ID length limit in
-  DECK §5, checked by the deck validator and the core.
+  DECK §5, checked by the deck validator and the core. Until then a valid
+  package with one such note imports, and after the sync the whole deck
+  is gone from the device (the server rejects the import group; web test:
+  51 notes, 103 rejected events); the sync issues list names no deck or
+  note.
+- The live socket takes the token in the URL (`?access_token=`, the only
+  way a browser can send one): it reaches access logs, such as the
+  platform's edge logs, and the server's own with `tower_http` at debug
+  (`TraceLayer` logs the URI). Needs a server and web change, such as the
+  token in the first message or in `Sec-WebSocket-Protocol`.
+- The web app's files have no security headers. The app sets its Content
+  Security Policy in a `meta` tag (apps/web/vite.config.ts), which cannot
+  carry `frame-ancestors`, so another site can frame the app.
 - `import_package` through the API or MCP takes a ZIP that unpacks to at
   most the large body budget (256 MiB by default); DECK §1 allows 1 GiB.
   The app and the CLI import locally and are not limited.
@@ -87,8 +99,10 @@ item is done or found. It is not a log: remove items that are done.
 
 - CLI: a table's grid can have millions of columns (`colspan` up to 1000
   per cell: a 500 KB note has 20 million grid places). The CLI painter
-  prints only the columns where a cell starts; the web, desktop, iOS, and
-  Android painters were not checked with such a table.
+  prints only the columns where a cell starts, and the web painter keeps
+  only the columns where a cell starts or ends above 1000 columns (12 000
+  cells of colspan 1000: 21.5 s to show, now 0.3 s). The desktop, iOS,
+  and Android painters were not checked with such a table.
 - CLI: when the issuer rotates the refresh token and `config.json` cannot
   be written then (a full disk), the new token is lost and the next sync
   needs `inza login`.
@@ -112,6 +126,12 @@ item is done or found. It is not a log: remove items that are done.
   (`deck_fields`) or a package change kept back because the merged note
   broke a format rule (`merge_invalid`). A route change does not move
   focus to the new page, so a screen reader does not announce it.
+- Web: the session (with the refresh token) is in `localStorage`, which
+  any script of the origin can read; the Content Security Policy is the
+  guard. The issuer metadata's `issuer` is not compared with the
+  expected issuer (RFC 8414 §3.3).
+- Web: a ZIP near the 1 GiB package limit is read whole in the worker and
+  copied into the wasm memory; not tried (the tab may run out of memory).
 - Not run on `main` after the last merges: the iOS and Android suites and
   the web perf project (they passed in each branch).
 
