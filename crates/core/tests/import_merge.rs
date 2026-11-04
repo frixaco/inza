@@ -796,8 +796,26 @@ fn assets_are_replaced_and_removed() {
     assert_eq!(paths, ["assets/images/a.webp"]);
     let sha = &v2.assets["assets/images/a.webp"].sha256;
     assert_eq!(&n.assets["assets/images/a.webp"].sha256, sha);
-    assert_eq!(s.get_media(sha).unwrap(), Some(a2));
+    assert_eq!(s.get_media(sha).unwrap(), Some(a2.clone()));
     assert!(s.missing_media().unwrap().is_empty());
+
+    // An archived note still references its assets (SYNC §10): a later
+    // import does not list them as removed.
+    let extra = "  - {id: extra, type: prompt_response, prompt: [{media: [{kind: image, src: assets/images/b.png, alt: B}]}], answer: A}\n";
+    let mut v3 = v(&format!("{}{extra}", note(a_ref)));
+    v3.insert("assets/images/a.webp".into(), a2.clone());
+    v3.insert("assets/images/b.png".into(), b.clone());
+    import(&mut s, &v3, &ImportChoices::default());
+    let remove = ImportChoices {
+        all_missing: Some(MissingChoice::Remove),
+        ..Default::default()
+    };
+    let pv = s.preview_import(&v2, &remove).unwrap();
+    assert!(pv.assets.removed.is_empty(), "{:#?}", pv.assets);
+    s.apply_import(&v2, &remove).unwrap();
+    assert_eq!(s.note("t/merge:extra").unwrap().status, RecordStatus::Archived);
+    let pv = s.preview_import(&v2, &ImportChoices::default()).unwrap();
+    assert!(pv.assets.removed.is_empty(), "{:#?}", pv.assets);
 }
 
 /// A note the learner created with an ID the package also has: the whole

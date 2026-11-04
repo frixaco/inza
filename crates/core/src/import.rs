@@ -886,20 +886,16 @@ impl Store {
             if pkg_ids.contains(nid.as_str()) || s.rec.status == Status::Deleted {
                 continue;
             }
-            let keep_assets = |after: &mut BTreeMap<String, String>| {
-                for (p, a) in model::decode_assets(s.rec.value(nf::ASSETS)) {
-                    after.insert(p, a.sha256);
-                }
-            };
+            // Archived notes reference their assets too (SYNC §10).
+            for (p, a) in model::decode_assets(s.rec.value(nf::ASSETS)) {
+                assets_after.insert(p, a.sha256);
+            }
             if renamed_old.contains(nid) {
                 continue;
             }
             let has_base = s.rec.value(nf::BASE).is_some_and(|v| !codec::is_null(v));
             if !has_base || s.rec.status != Status::Live {
                 // Created by the learner, or already archived: no change.
-                if s.rec.status == Status::Live {
-                    keep_assets(&mut assets_after);
-                }
                 continue;
             }
             let remembered = dec_opt::<bool>(s.rec.value(nf::KEEP))?.unwrap_or(false);
@@ -921,7 +917,6 @@ impl Store {
             let nkey = schema::note_key(&deck_id, nid);
             match choice {
                 MissingChoice::Keep => {
-                    keep_assets(&mut assets_after);
                     if !remembered {
                         bodies.extend(self.edit_body(&nkey, vec![(nf::KEEP, enc(&true))])?);
                     }
@@ -961,7 +956,10 @@ impl Store {
         }
         for (path, sha) in &assets_before {
             if !assets_after.contains_key(path) {
-                let size = self.get_media(sha)?.map_or(0, |b| b.len() as u64);
+                let size = codec::unhex(sha)
+                    .and_then(|h| self.media_size(&h).transpose())
+                    .transpose()?
+                    .unwrap_or(0);
                 pv.assets.removed.push(AssetChange {
                     path: path.clone(),
                     size,
