@@ -487,9 +487,12 @@ impl InzaApp {
             // The open sync issues (SYNC §8.5), so a conflict that a sync
             // brought is not missed.
             if tab == Screen::Conflicts && issues > 0 {
-                b = b
-                    .gap(px(6.0))
-                    .child(ui::badge(format::number(issues as u32), Badge::Warn, p));
+                b = b.gap(px(6.0)).child(ui::badge_led(
+                    format::number(issues as u32),
+                    Badge::Warn,
+                    false,
+                    p,
+                ));
             }
             if tab == current {
                 b = b.bg(p.hover).text_color(p.ink);

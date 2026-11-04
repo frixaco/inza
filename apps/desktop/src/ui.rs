@@ -362,13 +362,22 @@ pub enum Badge {
 
 /// `.badge`, with the dot for the queue kinds.
 pub fn badge(s: impl Into<SharedString>, kind: Badge, p: &Palette) -> Div {
-    let (color, bg, dot) = match kind {
-        Badge::New => (p.easy_ink, p.easy.opacity(0.12), true),
-        Badge::Learn => (p.again_ink, p.again.opacity(0.12), true),
-        Badge::Review => (p.good_ink, p.good.opacity(0.12), true),
-        Badge::Warn => (p.hard_ink, p.hard.opacity(0.16), true),
-        Badge::Neutral => (p.ink2, p.sunk, false),
-        Badge::Suspended => (p.ink3, transparent_black(), false),
+    let led = matches!(
+        kind,
+        Badge::New | Badge::Learn | Badge::Review | Badge::Warn
+    );
+    badge_led(s, kind, led, p)
+}
+
+/// [`badge`] with or without its `.led` dot: a count has none.
+pub fn badge_led(s: impl Into<SharedString>, kind: Badge, led: bool, p: &Palette) -> Div {
+    let (color, bg) = match kind {
+        Badge::New => (p.easy_ink, p.easy.opacity(0.12)),
+        Badge::Learn => (p.again_ink, p.again.opacity(0.12)),
+        Badge::Review => (p.good_ink, p.good.opacity(0.12)),
+        Badge::Warn => (p.hard_ink, p.hard.opacity(0.16)),
+        Badge::Neutral => (p.ink2, p.sunk),
+        Badge::Suspended => (p.ink3, transparent_black()),
     };
     let mut b = div()
         .h(px(24.0))
@@ -387,7 +396,7 @@ pub fn badge(s: impl Into<SharedString>, kind: Badge, p: &Palette) -> Div {
     if kind == Badge::Suspended {
         b = b.border_1().border_color(p.line_strong);
     }
-    if dot {
+    if led {
         b = b.child(div().size(px(6.0)).rounded_full().bg(color));
     }
     b.child(s.into())
