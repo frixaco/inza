@@ -1,14 +1,16 @@
 //! Browse: search note text, filter by state (tabs with counts) and deck.
 //! The selected card shows on the right; ↑ ↓ move, ← → change the tab
 //! (design system B.4), ↵ or a double click opens the note editor, S
-//! suspends or unsuspends.
+//! suspends or unsuspends. Space or the check box marks cards for the
+//! actions on many cards: suspend, set due date, reposition, forget.
+//! Archived cards show only in their tab, with no actions.
 //!
 //! The list holds pages of the search, not every match: a collection can
 //! have hundreds of thousands of cards. A page loads when the list first
 //! draws one of its rows, and only the pages around the rows on screen
 //! stay in memory. Each search also gives the count of every tab.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::ops::Range;
 use std::sync::Arc;
 
@@ -16,8 +18,10 @@ use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use inza_core::render::Side;
-use inza_core::sched::{Due, Phase};
-use inza_core::{CardRow, SearchCounts, SearchPage, SearchQuery, ShownCard, StateFilter};
+use inza_core::sched::{Due, DueDateSpec, Phase, RepositionSpec};
+use inza_core::{
+    CardRow, RecordStatus, SearchCounts, SearchPage, SearchQuery, ShownCard, StateFilter, Store,
+};
 
 use crate::app::{Navigate, Route};
 use crate::card::{self, Ctx};
@@ -35,11 +39,15 @@ actions!(
         PreviousTab,
         NextTab,
         OpenNote,
-        ToggleSuspend
+        ToggleSuspend,
+        ToggleMark
     ]
 );
 
 const ROW_HEIGHT: f32 = 44.0;
+
+/// The check box column.
+const CHECK_WIDTH: f32 = 36.0;
 
 /// Rows per page of the search.
 const PAGE_ROWS: u32 = 200;
@@ -59,14 +67,16 @@ pub enum Tab {
     Learning,
     Review,
     Suspended,
+    Archived,
 }
 
-const TABS: [(Tab, &str); 5] = [
+const TABS: [(Tab, &str); 6] = [
     (Tab::All, "All"),
     (Tab::New, "New"),
     (Tab::Learning, "Learning"),
     (Tab::Review, "Review"),
     (Tab::Suspended, "Suspended"),
+    (Tab::Archived, "Archived"),
 ];
 
 impl Tab {
@@ -77,6 +87,7 @@ impl Tab {
             Tab::Learning => Some(StateFilter::Learning),
             Tab::Review => Some(StateFilter::Review),
             Tab::Suspended => Some(StateFilter::Suspended),
+            Tab::Archived => Some(StateFilter::Archived),
         }
     }
 
@@ -87,6 +98,7 @@ impl Tab {
             Tab::Learning => c.learning,
             Tab::Review => c.review,
             Tab::Suspended => c.suspended,
+            Tab::Archived => c.archived,
         }
     }
 }
@@ -122,6 +134,23 @@ fn page_of(index: usize) -> u32 {
     (index / PAGE_ROWS as usize) as u32
 }
 
+/// A form of the actions on marked cards.
+#[derive(Clone, Copy, PartialEq)]
+enum FormKind {
+    Due,
+    Position,
+    Forget,
+}
+
+/// The open form: two numbers (due in at least and at most days, or
+/// start and step) and two check boxes.
+struct ActionForm {
+    kind: FormKind,
+    first: Entity<InputState>,
+    second: Entity<InputState>,
+    checks: [bool; 2],
+}
+
 /// A page read in progress.
 struct Loading {
     /// True: the page starts a new set of results (a new search, or the
@@ -145,6 +174,11 @@ pub struct BrowseView {
     /// The selected index, and its row once its page is here.
     selected: Option<(usize, Option<CardRow>)>,
     preview: Option<(ShownCard, HashMap<String, Arc<RenderImage>>)>,
+    /// Cards marked for an action, by ID: (new, suspended).
+    marked: BTreeMap<String, (bool, bool)>,
+    form: Option<ActionForm>,
+    /// Why the last action on the marked cards failed.
+    action_error: Option<String>,
     scroll: UniformListScrollHandle,
     error: Option<String>,
     search_soon: Task<()>,
@@ -188,6 +222,9 @@ impl BrowseView {
             visible: 0..0,
             selected: None,
             preview: None,
+            marked: BTreeMap::new(),
+            form: None,
+            action_error: None,
             scroll: UniformListScrollHandle::new(),
             error: None,
             search_soon: Task::ready(()),
@@ -224,6 +261,13 @@ impl BrowseView {
             .map_or("", |(_, n)| n)
     }
 
+    /// The two number fields of the open action form.
+    #[cfg(test)]
+    pub fn form_inputs(&self) -> [Entity<InputState>; 2] {
+        let f = self.form.as_ref().expect("an open form");
+        [f.first.clone(), f.second.clone()]
+    }
+
     #[cfg(any(test, feature = "screenshot"))]
     pub fn search_input(&self) -> Entity<InputState> {
         self.input.clone()
@@ -235,6 +279,14 @@ impl BrowseView {
         let row = row.min(self.results.total.saturating_sub(1));
         self.scroll.scroll_to_item(row, ScrollStrategy::Top);
         cx.notify();
+    }
+
+    /// Marks the first two rows and opens the due date form (the shots).
+    #[cfg(feature = "screenshot")]
+    pub fn mark_two(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.toggle_mark(0, cx);
+        self.toggle_mark(1, cx);
+        self.open_form(FormKind::Due, window, cx);
     }
 
     /// ↓ (the bench).
@@ -292,6 +344,10 @@ impl BrowseView {
             self.query = Some(query);
             self.selected = None;
             self.preview = None;
+            // A new search or tab starts with nothing marked.
+            self.marked.clear();
+            self.form = None;
+            self.action_error = None;
             self.scroll.scroll_to_item(0, ScrollStrategy::Top);
             0
         };
@@ -449,7 +505,12 @@ impl BrowseView {
     }
 
     fn toggle_suspend(&mut self, _: &ToggleSuspend, _: &mut Window, cx: &mut Context<Self>) {
-        let Some(r) = self.selected_row() else { return };
+        let Some(r) = self
+            .selected_row()
+            .filter(|r| r.status == RecordStatus::Live)
+        else {
+            return;
+        };
         let (id, suspend) = (r.card_id.clone(), !r.suspended);
         let done = self.state.read(cx).store().suspend(&[id], suspend);
         match done {
@@ -462,6 +523,255 @@ impl BrowseView {
                 cx.notify();
             }
         }
+    }
+
+    /// Marks a live card for an action, or takes its mark away.
+    fn toggle_mark(&mut self, index: usize, cx: &mut Context<Self>) {
+        let Some(r) = self.results.row(index) else {
+            return;
+        };
+        if r.status != RecordStatus::Live {
+            return;
+        }
+        if self.marked.remove(&r.card_id).is_none() {
+            let mark = (r.phase == Phase::New, r.suspended);
+            self.marked.insert(r.card_id.clone(), mark);
+        }
+        cx.notify();
+    }
+
+    /// The header's check box: marks every card of the search, or none.
+    fn toggle_mark_all(&mut self, cx: &mut Context<Self>) {
+        if self.marked.len() >= self.results.total {
+            self.marked.clear();
+        } else if let Some(query) = self.query.clone() {
+            let q = SearchQuery {
+                limit: self.results.total as u32,
+                ..query
+            };
+            let r = self.state.read(cx).store().search(&q);
+            match r {
+                Ok(page) => {
+                    self.marked = page
+                        .rows
+                        .into_iter()
+                        .filter(|r| r.status == RecordStatus::Live)
+                        .map(|r| (r.card_id, (r.phase == Phase::New, r.suspended)))
+                        .collect()
+                }
+                Err(e) => self.error = Some(self.state.read(cx).problem("search the cards", &e)),
+            }
+        }
+        cx.notify();
+    }
+
+    fn open_form(&mut self, kind: FormKind, window: &mut Window, cx: &mut Context<Self>) {
+        self.action_error = None;
+        if self.form.as_ref().is_some_and(|f| f.kind == kind) {
+            self.form = None;
+        } else {
+            let mut one = || cx.new(|cx| InputState::new(window, cx).default_value("1"));
+            self.form = Some(ActionForm {
+                kind,
+                first: one(),
+                second: one(),
+                checks: [false; 2],
+            });
+        }
+        cx.notify();
+    }
+
+    /// Runs an action on the marked cards; when it is done the marks go.
+    fn run(
+        &mut self,
+        op: impl FnOnce(&mut Store, &[String]) -> inza_core::Result<()>,
+        cx: &mut Context<Self>,
+    ) {
+        let ids: Vec<String> = self.marked.keys().cloned().collect();
+        let r = op(&mut self.state.read(cx).store(), &ids);
+        match r {
+            Ok(()) => {
+                self.marked.clear();
+                self.form = None;
+                self.action_error = None;
+                self.state.update(cx, |s, cx| s.changed(cx));
+                self.search(cx);
+            }
+            Err(e) => self.action_error = Some(self.state.read(cx).problem("change the cards", &e)),
+        }
+        cx.notify();
+    }
+
+    fn apply_form(&mut self, cx: &mut Context<Self>) {
+        let Some(f) = &self.form else { return };
+        let number = |i: &Entity<InputState>| i.read(cx).value().trim().parse::<u32>().ok();
+        let (first, second, [check1, check2]) = (number(&f.first), number(&f.second), f.checks);
+        match (f.kind, first, second) {
+            (FormKind::Due, Some(a), Some(b)) => {
+                let spec = DueDateSpec {
+                    min_days: a.min(b),
+                    max_days: a.max(b),
+                    reset_interval: check1,
+                };
+                self.run(move |s, ids| s.set_due(ids, spec), cx)
+            }
+            (FormKind::Position, Some(start @ 1..), Some(step @ 1..)) => {
+                let mut seed = [0u8; 8];
+                getrandom::fill(&mut seed).ok();
+                let spec = RepositionSpec {
+                    start: start - 1,
+                    step,
+                    randomize: check1,
+                    seed: u64::from_le_bytes(seed),
+                    shift_existing: check2,
+                };
+                self.run(move |s, ids| s.reposition(ids, spec), cx)
+            }
+            (FormKind::Forget, ..) => self.run(move |s, ids| s.forget(ids, check1), cx),
+            (FormKind::Due, ..) => {
+                self.action_error = Some("Write the days as whole numbers, such as 0 or 7.".into());
+                cx.notify();
+            }
+            (FormKind::Position, ..) => {
+                self.action_error =
+                    Some("Write the start and the step as whole numbers from 1.".into());
+                cx.notify();
+            }
+        }
+    }
+
+    /// `.browse-actions`: the marked cards, the actions, and the open form.
+    fn actions_panel(&self, p: &Palette, cx: &mut Context<Self>) -> Div {
+        let n = self.marked.len();
+        let all_new = self.marked.values().all(|(new, _)| *new);
+        let any_suspended = self.marked.values().any(|(_, s)| *s);
+        let form_button =
+            |id: &'static str, label: &'static str, kind: FormKind| {
+                ui::button(id, label, Btn::Default, Size::Sm, p).on_click(cx.listener(
+                    move |this, _: &ClickEvent, window, cx| this.open_form(kind, window, cx),
+                ))
+            };
+        let reposition = if all_new {
+            form_button("reposition", "Reposition", FormKind::Position).into_any_element()
+        } else {
+            // Only new cards have a position.
+            ui::button_disabled("reposition", "Reposition", Size::Sm, p).into_any_element()
+        };
+        let head = div()
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .gap(px(8.0))
+            .child(ui::legend_ink(format!("{} selected", format::plural(n, "card")), p).flex_1())
+            .child(
+                ui::button(
+                    "mark-suspend",
+                    if any_suspended {
+                        "Unsuspend"
+                    } else {
+                        "Suspend"
+                    },
+                    Btn::Default,
+                    Size::Sm,
+                    p,
+                )
+                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                    this.run(move |s, ids| s.suspend(ids, !any_suspended), cx)
+                })),
+            )
+            .child(form_button("set-due", "Set due date", FormKind::Due))
+            .child(reposition)
+            .child(form_button("forget", "Forget", FormKind::Forget))
+            .child(
+                ui::button("clear", "Clear", Btn::Ghost, Size::Sm, p).on_click(cx.listener(
+                    |this, _: &ClickEvent, _, cx| {
+                        this.marked.clear();
+                        this.form = None;
+                        this.action_error = None;
+                        cx.notify();
+                    },
+                )),
+            );
+        let mut panel = div()
+            .flex()
+            .flex_col()
+            .gap(px(12.0))
+            .px(px(16.0))
+            .py(px(10.0))
+            .border_1()
+            .border_color(p.line)
+            .rounded(px(12.0))
+            .bg(p.surface)
+            .child(head);
+        if let Some(f) = &self.form {
+            let num = |i: &Entity<InputState>| div().w(px(56.0)).child(Input::new(i));
+            let label = |s: &'static str| ui::small(s, p).text_color(p.ink);
+            let check = |i: usize, label: &'static str| {
+                let on = f.checks[i];
+                div()
+                    .id(("form-check", i))
+                    .flex()
+                    .items_center()
+                    .gap(px(8.0))
+                    .cursor_pointer()
+                    .child(ui::checkbox(SharedString::from(format!("form-{i}")), on, p))
+                    .child(ui::small(label, p).text_color(p.ink))
+                    .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                        if let Some(f) = &mut this.form {
+                            f.checks[i] = !on;
+                        }
+                        cx.notify();
+                    }))
+            };
+            let mut row = div()
+                .flex()
+                .flex_wrap()
+                .items_center()
+                .gap_x(px(12.0))
+                .gap_y(px(8.0))
+                .pt(px(12.0))
+                .border_t_1()
+                .border_color(p.line);
+            let apply = match f.kind {
+                FormKind::Due => {
+                    row = row
+                        .child(label("Due in"))
+                        .child(num(&f.first))
+                        .child(label("to"))
+                        .child(num(&f.second))
+                        .child(label("days (0 is today)"))
+                        .child(check(0, "Also set the interval"));
+                    "Set due date".to_string()
+                }
+                FormKind::Position => {
+                    row = row
+                        .child(label("Start at"))
+                        .child(num(&f.first))
+                        .child(label("step"))
+                        .child(num(&f.second))
+                        .child(check(0, "Randomize order"))
+                        .child(check(1, "Shift other new cards"));
+                    "Reposition".to_string()
+                }
+                FormKind::Forget => {
+                    row = row
+                        .child(label(
+                            "The cards become new again. Their review history stays.",
+                        ))
+                        .child(check(0, "Also reset the review and lapse counts"));
+                    format!("Forget {}", format::plural(n, "card"))
+                }
+            };
+            panel = panel.child(
+                row.child(
+                    ui::button("apply", apply, Btn::Solid, Size::Sm, p)
+                        .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.apply_form(cx))),
+                ),
+            );
+        }
+        panel.when_some(self.action_error.clone(), |d, e| {
+            d.child(ui::error_text(e, p))
+        })
     }
 
     fn row(&self, index: usize, p: &Palette, cx: &mut Context<Self>) -> Stateful<Div> {
@@ -480,7 +790,10 @@ impl BrowseView {
             return frame;
         };
         let o = &self.state.read(cx).overview;
-        let state = if r.suspended {
+        let live = r.status == RecordStatus::Live;
+        let state = if !live {
+            ui::badge("archived", Badge::Suspended, p)
+        } else if r.suspended {
             ui::badge("suspended", Badge::Suspended, p)
         } else {
             match r.phase {
@@ -524,10 +837,22 @@ impl BrowseView {
             name = name.child(ui::meta(format!("· {}", r.variant), p));
         }
         let selected = self.selected.as_ref().is_some_and(|(i, _)| *i == index);
+        let marked = self.marked.contains_key(&r.card_id);
+        let check = (self.tab != Tab::Archived).then(|| {
+            div().w(px(CHECK_WIDTH)).flex_none().pl(px(12.0)).child(
+                ui::checkbox(SharedString::from(format!("mark {index}")), marked, p).on_click(
+                    cx.listener(move |this, _: &ClickEvent, _, cx| {
+                        cx.stop_propagation();
+                        this.toggle_mark(index, cx)
+                    }),
+                ),
+            )
+        });
         frame
             .cursor_pointer()
-            .when(selected, |d| d.bg(hover))
+            .when(selected || marked, |d| d.bg(hover))
             .hover(move |s| s.bg(hover))
+            .children(check)
             .child(name)
             .child(cell(150.0).child(ui::text(
                 o.deck_title(&r.deck_id),
@@ -566,7 +891,7 @@ impl BrowseView {
                     Tab::New => p.easy_ink,
                     Tab::Learning => p.again_ink,
                     Tab::Review => p.good_ink,
-                    Tab::Suspended => p.ink3,
+                    Tab::Suspended | Tab::Archived => p.ink3,
                 };
                 ui::Tab {
                     label: label.into(),
@@ -588,7 +913,9 @@ impl BrowseView {
             ..Ctx::plain(*p, 300.0)
         };
         let note = shown.note_key.clone();
-        let suspended = self.selected_row().is_some_and(|r| r.suspended);
+        let row = self.selected_row();
+        let suspended = row.is_some_and(|r| r.suspended);
+        let live = row.is_none_or(|r| r.status == RecordStatus::Live);
         let actions = div()
             .flex()
             .gap(px(8.0))
@@ -601,18 +928,20 @@ impl BrowseView {
                 "↵",
                 p,
             ))
-            .child(ui::hint_side(
-                ui::button(
-                    "suspend",
-                    if suspended { "Unsuspend" } else { "Suspend" },
-                    Btn::Ghost,
-                    Size::Sm,
+            .when(live, |d| {
+                d.child(ui::hint_side(
+                    ui::button(
+                        "suspend",
+                        if suspended { "Unsuspend" } else { "Suspend" },
+                        Btn::Ghost,
+                        Size::Sm,
+                        p,
+                    )
+                    .on_click(|_, window, cx| window.dispatch_action(Box::new(ToggleSuspend), cx)),
+                    "S",
                     p,
-                )
-                .on_click(|_, window, cx| window.dispatch_action(Box::new(ToggleSuspend), cx)),
-                "S",
-                p,
-            ));
+                ))
+            });
         Some(
             div()
                 .id("preview")
@@ -673,11 +1002,25 @@ impl Render for BrowseView {
                 None => d.flex_1().min_w(px(0.0)),
             }
         };
+        let all_marked = self.results.total > 0 && self.marked.len() >= self.results.total;
+        let check_all =
+            (self.tab != Tab::Archived).then(|| {
+                div()
+                    .w(px(CHECK_WIDTH))
+                    .flex_none()
+                    .pl(px(12.0))
+                    .flex()
+                    .items_center()
+                    .child(ui::checkbox("mark-all", all_marked, &p).on_click(
+                        cx.listener(|this, _: &ClickEvent, _, cx| this.toggle_mark_all(cx)),
+                    ))
+            });
         let header = div()
             .flex()
             .flex_none()
             .border_b_1()
             .border_color(p.line)
+            .children(check_all)
             .child(th("Card", None))
             .child(th("Deck", Some(150.0)))
             .child(th("State", Some(120.0)))
@@ -738,6 +1081,15 @@ impl Render for BrowseView {
                     .child(Input::new(&self.input).h(px(44.0))),
             )
             .child(self.tabs(&p, cx))
+            .when(self.tab == Tab::Archived && self.results.total > 0, |d| {
+                d.child(ui::small(
+                    "Archived cards keep their schedule and history. Restore a card's note to study it again.",
+                    &p,
+                ))
+            })
+            .when(!self.marked.is_empty() && self.tab != Tab::Archived, |d| {
+                d.child(self.actions_panel(&p, cx))
+            })
             .when_some(self.error.clone(), |d, e| d.child(ui::error_notice(e, &p)));
         div()
             .key_context("Browse")
@@ -748,6 +1100,11 @@ impl Render for BrowseView {
             .on_action(cx.listener(|this, _: &NextTab, _, cx| this.step_tab(1, cx)))
             .on_action(cx.listener(Self::open_note))
             .on_action(cx.listener(Self::toggle_suspend))
+            .on_action(cx.listener(|this, _: &ToggleMark, _, cx| {
+                if let Some((i, _)) = this.selected {
+                    this.toggle_mark(i, cx)
+                }
+            }))
             .flex_1()
             .min_h(px(0.0))
             .flex()

@@ -261,6 +261,29 @@ pub fn switch(id: impl Into<ElementId>, on: bool, p: &Palette) -> Stateful<Div> 
         .child(knob)
 }
 
+/// A check box: `input[type=checkbox]` with the ink accent.
+pub fn checkbox(id: impl Into<ElementId>, checked: bool, p: &Palette) -> Stateful<Div> {
+    let id = id.into();
+    let b = div()
+        .debug_selector(|| format!("check {id}"))
+        .id(id)
+        .flex_none()
+        .size(px(16.0))
+        .rounded(px(4.0))
+        .border_1()
+        .flex()
+        .items_center()
+        .justify_center()
+        .cursor_pointer();
+    if checked {
+        b.bg(p.ink)
+            .border_color(p.ink)
+            .child(text("✓", 12.0, 14.0, FontWeight::BOLD, p.bg))
+    } else {
+        b.bg(p.surface).border_color(p.line_strong)
+    }
+}
+
 /// `.hint-side`: a control and its shortcut.
 pub fn hint_side(control: impl IntoElement, key: impl Into<SharedString>, p: &Palette) -> Div {
     div()

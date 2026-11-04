@@ -276,11 +276,14 @@ fn browse_search_tabs_and_suspend(cx: &mut TestAppContext) {
     h.keys("enter s");
     assert_eq!(h.suspended(), 1);
     assert_eq!(browse.read_with(h.cx, |b, _| b.shown_count()), 10);
-    // All → New → Learning → Review → Suspended.
+    // All → New → Learning → Review → Suspended → Archived.
     h.keys("right right right right");
     assert_eq!(browse.read_with(h.cx, |b, _| b.tab_name()), "Suspended");
     assert_eq!(browse.read_with(h.cx, |b, _| b.shown_count()), 1);
-    h.keys("right");
+    // → stops at the last tab.
+    h.keys("right right");
+    assert_eq!(browse.read_with(h.cx, |b, _| b.tab_name()), "Archived");
+    h.keys("left");
     assert_eq!(browse.read_with(h.cx, |b, _| b.tab_name()), "Suspended");
     h.keys("down s");
     assert_eq!(h.suspended(), 0);
@@ -666,4 +669,110 @@ fn answer_of(h: &mut super::Harness, key: &str) -> String {
             _ => panic!("not a prompt"),
         }
     })
+}
+
+/// The schedule of each card of the plain deck, in package order.
+fn dues(h: &mut super::Harness) -> Vec<(String, inza_core::sched::Due, bool)> {
+    h.store(|s| {
+        let mut rows = s.search(&inza_core::SearchQuery::default()).unwrap().rows;
+        rows.sort_by(|a, b| a.note_key.cmp(&b.note_key));
+        rows.into_iter()
+            .map(|r| (r.note_key, r.due, r.suspended))
+            .collect()
+    })
+}
+
+/// Space and the check boxes mark cards; each action changes only the
+/// marked cards, and the marks go when it is done.
+#[gpui_kit::test]
+fn marked_cards_take_the_browse_actions(cx: &mut TestAppContext) {
+    use inza_core::sched::Due;
+    let mut h = open_with(cx, &[plain_deck("test/plain", "Plain", "p", 3)]);
+    h.tall();
+    h.go(Route::Browse(None));
+    // The list starts in package order: p-000, p-001, p-002.
+    h.keys("escape down space down space");
+    assert!(h.drawn("button set-due"));
+    // Set due date: in 3 to 3 days.
+    h.click("button set-due");
+    let form = h
+        .page::<BrowseView>()
+        .read_with(h.cx, |b, _| b.form_inputs());
+    for input in form {
+        h.focus(&input);
+        h.keys("backspace");
+        h.type_text("3");
+    }
+    h.click("button apply");
+    assert!(!h.drawn("button set-due"), "the marks go");
+    let day = |d: &Due| matches!(d, Due::Day { .. });
+    let d = dues(&mut h);
+    assert!(day(&d[0].1) && day(&d[1].1), "{d:?}");
+    assert!(matches!(d[2].1, Due::New { .. }));
+
+    // Reposition is for new cards only: with a review card marked its form
+    // does not open.
+    h.click("check mark 0");
+    h.click("check mark 2");
+    h.click("button reposition");
+    assert!(!h.drawn("button apply"));
+    // Forget makes the first card new again.
+    h.click("check mark 2");
+    h.click("button forget");
+    h.click("button apply");
+    let d = dues(&mut h);
+    assert!(matches!(d[0].1, Due::New { .. }), "{d:?}");
+    assert!(day(&d[1].1));
+
+    // Reposition the last new card to the front.
+    h.click("check mark 2");
+    h.click("button reposition");
+    h.click("button apply");
+    let d = dues(&mut h);
+    assert_eq!(d[2].1, Due::New { position: 0 }, "{d:?}");
+
+    // Suspend, from the check box of the header: every card.
+    h.click("check mark-all");
+    h.click("button mark-suspend");
+    assert!(dues(&mut h).iter().all(|(_, _, s)| *s));
+}
+
+/// Archived cards show only in their tab, with no marks or actions.
+#[gpui_kit::test]
+fn archived_cards_show_in_their_tab_without_actions(cx: &mut TestAppContext) {
+    let mut h = open_with(cx, &[plain_deck("test/plain", "Plain", "p", 2)]);
+    // An answered card is archived with its note (a new one is deleted).
+    h.store(|s| {
+        let all = inza_core::StudyFilter::default();
+        s.answer(
+            "test/plain:p-000:",
+            inza_core::sched::Grade::Good,
+            2_000,
+            &all,
+        )
+        .unwrap();
+        s.archive_note("test/plain:p-000").unwrap();
+    });
+    h.go(Route::Browse(None));
+    let browse = h.page::<BrowseView>();
+    h.keys("escape");
+    assert_eq!(browse.read_with(h.cx, |b, _| b.shown_count()), 1);
+    h.keys("right right right right right");
+    assert_eq!(browse.read_with(h.cx, |b, _| b.tab_name()), "Archived");
+    assert_eq!(browse.read_with(h.cx, |b, _| b.shown_count()), 1);
+    assert!(!h.drawn("check mark-all") && !h.drawn("check mark 0"));
+    h.keys("down space s");
+    assert!(!h.drawn("button set-due"));
+    assert!(!h.drawn("button suspend"));
+    assert_eq!(h.suspended(), 0);
+    assert!(
+        h.store(|s| s.search(&inza_core::SearchQuery {
+            include_archived: true,
+            ..Default::default()
+        }))
+        .unwrap()
+        .rows
+        .iter()
+        .all(|r| !r.suspended)
+    );
 }

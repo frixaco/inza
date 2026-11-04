@@ -381,6 +381,11 @@ pub fn run_app(dir: &Path) -> Result<()> {
         shoot(&mut cx, "browse", &|a, w, cx| {
             a.navigate(Route::Browse(None), w, cx)
         })?;
+        shoot(&mut cx, "browse-actions", &|a, w, cx| {
+            if let Some(b) = a.page::<crate::screens::browse::BrowseView>() {
+                b.update(cx, |b, cx| b.mark_two(w, cx));
+            }
+        })?;
         shoot(&mut cx, "stats", &|a, w, cx| {
             a.navigate(Route::Stats(None), w, cx)
         })?;

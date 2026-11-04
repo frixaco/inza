@@ -303,6 +303,11 @@ fn bind_keys(cx: &mut App) {
             Box::new(browse::ToggleSuspend),
             Some("Browse && !Input"),
         ),
+        (
+            "space",
+            Box::new(browse::ToggleMark),
+            Some("Browse && !Input"),
+        ),
         ("secondary-enter", Box::new(import::Apply), Some("Import")),
         // Also inside a field, where the field's own ⌘↵ would add a line.
         ("secondary-enter", Box::new(edit::Save), Some("Edit")),
