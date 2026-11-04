@@ -58,20 +58,24 @@ extension UIFont {
 final class Badge: UILabel {
     enum Tone { case neutral, new, learn, review, warn, suspended }
 
-    init(_ text: String, tone: Tone = .neutral) {
+    /// `dot`: the queue and warn tones carry a dot (`.led`) unless false.
+    init(_ text: String, tone: Tone = .neutral, dot: Bool = true) {
         super.init(frame: .zero)
         font = UIFontMetrics(forTextStyle: .footnote).scaledFont(for: CardFonts.ui(13, weight: 500))
         adjustsFontForContentSizeCategory = true
         layer.cornerRadius = 12
         clipsToBounds = true
-        set(text, tone: tone)
+        set(text, tone: tone, dot: dot)
+        registerForTraitChanges([UITraitUserInterfaceStyle.self]) { (b: Badge, _: UITraitCollection) in
+            b.layer.borderColor = Palette.lineStrong.resolvedColor(with: b.traitCollection).cgColor
+        }
         setContentHuggingPriority(.required, for: .horizontal)
         setContentCompressionResistancePriority(.required, for: .horizontal)
     }
 
     required init?(coder: NSCoder) { fatalError() }
 
-    func set(_ text: String, tone: Tone) {
+    func set(_ text: String, tone: Tone, dot: Bool = true) {
         let ink: UIColor = switch tone {
         case .neutral: Palette.ink2
         case .new: Palette.queueNew
@@ -89,7 +93,7 @@ final class Badge: UILabel {
         case .suspended: .clear
         }
         let s = NSMutableAttributedString()
-        if [.new, .learn, .review, .warn].contains(tone) {
+        if dot, [.new, .learn, .review, .warn].contains(tone) {
             s.append(NSAttributedString(string: "● ", attributes: [.font: CardFonts.ui(8), .foregroundColor: ink, .baselineOffset: 1.5]))
         }
         s.append(NSAttributedString(string: text, attributes: [.foregroundColor: ink]))

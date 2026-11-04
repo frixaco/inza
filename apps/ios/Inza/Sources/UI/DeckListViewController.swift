@@ -54,12 +54,7 @@ final class DeckListViewController: UITableViewController, UIDocumentPickerDeleg
             UIAction(title: "Add the sample deck", image: UIImage(systemName: "text.book.closed")) { [weak self] _ in self?.importSample() },
         ]))
         add.accessibilityLabel = "Import"
-        let more = UIBarButtonItem(image: UIImage(systemName: "ellipsis"), menu: UIMenu(children: [
-            screen("Browse cards", "rectangle.stack") { BrowseViewController(deckId: nil) },
-            screen("Stats", "chart.bar") { StatsViewController(deckId: nil) },
-            screen("Sync issues", "arrow.triangle.branch") { SyncIssuesViewController() },
-            screen("Archive", "archivebox") { ArchiveViewController() },
-        ]))
+        more.menu = moreMenu(issues: 0)
         more.accessibilityLabel = "More"
         let settings = UIBarButtonItem(image: UIImage(systemName: "gearshape"), primaryAction: UIAction { [weak self] _ in
             self?.push(SettingsViewController())
@@ -98,6 +93,20 @@ final class DeckListViewController: UITableViewController, UIDocumentPickerDeleg
         } else {
             navigationController?.pushViewController(controller, animated: true)
         }
+    }
+
+    private let more = UIBarButtonItem(image: UIImage(systemName: "ellipsis"), menu: nil)
+
+    /// Browse, Stats, Sync issues (with the open count) and Archive.
+    private func moreMenu(issues: Int) -> UIMenu {
+        let syncIssues = screen("Sync issues", "arrow.triangle.branch") { SyncIssuesViewController() }
+        if issues > 0 { syncIssues.subtitle = "\(issues.formatted()) open" }
+        return UIMenu(children: [
+            screen("Browse cards", "rectangle.stack") { BrowseViewController(deckId: nil) },
+            screen("Stats", "chart.bar") { StatsViewController(deckId: nil) },
+            syncIssues,
+            screen("Archive", "archivebox") { ArchiveViewController() },
+        ])
     }
 
     /// A menu action that shows the screen `make` makes.
@@ -145,9 +154,11 @@ final class DeckListViewController: UITableViewController, UIDocumentPickerDeleg
             do {
                 let rows = try await Self.rows(core)
                 let due = rows.isEmpty ? 0 : try await core.queue(decks: []).counts.total
-                let conflicts = try await core.openConflictCount()
+                let issues = try await core.syncIssues()
+                let open = issues.conflicts.count + issues.rejected.count
                 show(rows)
-                showHeader(conflicts: conflicts, due: due)
+                showHeader(issues: open, due: due)
+                more.menu = moreMenu(issues: open)
                 empty.isHidden = !rows.isEmpty
             } catch StoreError.damaged {
                 offerStartOver()
@@ -203,13 +214,13 @@ final class DeckListViewController: UITableViewController, UIDocumentPickerDeleg
 
     /// Above the rows: a sync-issues notice, Study all, and the column
     /// legend (`.counts__row--head`).
-    private func showHeader(conflicts: Int, due: Int) {
+    private func showHeader(issues: Int, due: Int) {
         guard !rows.isEmpty else {
             tableView.tableHeaderView = nil
             return
         }
-        let header = DeckListHeader(conflicts: conflicts, due: due, decks: rows.count)
-        header.onConflicts = { [weak self] in self?.push(SyncIssuesViewController()) }
+        let header = DeckListHeader(issues: issues, due: due, decks: rows.count)
+        header.onIssues = { [weak self] in self?.push(SyncIssuesViewController()) }
         header.onStudyAll = { [weak self] in self?.open(nil) }
         fit(header)
     }

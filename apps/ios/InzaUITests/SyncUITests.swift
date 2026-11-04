@@ -68,15 +68,15 @@ final class SyncUITests: XCTestCase {
         app.openSettings()
         app.buttons["Sync now"].tap()
         app.showDecks()
-        let issues = app.buttons["1 sync issue to resolve"]
+        let issues = app.buttons["Sync issues"]
         XCTAssertTrue(issues.appears(within: 30))
         shot(app, "51-deck-list-issue", appearance)
         issues.tap()
         let keep = app.buttons["Keep chosen versions"]
         XCTAssertTrue(keep.appears(within: 10))
         XCTAssertFalse(keep.isEnabled, "every field needs a choice")
-        XCTAssertTrue(app.buttons["Kept on the server: Server version"].exists)
-        let phone = app.buttons["Other device: Phone version"]
+        XCTAssertTrue(app.buttons["Kept · synced first: Server version"].exists)
+        let phone = app.buttons["Not kept · synced later: Phone version"]
         XCTAssertTrue(phone.exists)
         phone.tap()
         XCTAssertTrue(keep.isEnabled)
