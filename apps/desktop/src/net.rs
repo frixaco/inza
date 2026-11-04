@@ -500,7 +500,7 @@ impl HttpClient for Client {
             .headers()
             .get("retry-after")
             .and_then(|v| v.to_str().ok()?.parse::<u64>().ok())
-            .map(|s| s * 1000);
+            .map(|s| s.saturating_mul(1000));
         let body = if absolute {
             // Each read waits up to the timeout, not the whole body.
             let mut body = Vec::new();
@@ -906,6 +906,19 @@ mod tests {
             .request(get(&format!("{url}?X-Amz-Signature=s3cr3t")))
             .unwrap_err();
         assert!(!e.contains("s3cr3t"), "{e}");
+    }
+
+    /// A Retry-After of any size reads without an overflow.
+    #[test]
+    fn a_huge_retry_after_reads() {
+        let url = server(|_, mut s, _| {
+            let _ = write!(
+                s,
+                "HTTP/1.1 429 Too Many Requests\r\nretry-after: 99999999999999999\r\ncontent-length: 0\r\n\r\n"
+            );
+        });
+        let r = client().request(get(&url)).expect("an answer");
+        assert_eq!((r.status, r.retry_after_ms), (429, Some(u64::MAX)));
     }
 
     /// A media upload slower than the timeout gets time for its size.

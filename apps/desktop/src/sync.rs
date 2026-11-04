@@ -42,6 +42,8 @@ const DEBOUNCE: Duration = Duration::from_secs(2);
 const PERIOD: Duration = Duration::from_secs(5 * 60);
 const BACKOFF_BASE: Duration = Duration::from_secs(1);
 const BACKOFF_CAP: Duration = Duration::from_secs(5 * 60);
+/// The longest wait a server's `Retry-After` gets.
+const MAX_RETRY_AFTER: Duration = Duration::from_secs(60 * 60);
 /// While the live socket is open, the worker reads it this often: a push
 /// waits at most this long (SYNC §1 allows 2 s), and an idle app wakes 4
 /// times a second, not 50.
@@ -272,7 +274,8 @@ impl Timer {
         self.failures = self.failures.saturating_add(1);
         if e.retry() {
             let wait = backoff_cap(self.failures).mul_f64(jitter);
-            self.due = Some(now + wait.max(e.retry_after.unwrap_or_default()));
+            let asked = e.retry_after.unwrap_or_default().min(MAX_RETRY_AFTER);
+            self.due = Some(now + wait.max(asked));
         }
     }
 }
@@ -713,6 +716,22 @@ mod tests {
         }
         t.finished(Ok(()), t0, 0.5);
         assert_eq!(t.failures, 0);
+    }
+
+    /// The server's Retry-After counts, but a huge one (a broken proxy)
+    /// neither panics the sync thread (an `Instant` overflow stopped sync
+    /// until the app restarted) nor stops sync for longer than an hour.
+    #[test]
+    fn a_huge_retry_after_waits_an_hour_at_most() {
+        let t0 = Instant::now();
+        let mut t = Timer::new(t0);
+        assert!(t.take(t0));
+        let e = SyncError {
+            retry_after: Some(Duration::from_millis(u64::MAX)),
+            ..failed()
+        };
+        t.finished(Err(&e), t0, 0.5);
+        assert_eq!(t.due, Some(t0 + MAX_RETRY_AFTER));
     }
 
     #[test]
