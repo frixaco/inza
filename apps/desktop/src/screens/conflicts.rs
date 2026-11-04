@@ -7,7 +7,7 @@ use std::collections::{BTreeMap, HashMap};
 use gpui_kit::component::Sizable as _;
 use gpui_kit::component::input::{InputEvent, Textarea, TextareaState};
 use gpui_kit::*;
-use inza_core::{ConflictEntry, FieldChoice};
+use inza_core::{ConflictEntry, FieldChoice, RejectedEntry};
 use serde_json::Value;
 
 use crate::format;
@@ -19,8 +19,7 @@ pub struct ConflictsView {
     state: Entity<AppState>,
     focus: FocusHandle,
     open: Vec<ConflictEntry>,
-    /// `(reason, server seq)`.
-    rejected: Vec<(String, u64)>,
+    rejected: Vec<RejectedEntry>,
     picks: HashMap<String, HashMap<u32, Pick>>,
     /// The new value of each writable field, by conflict and field.
     inputs: HashMap<(String, u32), Entity<TextareaState>>,
@@ -107,7 +106,7 @@ impl ConflictsView {
     fn reload(&mut self, cx: &mut Context<Self>) {
         let (open, rejected) = {
             let s = self.state.read(cx).store();
-            (s.conflicts(true), s.device().rejections())
+            (s.conflicts(true), s.rejected())
         };
         match (open, rejected) {
             (Ok(open), Ok(rej)) => {
@@ -124,18 +123,14 @@ impl ConflictsView {
                     }
                 }
                 self.open = open;
-                self.rejected = rej.into_iter().map(|r| (r.reason, r.seq)).collect();
+                self.rejected = rej;
                 self.error = None;
             }
             (Err(e), _) => {
                 self.error = Some(self.state.read(cx).problem("read the sync issues", &e))
             }
             (_, Err(e)) => {
-                self.error = Some(
-                    self.state
-                        .read(cx)
-                        .problem("read the sync issues", &e.into()),
-                )
+                self.error = Some(self.state.read(cx).problem("read the sync issues", &e))
             }
         }
         cx.notify();
@@ -415,15 +410,49 @@ impl Render for ConflictsView {
         }
         if !self.rejected.is_empty() {
             let mut list = ui::list(p);
-            for (i, (reason, seq)) in self.rejected.iter().enumerate() {
-                list = list.child(
-                    ui::list_item(i == 0, p)
+            for (i, r) in self.rejected.iter().enumerate() {
+                let head = div()
+                    .flex()
+                    .items_center()
+                    .gap(px(8.0))
+                    .child(
+                        ui::text(r.reason.clone(), 15.0, 20.0, FontWeight::MEDIUM, p.ink).flex_1(),
+                    )
+                    .child(ui::mono(format!("#{}", r.seq), p.ink3));
+                let mut item = ui::list_item(i == 0, p)
+                    .flex_col()
+                    .items_stretch()
+                    .debug_selector(move || format!("rejected {i}"))
+                    .child(head);
+                // The value only this device has (§9.5): shown so the
+                // learner can write it again.
+                if let Some(lost) = &r.lost {
+                    let mut col = div()
+                        .debug_selector(move || format!("lost {i}"))
+                        .flex()
+                        .flex_col()
+                        .gap(px(6.0))
                         .child(
-                            ui::text(reason.clone(), 15.0, 20.0, FontWeight::MEDIUM, p.ink)
-                                .flex_1(),
-                        )
-                        .child(ui::mono(format!("#{seq}"), p.ink3)),
-                );
+                            div()
+                                .flex()
+                                .gap(px(8.0))
+                                .items_center()
+                                .child(ui::badge(lost.record_type.clone(), Badge::Neutral, p))
+                                .child(ui::mono(lost.record_id.clone(), p.ink3)),
+                        );
+                    for (name, text) in lost_fields(lost) {
+                        col = col.child(
+                            div()
+                                .flex()
+                                .flex_col()
+                                .gap(px(2.0))
+                                .child(ui::legend(format!("Your {name}, not kept"), p))
+                                .child(ui::text(text, 15.0, 22.0, FontWeight::NORMAL, p.ink2)),
+                        );
+                    }
+                    item = item.child(col);
+                }
+                list = list.child(item);
             }
             col = col.child(
                 ui::section(
@@ -435,6 +464,29 @@ impl Render for ConflictsView {
             );
         }
         ui::page("conflicts", col).track_focus(&self.focus)
+    }
+}
+
+/// The lost field values of a rejected change, as text: `(name, text)`.
+fn lost_fields(lost: &inza_core::LostChange) -> Vec<(String, String)> {
+    lost.fields
+        .iter()
+        .map(|f| {
+            let t = format::content_text(&f.value).trim().to_string();
+            (f.name.clone(), if t.is_empty() { "—".into() } else { t })
+        })
+        .collect()
+}
+
+impl ConflictsView {
+    /// The lost values of the `i`th rejected change, for tests.
+    #[cfg(test)]
+    pub fn lost_text(&self, i: usize) -> Vec<(String, String)> {
+        self.rejected[i]
+            .lost
+            .as_ref()
+            .map(lost_fields)
+            .unwrap_or_default()
     }
 }
 

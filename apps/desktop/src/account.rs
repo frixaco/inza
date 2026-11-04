@@ -80,7 +80,7 @@ impl Account {
     /// `desktop.json.damaged`, and the settings start over: the learner
     /// signs in again, and nothing in the database is lost.
     pub fn open(dir: PathBuf) -> Result<Account, String> {
-        std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+        create_private_dir(&dir)?;
         let mut acct = Account {
             dir,
             cfg: Config::default(),
@@ -201,22 +201,72 @@ impl Account {
     }
 
     fn write(&self, bytes: &[u8]) -> Result<(), String> {
-        std::fs::create_dir_all(&self.dir).map_err(|e| format!("{}: {e}", self.dir.display()))?;
+        create_private_dir(&self.dir)?;
         let p = self.dir.join("desktop.json");
         // Per process: two instances saving at once do not share it.
         let tmp = self
             .dir
             .join(format!("desktop.json.tmp-{}", std::process::id()));
-        std::fs::write(&tmp, bytes).map_err(|e| {
+        write_private(&tmp, bytes).map_err(|e| {
             let _ = std::fs::remove_file(&tmp);
             format!("{}: {e}", tmp.display())
         })?;
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            let _ = std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o600));
-        }
         std::fs::rename(&tmp, &p).map_err(|e| format!("{}: {e}", p.display()))
+    }
+}
+
+/// Creates the account directory (and its parents) for this user only:
+/// it holds the database and the tokens. An existing directory keeps its
+/// permissions.
+fn create_private_dir(dir: &Path) -> Result<(), String> {
+    let mut b = std::fs::DirBuilder::new();
+    b.recursive(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        b.mode(0o700);
+    }
+    b.create(dir).map_err(|e| format!("{}: {e}", dir.display()))
+}
+
+/// Writes a new file at `path` that only this user can read, from its
+/// first byte, and flushes it to the disk: a crash after the rename that
+/// follows leaves the whole file, not an empty one (and a refresh token
+/// that the issuer rotated is not lost). A link or file at `path` is
+/// replaced, not followed.
+fn write_private(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    use std::io::Write as _;
+    match std::fs::remove_file(path) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e),
+        _ => {}
+    }
+    let mut o = std::fs::OpenOptions::new();
+    o.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        o.mode(0o600);
+    }
+    let mut f = o.open(path)?;
+    f.write_all(bytes)?;
+    f.sync_all()
+}
+
+/// A server URL as the learner typed it: `None` for the default, else
+/// `http(s)://host[:port][/path]` without a trailing `/`.
+pub fn server_url(s: &str) -> Result<Option<String>, String> {
+    let t = s.trim().trim_end_matches('/');
+    if t.is_empty() {
+        return Ok(None);
+    }
+    let host = t
+        .strip_prefix("https://")
+        .or_else(|| t.strip_prefix("http://"));
+    match host {
+        Some(h) if !h.is_empty() && !h.contains(char::is_whitespace) => Ok(Some(t.to_string())),
+        _ => Err(format!(
+            "“{t}” is not a server address. Write an http:// or https:// URL, such as https://inza.example.com."
+        )),
     }
 }
 
@@ -337,6 +387,59 @@ mod tests {
         assert_eq!(on_disk.cfg.theme, ThemeChoice::Dark);
         assert_eq!(on_disk.server(), "http://127.0.0.1:18600");
         assert!(two.signed_in(), "the second instance sees the sign-in");
+    }
+
+    /// The settings hold the tokens: other users of the computer cannot
+    /// read them, not even while they are written, and the folder with
+    /// the account database is the learner's own. A link planted at the
+    /// temporary name is not followed.
+    #[cfg(unix)]
+    #[test]
+    fn the_tokens_are_never_readable_by_others() {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = |p: &Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
+        let root = TempDir::new();
+        let dir = root.0.join("account");
+        let mut a = Account::open(dir.clone()).unwrap();
+        assert_eq!(mode(&dir), 0o700);
+        let victim = root.0.join("victim");
+        std::fs::write(&victim, "keep").unwrap();
+        std::fs::set_permissions(&victim, std::fs::Permissions::from_mode(0o644)).unwrap();
+        let tmp = dir.join(format!("desktop.json.tmp-{}", std::process::id()));
+        std::os::unix::fs::symlink(&victim, &tmp).unwrap();
+        a.update(|c| {
+            c.access_token = Some("secret".into());
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(std::fs::read_to_string(&victim).unwrap(), "keep");
+        assert_eq!(mode(&victim), 0o644);
+        assert_eq!(mode(&dir.join("desktop.json")), 0o600);
+        assert!(Account::open(dir).unwrap().signed_in());
+    }
+
+    /// The server is an http:// or https:// URL; anything else is refused
+    /// when it is saved, not at the next sign-in.
+    #[test]
+    fn a_server_is_a_web_url() {
+        assert_eq!(
+            server_url(" https://inza.example/ "),
+            Ok(Some("https://inza.example".into()))
+        );
+        assert_eq!(
+            server_url("http://127.0.0.1:18600"),
+            Ok(Some("http://127.0.0.1:18600".into()))
+        );
+        assert_eq!(server_url("  "), Ok(None));
+        for bad in [
+            "inza.example",
+            "ftp://x",
+            "https://",
+            "https://a b",
+            "file:///etc",
+        ] {
+            assert!(server_url(bad).is_err(), "{bad}");
+        }
     }
 
     fn store_message(acct: &Account) -> String {

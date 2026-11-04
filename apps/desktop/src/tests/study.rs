@@ -607,3 +607,103 @@ fn undo_after_an_import_says_it_stops_there(cx: &mut TestAppContext) {
     );
     assert_eq!(h.card().2, [0; 4]);
 }
+
+/// A card with a huge table (a 450 KB note holds 90 000 cells) froze the
+/// app: each frame laid out every cell, 2 s per frame and over 1 GB in a
+/// release build. The painter draws the first cells of a table and says
+/// how many it leaves out.
+#[gpui_kit::test]
+fn a_huge_table_draws_its_first_cells_and_says_so(cx: &mut TestAppContext) {
+    let cells = "<td>x".repeat(5000);
+    let wide = Pkg {
+        id: "test/wide",
+        title: "Wide",
+        notes: format!(
+            "notes:\n  - {{id: w, type: prompt_response, prompt: '<table><tr>{cells}</tr></table>', answer: a}}\n"
+        ),
+        ..Pkg::default()
+    };
+    let mut h = open_with(cx, &[wide]);
+    h.go(Route::Study(None));
+    assert!(h.drawn("table-cell 0"));
+    assert!(!h.drawn("table-cell 4999"));
+    assert!(h.drawn("table-cut"));
+}
+
+/// Playing a card's audio read each file whole (up to 100 MiB) from the
+/// app's database connection on the main thread, so the window froze
+/// while the file loaded, and longer when a sync or an export held the
+/// connection. The audio thread now reads the files on a connection of
+/// its own: play returns while another thread holds the app's
+/// connection.
+#[gpui_kit::test]
+fn playing_audio_does_not_wait_for_the_database(cx: &mut TestAppContext) {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::{Arc, mpsc};
+    let mut pkg = plain_deck("test/audio", "Audio", "a", 0);
+    pkg.notes = "notes:\n  - id: a\n    type: prompt_response\n    prompt:\n      - html: one\n        media: [{kind: audio, src: assets/audio/a.mp3}]\n    answer: x\n".into();
+    pkg.assets = vec![("assets/audio/a.mp3", vec![1u8; 4096])];
+    let mut h = open_with(cx, &[pkg]);
+    h.state.update(h.cx, |s, _| s.start_audio());
+    let shown = h.store(|s| {
+        s.show_card("test/audio:a:", inza_core::render::Side::Front)
+            .unwrap()
+    });
+    let store = h.state.read_with(h.cx, |s, _| s.store_handle());
+    let released = Arc::new(AtomicBool::new(false));
+    let (held_tx, held) = mpsc::channel();
+    let holder = std::thread::spawn({
+        let released = released.clone();
+        move || {
+            let guard = crate::lock(&store);
+            held_tx.send(()).unwrap();
+            std::thread::sleep(std::time::Duration::from_secs(2));
+            released.store(true, Ordering::SeqCst);
+            drop(guard);
+        }
+    });
+    held.recv().unwrap();
+    h.state
+        .read_with(h.cx, |s, _| s.play(&shown, &["assets/audio/a.mp3".into()]));
+    assert!(
+        !released.load(Ordering::SeqCst),
+        "play waited for the database"
+    );
+    holder.join().unwrap();
+}
+
+/// Media that a sync brings for the card on screen: the card's media are
+/// read again off the main thread. Before, two card reads ran on the
+/// main thread (about 50 ms each for a large note) and waited for the
+/// app's connection while another thread held it.
+#[gpui_kit::test]
+fn arrived_media_are_read_off_the_main_thread(cx: &mut TestAppContext) {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::{Arc, mpsc};
+    let mut h = open(cx);
+    h.go(Route::Study(None));
+    h.keys("space");
+    let store = h.state.read_with(h.cx, |s, _| s.store_handle());
+    let released = Arc::new(AtomicBool::new(false));
+    let (held_tx, held) = mpsc::channel();
+    let holder = std::thread::spawn({
+        let released = released.clone();
+        move || {
+            let guard = crate::lock(&store);
+            held_tx.send(()).unwrap();
+            std::thread::sleep(std::time::Duration::from_secs(2));
+            released.store(true, Ordering::SeqCst);
+            drop(guard);
+        }
+    });
+    held.recv().unwrap();
+    h.state
+        .update(h.cx, |_, cx| cx.emit(StateEvent::MediaFetched));
+    assert!(
+        !released.load(Ordering::SeqCst),
+        "the main thread waited for the database"
+    );
+    holder.join().unwrap();
+    h.run();
+    assert!(h.card().1, "the card stays revealed");
+}

@@ -148,6 +148,8 @@ pub struct StudyView {
     keys: Vec<Key>,
     /// The store call in progress.
     work: Option<Task<()>>,
+    /// The read of the card's media after a download.
+    media_reading: Option<Task<()>>,
     /// A read of the queue counts after a sync.
     counting: Option<Task<()>>,
     /// False until the first card was read: the screen is blank, not
@@ -200,6 +202,7 @@ impl StudyView {
             wait: None,
             keys: Vec::new(),
             work: None,
+            media_reading: None,
             counting: None,
             loaded: false,
             _subs: subs,
@@ -811,25 +814,44 @@ impl StudyView {
     /// Media of the card on screen arrived: each side reads which of its
     /// media are still missing, and the new images show.
     fn reload_media(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(card) = &mut self.card else { return };
+        let Some(card) = &self.card else { return };
         let id = card.entry.card_id.clone();
-        {
-            let state = self.state.read(cx);
-            let mut store = state.store();
-            if let Ok(front) = store.show_card(&id, Side::Front) {
-                card.front.media = front.media;
+        let with_back = card.back.is_some();
+        let store = self.state.read(cx).store_handle();
+        // Off the main thread: a large note takes tens of ms to show, and
+        // a sync may hold the connection.
+        let read = cx.background_executor().spawn({
+            let id = id.clone();
+            async move {
+                let mut store = lock(&store);
+                let front = store.show_card(&id, Side::Front).ok().map(|c| c.media);
+                let back = with_back
+                    .then(|| store.show_card(&id, Side::Back).ok().map(|c| c.media))
+                    .flatten();
+                (front, back)
             }
-            if let Some(back) = &mut card.back
-                && let Ok(b) = store.show_card(&id, Side::Back)
-            {
-                back.card.media = b.media;
-            }
-        }
-        if card.back.is_none() {
-            // The back read ahead names the media as missing.
-            self.read_ahead(window, cx);
-        }
-        self.refresh_images(cx);
+        });
+        self.media_reading = Some(cx.spawn_in(window, async move |this, cx| {
+            let (front, back) = read.await;
+            this.update_in(cx, |this, window, cx| {
+                this.media_reading = None;
+                let Some(card) = this.card.as_mut().filter(|c| c.entry.card_id == id) else {
+                    return;
+                };
+                if let Some(m) = front {
+                    card.front.media = m;
+                }
+                if let (Some(b), Some(m)) = (&mut card.back, back) {
+                    b.card.media = m;
+                }
+                if card.back.is_none() {
+                    // The back read ahead names the media as missing.
+                    this.read_ahead(window, cx);
+                }
+                this.refresh_images(cx);
+            })
+            .ok();
+        }));
     }
 
     /// Images of the card on screen that were decoded since it showed.

@@ -110,6 +110,9 @@ fn variant_name(note_type: &str, variant: &str) -> String {
     }
 }
 
+/// The colors a deck may use (DECK §6 Color).
+const COLORS: [&str; 7] = ["red", "orange", "yellow", "green", "blue", "purple", "gray"];
+
 /// The next unused cloze ID of a note: `c3` after `c1` and `c2`. IDs are
 /// never renumbered (DECK §10), so a new cloze does not take the history
 /// of another one.
@@ -201,6 +204,8 @@ pub struct EditView {
     warned: bool,
     /// Delete was pressed once: the next press deletes.
     armed: bool,
+    /// The part whose Color menu is open.
+    color_menu: Option<usize>,
     disarm: Task<()>,
     _subs: Vec<Subscription>,
 }
@@ -224,6 +229,7 @@ impl EditView {
             result: None,
             warned: false,
             armed: false,
+            color_menu: None,
             disarm: Task::ready(()),
             _subs: Vec::new(),
         };
@@ -552,13 +558,6 @@ impl EditView {
     /// (DECK §11 Authoring help), so the learner does not write markup.
     fn make_cloze(&mut self, part: usize, window: &mut Window, cx: &mut Context<Self>) {
         let Some(form) = &self.form else { return };
-        let input = form.parts[part].input.clone();
-        let range = input.read(cx).selected_range();
-        if range.is_empty() {
-            self.error = Some("Select the words to hide first.".into());
-            cx.notify();
-            return;
-        }
         let texts: Vec<String> = form
             .parts
             .iter()
@@ -569,6 +568,27 @@ impl EditView {
             "<span data-cloze=\"{}\">",
             next_cloze_id(texts.iter().map(String::as_str))
         );
+        self.wrap_selection(part, &open, "Select the words to hide first.", window, cx);
+    }
+
+    /// Wraps the selected text of a part in `open`…`</span>`; with no
+    /// selection, `empty` says what to do.
+    fn wrap_selection(
+        &mut self,
+        part: usize,
+        open: &str,
+        empty: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(form) = &self.form else { return };
+        let input = form.parts[part].input.clone();
+        let range = input.read(cx).selected_range();
+        if range.is_empty() {
+            self.error = Some(empty.into());
+            cx.notify();
+            return;
+        }
         let value = input.read(cx).value().to_string();
         let html = format!(
             "{}{open}{}</span>{}",
@@ -582,6 +602,39 @@ impl EditView {
             i.set_selected_range(range.start + open.len()..range.end + open.len(), cx);
             i.focus(window, cx);
         });
+    }
+
+    /// The Color tool of a part: the seven deck colors (DECK §6 Color).
+    fn color_tool(&self, part: usize, p: &Palette, cx: &mut Context<Self>) -> Div {
+        let options = COLORS
+            .iter()
+            .map(|&c| {
+                let handler: ui::OnClick =
+                    Box::new(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                        this.color_menu = None;
+                        this.wrap_selection(
+                            part,
+                            &format!("<span style=\"color: {c}\">"),
+                            "Select the words to color first.",
+                            window,
+                            cx,
+                        );
+                    }));
+                (SharedString::from(c), false, handler)
+            })
+            .collect();
+        ui::select_sm(
+            SharedString::from(format!("color-{part}")),
+            "Color",
+            100.0,
+            self.color_menu == Some(part),
+            std::rc::Rc::new(cx.listener(move |this, open: &bool, _, cx| {
+                this.color_menu = open.then_some(part);
+                cx.notify();
+            })),
+            options,
+            p,
+        )
     }
 
     fn field_head(
@@ -746,7 +799,10 @@ impl Render for EditView {
         }
         if self.warned {
             col = col.child(ui::notice(Some(p.hard), p).child(ui::small(
-                "You have unsaved changes. Press Esc again to leave without saving.",
+                format!(
+                    "You have unsaved changes. Leave again to discard them, or press {} to save.",
+                    crate::app::mod_key("↵")
+                ),
                 p,
             )));
         }
@@ -768,18 +824,29 @@ impl Render for EditView {
                 (None, false) => {}
             }
             let cloze = !archived && form.note_type == "cloze" && f.spec.field == "text";
-            let tool = cloze.then(|| {
-                ui::button(
-                    SharedString::from(format!("make-cloze-{i}")),
-                    "Make cloze",
-                    Btn::Default,
-                    Size::Sm,
-                    p,
-                )
-                .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
-                    this.make_cloze(i, window, cx)
-                }))
-                .into_any_element()
+            let tool = (!archived).then(|| {
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(8.0))
+                    .when(cloze, |d| {
+                        d.child(
+                            ui::button(
+                                SharedString::from(format!("make-cloze-{i}")),
+                                "Make cloze",
+                                Btn::Default,
+                                Size::Sm,
+                                p,
+                            )
+                            .on_click(cx.listener(
+                                move |this, _: &ClickEvent, window, cx| {
+                                    this.make_cloze(i, window, cx)
+                                },
+                            )),
+                        )
+                    })
+                    .child(self.color_tool(i, p, cx))
+                    .into_any_element()
             });
             let head = self.field_head(name, !archived && !f.spec.required, tool, p);
             let mut control = div()

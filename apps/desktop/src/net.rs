@@ -82,6 +82,16 @@ fn random_b64(n: usize) -> Res<String> {
 
 pub const CANCELLED: &str = "Sign-in cancelled.";
 
+/// A page the issuer names for the browser: only `https:` or `http:`. The
+/// app opens it with the system, which would start a program for a
+/// `file:` URL or another scheme.
+fn web_page(url: &str) -> Res<reqwest::Url> {
+    reqwest::Url::parse(url)
+        .ok()
+        .filter(|u| matches!(u.scheme(), "https" | "http"))
+        .ok_or_else(|| format!("the issuer names a sign-in page that is not a web page: {url}"))
+}
+
 /// Sleeps up to `d`, waking early when `cancel` says so. False: cancelled.
 fn wait(d: Duration, cancel: &dyn Fn() -> bool) -> bool {
     let end = Instant::now() + d;
@@ -200,20 +210,17 @@ fn pkce(
     let verifier = random_b64(32)?;
     let challenge = b64(&sha256(verifier.as_bytes()));
     let state = random_b64(16)?;
-    let url = reqwest::Url::parse_with_params(
-        auth_ep,
-        &[
-            ("response_type", "code"),
-            ("client_id", client_id),
-            ("redirect_uri", redirect.as_str()),
-            ("code_challenge", challenge.as_str()),
-            ("code_challenge_method", "S256"),
-            ("scope", "openid profile offline_access"),
-            ("state", state.as_str()),
-            ("resource", server),
-        ],
-    )
-    .map_err(|e| format!("authorization endpoint: {e}"))?;
+    let mut url = web_page(auth_ep)?;
+    url.query_pairs_mut().extend_pairs([
+        ("response_type", "code"),
+        ("client_id", client_id),
+        ("redirect_uri", redirect.as_str()),
+        ("code_challenge", challenge.as_str()),
+        ("code_challenge_method", "S256"),
+        ("scope", "openid profile offline_access"),
+        ("state", state.as_str()),
+        ("resource", server),
+    ]);
     prompt(Prompt::OpenUrl(url.to_string()));
     listener.set_nonblocking(true).map_err(|e| e.to_string())?;
     let deadline = Instant::now() + Duration::from_secs(300);
@@ -234,17 +241,24 @@ fn pkce(
                 };
                 let q: std::collections::HashMap<String, String> =
                     u.query_pairs().into_owned().collect();
-                let body = "Signed in to Inza. You can close this tab.";
+                // Any web page can call this port: only the answer with
+                // this sign-in's state counts (RFC 6749 §10.12).
+                let ours = q.get("state") == Some(&state);
+                let body = match (ours, q.get("error"), q.get("code")) {
+                    (true, None, Some(_)) => "Signed in to Inza. You can close this tab.",
+                    (true, Some(_), _) => "Inza could not sign in. Go back to Inza.",
+                    _ => "This is not an answer to Inza's sign-in.",
+                };
                 let _ = write!(
                     stream,
                     "HTTP/1.1 200 OK\r\ncontent-type: text/plain; charset=utf-8\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
                     body.len()
                 );
+                if !ours {
+                    continue;
+                }
                 if let Some(e) = q.get("error") {
                     return Err(format!("sign-in failed: {e}"));
-                }
-                if q.get("state") != Some(&state) {
-                    continue;
                 }
                 if let Some(code) = q.get("code") {
                     break code.clone();
@@ -303,14 +317,18 @@ fn device(
     let uri = r["verification_uri_complete"]
         .as_str()
         .or(r["verification_uri"].as_str())
-        .unwrap_or_default()
-        .to_string();
+        .unwrap_or_default();
+    let uri = web_page(uri)?.to_string();
     prompt(Prompt::DeviceCode {
         uri,
         code: r["user_code"].as_str().unwrap_or_default().to_string(),
     });
-    let mut interval = r["interval"].as_u64().unwrap_or(5);
-    let deadline = Instant::now() + Duration::from_secs(r["expires_in"].as_u64().unwrap_or(900));
+    // The issuer's numbers, within reason: a lifetime or interval near
+    // u64::MAX overflowed the deadline (a panic), and 0 polled without
+    // a pause.
+    let mut interval = r["interval"].as_u64().unwrap_or(5).clamp(1, 60);
+    let life = r["expires_in"].as_u64().unwrap_or(900).min(3600);
+    let deadline = Instant::now() + Duration::from_secs(life);
     loop {
         if Instant::now() > deadline {
             return Err("the sign-in code expired; try again".into());
@@ -331,7 +349,7 @@ fn device(
         match t["error"].as_str() {
             None => return Ok(t),
             Some("authorization_pending") => {}
-            Some("slow_down") => interval += 5,
+            Some("slow_down") => interval = (interval + 5).min(60),
             Some(e) => {
                 return Err(format!(
                     "sign-in failed: {e} {}",
@@ -464,7 +482,13 @@ impl HttpClient for Client {
         if let Some(r) = req.range {
             b = b.header("range", r);
         }
-        let r = b.send().map_err(|e| e.to_string())?;
+        // A presigned URL is a password for its blob for a while: an
+        // error names the host, not the URL.
+        let fail = |e: reqwest::Error| match absolute {
+            true => e.without_url().to_string(),
+            false => e.to_string(),
+        };
+        let r = b.send().map_err(fail)?;
         let status = r.status().as_u16();
         let content_type = r
             .headers()
@@ -476,15 +500,24 @@ impl HttpClient for Client {
             .headers()
             .get("retry-after")
             .and_then(|v| v.to_str().ok()?.parse::<u64>().ok())
-            .map(|s| s * 1000);
+            .map(|s| s.saturating_mul(1000));
         let body = if absolute {
             // Each read waits up to the timeout, not the whole body.
             let mut body = Vec::new();
             let mut r = r;
-            r.read_to_end(&mut body).map_err(|e| e.to_string())?;
+            r.read_to_end(&mut body).map_err(|e| {
+                match e.get_ref().is_some_and(|i| i.is::<reqwest::Error>()) {
+                    true => fail(
+                        *e.into_inner()
+                            .and_then(|i| i.downcast().ok())
+                            .expect("checked"),
+                    ),
+                    false => e.to_string(),
+                }
+            })?;
             body
         } else {
-            r.bytes().map_err(|e| e.to_string())?.to_vec()
+            r.bytes().map_err(fail)?.to_vec()
         };
         Ok(HttpResponse {
             status,
@@ -729,6 +762,163 @@ mod tests {
         let t0 = Instant::now();
         assert!(client().request(get(&url)).is_err());
         assert!(t0.elapsed() < Duration::from_secs(3), "{:?}", t0.elapsed());
+    }
+
+    /// An answer with a JSON body, after reading the request body.
+    fn json_server(body: String) -> String {
+        server(move |mut r, mut s, len| {
+            let mut req = vec![0; len];
+            r.read_exact(&mut req).unwrap();
+            let _ = write!(
+                s,
+                "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\n\r\n{body}",
+                body.len()
+            );
+        })
+    }
+
+    /// A device authorization answer with a lifetime and a poll interval
+    /// near `u64::MAX` neither panics (an `Instant` overflow killed the
+    /// sync thread, and the app stayed "signing in" for ever) nor waits
+    /// for ever.
+    #[test]
+    fn a_hostile_device_answer_does_not_panic() {
+        let url = json_server(format!(
+            r#"{{"device_code":"d","user_code":"U","verification_uri":"https://issuer.example/device","expires_in":{0},"interval":{0}}}"#,
+            u64::MAX
+        ));
+        let r = std::thread::spawn(move || {
+            device(
+                &http(),
+                &url,
+                "http://127.0.0.1:1/token",
+                "cid",
+                "http://s",
+                &|_| {},
+                &|| true,
+            )
+        })
+        .join()
+        .expect("no panic");
+        assert_eq!(r.unwrap_err(), CANCELLED);
+    }
+
+    /// The issuer names the pages the app opens in the browser. Only a web
+    /// page opens: a `file:` URL or another scheme could start a program.
+    #[test]
+    fn only_web_pages_open_for_sign_in() {
+        let opened = std::cell::Cell::new(false);
+        let prompt = |_: Prompt| opened.set(true);
+        let r = pkce(
+            &http(),
+            "file:///System/Applications/Calculator.app",
+            "http://127.0.0.1:1/token",
+            "cid",
+            "http://s",
+            &prompt,
+            &|| true,
+        );
+        assert!(r.is_err() && !opened.get(), "{r:?}");
+
+        let url = json_server(
+            r#"{"device_code":"d","user_code":"U","verification_uri":"smb://evil.example/share","expires_in":60,"interval":1}"#
+                .into(),
+        );
+        let r = device(
+            &http(),
+            &url,
+            "http://127.0.0.1:1/token",
+            "cid",
+            "http://s",
+            &prompt,
+            &|| true,
+        );
+        assert!(
+            r.as_ref().is_err_and(|e| e != CANCELLED) && !opened.get(),
+            "{r:?}"
+        );
+    }
+
+    /// Any web page in the browser can call the loopback port. A call
+    /// without the sign-in's `state` (RFC 6749 §10.12) neither ends the
+    /// sign-in with its `error` nor gives it a code; the browser's real
+    /// answer after it still signs in.
+    #[test]
+    fn the_loopback_takes_only_the_answer_with_its_state() {
+        let token = json_server(r#"{"access_token":"t","expires_in":60}"#.into());
+        let prompt = |p: Prompt| {
+            let Prompt::OpenUrl(u) = p else {
+                panic!("not PKCE")
+            };
+            let q: std::collections::HashMap<String, String> = reqwest::Url::parse(&u)
+                .unwrap()
+                .query_pairs()
+                .into_owned()
+                .collect();
+            let addr = reqwest::Url::parse(&q["redirect_uri"])
+                .unwrap()
+                .socket_addrs(|| None)
+                .unwrap()[0];
+            let state = q["state"].clone();
+            std::thread::spawn(move || {
+                for path in [
+                    "/callback?error=access_denied".to_string(),
+                    "/callback?state=guess&error=access_denied".into(),
+                    "/callback?state=guess&code=theirs".into(),
+                    format!("/callback?state={state}&code=c"),
+                ] {
+                    let mut c = TcpStream::connect(addr).unwrap();
+                    write!(c, "GET {path} HTTP/1.1\r\nhost: x\r\n\r\n").unwrap();
+                    let mut answer = String::new();
+                    let _ = c.read_to_string(&mut answer);
+                }
+            });
+        };
+        let t = pkce(
+            &http(),
+            "https://issuer.example/authorize",
+            &token,
+            "cid",
+            "http://s",
+            &prompt,
+            &|| false,
+        )
+        .expect("signed in");
+        assert_eq!(t["access_token"], "t");
+    }
+
+    /// A presigned media URL is a password for its blob for a while. A
+    /// failed transfer says what failed, not the URL's signature (the
+    /// message shows in the app and goes to the log).
+    #[test]
+    fn a_failed_media_transfer_does_not_tell_its_signature() {
+        let e = client()
+            .request(get("http://127.0.0.1:1/blob?X-Amz-Signature=s3cr3t"))
+            .unwrap_err();
+        assert!(!e.contains("s3cr3t"), "{e}");
+
+        // A body cut in the middle.
+        let url = server(|_, mut s, _| {
+            let _ = write!(s, "HTTP/1.1 200 OK\r\ncontent-length: 8192\r\n\r\n");
+            let _ = s.write_all(&[1; 4096]);
+        });
+        let e = client()
+            .request(get(&format!("{url}?X-Amz-Signature=s3cr3t")))
+            .unwrap_err();
+        assert!(!e.contains("s3cr3t"), "{e}");
+    }
+
+    /// A Retry-After of any size reads without an overflow.
+    #[test]
+    fn a_huge_retry_after_reads() {
+        let url = server(|_, mut s, _| {
+            let _ = write!(
+                s,
+                "HTTP/1.1 429 Too Many Requests\r\nretry-after: 99999999999999999\r\ncontent-length: 0\r\n\r\n"
+            );
+        });
+        let r = client().request(get(&url)).expect("an answer");
+        assert_eq!((r.status, r.retry_after_ms), (429, Some(u64::MAX)));
     }
 
     /// A media upload slower than the timeout gets time for its size.

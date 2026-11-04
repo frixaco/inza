@@ -12,6 +12,7 @@
 
 use std::collections::{BTreeMap, HashMap};
 use std::ops::Range;
+use std::rc::Rc;
 use std::sync::Arc;
 
 use gpui_kit::component::input::{Input, InputEvent, InputState};
@@ -164,6 +165,8 @@ pub struct BrowseView {
     focus: FocusHandle,
     input: Entity<InputState>,
     deck: Option<String>,
+    /// The deck select is open.
+    deck_menu: bool,
     tab: Tab,
     /// The search the results are for, without paging.
     query: Option<SearchQuery>,
@@ -182,6 +185,9 @@ pub struct BrowseView {
     scroll: UniformListScrollHandle,
     error: Option<String>,
     search_soon: Task<()>,
+    /// Marking every card, or an action on the marked cards, while it
+    /// runs.
+    acting: Option<Task<()>>,
     _subs: [Subscription; 2],
 }
 
@@ -215,6 +221,7 @@ impl BrowseView {
             focus: cx.focus_handle(),
             input,
             deck: None,
+            deck_menu: false,
             tab: Tab::All,
             query: None,
             results: Results::default(),
@@ -228,8 +235,14 @@ impl BrowseView {
             scroll: UniformListScrollHandle::new(),
             error: None,
             search_soon: Task::ready(()),
+            acting: None,
             _subs: subs,
         }
+    }
+
+    #[cfg(test)]
+    pub fn marked_count(&self) -> usize {
+        self.marked.len()
     }
 
     #[cfg(test)]
@@ -541,28 +554,48 @@ impl BrowseView {
     }
 
     /// The header's check box: marks every card of the search, or none.
-    fn toggle_mark_all(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn toggle_mark_all(&mut self, cx: &mut Context<Self>) {
+        if self.acting.is_some() {
+            return;
+        }
         if self.marked.len() >= self.results.total {
             self.marked.clear();
-        } else if let Some(query) = self.query.clone() {
-            let q = SearchQuery {
-                limit: self.results.total as u32,
-                ..query
-            };
-            let r = self.state.read(cx).store().search(&q);
-            match r {
-                Ok(page) => {
-                    self.marked = page
-                        .rows
-                        .into_iter()
-                        .filter(|r| r.status == RecordStatus::Live)
-                        .map(|r| (r.card_id, (r.phase == Phase::New, r.suspended)))
-                        .collect()
-                }
-                Err(e) => self.error = Some(self.state.read(cx).problem("search the cards", &e)),
-            }
+            cx.notify();
+            return;
         }
-        cx.notify();
+        let Some(query) = self.query.clone() else {
+            return;
+        };
+        let q = SearchQuery {
+            limit: self.results.total as u32,
+            ..query
+        };
+        // Off the main thread: a search of every card takes a while.
+        let store = self.state.read(cx).store_handle();
+        let read = cx
+            .background_executor()
+            .spawn(async move { lock(&store).search(&q) });
+        self.acting = Some(cx.spawn(async move |this, cx| {
+            let r = read.await;
+            this.update(cx, |this, cx| {
+                this.acting = None;
+                match r {
+                    Ok(page) => {
+                        this.marked = page
+                            .rows
+                            .into_iter()
+                            .filter(|r| r.status == RecordStatus::Live)
+                            .map(|r| (r.card_id, (r.phase == Phase::New, r.suspended)))
+                            .collect()
+                    }
+                    Err(e) => {
+                        this.error = Some(this.state.read(cx).problem("search the cards", &e))
+                    }
+                }
+                cx.notify();
+            })
+            .ok();
+        }));
     }
 
     fn open_form(&mut self, kind: FormKind, window: &mut Window, cx: &mut Context<Self>) {
@@ -581,24 +614,42 @@ impl BrowseView {
         cx.notify();
     }
 
-    /// Runs an action on the marked cards; when it is done the marks go.
-    fn run(
+    /// Runs an action on the marked cards off the main thread (thousands
+    /// of cards take seconds); when it is done the marks go.
+    pub(crate) fn run(
         &mut self,
-        op: impl FnOnce(&mut Store, &[String]) -> inza_core::Result<()>,
+        op: impl FnOnce(&mut Store, &[String]) -> inza_core::Result<()> + Send + 'static,
         cx: &mut Context<Self>,
     ) {
-        let ids: Vec<String> = self.marked.keys().cloned().collect();
-        let r = op(&mut self.state.read(cx).store(), &ids);
-        match r {
-            Ok(()) => {
-                self.marked.clear();
-                self.form = None;
-                self.action_error = None;
-                self.state.update(cx, |s, cx| s.changed(cx));
-                self.search(cx);
-            }
-            Err(e) => self.action_error = Some(self.state.read(cx).problem("change the cards", &e)),
+        if self.acting.is_some() {
+            return;
         }
+        let ids: Vec<String> = self.marked.keys().cloned().collect();
+        let store = self.state.read(cx).store_handle();
+        let write = cx
+            .background_executor()
+            .spawn(async move { op(&mut lock(&store), &ids) });
+        self.acting = Some(cx.spawn(async move |this, cx| {
+            let r = write.await;
+            this.update(cx, |this, cx| {
+                this.acting = None;
+                match r {
+                    Ok(()) => {
+                        this.marked.clear();
+                        this.form = None;
+                        this.action_error = None;
+                        this.state.update(cx, |s, cx| s.changed(cx));
+                        this.search(cx);
+                    }
+                    Err(e) => {
+                        this.action_error =
+                            Some(this.state.read(cx).problem("change the cards", &e))
+                    }
+                }
+                cx.notify();
+            })
+            .ok();
+        }));
         cx.notify();
     }
 
@@ -882,6 +933,50 @@ impl BrowseView {
             }))
     }
 
+    /// The deck select, as on web: All decks, then the live decks.
+    fn deck_select(&self, p: &Palette, cx: &mut Context<Self>) -> Div {
+        let decks: Vec<(String, String)> = self
+            .state
+            .read(cx)
+            .overview
+            .decks
+            .iter()
+            .map(|d| (d.deck.id.clone(), d.deck.title.clone()))
+            .collect();
+        let label = match &self.deck {
+            None => "All decks".to_string(),
+            Some(id) => decks
+                .iter()
+                .find(|(d, _)| d == id)
+                .map_or_else(|| id.clone(), |(_, t)| t.clone()),
+        };
+        let options = std::iter::once((None, "All decks".to_string()))
+            .chain(decks.into_iter().map(|(id, t)| (Some(id), t)))
+            .map(|(id, title)| {
+                let chosen = id == self.deck;
+                let handler: ui::OnClick =
+                    Box::new(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                        this.deck_menu = false;
+                        this.set_deck(id.clone());
+                        this.search(cx);
+                    }));
+                (SharedString::from(title), chosen, handler)
+            })
+            .collect();
+        ui::select(
+            "deck",
+            label,
+            220.0,
+            self.deck_menu,
+            Rc::new(cx.listener(|this, open: &bool, _, cx| {
+                this.deck_menu = *open;
+                cx.notify();
+            })),
+            options,
+            p,
+        )
+    }
+
     fn tabs(&self, p: &Palette, cx: &mut Context<Self>) -> Div {
         let tabs = TABS
             .into_iter()
@@ -983,18 +1078,8 @@ impl Focusable for BrowseView {
 impl Render for BrowseView {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p = AppTheme::palette(cx);
-        let mut head = ui::page_head("Browse", &p);
-        if let Some(d) = &self.deck {
-            let title = self.state.read(cx).overview.deck_title(d);
-            head = head.child(ui::badge(title, Badge::Neutral, &p)).child(
-                ui::button("all-decks", "All decks", Btn::Ghost, Size::Sm, &p).on_click(
-                    cx.listener(|this, _, _, cx| {
-                        this.set_deck(None);
-                        this.search(cx);
-                    }),
-                ),
-            );
-        }
+        let head = ui::page_head("Browse", &p);
+        let deck_select = self.deck_select(&p, cx);
         let th = |s: &'static str, w: Option<f32>| {
             let d = ui::legend(s, &p).px(px(12.0)).py(px(8.0));
             match w {
@@ -1078,7 +1163,15 @@ impl Render for BrowseView {
                 div()
                     .w_full()
                     .flex_none()
-                    .child(Input::new(&self.input).h(px(44.0))),
+                    .flex()
+                    .gap(px(8.0))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w(px(0.0))
+                            .child(Input::new(&self.input).h(px(44.0))),
+                    )
+                    .child(deck_select),
             )
             .child(self.tabs(&p, cx))
             .when(self.tab == Tab::Archived && self.results.total > 0, |d| {

@@ -139,12 +139,16 @@ impl AppState {
         } else {
             (None, None)
         };
+        let audio = services.then(|| {
+            let acct = acct.clone();
+            Audio::start(move || lock(&acct).open_store())
+        });
         let mut state = AppState {
             store: Arc::new(Mutex::new(store)),
             acct,
             sync,
             sign_ins: 0,
-            audio: services.then(Audio::start),
+            audio,
             images: ImageCache::default(),
             overview: Overview::default(),
             sync_status: SyncStatus::default(),
@@ -174,6 +178,12 @@ impl AppState {
     /// off the main thread that must not hold the app's connection (an
     /// export).
     pub fn connect(&self) -> impl FnOnce() -> Result<Store, String> + Send + 'static {
+        let acct = self.acct.clone();
+        move || lock(&acct).open_store()
+    }
+
+    #[cfg(test)]
+    fn connect_fn(&self) -> impl Fn() -> Result<Store, String> + Send + 'static {
         let acct = self.acct.clone();
         move || lock(&acct).open_store()
     }
@@ -320,16 +330,17 @@ impl AppState {
     /// Saves a new server URL; a token belongs to its server, so a change
     /// signs out.
     pub fn set_server(&mut self, url: &str, cx: &mut Context<Self>) -> Result<(), String> {
-        let url = url.trim().trim_end_matches('/');
+        let url = crate::account::server_url(url)?;
         let r = self.account().update(|c| {
             let old = c
                 .server
                 .as_deref()
                 .unwrap_or(crate::account::DEFAULT_SERVER);
-            if old.trim_end_matches('/') != url {
+            let new = url.as_deref().unwrap_or(crate::account::DEFAULT_SERVER);
+            if old.trim_end_matches('/') != new {
                 c.sign_out()?;
             }
-            c.server = (!url.is_empty()).then(|| url.to_string());
+            c.server = url;
             Ok(())
         });
         cx.notify();
@@ -406,15 +417,17 @@ impl AppState {
     /// not on this device are skipped.
     pub fn play(&self, shown: &ShownCard, srcs: &[String]) {
         let Some(audio) = &self.audio else { return };
-        let store = self.store();
-        let files = srcs
+        let blobs = srcs
             .iter()
-            .filter_map(|src| {
-                let info = shown.media.get(src)?;
-                store.get_media(&info.sha256).ok().flatten()
-            })
+            .filter_map(|src| Some(shown.media.get(src)?.sha256.clone()))
             .collect();
-        audio.play(files);
+        audio.play(blobs);
+    }
+
+    /// Starts audio, which tests leave off.
+    #[cfg(test)]
+    pub fn start_audio(&mut self) {
+        self.audio = Some(Audio::start(self.connect_fn()));
     }
 
     pub fn stop_audio(&self) {

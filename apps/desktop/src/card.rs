@@ -4,7 +4,7 @@
 //! `.card__face`, `.t-card-*`, `.legend`, `.btn`) and match the iOS and
 //! Android painters, so the shared screenshot set lines up.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -49,7 +49,15 @@ pub struct Ctx {
     pub images: HashMap<String, Arc<RenderImage>>,
     /// Plays audio and video; without it the buttons are inert.
     pub on_play: Option<Play>,
+    /// Table cells the face may still draw ([`MAX_CELLS`]).
+    pub cells_left: Cell<u32>,
 }
+
+/// The most table cells one card face draws. A note of 450 KB holds
+/// 90 000 cells; laid out in a grid each frame, they took 2 s per frame
+/// and over 1 GB (release build). Cells past it are left out with a
+/// line that says how many.
+pub const MAX_CELLS: u32 = 2000;
 
 impl Ctx {
     /// A painter context with no live parts (screenshots, previews).
@@ -64,6 +72,7 @@ impl Ctx {
             comparisons: HashMap::new(),
             images: HashMap::new(),
             on_play: None,
+            cells_left: Cell::new(MAX_CELLS),
         }
     }
 }
@@ -691,18 +700,42 @@ fn block(block: &Block, env: &Env, ctx: &Ctx, centered: bool) -> AnyElement {
             e.size = e.size.min(18.0);
             e.line_height = 1.4;
             e.align = Align::Start;
-            let mut grid = div()
+            let rows: Vec<_> = head.iter().chain(body).chain(foot).collect();
+            // The grid line of each row: a row where no cell starts has
+            // no height of its own and takes no line, so empty rows do
+            // not make grid tracks.
+            let mut line = Vec::with_capacity(rows.len() + 1);
+            let mut n = 1i16;
+            for row in &rows {
+                line.push(n);
+                if !row.cells.is_empty() {
+                    n = n.saturating_add(1);
+                }
+            }
+            line.push(n);
+            let (mut cells, mut cut, mut width) = (Vec::new(), 0u32, 1u32);
+            for (r, row) in rows.iter().enumerate() {
+                for cell in &row.cells {
+                    let Some(left) = ctx.cells_left.get().checked_sub(1) else {
+                        cut += 1;
+                        continue;
+                    };
+                    ctx.cells_left.set(left);
+                    let end = (r + cell.rowspan.max(1) as usize).min(rows.len());
+                    let span = (line[end] - line[r]).max(1) as u16;
+                    width = width.max(cell.column + cell.colspan.max(1));
+                    let env = e.with(&row.attrs);
+                    cells.push(table_cell(cell, (line[r], span), cells.len(), &env, ctx));
+                }
+            }
+            let grid = div()
                 .grid()
-                .grid_cols((*columns).max(1) as u16)
+                .grid_cols(width.min(*columns).max(1).min(u16::MAX as u32) as u16)
                 .w_full()
                 .border_t_1()
                 .border_l_1()
-                .border_color(p.line);
-            for (r, row) in head.iter().chain(body).chain(foot).enumerate() {
-                for cell in &row.cells {
-                    grid = grid.child(table_cell(cell, r, &e.with(&row.attrs), ctx));
-                }
-            }
+                .border_color(p.line)
+                .children(cells);
             let mut col = div().flex().flex_col().w_full().gap(px(8.0));
             if !caption.is_empty() {
                 let mut ce = e.clone();
@@ -711,7 +744,21 @@ fn block(block: &Block, env: &Env, ctx: &Ctx, centered: bool) -> AnyElement {
                 ce.align = Align::Center;
                 col = col.child(blocks_col(caption, &ce, ctx, true));
             }
-            col.child(grid).into_any_element()
+            col = col.child(grid);
+            if cut > 0 {
+                let text = match cut {
+                    1 => "1 more cell of this table is not shown.".to_string(),
+                    n => format!(
+                        "{} more cells of this table are not shown.",
+                        crate::format::number(n)
+                    ),
+                };
+                col = col.child(
+                    ui::text(text, 14.0, 20.0, FontWeight::NORMAL, p.ink3)
+                        .debug_selector(|| "table-cut".into()),
+                );
+            }
+            col.into_any_element()
         }
         Block::Math {
             mathml,
@@ -748,7 +795,8 @@ fn block(block: &Block, env: &Env, ctx: &Ctx, centered: bool) -> AnyElement {
     }
 }
 
-fn table_cell(cell: &TableCell, row: usize, env: &Env, ctx: &Ctx) -> AnyElement {
+/// A table cell at grid row line `row.0`, `row.1` rows tall.
+fn table_cell(cell: &TableCell, row: (i16, u16), index: usize, env: &Env, ctx: &Ctx) -> AnyElement {
     let p = &ctx.p;
     let mut e = env.with(&cell.attrs);
     if cell.header {
@@ -756,10 +804,11 @@ fn table_cell(cell: &TableCell, row: usize, env: &Env, ctx: &Ctx) -> AnyElement 
         e.align = Align::Center;
     }
     let mut d = div()
+        .debug_selector(|| format!("table-cell {index}"))
         .col_start(cell.column as i16 + 1)
         .col_span(cell.colspan.max(1) as u16)
-        .row_start(row as i16 + 1)
-        .row_span(cell.rowspan.max(1) as u16)
+        .row_start(row.0)
+        .row_span(row.1)
         .border_r_1()
         .border_b_1()
         .border_color(p.line)

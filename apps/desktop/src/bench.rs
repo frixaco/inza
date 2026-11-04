@@ -35,7 +35,7 @@ const DECKS: usize = 5;
 const HEAVY_DECK: &str = "bench/heavy";
 
 /// Heavy notes: (id, what it stresses).
-const HEAVY: [&str; 6] = ["deep", "math", "table", "matrix", "long", "image"];
+const HEAVY: [&str; 7] = ["deep", "math", "table", "matrix", "wide", "long", "image"];
 
 struct Report {
     rows: Vec<(String, String)>,
@@ -300,6 +300,30 @@ fn bench(run_dir: &Path, r: &mut Report) -> Result<()> {
     r.ms("stats: open (total)", total);
     cx.update_window(handle, |_, window, _| window.remove_window())?;
 
+    // ---- import preview (it runs again on each choice) ----
+    let n = state.read_with(&cx, |s, _| {
+        s.overview
+            .decks
+            .iter()
+            .find(|d| d.deck.id == "bench/deck-0")
+            .map_or(0, |d| d.cards as usize)
+    });
+    let pkg = write_pkg(
+        &run_dir.join("again"),
+        "bench/deck-0",
+        "Bench deck 0",
+        &plain_notes(0, n),
+        &[],
+    )?;
+    let prepared = inza_core::import::prepare_path(&pkg)?;
+    let t = Instant::now();
+    state.read_with(&cx, |s, _| {
+        s.store()
+            .preview_import(&prepared, &Default::default())
+            .map(|_| ())
+    })?;
+    r.ms(&format!("import: preview of {n} notes"), t.elapsed());
+
     // ---- heavy cards ----
     let mut photo = None;
     for id in HEAVY {
@@ -549,6 +573,8 @@ fn heavy_notes() -> String {
     let matrix = format!(
         "<math display=\"block\"><mrow><mo>(</mo><mtable>{mrows}</mtable><mo>)</mo></mrow></math>"
     );
+    // The most cells a note holds: 90 000 in one row (450 KB).
+    let wide = format!("<table><tr>{}</tr></table>", "<td>x".repeat(90_000));
     let long: String = (0..400)
         .map(|i| format!("<p>Paragraph {i} with <b>bold</b> and <i>italic</i> words, <ruby>漢字<rt>かんじ</rt></ruby> and more text.</p>"))
         .collect();
@@ -558,6 +584,7 @@ fn heavy_notes() -> String {
         ("math", math),
         ("table", table),
         ("matrix", matrix),
+        ("wide", wide),
         ("long", long),
     ] {
         out.push_str(&format!(

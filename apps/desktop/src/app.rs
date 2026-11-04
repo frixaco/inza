@@ -192,6 +192,10 @@ impl InzaApp {
         };
         app.apply_theme(window, cx);
         app.page.focus.focus(window, cx);
+        let this = cx.weak_entity();
+        window.on_window_should_close(cx, move |_, cx| {
+            this.update(cx, |a, cx| a.may_leave(cx)).unwrap_or(true)
+        });
         app
     }
 
@@ -246,6 +250,9 @@ impl InzaApp {
     // ---- navigation ----
 
     pub fn navigate(&mut self, route: Route, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.may_leave(cx) {
+            return;
+        }
         let state = self.state.clone();
         let page = match route {
             Route::Decks => Page::new(Screen::Decks, cx.new(|cx| DecksView::new(state, cx)), cx),
@@ -332,6 +339,17 @@ impl InzaApp {
         }
     }
 
+    /// GPUI orders tab stops by paint order and starts from the focused
+    /// element. The screen's container holds the focus between controls,
+    /// so Tab went to its controls before the top bar. With the focus on
+    /// a container, Tab starts at the window's first stop (the top bar,
+    /// as on web) and ⇧Tab at its last.
+    fn leave_container(&self, window: &mut Window, cx: &mut App) {
+        if self.page.focus.is_focused(window) || self.focus.is_focused(window) {
+            window.blur(cx);
+        }
+    }
+
     /// Esc: a focused field lets go of the focus; else the screen closes.
     fn back(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let page_focus = self.page.focus.clone();
@@ -345,6 +363,16 @@ impl InzaApp {
             }
         } else if self.page.screen != Screen::Decks {
             self.navigate(Route::Decks, window, cx);
+        }
+    }
+
+    /// Whether the screen may close: the note editor with unsaved edits
+    /// warns on the first way out (Esc, a screen key, a tab, the palette,
+    /// ⌘Q, closing the window) and lets go on the next.
+    fn may_leave(&mut self, cx: &mut Context<Self>) -> bool {
+        match self.page.get::<EditView>() {
+            Some(edit) => edit.update(cx, |e, cx| e.confirm_leave(cx)),
+            None => true,
         }
     }
 
@@ -470,6 +498,10 @@ impl InzaApp {
             .flex_1()
             .min_w(px(0.0))
             .overflow_x_scroll()
+            // Room for a tab's focus ring, which the scroll clips; the
+            // negative margin keeps the tabs in place.
+            .p(px(5.0))
+            .mx(px(-5.0))
             .gap(px(2.0));
         for (tab, label) in TABS {
             let route = tab.route();
@@ -625,6 +657,11 @@ impl Render for InzaApp {
                 .id("inza")
                 .key_context("Inza")
                 .track_focus(&self.focus)
+                .on_action(cx.listener(|this, _: &Quit, _, cx| {
+                    if this.may_leave(cx) {
+                        cx.quit();
+                    }
+                }))
                 .on_action(cx.listener(|this, Navigate(route): &Navigate, window, cx| {
                     this.navigate(route.clone(), window, cx)
                 }))
@@ -648,8 +685,14 @@ impl Render for InzaApp {
                 .on_action(cx.listener(|this, _: &ShowStats, window, cx| {
                     this.navigate(Route::Stats(None), window, cx)
                 }))
-                .on_action(|_: &FocusNext, window, cx| window.focus_next(cx))
-                .on_action(|_: &FocusPrevious, window, cx| window.focus_prev(cx))
+                .on_action(cx.listener(|this, _: &FocusNext, window, cx| {
+                    this.leave_container(window, cx);
+                    window.focus_next(cx)
+                }))
+                .on_action(cx.listener(|this, _: &FocusPrevious, window, cx| {
+                    this.leave_container(window, cx);
+                    window.focus_prev(cx)
+                }))
                 .on_action(cx.listener(|this, _: &ShowConflicts, window, cx| {
                     this.navigate(Route::Conflicts, window, cx)
                 }))

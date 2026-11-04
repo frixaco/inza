@@ -109,6 +109,35 @@ fn unsaved_edits_need_a_second_escape(cx: &mut TestAppContext) {
     assert_eq!(h.showing(), Screen::Decks);
 }
 
+/// Unsaved edits are not lost to another way out of the editor: a top bar
+/// screen key, a click on a tab, or ⌘Q first warn as Esc does.
+#[gpui_kit::test]
+fn every_way_out_of_the_editor_warns_about_unsaved_edits(cx: &mut TestAppContext) {
+    let mut h = open(cx);
+    h.go(Route::Edit("test/keys:oxygen".into()));
+    let edit = h.page::<EditView>();
+    let prompt = edit.read_with(h.cx, |e, _| e.part_input(0));
+    h.focus(&prompt);
+    h.type_text("!");
+    h.keys("secondary-1");
+    assert_eq!(h.showing(), Screen::Edit);
+    assert!(edit.read_with(h.cx, |e, _| e.warned()));
+    // A second try leaves.
+    h.keys("secondary-1");
+    assert_eq!(h.showing(), Screen::Decks);
+
+    h.go(Route::Edit("test/keys:oxygen".into()));
+    let edit = h.page::<EditView>();
+    let prompt = edit.read_with(h.cx, |e, _| e.part_input(0));
+    h.focus(&prompt);
+    h.type_text("!");
+    h.click("button nav-Stats");
+    assert_eq!(h.showing(), Screen::Edit);
+    h.cx.dispatch_action(crate::app::Quit);
+    assert_eq!(h.showing(), Screen::Edit);
+    assert!(edit.read_with(h.cx, |e, _| e.warned()));
+}
+
 /// A save the core refuses (an empty required field) shows the error and
 /// keeps the edit unsaved, so leaving still warns.
 #[gpui_kit::test]
@@ -156,6 +185,98 @@ fn import_from_the_dialog_applies_with_cmd_enter(cx: &mut TestAppContext) {
     h.keys("secondary-enter");
     h.run();
     assert_eq!(h.state.read_with(h.cx, |s, _| s.overview.decks.len()), 2);
+}
+
+/// A deck field that the learner and the package both changed is a
+/// conflict in the preview, with what the last import had (DECK §11);
+/// the learner can take the package version. Before, the preview did
+/// not show it, so the learner version was kept without a word, and the
+/// fields that take the package version were not listed either.
+#[gpui_kit::test]
+fn the_preview_shows_deck_field_changes_and_conflicts(cx: &mut TestAppContext) {
+    let mut h = open(cx);
+    let write = |dir: &std::path::Path, description: &str, license: &str| {
+        let root = keys_deck().write(dir);
+        std::fs::write(
+            root.join("deck.yaml"),
+            format!(
+                "format: open-deck\nid: test/keys\ntitle: Keys\ndescription: {description}\nlicense: {license}\n"
+            ),
+        )
+        .unwrap();
+        root
+    };
+    let v1 = write(&h.dir.0.join("v1"), "D1", "L1");
+    h.store(|s| {
+        let p = inza_core::import::prepare_path(v1).unwrap();
+        s.apply_import(&p, &Default::default()).unwrap();
+        let edit = inza_core::DeckEdit {
+            license: Some(Some("L1 mine".into())),
+            ..Default::default()
+        };
+        s.edit_deck("test/keys", &edit).unwrap();
+    });
+    let v2 = write(&h.dir.0.join("v2"), "D2", "L2");
+    h.go(Route::Import(Some(v2)));
+    h.run();
+    h.tall();
+    assert!(
+        h.drawn("deck-fields"),
+        "the description takes the package version"
+    );
+    assert!(h.drawn("deck-base license"));
+    assert!(h.drawn("version deck-mine-license"));
+    h.click("version deck-pkg-license");
+    h.keys("secondary-enter");
+    h.run();
+    let d = h.store(|s| s.deck("test/keys").unwrap());
+    assert_eq!(
+        (d.description.as_deref(), d.license.as_deref()),
+        (Some("D2"), Some("L2"))
+    );
+}
+
+/// A choice in the import preview computes the preview again off the
+/// main thread. Before, the window froze for it: 527 ms per click on a
+/// deck of 15 000 notes (release, --bench), longer while another thread
+/// held the app's connection.
+#[gpui_kit::test]
+fn an_import_choice_is_previewed_off_the_main_thread(cx: &mut TestAppContext) {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::{Arc, mpsc};
+    let mut h = open(cx);
+    let path = keys_deck().write(&h.dir.0.join("again"));
+    h.go(Route::Import(Some(path)));
+    h.run();
+    let page = h.page::<ImportView>();
+    let store = h.state.read_with(h.cx, |s, _| s.store_handle());
+    let released = Arc::new(AtomicBool::new(false));
+    let (held_tx, held) = mpsc::channel();
+    let holder = std::thread::spawn({
+        let released = released.clone();
+        move || {
+            let guard = crate::lock(&store);
+            held_tx.send(()).unwrap();
+            std::thread::sleep(std::time::Duration::from_secs(2));
+            released.store(true, Ordering::SeqCst);
+            drop(guard);
+        }
+    });
+    held.recv().unwrap();
+    page.update(h.cx, |v, cx| {
+        v.set_choices(
+            |c| c.target = inza_core::import::DeckTarget::Separate { deck_id: None },
+            cx,
+        )
+    });
+    assert!(
+        !released.load(Ordering::SeqCst),
+        "the main thread waited for the database"
+    );
+    holder.join().unwrap();
+    h.run();
+    let mode = page.read_with(h.cx, |v, _| v.preview_mode());
+    assert_eq!(mode, Some(inza_core::import::TargetMode::Separate));
 }
 
 /// Dropping a package opens its preview; ⌘↵ updates the deck that has
@@ -217,6 +338,28 @@ fn browse_keeps_the_selected_row_in_view(cx: &mut TestAppContext) {
     }
     assert_eq!(browse.read_with(h.cx, |b, _| b.selected_index()), Some(299));
     assert!(h.drawn("row 299"));
+}
+
+/// Browse has a deck select, as on web: All decks or one deck.
+#[gpui_kit::test]
+fn browse_picks_a_deck_from_its_select(cx: &mut TestAppContext) {
+    let mut h = open_with(
+        cx,
+        &[
+            plain_deck("test/a", "Alpha", "a", 3),
+            plain_deck("test/b", "Beta", "b", 2),
+        ],
+    );
+    h.go(Route::Browse(None));
+    let browse = h.page::<BrowseView>();
+    assert_eq!(browse.read_with(h.cx, |b, _| b.shown_count()), 5);
+    h.click("select deck");
+    // All decks, then the decks by title.
+    h.click("option 2");
+    assert_eq!(browse.read_with(h.cx, |b, _| b.shown_count()), 2);
+    h.click("select deck");
+    h.click("option 0");
+    assert_eq!(browse.read_with(h.cx, |b, _| b.shown_count()), 5);
 }
 
 /// Browse holds pages of the search, not every card: at the end of a
@@ -615,6 +758,43 @@ fn each_package_problem_is_a_row(cx: &mut TestAppContext) {
     assert!(!h.drawn("problem 2"));
 }
 
+/// A change the server rejected shows its reason and the value it lost
+/// (SYNC §9.5), so the learner can write it again; before, only the
+/// reason showed and the value was gone from view.
+#[gpui_kit::test]
+fn a_rejected_change_shows_the_value_it_lost(cx: &mut TestAppContext) {
+    let mut h = open(cx);
+    let key = "test/keys:oxygen";
+    h.store(|s| {
+        make_conflict(
+            s,
+            |_| {},
+            |s| {
+                use inza_core::{codec, deck, schema, sync::types::RecordKey};
+                let k = RecordKey::new(schema::NOTE, key);
+                let bad = vec![deck::Part::html(r#"<p class="x">Oxygen, written here</p>"#)];
+                let body = s
+                    .device()
+                    .edit_body(&k, vec![(schema::note::ANSWER, codec::enc(&bad))])
+                    .unwrap();
+                // An old or broken build that sends what this one refuses.
+                s.device_mut().config_mut().check_commits = false;
+                s.device_mut().commit(vec![body], false).unwrap();
+                s.device_mut().config_mut().check_commits = true;
+            },
+        )
+    });
+    h.go(Route::Conflicts);
+    assert!(h.drawn("rejected 0"));
+    assert!(h.drawn("lost 0"));
+    let view = h.page::<crate::screens::conflicts::ConflictsView>();
+    let lost = view.read_with(h.cx, |v, _| v.lost_text(0));
+    assert_eq!(
+        lost,
+        vec![("answer".to_string(), "Oxygen, written here".to_string())]
+    );
+}
+
 /// A learner writes a new value for a conflicting field (SYNC §6.2): it
 /// starts as the kept value and replaces both versions.
 #[gpui_kit::test]
@@ -849,6 +1029,33 @@ fn make_cloze_hides_the_selected_words(cx: &mut TestAppContext) {
     );
 }
 
+/// The Color tool colors the selected words with one of the seven deck
+/// colors (DECK §6 Color, §11 Authoring help), as on web.
+#[gpui_kit::test]
+fn the_color_tool_colors_the_selected_words(cx: &mut TestAppContext) {
+    let mut h = open(cx);
+    h.tall();
+    let key = "test/keys:oxygen";
+    h.go(Route::Edit(key.into()));
+    let edit = h.page::<EditView>();
+    let answer = edit.read_with(h.cx, |e, _| e.part_input(1));
+    h.click("select color-1");
+    h.click("option 4");
+    assert_eq!(
+        edit.read_with(h.cx, |e, _| e.error().map(str::to_string)),
+        Some("Select the words to color first.".into())
+    );
+    answer.update(h.cx, |t, cx| t.set_selected_range(0..1, cx));
+    h.click("select color-1");
+    h.click("option 4");
+    h.click("button save");
+    let note = h.store(|s| serde_json::to_value(s.note(key).unwrap().note).unwrap());
+    assert_eq!(
+        note["answer"][0]["html"],
+        r#"<span style="color: blue">O</span>"#
+    );
+}
+
 /// Each card of the note has a switch: off suspends that card only.
 #[gpui_kit::test]
 fn a_card_switch_suspends_only_that_card(cx: &mut TestAppContext) {
@@ -882,10 +1089,10 @@ fn a_card_switch_suspends_only_that_card(cx: &mut TestAppContext) {
 #[gpui_kit::test]
 fn tab_reaches_buttons_and_a_click_keeps_the_screen_keys(cx: &mut TestAppContext) {
     let mut h = open(cx);
-    // The screen's controls come first (Import, Study all, the deck,
-    // Options), then the top bar: Decks, Browse. A key press is a key down
-    // and a key up; the up presses the focused button.
-    h.keys("tab tab tab tab tab tab enter");
+    // The top bar comes first, as on web: Decks, Browse, then the
+    // screen's controls. A key press is a key down and a key up; the up
+    // presses the focused button.
+    h.keys("tab tab enter");
     h.cx.simulate_event(gpui_kit::KeyUpEvent {
         keystroke: gpui_kit::Keystroke::parse("enter").unwrap(),
     });
@@ -897,4 +1104,48 @@ fn tab_reaches_buttons_and_a_click_keeps_the_screen_keys(cx: &mut TestAppContext
     assert_eq!(h.suspended(), 1);
     h.keys("down");
     assert_eq!(browse.read_with(h.cx, |b, _| b.selected_index()), Some(1));
+}
+
+/// Marking every card of a search and an action on the marked cards run
+/// off the main thread. Before, the window froze for them: 0.3 s to mark
+/// 75 000 cards and 2.1 s to suspend them (release, --bench), longer
+/// while another thread held the app's connection.
+#[gpui_kit::test]
+fn browse_marks_and_acts_off_the_main_thread(cx: &mut TestAppContext) {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::{Arc, mpsc};
+    let mut h = open_with(cx, &[plain_deck("test/many", "Many", "m", 5)]);
+    h.go(Route::Browse(None));
+    let browse = h.page::<BrowseView>();
+    let hold = |h: &mut super::Harness| {
+        let store = h.state.read_with(h.cx, |s, _| s.store_handle());
+        let released = Arc::new(AtomicBool::new(false));
+        let (held_tx, held) = mpsc::channel();
+        let holder = std::thread::spawn({
+            let released = released.clone();
+            move || {
+                let guard = crate::lock(&store);
+                held_tx.send(()).unwrap();
+                std::thread::sleep(std::time::Duration::from_secs(2));
+                released.store(true, Ordering::SeqCst);
+                drop(guard);
+            }
+        });
+        held.recv().unwrap();
+        (released, holder)
+    };
+    let (released, holder) = hold(&mut h);
+    browse.update(h.cx, |b, cx| b.toggle_mark_all(cx));
+    assert!(!released.load(Ordering::SeqCst), "marking waited");
+    holder.join().unwrap();
+    h.run();
+    assert_eq!(browse.read_with(h.cx, |b, _| b.marked_count()), 5);
+
+    let (released, holder) = hold(&mut h);
+    browse.update(h.cx, |b, cx| b.run(|s, ids| s.suspend(ids, true), cx));
+    assert!(!released.load(Ordering::SeqCst), "the action waited");
+    holder.join().unwrap();
+    h.run();
+    assert_eq!(h.suspended(), 5);
+    assert_eq!(browse.read_with(h.cx, |b, _| b.marked_count()), 0);
 }

@@ -7,8 +7,8 @@ item is done or found. It is not a log: remove items that are done.
 
 - All 7 components (core, server, CLI, web, desktop, iOS, Android) exist and
   pass their own suites. Rounds 1–9 of 10 review passes are merged into
-  local `main`, and round 10 (final hostile audit) for the server and the
-  CLI. The web's round 10 is on branch `p10-web`.
+  local `main`, and round 10 (final hostile audit) for core, server, CLI,
+  web and desktop. iOS and Android round 10 remain.
 - Nothing from these passes is pushed to `origin`.
 
 ## How to check
@@ -78,16 +78,24 @@ item is done or found. It is not a log: remove items that are done.
 
 ## Open: clients
 
+- A table's grid can have millions of columns (`colspan` up to 1000 per
+  cell). The core cuts spans at 1000 columns; the CLI prints only the
+  columns where a cell starts; desktop draws at most 2000 cells per card.
+  The iOS and Android painters were not checked with such a table.
 - CLI: when the issuer rotates the refresh token and `config.json` cannot
   be written then (a full disk), the new token is lost and the next sync
   needs `inza login`.
 
 - Desktop: the Windows sleep detection was never compiled (no Windows
-  target). Media that arrives for the card on screen is read on the main
-  thread.
-- Desktop (pass 9, not done): the note editor has no Color tool and
-  Browse has no deck select, as web has. Tab reaches the screen's controls
-  before the top bar (GPUI orders tab stops by paint order).
+  target).
+- Desktop: some store calls still run on the main thread: the editor's
+  load and save, deck options, settings, the sync issues list, stats,
+  and Browse's preview of the selected row. Each is one note or one deck
+  (Browse ↓ with preview: 2.4 ms at 50 000 notes); not measured with
+  another thread holding the connection.
+- Desktop: the tokens are in `desktop.json` (mode 0600, folder 0700), not
+  in the OS keychain; no document names a keychain. As in the CLI, an
+  `http://` server gets the token unencrypted.
 - iOS: a real suspension cannot be tested on the simulator. Performance
   baselines exist only for one Mac and simulator.
 - iOS: no widget and no Dynamic Island (Live Activity) yet, though ABOUT
@@ -102,8 +110,8 @@ item is done or found. It is not a log: remove items that are done.
   broke a format rule (`merge_invalid`). A route
   change does not move focus to the new page, so a screen reader does not
   announce it.
-- Only web shows the lost value of a rejected change (SYNC §9.5; the
-  core gives it in the `issues` op).
+- Only web and desktop show the lost value of a rejected change (SYNC
+  §9.5; the core gives it in the `issues` op).
 - Web: the session (with the refresh token) is in `localStorage`, which
   any script of the origin can read; the Content Security Policy is the
   guard. The issuer metadata's `issuer` is not compared with the
