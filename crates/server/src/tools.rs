@@ -672,6 +672,7 @@ pub async fn call(
         .iter()
         .find(|t| t.name == name)
         .ok_or_else(|| invalid(format!("unknown tool `{name}`")))?;
+    ops.state().check_rate(account)?;
     let args = if args.is_null() { json!({}) } else { args };
     if !args.is_object() {
         return Err(invalid("arguments must be a JSON object"));

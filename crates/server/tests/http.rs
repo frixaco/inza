@@ -291,6 +291,20 @@ fn rate_limit() {
         .block_on(ws.send(Ws::Binary(wire::encode(&req).bytes.into())))
         .unwrap();
     assert_eq!(close_code(&ts, &mut ws), 1011);
+    // The API and MCP share the account's bucket (before, they had none).
+    for path in ["/v1/api/tools/list_decks", "/v1/api/ops/decks"] {
+        let r = ts
+            .http
+            .post(format!("{}{path}", ts.url))
+            .bearer_auth(&tok)
+            .json(&serde_json::json!({}))
+            .send()
+            .unwrap();
+        assert_eq!(r.status().as_u16(), 429, "{path}");
+        assert!(r.headers().contains_key("retry-after"), "{path}");
+        let v: serde_json::Value = r.json().unwrap();
+        assert_eq!(v["kind"], "rate_limited", "{path}: {v}");
+    }
     // Accounts have their own buckets.
     let other = ts.token("calm");
     assert!(matches!(

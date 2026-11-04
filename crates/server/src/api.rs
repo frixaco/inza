@@ -19,9 +19,11 @@
 use axum::body::Bytes;
 use axum::extract::{Path, State};
 use axum::http::HeaderMap;
+use axum::http::header::RETRY_AFTER;
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
+use inza_sync::server::ServerError;
 use serde_json::{Value, json};
 
 use crate::auth::Authed;
@@ -166,7 +168,12 @@ impl axum::extract::FromRef<CoreOps> for crate::auth::AuthContext {
 }
 
 fn err(e: OpError) -> Response {
-    (e.status(), Json(e.to_json())).into_response()
+    let mut r = (e.status(), Json(e.to_json())).into_response();
+    if let OpError::Server(ServerError::TooManyRequests { retry_after_ms }) = e {
+        let secs = retry_after_ms.div_ceil(1000).max(1);
+        r.headers_mut().insert(RETRY_AFTER, secs.into());
+    }
+    r
 }
 
 /// The JSON arguments of a call; an empty body is `empty`. A body that is
@@ -219,6 +226,9 @@ async fn call_op(
     headers: HeaderMap,
     body: Bytes,
 ) -> Response {
+    if let Err(e) = ops.state().check_rate(&c.account) {
+        return err(e.into());
+    }
     if DEVICE_ONLY.contains(&op.as_str()) {
         return err(crate::ops::invalid(format!("`{op}` runs on devices only")));
     }
