@@ -775,10 +775,6 @@ impl MemState {
         }
         Ok(m)
     }
-
-    pub fn record_count(&self) -> usize {
-        self.records.len()
-    }
 }
 
 const EV_MIN: EventId = EventId {

@@ -210,14 +210,6 @@ pub fn prepare_import(path: String) -> R<Arc<PreparedPackage>> {
     }))
 }
 
-/// Prepare an import from ZIP bytes.
-#[uniffi::export]
-pub fn prepare_import_zip(bytes: Vec<u8>) -> R<Arc<PreparedPackage>> {
-    Ok(Arc::new(PreparedPackage {
-        inner: import::prepare_zip_bytes(bytes)?,
-    }))
-}
-
 /// Compares a typed answer with the expected one: `TypedComparison` JSON.
 #[uniffi::export]
 pub fn compare_typed(typed: String, expected: String) -> String {
@@ -422,11 +414,6 @@ impl AccountStore {
         std::io::Write::flush(&mut w).map_err(io)?;
         w.get_ref().sync_all().map_err(io)?;
         Ok(n as u32)
-    }
-
-    /// Stores a media blob; returns its SHA-256 (hex).
-    pub fn put_media(&self, bytes: Vec<u8>) -> R<String> {
-        Ok(self.lock().put_media(&bytes)?)
     }
 
     /// A media blob by SHA-256, if this device has it.

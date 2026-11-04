@@ -282,10 +282,6 @@ impl MapR {
     pub fn hash(&mut self, k: u64) -> Result<Hash> {
         as_hash(self.req(k)?)
     }
-
-    pub fn opt_hash(&mut self, k: u64) -> Result<Option<Hash>> {
-        self.take(k).map(as_hash).transpose()
-    }
 }
 
 pub fn as_u64(v: &Value) -> Result<u64> {

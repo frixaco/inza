@@ -95,11 +95,6 @@ impl MediaJob {
     pub fn report(&self) -> String {
         to_json(self.0.report())
     }
-
-    #[wasm_bindgen(js_name = isDone)]
-    pub fn is_done(&self) -> bool {
-        self.0.is_done()
-    }
 }
 
 /// A validated, hashed package.
@@ -177,19 +172,6 @@ pub fn compare_typed(typed: &str, expected: &str) -> String {
     to_json(&inza_core::compare_typed(typed, expected))
 }
 
-/// Lays out MathML: `MathLayout` JSON.
-#[wasm_bindgen(js_name = mathLayout)]
-pub fn math_layout(mathml: &str, font_size: f32) -> R<String> {
-    let l = inza_math::layout(mathml, font_size).map_err(|e| invalid(e.to_string()))?;
-    Ok(to_json(&l))
-}
-
-/// The sanitized HTML of a fragment (web renders it in the DOM).
-#[wasm_bindgen(js_name = sanitizeHtml)]
-pub fn sanitize_html(html: &str) -> String {
-    inza_core::render::sanitize_html(html, false)
-}
-
 /// One account replica in this worker.
 #[wasm_bindgen]
 pub struct InzaStore {
@@ -208,14 +190,6 @@ impl InzaStore {
         let conn = inza_sync::device::opfs::open_opfs(&name).map_err(|e| err(e.into()))?;
         Ok(InzaStore {
             store: Store::open(conn, Box::new(JsEnv)).map_err(err)?,
-        })
-    }
-
-    /// An in-memory store (tests and previews).
-    #[wasm_bindgen(js_name = openMemory)]
-    pub fn open_memory() -> R<InzaStore> {
-        Ok(InzaStore {
-            store: Store::open_in_memory(Box::new(JsEnv)).map_err(err)?,
         })
     }
 
@@ -343,13 +317,6 @@ impl InzaStore {
         Ok(inza_core::http::next_name(next).to_string())
     }
 
-    /// `MediaStatus` JSON: `local`, `pending_upload`, `missing`,
-    /// `missing_due_soon`.
-    #[wasm_bindgen(js_name = mediaStatus)]
-    pub fn media_status(&mut self) -> R<String> {
-        Ok(to_json(&self.store.media_status().map_err(err)?))
-    }
-
     #[wasm_bindgen(js_name = studyQueue)]
     pub fn study_queue(&mut self, filter_json: &str) -> R<String> {
         let f: StudyFilter = parse(filter_json)?;
@@ -397,12 +364,6 @@ impl InzaStore {
         self.store.undo().map_err(err)
     }
 
-    /// Undoes this store's own last operation: see `Store::undo_own`.
-    #[wasm_bindgen(js_name = undoOwn)]
-    pub fn undo_own(&mut self) -> R<String> {
-        self.store.undo_own().map_err(err)
-    }
-
     #[wasm_bindgen(js_name = previewImport)]
     pub fn preview_import(&mut self, package: &PreparedPackage, choices_json: &str) -> R<String> {
         let c: ImportChoices = parse(choices_json)?;
@@ -424,11 +385,6 @@ impl InzaStore {
         self.store
             .export_zip(deck_id, &ExportOptions { include_personal })
             .map_err(err)
-    }
-
-    #[wasm_bindgen(js_name = putMedia)]
-    pub fn put_media(&mut self, bytes: &[u8]) -> R<String> {
-        self.store.put_media(bytes).map_err(err)
     }
 
     #[wasm_bindgen(js_name = getMedia)]

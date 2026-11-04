@@ -76,12 +76,6 @@ pub fn prepare_files(files: deck::Files) -> Result<PreparedImport> {
     Ok(prepared(deck::scan_files(files)?))
 }
 
-/// Prepare from a ZIP file in memory. The bytes are copied;
-/// [`prepare_zip_bytes`] takes them.
-pub fn prepare_zip(bytes: &[u8]) -> Result<PreparedImport> {
-    prepare_zip_bytes(bytes.to_vec())
-}
-
 /// Prepare from a ZIP file in memory that it takes. Assets stay compressed
 /// in it until [`Store::apply_import`] streams them into the store.
 pub fn prepare_zip_bytes(bytes: Vec<u8>) -> Result<PreparedImport> {

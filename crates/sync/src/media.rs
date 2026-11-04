@@ -471,11 +471,6 @@ pub fn download_url(
     Ok(Some(obj.presign_get(&blob_key(sha), URL_TTL_S)?))
 }
 
-/// The device's check after a download.
-pub fn verify_download(sha: &Hash, bytes: &[u8]) -> bool {
-    sha256(bytes) == *sha
-}
-
 /// Deletes blobs whose reference count has been 0 for 30 days, and staged
 /// uploads older than 7 days.
 pub fn gc(idx: &mut dyn MediaIndex, obj: &mut dyn ObjectStore, now: i64) -> Result<GcReport> {
@@ -757,7 +752,7 @@ mod tests {
         .unwrap();
         assert_eq!(r.items[0].1, MissingItem::Present);
         let url = download_url(&mut idx, &mut obj, &sha).unwrap().unwrap();
-        assert!(verify_download(&sha, &obj.get_url(&url).unwrap()));
+        assert_eq!(sha256(&obj.get_url(&url).unwrap()), sha);
     }
 
     #[test]

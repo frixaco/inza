@@ -113,12 +113,6 @@ impl Faults {
         }))))
     }
 
-    pub fn set_prob(&self, prob: f64) {
-        if let Some(p) = &self.0 {
-            p.lock().unwrap().prob = prob;
-        }
-    }
-
     pub fn crashes(&self) -> u64 {
         self.0.as_ref().map_or(0, |p| p.lock().unwrap().crashes)
     }

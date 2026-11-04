@@ -34,11 +34,6 @@ impl Rgb {
             b: value as u8,
         }
     }
-
-    /// `#rrggbb`.
-    pub fn to_hex(self) -> String {
-        format!("#{:02x}{:02x}{:02x}", self.r, self.g, self.b)
-    }
 }
 
 /// The shades of one color name in one scheme.
@@ -144,6 +139,5 @@ mod tests {
         assert_eq!(ColorName::parse("blue"), Some(ColorName::Blue));
         assert_eq!(ColorName::parse("Blue"), None);
         assert_eq!(ColorName::parse("grey"), None);
-        assert_eq!(Rgb::hex(0x1a55b0).to_hex(), "#1a55b0");
     }
 }
