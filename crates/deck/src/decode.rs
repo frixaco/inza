@@ -649,7 +649,9 @@ impl<'l> Decoder<'l> {
         if let Some(n) = f.get("format_version") {
             self.mark("format_version", n);
             match &n.kind {
-                NodeKind::Scalar(Scalar::Int(v)) => version = u32::try_from(*v).unwrap_or(u32::MAX),
+                NodeKind::Scalar(Scalar::Int(v)) => {
+                    version = if *v < 1 { 0 } else { u32::try_from(*v).unwrap_or(u32::MAX) }
+                }
                 NodeKind::Scalar(Scalar::Str(s)) if s.trim().parse::<i64>().is_ok() => {
                     self.err(
                         ErrorCode::FieldWrongType,

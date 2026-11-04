@@ -145,6 +145,30 @@ fn entities() -> &'static HashMap<&'static str, &'static str> {
 /// Shows `src` with `src[start..end]` replaced. Long strings are cut to the
 /// line that contains the change, and a long line to the text around it, so
 /// every fix stays short however many problems a long line has.
+/// The offset after the end tag that closes the `name` element whose start
+/// tag ends at `from`, counting nested elements of the same name.
+fn element_end(src: &str, name: &str, from: usize) -> Option<usize> {
+    let (open, close) = (format!("<{name}"), format!("</{name}>"));
+    let mut depth = 0usize;
+    let mut i = from;
+    while let Some(p) = src[i..].find('<') {
+        let at = i + p;
+        let rest = &src[at..];
+        if rest.starts_with(&close) {
+            if depth == 0 {
+                return Some(at + close.len());
+            }
+            depth -= 1;
+        } else if rest.starts_with(&open)
+            && rest[open.len()..].starts_with([' ', '>', '\t', '\n'])
+        {
+            depth += 1;
+        }
+        i = at + 1;
+    }
+    None
+}
+
 pub(crate) fn replaced(src: &str, start: usize, end: usize, with: &str) -> String {
     const AROUND: usize = 80;
     if src.len() - (end - start) + with.len() <= 160 && !src.contains('\n') {
@@ -652,11 +676,16 @@ impl<'a> Checker<'a> {
         if !allowed {
             self.element_issue(&tag);
         } else if is_mathml(&name) && name != "math" && !in_math {
+            let end = if tag.self_closing {
+                tag.end
+            } else {
+                element_end(self.src, &name, tag.end).unwrap_or(tag.end)
+            };
             self.issue(
                 tag.start,
                 ErrorCode::HtmlMathmlOutsideMath,
                 format!("<{name}> is MathML and must be inside <math>."),
-                Some(format!("<math>{}</math>", &self.src[tag.start..tag.end])),
+                Some(format!("<math>{}</math>", &self.src[tag.start..end])),
             );
         } else if in_math && (is_html(&name) || name == "math") {
             self.issue(
@@ -735,6 +764,13 @@ impl<'a> Checker<'a> {
 
     fn element_issue(&mut self, tag: &Tag) {
         let name = tag.name.as_str();
+        // The <audio>, <video>, or <picture> around it has the problem.
+        let in_media = ["audio", "video", "picture"]
+            .iter()
+            .any(|p| self.open.get(*p).is_some_and(|n| *n > 0));
+        if matches!(name, "source" | "track") && in_media {
+            return;
+        }
         let get = |n: &str| {
             tag.attrs
                 .iter()
@@ -788,7 +824,10 @@ impl<'a> Checker<'a> {
                 (
                     ErrorCode::HtmlElementNotAllowed,
                     "<font> is not allowed. Use <span> with a color in `style`.".into(),
-                    Some(format!("<span style=\"color: {}\">…</span>", color.unwrap_or("blue"))),
+                    Some(match color {
+                        Some(c) => format!("<span style=\"color: {c}\">…</span>"),
+                        None => "<span>…</span>".into(),
+                    }),
                 )
             }
             _ => {

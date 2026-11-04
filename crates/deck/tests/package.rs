@@ -381,7 +381,7 @@ fn zip_cannot_unpack_past_the_size_limits() {
     let zip = files_to_zip(&files);
     assert!(zip.len() < 1 << 20);
     let r = files_from_zip(&zip).unwrap_err();
-    assert_eq!(r.problems[0].code, ErrorCode::PackageZipInvalid);
+    assert_eq!(r.problems[0].code, ErrorCode::PackageTooLarge);
     assert_eq!(
         r.problems[0].file.as_deref(),
         Some("assets/audio/zeros.mp3")
@@ -571,6 +571,16 @@ fn validate_package_checks_models_built_in_code() {
         ],
         "{r}"
     );
+
+    // Two notes without an ID: each is invalid, not a duplicate.
+    p.note_files[0].notes[0].id = String::new();
+    p.note_files[0].notes[1].id = String::new();
+    let codes: Vec<ErrorCode> = validate_package(&p)
+        .problems
+        .iter()
+        .map(|p| p.code)
+        .collect();
+    assert!(!codes.contains(&ErrorCode::IdDuplicateNote), "{codes:?}");
 }
 
 #[test]
@@ -1006,7 +1016,13 @@ fn a_folder_scan_reads_only_safe_files_within_the_limits() {
     write_dir(&pkg, &starter_deck("me/f", "F")).unwrap();
     let only = |r: Report, file: &str| {
         assert_eq!(r.problems.len(), 1, "{r}");
-        assert_eq!(r.problems[0].code, ErrorCode::PackageUnreadable);
+        assert!(
+            matches!(
+                r.problems[0].code,
+                ErrorCode::PackageUnreadable | ErrorCode::PackageTooLarge
+            ),
+            "{r}"
+        );
         assert_eq!(r.problems[0].file.as_deref(), Some(file), "{r}");
         r.problems[0].message.clone()
     };

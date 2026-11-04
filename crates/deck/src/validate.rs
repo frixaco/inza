@@ -113,60 +113,44 @@ impl<'a> Ctx<'a> {
     fn asset_path(&mut self, path: &str, src: &str) -> bool {
         let name = path.rsplit('.').next().unwrap_or(path);
         let lower = src.to_ascii_lowercase();
-        let file = src.rsplit(['/', '\\']).next().unwrap_or(src);
-        let guess = format!("assets/{}", file);
-        let problem = if lower.starts_with("http://")
+        let remote = lower.starts_with("http://")
             || lower.starts_with("https://")
-            || lower.starts_with("//")
-        {
-            Some((
-                "Remote URLs are not allowed. Put the file in the package under `assets/`.",
-                true,
-            ))
+            || lower.starts_with("//");
+        let message = if remote {
+            "Remote URLs are not allowed. Put the file in the package under `assets/`."
         } else if lower.starts_with("data:") {
-            Some((
-                "`data:` URLs are not allowed. Put the file in the package under `assets/`.",
-                false,
-            ))
+            "`data:` URLs are not allowed. Put the file in the package under `assets/`."
         } else if src.contains('\\') {
-            Some(("Asset paths use `/`, not `\\`.", false))
+            "Asset paths use `/`, not `\\`."
         } else if !src.starts_with("assets/") {
-            Some((
-                "Asset paths start with `assets/`, relative to the package root.",
-                true,
-            ))
+            "Asset paths start with `assets/`, relative to the package root."
         } else if src.split('/').any(|s| s == "..") {
-            Some(("Asset paths cannot contain `..`.", true))
+            "Asset paths cannot contain `..`."
         } else if src.split('/').skip(1).any(|s| s.is_empty() || s == ".") || src.ends_with('/') {
-            Some(("Asset paths cannot contain empty or `.` segments.", false))
-        } else if src.contains(':') && src.split('/').next().is_some_and(|s| s.contains(':')) {
-            Some(("Asset paths cannot contain a URL scheme.", true))
+            "Asset paths cannot contain empty or `.` segments."
         } else {
-            None
+            return true;
         };
-        if let Some((message, use_guess)) = problem {
-            let fixed = if src.contains('\\') && !lower.starts_with("data:") {
-                let f = src.replace('\\', "/");
-                if f.starts_with("assets/") {
-                    f
-                } else {
-                    guess.clone()
-                }
-            } else if src.starts_with("assets/") {
-                let segs: Vec<&str> = src
-                    .split('/')
-                    .filter(|s| !s.is_empty() && *s != "." && *s != "..")
-                    .collect();
-                segs.join("/")
-            } else {
-                guess.clone()
-            };
-            let fix = (use_guess || src.contains('\\') || src.starts_with("assets/"))
-                .then(|| format!("{name}: {fixed}"));
-            self.push(path, ErrorCode::AssetPathInvalid, message, fix);
-            return false;
-        }
-        true
+        // The same file under `assets/`: a URL's file name, else the path
+        // with `/` separators, without a leading `./` or `/`, an `assets/`
+        // in another case, and empty, `.`, and `..` segments.
+        let fixed = if remote {
+            src.rsplit('/').next().unwrap_or(src).to_string()
+        } else {
+            src.replace('\\', "/")
+        };
+        let rest = fixed.trim_start_matches(['.', '/']);
+        let rest = match rest.get(..7) {
+            Some(p) if p.eq_ignore_ascii_case("assets/") => &rest[7..],
+            _ => rest,
+        };
+        let segs: Vec<&str> = rest
+            .split('/')
+            .filter(|s| !s.is_empty() && *s != "." && *s != "..")
+            .collect();
+        let fix = (!lower.starts_with("data:")).then(|| format!("{name}: assets/{}", segs.join("/")));
+        self.push(path, ErrorCode::AssetPathInvalid, message, fix);
+        false
     }
 
     /// Asset presence: the assets, when the asset is there.
@@ -352,12 +336,13 @@ impl<'a> Ctx<'a> {
             p.html.as_ref().is_some_and(|h| !h.trim().is_empty())
                 || p.media.iter().any(|m| m.side != Side::Back)
         });
-        if !shows {
+        // Without media, the blank `html` has its own problem.
+        if !shows && content.iter().any(|p| !p.media.is_empty()) {
             self.push(
                 path,
                 ErrorCode::ContentNothingOnFront,
-                format!("`{path}` shows nothing before the reveal: every part is media with `side: back`. Add `html`, or media visible on the front."),
-                None,
+                format!("`{path}` shows nothing before the reveal: its only media has `side: back`. Add a part with `html`, or media visible on the front."),
+                Some(format!("- html: The {} shown before the reveal", path.rsplit('.').next().unwrap_or(path))),
             );
         }
     }
@@ -368,7 +353,14 @@ pub(crate) fn validate_manifest(m: &Manifest) -> Vec<Issue> {
         assets: None,
         issues: Vec::new(),
     };
-    if m.format_version != FORMAT_VERSION {
+    if m.format_version < FORMAT_VERSION {
+        c.push(
+            "format_version",
+            ErrorCode::FormatVersionUnsupported,
+            format!("`format_version` must be {FORMAT_VERSION}."),
+            Some(format!("format_version: {FORMAT_VERSION}")),
+        );
+    } else if m.format_version > FORMAT_VERSION {
         c.push(
             "format_version",
             ErrorCode::FormatVersionUnsupported,

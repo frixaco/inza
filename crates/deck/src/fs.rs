@@ -6,7 +6,7 @@ use std::path::Path;
 
 use crate::error::{ErrorCode, Problem, Report};
 use crate::model::Files;
-use crate::package::{Class, Listing, MAX_FILE_BYTES, MAX_PACKAGE_BYTES, scan_zip_with, size_limit};
+use crate::package::{Class, Listing, scan_zip_with, size_limit, too_large_problem};
 use crate::source::{AssetSource, InfoBuilder, PackageAsset, ScannedPackage};
 
 fn unreadable(path: &Path, e: std::io::Error) -> Report {
@@ -340,13 +340,4 @@ fn read_problem(key: &str, e: std::io::Error) -> Problem {
         format!("`{key}` cannot be read: {e}."),
     )
     .file(key)
-}
-
-fn too_large_problem(key: &str, limit: u64) -> Problem {
-    let message = if limit < MAX_FILE_BYTES {
-        format!("The package is larger than {} MiB.", MAX_PACKAGE_BYTES >> 20)
-    } else {
-        format!("`{key}` is larger than {} MiB.", MAX_FILE_BYTES >> 20)
-    };
-    Problem::new(ErrorCode::PackageUnreadable, message).file(key)
 }

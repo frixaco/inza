@@ -78,22 +78,26 @@ pub(crate) enum ZipData {
     Info(AssetInfo),
 }
 
-/// The problem of a file over the size limits; `limit` is what was left
-/// for it.
-fn too_large(name: &str, limit: u64) -> Report {
+/// The problem of a file over the size limits (§1); `limit` is what was
+/// left for it.
+pub(crate) fn too_large_problem(name: &str, limit: u64) -> Problem {
     let message = if limit < MAX_FILE_BYTES {
         format!(
-            "The package is larger than {} MiB unpacked.",
+            "The package is larger than {} MiB. Split the deck into smaller decks.",
             MAX_PACKAGE_BYTES >> 20
         )
     } else {
         format!(
-            "`{name}` is larger than {} MiB unpacked.",
+            "`{name}` is larger than {} MiB. Make the file smaller.",
             MAX_FILE_BYTES >> 20
         )
     };
+    Problem::new(ErrorCode::PackageTooLarge, message).file(name)
+}
+
+fn too_large(name: &str, limit: u64) -> Report {
     Report {
-        problems: vec![Problem::new(ErrorCode::PackageZipInvalid, message).file(name)],
+        problems: vec![too_large_problem(name, limit)],
     }
 }
 
@@ -762,15 +766,10 @@ fn read_texts(
                     let line = first_pos
                         .map(|p| format!(", line {}", p.line))
                         .unwrap_or_default();
-                    let mut p = Problem::new(
-                        ErrorCode::IdDuplicateNote,
-                        format!(
-                            "Note ID `{}` is already used in {first_file}{line}. Note IDs must be unique within the deck; give this note a new ID.",
-                            note.id
-                        ),
-                    )
-                    .file(path)
-                    .field("id");
+                    let mut p = duplicate_note(&note.id, &format!("{first_file}{line}"), |id| {
+                        seen.contains_key(id)
+                    })
+                    .file(path);
                     p.note_id = Some(note.id.clone());
                     p.note_index = Some(i);
                     if let Some(pos) = pn.id_pos {
@@ -846,14 +845,10 @@ pub fn validate_package(package: &Package) -> Report {
         }
         for (idx, note) in file.notes.iter().enumerate() {
             let mut ps = validate_note(note, Some(&package.assets));
-            if let Some(first) = seen.get(note.id.as_str()) {
-                ps.push(
-                    Problem::new(
-                        ErrorCode::IdDuplicateNote,
-                        format!("Note ID `{}` is already used in {first}. Note IDs must be unique within the deck.", note.id),
-                    )
-                    .field("id"),
-                );
+            if note.id.is_empty() {
+                // `id.invalid` already.
+            } else if let Some(first) = seen.get(note.id.as_str()) {
+                ps.push(duplicate_note(&note.id, first, |id| seen.contains_key(id)));
             } else {
                 seen.insert(&note.id, &file.path);
             }
@@ -880,4 +875,21 @@ pub fn validate_note(note: &Note, assets: Option<&BTreeMap<String, Vec<u8>>>) ->
             p
         })
         .collect()
+}
+
+/// `id.duplicate_note` for a note ID first used at `first`; the fix is the
+/// ID with the first numeric suffix not `taken`.
+fn duplicate_note(id: &str, first: &str, taken: impl Fn(&str) -> bool) -> Problem {
+    let free = (2..)
+        .map(|n| format!("{id}-{n}"))
+        .find(|c| !taken(c))
+        .expect("a free suffix");
+    Problem::new(
+        ErrorCode::IdDuplicateNote,
+        format!(
+            "Note ID `{id}` is already used in {first}. Note IDs must be unique within the deck; give this note a new ID."
+        ),
+    )
+    .field("id")
+    .fix(format!("id: {free}"))
 }
