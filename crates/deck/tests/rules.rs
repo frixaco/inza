@@ -1103,7 +1103,11 @@ fn asset_paths() {
         ("audio\\a.mp3", "assets/audio/a.mp3"),
     ] {
         let p = assert_one(&m(src), ErrorCode::AssetPathInvalid);
-        assert_eq!(p.fix.as_deref(), Some(format!("src: {fix}").as_str()), "{src}");
+        assert_eq!(
+            p.fix.as_deref(),
+            Some(format!("src: {fix}").as_str()),
+            "{src}"
+        );
     }
     let p = assert_one(&m("assets/A.mp3"), ErrorCode::AssetMissing);
     assert_eq!(p.fix.as_deref(), Some("src: assets/a.mp3"));

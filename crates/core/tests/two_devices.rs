@@ -739,8 +739,11 @@ fn undo_own_is_refused_after_a_sync_of_another_devices_change() {
     let clock = Arc::new(AtomicI64::new(T0));
     let mut a = Store::open_in_memory(TestEnv::new(clock.clone(), 1)).unwrap();
     let mut b = Store::open_in_memory(TestEnv::new(clock.clone(), 2)).unwrap();
-    a.apply_import(&import::prepare_files(kaishi()).unwrap(), &ImportChoices::default())
-        .unwrap();
+    a.apply_import(
+        &import::prepare_files(kaishi()).unwrap(),
+        &ImportChoices::default(),
+    )
+    .unwrap();
     sync(&mut a, &mut server, T0);
     sync(&mut b, &mut server, T0);
     let all = StudyFilter::default();

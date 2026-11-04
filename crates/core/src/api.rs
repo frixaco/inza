@@ -133,7 +133,7 @@ pub fn call(s: &mut Store, op: &str, a: &Value) -> Result<Value> {
         "answer" => {
             let g: u32 = arg(a, "grade")?;
             let grade = inza_sched::Grade::from_number(g)
-                .ok_or_else(|| invalid("grade is 1 (Again) to 4 (Easy)"))?;
+                .ok_or_else(|| invalid(format!("grade must be 1 (Again) to 4 (Easy), not {g}")))?;
             out(s.answer(
                 &arg::<String>(a, "card")?,
                 grade,

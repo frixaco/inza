@@ -36,7 +36,9 @@ pub fn check_tag(tag: &str) -> Result<(), String> {
     }
     match tag_problem(tag) {
         Ok(()) => Ok(()),
-        Err(TagError::Whitespace(f)) => Err(format!("tags cannot contain whitespace: write `{f}`.")),
+        Err(TagError::Whitespace(f)) => {
+            Err(format!("tags cannot contain whitespace: write `{f}`."))
+        }
         Err(TagError::EmptyLevel(f)) if f.is_empty() => Err("tag levels cannot be empty.".into()),
         Err(TagError::EmptyLevel(f)) => Err(format!("tag levels cannot be empty: write `{f}`.")),
     }

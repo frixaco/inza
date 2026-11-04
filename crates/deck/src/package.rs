@@ -5,8 +5,8 @@ use std::io::{Cursor, Read, Seek, SeekFrom};
 
 use crate::decode::{Decoder, Locator, NOTE_FILE_FIELDS, index};
 use crate::error::{ErrorCode, Problem, Report};
-use crate::model::*;
 use crate::image::ImageInfo;
+use crate::model::*;
 use crate::source::{AssetInfo, AssetSource, InfoBuilder, PackageAsset, ScannedPackage};
 use crate::validate;
 use crate::yaml::{self, NodeKind};

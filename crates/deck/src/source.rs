@@ -219,9 +219,11 @@ impl AssetSource {
             #[cfg(not(target_arch = "wasm32"))]
             AssetSource::File(p) => stream(crate::fs::open_regular(p)?, sink),
             #[cfg(not(target_arch = "wasm32"))]
-            AssetSource::ZipFile { archive, index } => {
-                zip_entry(io::BufReader::new(std::fs::File::open(archive)?), *index, sink)
-            }
+            AssetSource::ZipFile { archive, index } => zip_entry(
+                io::BufReader::new(std::fs::File::open(archive)?),
+                *index,
+                sink,
+            ),
         }
     }
 }
@@ -359,7 +361,11 @@ mod tests {
             b"<".to_vec(),
             b"RIFF".to_vec(),
         ];
-        for prefix in [&b"   \n\t "[..], "\u{feff}".as_bytes(), "\u{3000}\u{a0}".as_bytes()] {
+        for prefix in [
+            &b"   \n\t "[..],
+            "\u{feff}".as_bytes(),
+            "\u{3000}\u{a0}".as_bytes(),
+        ] {
             let mut f = prefix.to_vec();
             f.extend_from_slice(svg);
             files.push(f);
@@ -377,7 +383,12 @@ mod tests {
                 for c in f.chunks(chunk) {
                     b.update(c);
                 }
-                assert_eq!(b.finish(), want, "{:?} in chunks of {chunk}", &f[..f.len().min(16)]);
+                assert_eq!(
+                    b.finish(),
+                    want,
+                    "{:?} in chunks of {chunk}",
+                    &f[..f.len().min(16)]
+                );
             }
         }
     }

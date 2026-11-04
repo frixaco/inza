@@ -159,8 +159,7 @@ fn element_end(src: &str, name: &str, from: usize) -> Option<usize> {
                 return Some(at + close.len());
             }
             depth -= 1;
-        } else if rest.starts_with(&open)
-            && rest[open.len()..].starts_with([' ', '>', '\t', '\n'])
+        } else if rest.starts_with(&open) && rest[open.len()..].starts_with([' ', '>', '\t', '\n'])
         {
             depth += 1;
         }

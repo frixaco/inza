@@ -529,15 +529,13 @@ impl Store {
             if cards.is_empty() {
                 return Ok(());
             }
-            store.atomically(|s| {
-                s.commit(
-                    vec![Body::ReviewHistoryDelete {
-                        cards: cards.clone(),
-                    }],
-                    false,
-                )?;
-                s.drop_undo_of(&cards, &events)
-            })
+            store.commit(
+                vec![Body::ReviewHistoryDelete {
+                    cards: cards.clone(),
+                }],
+                false,
+            )?;
+            store.drop_undo_of(&cards, &events)
         })
     }
 

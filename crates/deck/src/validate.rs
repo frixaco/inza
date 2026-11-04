@@ -10,9 +10,9 @@ use crate::error::ErrorCode;
 use crate::geometry;
 use crate::html;
 use crate::ids::{self, TagError};
-use crate::package::AssetSet;
 use crate::lang;
 use crate::model::*;
+use crate::package::AssetSet;
 
 /// A semantic problem: a field path, an optional byte offset inside that
 /// field's string value, and the message.
@@ -148,7 +148,8 @@ impl<'a> Ctx<'a> {
             .split('/')
             .filter(|s| !s.is_empty() && *s != "." && *s != "..")
             .collect();
-        let fix = (!lower.starts_with("data:")).then(|| format!("{name}: assets/{}", segs.join("/")));
+        let fix =
+            (!lower.starts_with("data:")).then(|| format!("{name}: assets/{}", segs.join("/")));
         self.push(path, ErrorCode::AssetPathInvalid, message, fix);
         false
     }

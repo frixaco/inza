@@ -6,8 +6,7 @@
 //! errors are thrown as `Error` objects whose `message` is the error JSON
 //! (`{kind, message, problems?}`).
 //!
-//! Sync: `sync(request)`, `syncMedia(request, options)` and
-//! `fetchMedia(request, sha256)` take a JavaScript function
+//! Sync: `sync(request)` takes a JavaScript function
 //! `request(method, path, contentType | null, range | null, body:
 //! Uint8Array) -> {status, contentType, body: Uint8Array, retryAfterMs?}`
 //! that runs synchronously and throws when the network fails. In a
@@ -22,7 +21,7 @@
 //! store must allow the app origin in its CORS rules for `GET` and `PUT`.
 //! The calls are sequential (one worker thread).
 //!
-//! `mediaSync(options)` and `mediaFetch(sha256)` do the same media work in
+//! Media (SYNC §10): `mediaSync(options)` and `mediaFetch(sha256)` work in
 //! steps with no synchronous request: they return a `MediaJob`, and the
 //! worker sends the requests of `mediaNext(job)` with `fetch` and passes
 //! the results to `mediaAnswer(job, results)`. A slow object store then

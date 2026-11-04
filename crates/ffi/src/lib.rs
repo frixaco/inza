@@ -190,10 +190,6 @@ impl PreparedPackage {
         self.inner.manifest.id.clone()
     }
 
-    pub fn title(&self) -> String {
-        self.inner.manifest.title.clone()
-    }
-
     pub fn note_count(&self) -> u32 {
         self.inner.notes.len() as u32
     }
@@ -353,7 +349,7 @@ impl AccountStore {
         filter_json: String,
     ) -> R<String> {
         let g = inza_core::sched::Grade::from_number(grade as u32)
-            .ok_or_else(|| invalid("grade is 1 to 4"))?;
+            .ok_or_else(|| invalid(format!("grade must be 1 (Again) to 4 (Easy), not {grade}")))?;
         let f: StudyFilter = parse(&filter_json)?;
         Ok(to_json(&self.lock().answer(
             &card_id,
@@ -361,11 +357,6 @@ impl AccountStore {
             duration_ms,
             &f,
         )?))
-    }
-
-    /// Undoes the last operation; returns its label.
-    pub fn undo(&self) -> R<String> {
-        Ok(self.lock().undo()?)
     }
 
     /// Undoes this store's own last operation; returns its label. Fails
@@ -389,23 +380,11 @@ impl AccountStore {
         Ok(to_json(&self.lock().apply_import(&package.inner, &c)?))
     }
 
-    /// Exports a deck as a ZIP package (IDs kept).
-    pub fn export_zip(&self, deck_id: String, include_personal: bool) -> R<Vec<u8>> {
-        Ok(self
-            .lock()
-            .export_zip(&deck_id, &ExportOptions { include_personal })?)
-    }
-
     /// Exports a deck as a ZIP package into the file at `path` (created or
     /// replaced), streaming media from the store: a large deck is never
     /// whole in memory. Write to a temporary path and move it, so a failure
     /// leaves no cut ZIP. Returns the number of files in the package.
-    pub fn export_zip_file(
-        &self,
-        deck_id: String,
-        include_personal: bool,
-        path: String,
-    ) -> R<u32> {
+    pub fn export_zip_file(&self, deck_id: String, include_personal: bool, path: String) -> R<u32> {
         let io = |e| inza_core::Error::Io(e);
         let mut w = std::io::BufWriter::new(std::fs::File::create(&path).map_err(io)?);
         let n = self

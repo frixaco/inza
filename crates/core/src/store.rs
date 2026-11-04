@@ -108,7 +108,13 @@ INSERT INTO core_undo SELECT * FROM core_undo_old; DROP TABLE core_undo_old; COM
             // Another process may have moved it while this one waited.
             let moved = without_rowid(&conn)
                 .map_err(Error::from)
-                .and_then(|old| if old { move_media(&conn, media) } else { Ok(()) })
+                .and_then(|old| {
+                    if old {
+                        move_media(&conn, media)
+                    } else {
+                        Ok(())
+                    }
+                })
                 .and_then(|()| Ok(conn.execute_batch("COMMIT")?));
             if let Err(e) = moved {
                 let _ = conn.execute_batch("ROLLBACK");
@@ -885,8 +891,7 @@ INSERT INTO core_undo SELECT * FROM core_undo_old; DROP TABLE core_undo_old; COM
     /// connection committed after this connection's last commit.
     fn check_own_undo(&self) -> Result<()> {
         let c = self.device.connection();
-        let top: Option<i64> =
-            c.query_row("SELECT max(id) FROM core_undo", [], |r| r.get(0))?;
+        let top: Option<i64> = c.query_row("SELECT max(id) FROM core_undo", [], |r| r.get(0))?;
         let mut mine = c.prepare_cached("SELECT 1 FROM core_undo WHERE id=?1")?;
         let mut any = false;
         for id in self.own.rows.iter().rev() {
@@ -1038,8 +1043,13 @@ fn insert_blob(
         "INSERT INTO core_media(sha256, bytes) VALUES (?1, zeroblob(?2))",
         params![sha, size as i64],
     )?;
-    let mut blob =
-        c.blob_open(rusqlite::MAIN_DB, "core_media", "bytes", c.last_insert_rowid(), false)?;
+    let mut blob = c.blob_open(
+        rusqlite::MAIN_DB,
+        "core_media",
+        "bytes",
+        c.last_insert_rowid(),
+        false,
+    )?;
     write(&mut |chunk| std::io::Write::write_all(&mut blob, chunk))
 }
 

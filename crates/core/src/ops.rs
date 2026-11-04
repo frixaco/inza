@@ -12,9 +12,7 @@ use serde::{Deserialize, Serialize};
 use crate::codec::{NULL, enc};
 use crate::error::{Error, Result, invalid, not_found};
 use crate::model::{self, AssetRef, Assets, CardRecordView, PresetView, UserSettingsView};
-use crate::schema::{
-    self, CARD, DECK, NOTE, NOTE_TYPE, PRESET, USER, card as cf, deck as df, note as nf,
-};
+use crate::schema::{self, CARD, DECK, NOTE, PRESET, USER, card as cf, deck as df, note as nf};
 use crate::store::{MEDIA_PRESENT, Store};
 
 /// Changes to a deck's metadata. `None` leaves a field as it is; for the
@@ -614,8 +612,9 @@ impl Store {
             if rec.status == Status::Deleted {
                 return Err(invalid(format!("note {key} is deleted")));
             }
-            let (deck_id, note_id) =
-                schema::parse_note_id(&k.id).ok_or_else(|| invalid("note key"))?;
+            let (deck_id, note_id) = schema::parse_note_id(&k.id).ok_or_else(|| {
+                invalid(format!("`{key}` is not a note key: write `<deck>:<note>`"))
+            })?;
             n.id = note_id.clone();
             Self::check_note(&n)?;
             let old = model::note_from_fields(&note_id, &rec, &rec.tags)?;
@@ -670,8 +669,9 @@ impl Store {
                 .record(&k)?
                 .filter(|r| r.status != Status::Deleted)
                 .ok_or_else(|| not_found(format!("note {key}")))?;
-            let (deck_id, note_id) =
-                schema::parse_note_id(&k.id).ok_or_else(|| invalid("note key"))?;
+            let (deck_id, note_id) = schema::parse_note_id(&k.id).ok_or_else(|| {
+                invalid(format!("`{key}` is not a note key: write `<deck>:<note>`"))
+            })?;
             let mut bodies = Vec::new();
             let ch = store.plan_removed_cards(&deck_id, &note_id, &mut bodies)?;
             bodies.push(match to {
@@ -691,14 +691,18 @@ impl Store {
             let rec = store
                 .record(&k)?
                 .ok_or_else(|| not_found(format!("note {key}")))?;
-            let (deck_id, note_id) =
-                schema::parse_note_id(&k.id).ok_or_else(|| invalid("note key"))?;
+            let (deck_id, note_id) = schema::parse_note_id(&k.id).ok_or_else(|| {
+                invalid(format!("`{key}` is not a note key: write `<deck>:<note>`"))
+            })?;
             let n = model::note_from_fields(&note_id, &rec, &rec.tags)?;
             let mut bodies = vec![inza_sync::builder::restore(&k, &rec)];
             bodies.extend(store.clear_deleted_with_deck(&k, &rec)?);
             // DECK §11: a note restored from the archive behaves as a kept
             // note, so a later import does not ask about it again.
-            if rec.value(nf::BASE).is_some_and(|v| !crate::codec::is_null(v)) {
+            if rec
+                .value(nf::BASE)
+                .is_some_and(|v| !crate::codec::is_null(v))
+            {
                 bodies.extend(store.edit_body(&k, vec![(nf::KEEP, enc(&true))])?);
             }
             let ch = store.plan_note_cards(
@@ -911,59 +915,6 @@ impl Store {
         };
         self.commit(vec![body], false)?;
         Ok(())
-    }
-
-    /// The learner's display names of a note type and its fields.
-    pub fn note_type_names(&self, note_type: &str) -> Result<(String, BTreeMap<String, String>)> {
-        let rec = self.record(&RecordKey::new(NOTE_TYPE, note_type))?;
-        let name = rec.as_ref().and_then(|r| {
-            crate::codec::dec_opt::<String>(r.value(schema::note_type::NAME))
-                .ok()
-                .flatten()
-        });
-        let fields = rec
-            .as_ref()
-            .and_then(|r| {
-                crate::codec::dec_opt::<BTreeMap<String, String>>(
-                    r.value(schema::note_type::FIELD_NAMES),
-                )
-                .ok()
-                .flatten()
-            })
-            .unwrap_or_default();
-        Ok((name.unwrap_or_else(|| note_type.replace('_', " ")), fields))
-    }
-
-    /// Renames a note type or its fields for display (a `record_edit` on the
-    /// note type record; never a schema change).
-    pub fn set_note_type_names(
-        &mut self,
-        note_type: &str,
-        name: &str,
-        fields: &BTreeMap<String, String>,
-    ) -> Result<()> {
-        self.atomically(|store| {
-            deck::NoteType::parse(note_type)
-                .ok_or_else(|| invalid(format!("unknown note type {note_type}")))?;
-            let key = RecordKey::new(NOTE_TYPE, note_type);
-            let vals = vec![
-                (schema::note_type::NAME, enc(name)),
-                (schema::note_type::FIELD_NAMES, enc(fields)),
-            ];
-            let body = match store.record(&key)? {
-                None => Body::RecordCreate {
-                    key,
-                    fields: vals,
-                    tags: Vec::new(),
-                },
-                Some(_) => match store.edit_body(&key, vals)? {
-                    Some(b) => b,
-                    None => return Ok(()),
-                },
-            };
-            store.commit(vec![body], false)?;
-            Ok(())
-        })
     }
 
     /// Notes of a deck, live (and archived), in new-card order.

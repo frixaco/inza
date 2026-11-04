@@ -623,11 +623,7 @@ impl Store {
         for i in 0..4 {
             let learner_changed = basev.as_ref().is_none_or(|b| b[i] != stored[i]);
             let package_changed = basev.as_ref().is_some_and(|b| b[i] != pkg[i]);
-            if package_changed
-                && !learner_changed
-                && stored[i] != pkg[i]
-                && !(i == 0 && pkg[0].is_none())
-            {
+            if package_changed && !learner_changed && stored[i] != pkg[i] {
                 changes.push((ids[i], codec::enc_opt(pkg[i].as_ref())));
                 taken.push(names[i].to_string());
             }
@@ -1248,13 +1244,13 @@ impl Store {
         }
         let assets = import_assets(&merged_note, prepared, &existing_assets);
         let mut changes = model::content_changes(rec, &merged);
+        let content_changed = !changes.is_empty();
         let mut book = base_fields(p);
         book.retain(|(f, v)| rec.value(*f) != Some(v.as_slice()));
         changes.extend(book);
         if assets != existing_assets {
             changes.push((nf::ASSETS, model::encode_assets(&assets)));
         }
-        let content_changed = !model::content_changes(rec, &merged).is_empty();
         if rec.status != Status::Live {
             out.push(inza_sync::builder::restore(&nkey, rec));
         }

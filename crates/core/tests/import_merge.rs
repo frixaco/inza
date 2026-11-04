@@ -819,7 +819,10 @@ fn assets_are_replaced_and_removed() {
     let pv = s.preview_import(&v2, &remove).unwrap();
     assert!(pv.assets.removed.is_empty(), "{:#?}", pv.assets);
     s.apply_import(&v2, &remove).unwrap();
-    assert_eq!(s.note("t/merge:extra").unwrap().status, RecordStatus::Archived);
+    assert_eq!(
+        s.note("t/merge:extra").unwrap().status,
+        RecordStatus::Archived
+    );
     let pv = s.preview_import(&v2, &ImportChoices::default()).unwrap();
     assert!(pv.assets.removed.is_empty(), "{:#?}", pv.assets);
 }
