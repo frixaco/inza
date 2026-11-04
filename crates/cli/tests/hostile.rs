@@ -55,6 +55,41 @@ fn a_package_cannot_link_to_files_outside_it() {
 
 #[cfg(unix)]
 #[test]
+fn a_note_cannot_link_to_media_outside_its_folder() {
+    // As in a package: a downloaded note file and its assets folder must
+    // not copy a file such as a private key into the account.
+    let outside = tempfile::tempdir().unwrap();
+    std::fs::write(outside.path().join("id_ed25519"), "secret").unwrap();
+    let e = Env::new();
+    e.ok(&["deck", "create", "me/h", "H"]);
+    std::fs::create_dir_all(e.dir().join("dl/assets")).unwrap();
+    std::os::unix::fs::symlink(
+        outside.path().join("id_ed25519"),
+        e.dir().join("dl/assets/a.mp3"),
+    )
+    .unwrap();
+    e.write(
+        "dl/n.yaml",
+        "{id: a, type: prompt_response, prompt: P, answer: A, media: [{kind: audio, src: assets/a.mp3}]}",
+    );
+    let m = e.err(&["note", "add", "me/h", "dl/n.yaml"], "usage");
+    assert!(m.contains("outside"), "{m}");
+    let m = e.err(
+        &["note", "add", "me/h", "dl/n.yaml", "--assets-dir", "dl"],
+        "usage",
+    );
+    assert!(m.contains("outside"), "{m}");
+    assert_eq!(e.ok(&["note", "list", "me/h"]), serde_json::json!([]));
+
+    // A link that stays inside the folder is fine.
+    e.write("dl/assets/real.mp3", "ID3");
+    std::fs::remove_file(e.dir().join("dl/assets/a.mp3")).unwrap();
+    std::os::unix::fs::symlink("real.mp3", e.dir().join("dl/assets/a.mp3")).unwrap();
+    e.ok(&["note", "add", "me/h", "dl/n.yaml"]);
+}
+
+#[cfg(unix)]
+#[test]
 fn pipes_and_devices_never_block_a_package_read() {
     let mkfifo = |p: &std::path::Path| {
         let c = std::ffi::CString::new(p.as_os_str().as_encoded_bytes()).unwrap();
@@ -88,6 +123,160 @@ fn pipes_and_devices_never_block_a_package_read() {
         ],
         "usage",
     );
+}
+
+#[cfg(unix)]
+#[test]
+fn a_package_cannot_write_to_the_terminal_through_problems() {
+    // Escape sequences in a file name and in note content that the
+    // problems quote. OSC 52 sets the clipboard.
+    let esc = "\u{1b}]52;c;cHduZWQ=\u{7}\u{1b}[2J\r";
+    let e = Env::new();
+    package(&e, "pkg");
+    e.write(
+        &format!("pkg/notes/x{esc}.yaml"),
+        "notes:\n  - {id: b, type: bad}\n",
+    );
+    e.write(
+        "pkg/notes/y.yaml",
+        "notes:\n  - {id: \"c\\e[31m\", type: prompt_response, prompt: \"<x\\e[2J>\", answer: A}\n",
+    );
+    let bad = |b: &[u8]| b.iter().any(|b| matches!(b, 0x1b | 0x07 | b'\r'));
+    let o = e.run(&["deck", "check", "pkg"]);
+    assert_eq!(o.status.code(), Some(1));
+    assert!(!bad(&o.stdout), "{:?}", common::stdout(&o));
+    assert!(common::stdout(&o).contains("note.type_unknown"));
+    let o = e.run(&["deck", "import", "pkg", "--yes"]);
+    assert_eq!(o.status.code(), Some(1));
+    assert!(!bad(&o.stderr), "{:?}", String::from_utf8_lossy(&o.stderr));
+    // JSON keeps the text as it is, escaped by JSON.
+    let o = e.run(&["deck", "check", "pkg", "--json"]);
+    let v = json(&o);
+    let files: Vec<&str> = v["problems"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|p| p["file"].as_str())
+        .collect();
+    assert!(
+        files.contains(&format!("notes/x{esc}.yaml").as_str()),
+        "{v}"
+    );
+}
+
+/// Runs `inza ARGS --json` with a link at `link_name` + the process ID,
+/// in the working directory, to `target`, made just before `inza` starts:
+/// a file name that another user could guess.
+#[cfg(unix)]
+fn with_link_at_pid(
+    e: &Env,
+    args: &[&str],
+    link_name: &str,
+    target: &std::path::Path,
+) -> std::process::Output {
+    use std::os::unix::process::CommandExt;
+    // Built before the fork: the child may not allocate.
+    let mut link = [0u8; 4096];
+    let prefix = e.dir().join(link_name);
+    let prefix = prefix.as_os_str().as_encoded_bytes();
+    link[..prefix.len()].copy_from_slice(prefix);
+    let mut to = std::ffi::CString::new(target.as_os_str().as_encoded_bytes())
+        .unwrap()
+        .into_bytes_with_nul();
+    to.shrink_to_fit();
+    let n = prefix.len();
+    let mut c = e.command("profile", args);
+    c.arg("--json");
+    unsafe {
+        c.pre_exec(move || {
+            let mut path = link;
+            let mut digits = [0u8; 20];
+            let mut pid = libc::getpid() as u32;
+            let mut k = 0;
+            loop {
+                digits[k] = b'0' + (pid % 10) as u8;
+                k += 1;
+                pid /= 10;
+                if pid == 0 {
+                    break;
+                }
+            }
+            for i in 0..k {
+                path[n + i] = digits[k - 1 - i];
+            }
+            path[n + k] = 0;
+            libc::symlink(to.as_ptr().cast(), path.as_ptr().cast());
+            Ok(())
+        });
+    }
+    c.output().unwrap()
+}
+
+#[cfg(unix)]
+#[test]
+fn an_export_never_writes_through_a_planted_link() {
+    let e = Env::new();
+    package(&e, "pkg");
+    e.ok(&["deck", "import", "pkg", "--yes"]);
+    e.write("victim.txt", "keep me");
+    let victim = e.dir().join("victim.txt");
+    let o = with_link_at_pid(
+        &e,
+        &["deck", "export", "me/h", "out.zip"],
+        ".out.zip.inza-export-",
+        &victim,
+    );
+    assert!(o.status.success(), "{}", common::stdout(&o));
+    assert_eq!(std::fs::read_to_string(&victim).unwrap(), "keep me");
+    assert!(
+        std::fs::symlink_metadata(e.dir().join("out.zip"))
+            .unwrap()
+            .is_file()
+    );
+
+    // A folder export, with a link to a folder.
+    std::fs::create_dir(e.dir().join("victim")).unwrap();
+    let o = with_link_at_pid(
+        &e,
+        &["deck", "export", "me/h", "out"],
+        ".out.inza-export-",
+        &e.dir().join("victim"),
+    );
+    assert!(o.status.success(), "{}", common::stdout(&o));
+    assert_eq!(
+        std::fs::read_dir(e.dir().join("victim")).unwrap().count(),
+        0
+    );
+    assert!(
+        std::fs::symlink_metadata(e.dir().join("out"))
+            .unwrap()
+            .is_dir()
+    );
+    assert_eq!(
+        json(&e.run(&["deck", "check", "out", "--json"]))["notes"],
+        1
+    );
+}
+
+#[test]
+fn a_wide_table_prints_its_cells_not_its_grid() {
+    // 20 rows of 1000 cells of 1000 columns each: a grid of 20 million
+    // places in a note of about 500 KB.
+    let cells = "<td colspan=\"1000\">x</td>".repeat(1000);
+    let table = format!("<table>{}</table>", format!("<tr>{cells}</tr>").repeat(20));
+    let e = Env::new();
+    e.ok(&["deck", "create", "me/h", "H"]);
+    e.write(
+        "n.json",
+        &serde_json::json!({"id": "t", "type": "prompt_response", "prompt": table, "answer": "A"})
+            .to_string(),
+    );
+    e.ok(&["note", "add", "me/h", "n.json"]);
+    let o = e.run(&["card", "show", "me/h:t:"]);
+    assert!(o.status.success());
+    // Each cell once, with its separator: about 4 bytes per cell.
+    assert!(o.stdout.len() < 200_000, "{} bytes", o.stdout.len());
+    assert_eq!(o.stdout.iter().filter(|b| **b == b'x').count(), 20_000);
 }
 
 #[test]

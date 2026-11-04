@@ -53,7 +53,12 @@ fn main() -> ExitCode {
             if json {
                 print_error(&e);
             } else {
-                stderr_line(format_args!("{} {e}", Ansi::stderr().sgr("1;31", "error:")));
+                // The message can quote deck content or a server's text.
+                stderr_line(format_args!(
+                    "{} {}",
+                    Ansi::stderr().sgr("1;31", "error:"),
+                    text::printable(&e.to_string())
+                ));
             }
             ExitCode::FAILURE
         }
