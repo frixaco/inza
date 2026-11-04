@@ -735,7 +735,18 @@ fn burying_settings_each_on_and_off() {
         qcard("x-new", "x", "d", Schedule::new(1)),
         qcard("x-review", "x", "d", review(today, 5, 5.0, 5)),
         qcard("x-interday", "x", "d", interday(today, today)),
-        qcard("x-intraday", "x", "d", intraday_sibling),
+        qcard("x-intraday", "x", "d", intraday_sibling.clone()),
+        // A 10-minute step answered just before the day boundary: due on a
+        // day, but a step shorter than one day.
+        qcard(
+            "x-crossing",
+            "x",
+            "d",
+            Schedule {
+                due: Due::Day { day: today },
+                ..intraday_sibling
+            },
+        ),
     ];
     let shown = |p: DeckPreset| {
         let q = queue(&one_deck(cards.clone(), p));
@@ -750,6 +761,7 @@ fn burying_settings_each_on_and_off() {
     };
     let all = vec![
         "x-answered",
+        "x-crossing",
         "x-interday",
         "x-intraday",
         "x-new",
@@ -783,14 +795,14 @@ fn burying_settings_each_on_and_off() {
         }),
         without("x-interday")
     );
-    // All on: intraday learning is never buried.
+    // All on: steps shorter than one day are never buried.
     let all_on = DeckPreset {
         bury_new: true,
         bury_reviews: true,
         bury_interday_learning: true,
         ..DeckPreset::default()
     };
-    assert_eq!(shown(all_on), ["x-answered", "x-intraday"]);
+    assert_eq!(shown(all_on), ["x-answered", "x-crossing", "x-intraday"]);
 }
 
 #[test]

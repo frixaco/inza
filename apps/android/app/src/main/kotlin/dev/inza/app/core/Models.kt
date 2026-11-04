@@ -79,6 +79,10 @@ data class StudyQueue(
     @SerialName("learn_ahead_secs") val learnAheadSecs: Int = 0,
 )
 
+/** `inza_core::StudyNext`: a queue and the card to show now from it. */
+@Serializable
+data class StudyNext(val queue: StudyQueue = StudyQueue(), val next: QueueEntry? = null)
+
 // ── Showing and answering ──────────────────────────────────────────────
 
 @Serializable

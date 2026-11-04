@@ -548,7 +548,10 @@ fn undo_own_takes_back_only_the_callers_change() {
     app.answer("me/u:a:", Grade::Good, 1_000, &all).unwrap();
     assert_eq!(app.own_undo_label().unwrap().as_deref(), Some("Answer"));
     // A fresh connection has nothing of its own to undo.
-    assert!(matches!(cli.undo_own(), Err(inza_core::Error::NothingToUndo)));
+    assert!(matches!(
+        cli.undo_own(),
+        Err(inza_core::Error::NothingToUndo)
+    ));
     assert_eq!(cli.own_undo_label().unwrap(), None);
 
     cli.suspend(&["me/u:b:".to_string()], true).unwrap();
@@ -571,7 +574,10 @@ fn undo_own_takes_back_only_the_callers_change() {
     assert_eq!(new(&mut app), 1);
     assert_eq!(app.undo_own().unwrap(), "Answer");
     assert_eq!(new(&mut app), 2);
-    assert!(matches!(app.undo_own(), Err(inza_core::Error::NothingToUndo)));
+    assert!(matches!(
+        app.undo_own(),
+        Err(inza_core::Error::NothingToUndo)
+    ));
 
     // The old API still undoes the newest undoable change of the database.
     cli.suspend(&["me/u:b:".to_string()], true).unwrap();
@@ -579,4 +585,45 @@ fn undo_own_takes_back_only_the_callers_change() {
     assert!(!cli.card("me/u:b:").unwrap().suspended);
     drop((app, cli));
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// An import and a review history delete cannot be undone: undo stops at
+/// them and never takes back an older change over them.
+#[test]
+fn undo_stops_at_an_import_and_a_history_delete() {
+    let (mut s, _clock) = new_store();
+    s.create_deck(Some("me/u"), "U").unwrap();
+    s.create_note("me/u", basic("a", "a", "x"), &Default::default())
+        .unwrap();
+    import(
+        &mut s,
+        &package(
+            "me/p",
+            "P",
+            "  - {id: n, type: prompt_response, prompt: P, answer: A}\n",
+        ),
+        &Default::default(),
+    );
+    assert_eq!(s.undo_label().unwrap(), None);
+    assert_eq!(s.own_undo_label().unwrap(), None);
+    let e = s.undo().unwrap_err().to_string();
+    assert!(
+        e.contains("Import") && e.contains("cannot be undone"),
+        "{e}"
+    );
+    assert!(s.undo_own().is_err());
+    // The note added before the import stays.
+    assert!(s.note("me/u:a").is_ok());
+
+    // A change after it undoes as usual, then undo stops again.
+    s.create_note("me/u", basic("b", "b", "x"), &Default::default())
+        .unwrap();
+    assert!(s.undo().is_ok());
+    assert!(s.undo().is_err());
+    assert!(s.note("me/u:a").is_ok());
+
+    answer(&mut s, "me/p:n:", Grade::Good);
+    s.delete_review_history(&["me/p:n:".to_string()]).unwrap();
+    let e = s.undo().unwrap_err().to_string();
+    assert!(e.contains("Delete review history"), "{e}");
 }

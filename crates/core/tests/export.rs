@@ -159,7 +159,10 @@ fn streamed_import_and_export_match_the_in_memory_ones() {
         s.apply_import(&p, &ImportChoices::default()).unwrap();
         for (k, bytes) in files.iter().filter(|(k, _)| k.starts_with("assets/")) {
             let a = s.asset_blob("t/m", k).unwrap().unwrap();
-            assert!(s.get_media(&a.sha256).unwrap().as_ref() == Some(bytes), "{k}");
+            assert!(
+                s.get_media(&a.sha256).unwrap().as_ref() == Some(bytes),
+                "{k}"
+            );
         }
         let want = s.export_files("t/m", &Default::default()).unwrap();
         let mut w = std::io::Cursor::new(Vec::new());
@@ -168,7 +171,10 @@ fn streamed_import_and_export_match_the_in_memory_ones() {
         let got = inza_core::deck::files_from_zip(w.get_ref()).unwrap();
         assert!(got == want);
         let out = dir.join(format!("out-{}", path.extension().is_some()));
-        assert_eq!(s.export_dir("t/m", &Default::default(), &out).unwrap(), want.len());
+        assert_eq!(
+            s.export_dir("t/m", &Default::default(), &out).unwrap(),
+            want.len()
+        );
         assert!(inza_core::deck::load_dir(&out).unwrap() == want);
     }
     let _ = std::fs::remove_dir_all(&dir);
@@ -235,7 +241,11 @@ fn an_old_media_table_moves_to_rowids() {
         let sql: String = s
             .device()
             .connection()
-            .query_row("SELECT sql FROM sqlite_schema WHERE name='core_media'", [], |r| r.get(0))
+            .query_row(
+                "SELECT sql FROM sqlite_schema WHERE name='core_media'",
+                [],
+                |r| r.get(0),
+            )
             .unwrap();
         assert!(!sql.contains("WITHOUT ROWID"), "{sql}");
     }

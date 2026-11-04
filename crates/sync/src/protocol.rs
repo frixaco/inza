@@ -502,7 +502,7 @@ fn opt_event_from(v: Value) -> Result<Option<EventId>> {
     }
 }
 
-pub fn record_value(r: &Record) -> Value {
+fn record_value(r: &Record) -> Value {
     Value::Array(vec![
         uint(r.status as u64),
         cbor::version_value(&r.version),
@@ -593,7 +593,7 @@ fn card_event_from(v: Value) -> Result<CardEvent> {
     })
 }
 
-pub fn bucket_value(b: &BucketContents) -> Value {
+fn bucket_value(b: &BucketContents) -> Value {
     MapW::new()
         .u(0, b.bucket as u64)
         .arr(
@@ -634,7 +634,7 @@ pub fn bucket_value(b: &BucketContents) -> Value {
         .build()
 }
 
-pub fn bucket_from(v: Value) -> Result<BucketContents> {
+fn bucket_from(v: Value) -> Result<BucketContents> {
     let mut m = MapR::new(v)?;
     let bucket = u8::try_from(m.u64(0)?).map_err(|_| decode_err("bucket"))?;
     let mut records = Vec::new();

@@ -344,6 +344,17 @@ fn manifest_rules() {
     );
     // §2: the reader tells the learner to update the app.
     assert!(p.message.contains("Update the app"));
+    assert_eq!(p.fix, None);
+    // Below 1 is a mistake in the file, not a newer format.
+    for v in ["0", "-1"] {
+        let p = assert_deck_one(
+            &format!("{DECK}format_version: {v}\n"),
+            ErrorCode::FormatVersionUnsupported,
+            Some("format_version"),
+        );
+        assert!(!p.message.contains("Update"), "{}", p.message);
+        assert_eq!(p.fix.as_deref(), Some("format_version: 1"));
+    }
     assert_deck_one(
         &format!("{DECK}format_version: \"1\"\n"),
         ErrorCode::FieldWrongType,
@@ -405,6 +416,7 @@ fn duplicate_note_ids_across_files() {
     assert_eq!(p.note_id.as_deref(), Some("x"));
     assert_eq!(p.line, Some(3));
     assert!(p.message.contains("notes/a.yaml, line 2"), "{}", p.message);
+    assert_eq!(p.fix.as_deref(), Some("id: x-2"));
 }
 
 #[test]
@@ -433,6 +445,7 @@ fn tags() {
         ErrorCode::TagDuplicate,
     );
     assert_eq!(p.field.as_deref(), Some("tags[2]"));
+    assert_eq!(p.fix.as_deref(), Some("tags: [a, b]"));
     assert_ok(&pr(
         "prompt: a\nanswer: b\ntags: [jlpt/n5, jlpt, JLPT, 日本語/文法]",
     ));
@@ -491,6 +504,9 @@ fn unsupported_values() {
     assert_one(&occ("hide: some\n", "rect"), ErrorCode::HideUnknown);
     let p = assert_one(&occ("", "circle"), ErrorCode::ShapeKindUnknown);
     assert_eq!(p.field.as_deref(), Some("masks[0].shapes[0].kind"));
+    assert_eq!(p.fix.as_deref(), Some("kind: ellipse"));
+    let p = assert_one(&occ("", "rectangle"), ErrorCode::ShapeKindUnknown);
+    assert_eq!(p.fix.as_deref(), Some("kind: rect"));
     assert_ok(&occ("hide: one\n", "ellipse"));
     assert_ok(&occ("hide: all\n", "rect"));
 }
@@ -517,6 +533,9 @@ fn html_elements() {
         p.fix.as_deref(),
         Some("<span style=\"color: red\">…</span>")
     );
+    // Without a color, the fix has none either.
+    let p = html_code("<font size=2>x</font>", ErrorCode::HtmlElementNotAllowed);
+    assert_eq!(p.fix.as_deref(), Some("<span>…</span>"));
     html_code(
         "<script>alert(1)</script>",
         ErrorCode::HtmlElementNotAllowed,
@@ -569,6 +588,12 @@ fn html_media_elements_are_media() {
         Some("media:\n  - kind: audio\n    src: assets/audio/word.mp3")
     );
     html_code("<video src=\"v.mp4\"></video>", ErrorCode::HtmlMediaElement);
+    // A <source> inside it is part of the same problem.
+    let p = html_code(
+        "<audio><source src=\"a.mp3\"></audio>",
+        ErrorCode::HtmlMediaElement,
+    );
+    assert!(p.fix.unwrap().contains("kind: audio"));
     // Embedded objects (§6) are media too (§7: SVG is always an image).
     html_code("<object data=x>", ErrorCode::HtmlMediaElement);
     html_code("<embed src=x>", ErrorCode::HtmlMediaElement);
@@ -777,7 +802,15 @@ fn mathml() {
         "<math><msubsup><mo>∫</mo><mn>0</mn><mn>1</mn></msubsup><mtable><mtr><mtd><mtext>t</mtext></mtd></mtr></mtable></math>",
     );
     let p = html_code("<mi>x</mi>", ErrorCode::HtmlMathmlOutsideMath);
-    assert_eq!(p.fix.as_deref(), Some("<math><mi></math>"));
+    assert_eq!(p.fix.as_deref(), Some("<math><mi>x</mi></math>"));
+    // The fix wraps the whole element, to its matching end tag.
+    let ps = problems(&pr(
+        "prompt: a\nanswer: |\n  <mrow><mrow><mi>a</mi></mrow><mn>1</mn></mrow>",
+    ));
+    assert_eq!(
+        ps[0].fix.as_deref(),
+        Some("<math><mrow><mrow><mi>a</mi></mrow><mn>1</mn></mrow></math>")
+    );
     html_code("<math><p>x</p></math>", ErrorCode::HtmlHtmlInsideMath);
     html_code(
         "<math><semantics><mi>x</mi></semantics></math>",
@@ -934,6 +967,9 @@ fn front_must_show_something() {
         ErrorCode::ContentNothingOnFront,
     );
     assert_eq!(p.field.as_deref(), Some("prompt"));
+    assert!(p.fix.is_some());
+    // A blank prompt without media is only blank text.
+    assert_one(&pr("prompt: ' '\nanswer: b"), ErrorCode::FieldBlankText);
     assert_one(
         &pr(&format!("prompt: a\nanswer: b\nreverse: {back_only}")),
         ErrorCode::ContentNothingOnFront,
@@ -1058,6 +1094,21 @@ fn asset_paths() {
     assert_one(&m("assets//a.mp3"), ErrorCode::AssetPathInvalid);
     let p = assert_one(&m("assets/missing.mp3"), ErrorCode::AssetMissing);
     assert_eq!(p.field.as_deref(), Some("media[0].src"));
+    // The fix keeps the folders of the path.
+    for (src, fix) in [
+        ("./assets/a.mp3", "assets/a.mp3"),
+        ("/assets/a.mp3", "assets/a.mp3"),
+        ("Assets/audio/a.mp3", "assets/audio/a.mp3"),
+        ("audio/a.mp3", "assets/audio/a.mp3"),
+        ("audio\\a.mp3", "assets/audio/a.mp3"),
+    ] {
+        let p = assert_one(&m(src), ErrorCode::AssetPathInvalid);
+        assert_eq!(
+            p.fix.as_deref(),
+            Some(format!("src: {fix}").as_str()),
+            "{src}"
+        );
+    }
     let p = assert_one(&m("assets/A.mp3"), ErrorCode::AssetMissing);
     assert_eq!(p.fix.as_deref(), Some("src: assets/a.mp3"));
     assert_ok(&m("assets/a.mp3"));
@@ -1134,6 +1185,7 @@ fn occlusion_masks() {
     ));
     let p = assert_one(&dup, ErrorCode::IdDuplicateMask);
     assert_eq!(p.field.as_deref(), Some("masks[1].id"));
+    assert_eq!(p.fix.as_deref(), Some("id: m-2"));
     let bad_id = note(&format!(
         "type: occlusion\nimage: {{src: assets/still.png, alt: x}}\nmasks:\n  - {{id: \"m:1\", answer: a, shapes: [{RECT}]}}"
     ));

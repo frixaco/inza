@@ -26,6 +26,14 @@ fn decks_create_edit_archive_restore_delete() {
     ));
     let generated = s.create_deck(None, "Generated").unwrap();
     assert!(generated.starts_with("local/"), "{generated}");
+    // A missing deck is named as a deck.
+    for e in [
+        s.archive_deck("me/x").unwrap_err(),
+        s.restore_deck("me/x").unwrap_err(),
+        s.delete_deck("me/x").unwrap_err(),
+    ] {
+        assert_eq!(e.to_string(), "not found: deck me/x");
+    }
 
     s.edit_deck(
         &a,
@@ -676,4 +684,34 @@ fn undo_puts_back_every_record_of_an_operation() {
         assert_eq!(s.device().check_local_view().unwrap(), None, "{label}");
         assert_eq!(s.check_study_index().unwrap(), None, "{label}");
     }
+}
+
+/// A media file is stored streamed from its file and checked against what
+/// the first read found: a file that changed in between stores nothing.
+#[test]
+fn an_asset_streams_from_its_file() {
+    let (mut s, _clock) = new_store();
+    let dir = std::env::temp_dir().join(format!("inza-asset-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut png = b"\x89PNG\r\n\x1a\n\0\0\0\x0dIHDR".to_vec();
+    png.extend(30u32.to_be_bytes());
+    png.extend(20u32.to_be_bytes());
+    png.extend([8, 6, 0, 0, 0, 0, 0, 0, 0]);
+    png.extend(vec![7u8; 200_000]);
+    let path = dir.join("a.png");
+    std::fs::write(&path, &png).unwrap();
+    let a = inza_core::deck::PackageAsset::from_file(&path).unwrap();
+    let r = s.add_asset(&a).unwrap();
+    assert_eq!((r.width, r.height), (Some(30), Some(20)));
+    assert_eq!(s.get_media(&r.sha256).unwrap().unwrap(), png);
+
+    let path = dir.join("b.mp3");
+    std::fs::write(&path, [1u8; 100]).unwrap();
+    let b = inza_core::deck::PackageAsset::from_file(&path).unwrap();
+    std::fs::write(&path, [2u8; 100]).unwrap();
+    assert!(s.add_asset(&b).is_err());
+    let changed = inza_core::codec::hex(&inza_core::sync::types::sha256(&[2u8; 100]));
+    assert!(!s.has_media(&b.info.sha256).unwrap());
+    assert!(!s.has_media(&changed).unwrap());
+    let _ = std::fs::remove_dir_all(&dir);
 }

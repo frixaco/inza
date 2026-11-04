@@ -234,7 +234,8 @@ fn answer_durations_are_clamped() {
     let f = Default::default();
     s.answer("me/d:a:", Grade::Good, -5i32 as u32, &f).unwrap();
     s.answer("me/d:b:", Grade::Good, 2_500, &f).unwrap();
-    s.answer("me/d:c:", Grade::Good, 30 * 3600 * 1000, &f).unwrap();
+    s.answer("me/d:c:", Grade::Good, 30 * 3600 * 1000, &f)
+        .unwrap();
     let st = s.stats(&deck_filter("me/d"), 7).unwrap();
     assert_eq!(st.time_today_ms, 2_500 + 24 * 3600 * 1000);
 }

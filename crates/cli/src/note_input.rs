@@ -117,9 +117,12 @@ impl Source {
                     path.display()
                 )));
             }
-            match std::fs::File::open(&path) {
-                Ok(f) => {
-                    out.insert(src, s.add_asset(&read_capped(f, &path)?)?);
+            match deck::PackageAsset::from_file(&path) {
+                Ok(a) => {
+                    out.insert(src, s.add_asset(&a)?);
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::FileTooLarge => {
+                    return Err(too_large(&path));
                 }
                 Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
                     if s.asset_blob(deck_id, &src)?.is_none() {
@@ -136,7 +139,7 @@ impl Source {
     }
 }
 
-/// The bytes of a note or media file, at most the size of a package file:
+/// The bytes of a note file, at most the size of a package file:
 /// `/dev/zero` or an endless pipe never fills the memory.
 fn read_capped(r: impl Read, path: &Path) -> Result<Vec<u8>> {
     let mut bytes = Vec::new();
@@ -144,13 +147,17 @@ fn read_capped(r: impl Read, path: &Path) -> Result<Vec<u8>> {
         .read_to_end(&mut bytes)
         .map_err(|e| Error::io(path, e))?;
     if bytes.len() as u64 > MAX_FILE_BYTES {
-        return Err(Error::usage(format!(
-            "{} is larger than {} MiB",
-            path.display(),
-            MAX_FILE_BYTES >> 20
-        )));
+        return Err(too_large(path));
     }
     Ok(bytes)
+}
+
+fn too_large(path: &Path) -> Error {
+    Error::usage(format!(
+        "{} is larger than {} MiB",
+        path.display(),
+        MAX_FILE_BYTES >> 20
+    ))
 }
 
 fn text(bytes: Vec<u8>, path: &Path) -> Result<String> {

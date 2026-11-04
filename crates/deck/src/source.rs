@@ -219,9 +219,11 @@ impl AssetSource {
             #[cfg(not(target_arch = "wasm32"))]
             AssetSource::File(p) => stream(crate::fs::open_regular(p)?, sink),
             #[cfg(not(target_arch = "wasm32"))]
-            AssetSource::ZipFile { archive, index } => {
-                zip_entry(io::BufReader::new(std::fs::File::open(archive)?), *index, sink)
-            }
+            AssetSource::ZipFile { archive, index } => zip_entry(
+                io::BufReader::new(std::fs::File::open(archive)?),
+                *index,
+                sink,
+            ),
         }
     }
 }
@@ -239,6 +241,28 @@ impl PackageAsset {
             info: AssetInfo::of(&bytes),
             source: AssetSource::Bytes(Arc::new(bytes)),
         }
+    }
+
+    /// A file as an asset: its info from one streamed read, its bytes left
+    /// in the file. A link is resolved to its target. A file larger than
+    /// [`MAX_FILE_BYTES`](crate::MAX_FILE_BYTES) fails with
+    /// [`io::ErrorKind::FileTooLarge`].
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn from_file(path: &std::path::Path) -> io::Result<PackageAsset> {
+        let path = std::fs::canonicalize(path)?;
+        let file = crate::fs::open_regular(&path)?;
+        let mut info = InfoBuilder::new();
+        stream(file.take(crate::MAX_FILE_BYTES + 1), &mut |chunk| {
+            info.update(chunk);
+            Ok(())
+        })?;
+        if info.size() > crate::MAX_FILE_BYTES {
+            return Err(io::ErrorKind::FileTooLarge.into());
+        }
+        Ok(PackageAsset {
+            info: info.finish(),
+            source: AssetSource::File(path),
+        })
     }
 
     /// Streams the asset to `sink`. Fails with `InvalidData` when the
@@ -337,7 +361,11 @@ mod tests {
             b"<".to_vec(),
             b"RIFF".to_vec(),
         ];
-        for prefix in [&b"   \n\t "[..], "\u{feff}".as_bytes(), "\u{3000}\u{a0}".as_bytes()] {
+        for prefix in [
+            &b"   \n\t "[..],
+            "\u{feff}".as_bytes(),
+            "\u{3000}\u{a0}".as_bytes(),
+        ] {
             let mut f = prefix.to_vec();
             f.extend_from_slice(svg);
             files.push(f);
@@ -355,7 +383,12 @@ mod tests {
                 for c in f.chunks(chunk) {
                     b.update(c);
                 }
-                assert_eq!(b.finish(), want, "{:?} in chunks of {chunk}", &f[..f.len().min(16)]);
+                assert_eq!(
+                    b.finish(),
+                    want,
+                    "{:?} in chunks of {chunk}",
+                    &f[..f.len().min(16)]
+                );
             }
         }
     }

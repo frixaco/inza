@@ -10,7 +10,7 @@ pub enum SchedError {
     /// A timestamp or day number is outside the supported range.
     TimeOutOfRange,
     /// FSRS parameters are invalid (wrong length or not finite).
-    InvalidParameters,
+    InvalidParameters { reason: String },
     /// Desired retention is not in `0.7..=0.99`.
     InvalidDesiredRetention { value: f32 },
     /// A study option is out of its range.
@@ -35,7 +35,10 @@ impl fmt::Display for SchedError {
                 write!(f, "day start hour must be 0 to 23, got {hour}")
             }
             Self::TimeOutOfRange => write!(f, "time is out of the supported range"),
-            Self::InvalidParameters => write!(f, "invalid FSRS parameters"),
+            Self::InvalidParameters { reason } => write!(
+                f,
+                "invalid FSRS parameters ({reason}); leave them empty for the defaults, or run the optimizer"
+            ),
             Self::InvalidDesiredRetention { value } => {
                 write!(f, "desired retention must be 0.70 to 0.99, got {value}")
             }

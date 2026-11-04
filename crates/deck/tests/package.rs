@@ -381,7 +381,7 @@ fn zip_cannot_unpack_past_the_size_limits() {
     let zip = files_to_zip(&files);
     assert!(zip.len() < 1 << 20);
     let r = files_from_zip(&zip).unwrap_err();
-    assert_eq!(r.problems[0].code, ErrorCode::PackageZipInvalid);
+    assert_eq!(r.problems[0].code, ErrorCode::PackageTooLarge);
     assert_eq!(
         r.problems[0].file.as_deref(),
         Some("assets/audio/zeros.mp3")
@@ -571,6 +571,16 @@ fn validate_package_checks_models_built_in_code() {
         ],
         "{r}"
     );
+
+    // Two notes without an ID: each is invalid, not a duplicate.
+    p.note_files[0].notes[0].id = String::new();
+    p.note_files[0].notes[1].id = String::new();
+    let codes: Vec<ErrorCode> = validate_package(&p)
+        .problems
+        .iter()
+        .map(|p| p.code)
+        .collect();
+    assert!(!codes.contains(&ErrorCode::IdDuplicateNote), "{codes:?}");
 }
 
 #[test]
@@ -912,8 +922,11 @@ fn scans_agree(name: &str, files: &Files) {
                 let mut model = p.clone();
                 model.assets.clear();
                 assert_eq!(s.package, model, "{name} {kind}");
-                let infos: Vec<(&String, AssetInfo)> =
-                    p.assets.iter().map(|(k, v)| (k, AssetInfo::of(v))).collect();
+                let infos: Vec<(&String, AssetInfo)> = p
+                    .assets
+                    .iter()
+                    .map(|(k, v)| (k, AssetInfo::of(v)))
+                    .collect();
                 let got: Vec<(&String, AssetInfo)> =
                     s.assets.iter().map(|(k, a)| (k, a.info.clone())).collect();
                 assert_eq!(got, infos, "{name} {kind}");
@@ -957,10 +970,9 @@ fn scans_read_what_the_in_memory_read_reads() {
     // Problems: an animated occlusion image; an asset in the wrong case.
     let img = "assets/images/shapes.png".to_string();
     assert!(starter.contains_key(&img));
-    let anim = std::fs::read(
-        Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/assets/anim.gif"),
-    )
-    .unwrap();
+    let anim =
+        std::fs::read(Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/assets/anim.gif"))
+            .unwrap();
     let mut bad = starter.clone();
     bad.insert(img.clone(), anim);
     scans_agree("animated", &bad);
@@ -1006,7 +1018,13 @@ fn a_folder_scan_reads_only_safe_files_within_the_limits() {
     write_dir(&pkg, &starter_deck("me/f", "F")).unwrap();
     let only = |r: Report, file: &str| {
         assert_eq!(r.problems.len(), 1, "{r}");
-        assert_eq!(r.problems[0].code, ErrorCode::PackageUnreadable);
+        assert!(
+            matches!(
+                r.problems[0].code,
+                ErrorCode::PackageUnreadable | ErrorCode::PackageTooLarge
+            ),
+            "{r}"
+        );
         assert_eq!(r.problems[0].file.as_deref(), Some(file), "{r}");
         r.problems[0].message.clone()
     };
@@ -1030,7 +1048,12 @@ fn a_folder_scan_reads_only_safe_files_within_the_limits() {
         .unwrap()
         .path();
     std::os::unix::fs::symlink(&first, pkg.join("assets/link.png")).unwrap();
-    assert!(scan_path(&pkg).unwrap().assets.contains_key("assets/link.png"));
+    assert!(
+        scan_path(&pkg)
+            .unwrap()
+            .assets
+            .contains_key("assets/link.png")
+    );
     std::fs::remove_file(pkg.join("assets/link.png")).unwrap();
     // A FIFO does not block the scan.
     let fifo = pkg.join("assets/f.mp3");

@@ -76,12 +76,6 @@ pub fn prepare_files(files: deck::Files) -> Result<PreparedImport> {
     Ok(prepared(deck::scan_files(files)?))
 }
 
-/// Prepare from a ZIP file in memory. The bytes are copied;
-/// [`prepare_zip_bytes`] takes them.
-pub fn prepare_zip(bytes: &[u8]) -> Result<PreparedImport> {
-    prepare_zip_bytes(bytes.to_vec())
-}
-
 /// Prepare from a ZIP file in memory that it takes. Assets stay compressed
 /// in it until [`Store::apply_import`] streams them into the store.
 pub fn prepare_zip_bytes(bytes: Vec<u8>) -> Result<PreparedImport> {
@@ -471,7 +465,9 @@ impl Store {
                 self.store_asset(path, a)?;
             }
         }
-        self.commit(bodies, true)?;
+        if !self.commit(bodies, true)?.is_empty() {
+            self.push_undo_stop("Import")?;
+        }
         Ok(ImportReport {
             deck_id: preview.target.deck_id.clone(),
             preview,
@@ -629,11 +625,7 @@ impl Store {
         for i in 0..4 {
             let learner_changed = basev.as_ref().is_none_or(|b| b[i] != stored[i]);
             let package_changed = basev.as_ref().is_some_and(|b| b[i] != pkg[i]);
-            if package_changed
-                && !learner_changed
-                && stored[i] != pkg[i]
-                && !(i == 0 && pkg[0].is_none())
-            {
+            if package_changed && !learner_changed && stored[i] != pkg[i] {
                 changes.push((ids[i], codec::enc_opt(pkg[i].as_ref())));
                 taken.push(names[i].to_string());
             }
@@ -834,10 +826,10 @@ impl Store {
                     for (path, a) in &assets {
                         assets_after.insert(path.clone(), a.sha256.clone());
                     }
+                    // `personal` belongs to the learner (DECK §11): the
+                    // package fills it only when the note has none.
                     let mut content = model::note_content_fields(&p.note);
-                    if p.note.personal.is_none()
-                        && let Some(v) = s.rec.value(nf::PERSONAL)
-                    {
+                    if let Some(v) = s.rec.value(nf::PERSONAL).filter(|v| !codec::is_null(v)) {
                         content.insert(nf::PERSONAL, v.to_vec());
                     }
                     let mut changes = model::content_changes(&s.rec, &content);
@@ -892,20 +884,16 @@ impl Store {
             if pkg_ids.contains(nid.as_str()) || s.rec.status == Status::Deleted {
                 continue;
             }
-            let keep_assets = |after: &mut BTreeMap<String, String>| {
-                for (p, a) in model::decode_assets(s.rec.value(nf::ASSETS)) {
-                    after.insert(p, a.sha256);
-                }
-            };
+            // Archived notes reference their assets too (SYNC §10).
+            for (p, a) in model::decode_assets(s.rec.value(nf::ASSETS)) {
+                assets_after.insert(p, a.sha256);
+            }
             if renamed_old.contains(nid) {
                 continue;
             }
             let has_base = s.rec.value(nf::BASE).is_some_and(|v| !codec::is_null(v));
             if !has_base || s.rec.status != Status::Live {
                 // Created by the learner, or already archived: no change.
-                if s.rec.status == Status::Live {
-                    keep_assets(&mut assets_after);
-                }
                 continue;
             }
             let remembered = dec_opt::<bool>(s.rec.value(nf::KEEP))?.unwrap_or(false);
@@ -927,7 +915,6 @@ impl Store {
             let nkey = schema::note_key(&deck_id, nid);
             match choice {
                 MissingChoice::Keep => {
-                    keep_assets(&mut assets_after);
                     if !remembered {
                         bodies.extend(self.edit_body(&nkey, vec![(nf::KEEP, enc(&true))])?);
                     }
@@ -967,7 +954,10 @@ impl Store {
         }
         for (path, sha) in &assets_before {
             if !assets_after.contains_key(path) {
-                let size = self.get_media(sha)?.map_or(0, |b| b.len() as u64);
+                let size = codec::unhex(sha)
+                    .and_then(|h| self.media_size(&h).transpose())
+                    .transpose()?
+                    .unwrap_or(0);
                 pv.assets.removed.push(AssetChange {
                     path: path.clone(),
                     size,
@@ -1228,7 +1218,7 @@ impl Store {
         }
         // Tags: per-tag merge, never a conflict.
         let pkg_tags = tags_set(&p.note.tags);
-        let want_tags: BTreeSet<String> = if whole && !take_package_whole {
+        let want_tags: BTreeSet<String> = if whole && !take_package_whole && base.is_none() {
             rec.tags.clone()
         } else if base.is_none() {
             pkg_tags.clone()
@@ -1256,13 +1246,13 @@ impl Store {
         }
         let assets = import_assets(&merged_note, prepared, &existing_assets);
         let mut changes = model::content_changes(rec, &merged);
+        let content_changed = !changes.is_empty();
         let mut book = base_fields(p);
         book.retain(|(f, v)| rec.value(*f) != Some(v.as_slice()));
         changes.extend(book);
         if assets != existing_assets {
             changes.push((nf::ASSETS, model::encode_assets(&assets)));
         }
-        let content_changed = !model::content_changes(rec, &merged).is_empty();
         if rec.status != Status::Live {
             out.push(inza_sync::builder::restore(&nkey, rec));
         }

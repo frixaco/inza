@@ -160,10 +160,6 @@ impl<'a> Tracked<'a> {
         &mut *self.st
     }
 
-    pub fn hooks(&self) -> &Hooks {
-        self.hooks
-    }
-
     fn card_type(&self) -> RecordType {
         self.hooks.schema.card_type
     }
@@ -774,10 +770,6 @@ impl MemState {
             m.put_card_state(c, Some(s))?;
         }
         Ok(m)
-    }
-
-    pub fn record_count(&self) -> usize {
-        self.records.len()
     }
 }
 

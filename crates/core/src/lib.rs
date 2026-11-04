@@ -61,7 +61,7 @@ pub use model::{
 };
 pub use ops::{CardChanges, DeckEdit, NotePage, NoteQuery};
 pub use store::Store;
-pub use study::{AnswerResult, DeckCounts, ShownCard, StudyFilter, compare_typed};
+pub use study::{AnswerResult, DeckCounts, ShownCard, StudyFilter, StudyNext, compare_typed};
 
 pub use inza_deck as deck;
 pub use inza_render as render;

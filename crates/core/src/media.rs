@@ -440,7 +440,10 @@ impl MediaSync {
             let n = downloads.len().min(BATCH);
             self.batch = downloads.drain(..n).collect();
             self.state = State::Urls;
-            return Ok(vec![post("/v1/media/urls", &UrlsRequest(self.batch.clone()))]);
+            return Ok(vec![post(
+                "/v1/media/urls",
+                &UrlsRequest(self.batch.clone()),
+            )]);
         }
     }
 

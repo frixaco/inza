@@ -61,18 +61,6 @@ impl Validator for AllowAll {
     }
 }
 
-/// A validator from a closure.
-pub struct FnValidator<F>(pub F);
-
-impl<F> Validator for FnValidator<F>
-where
-    F: Fn(&Event, &mut dyn StateRead) -> Result<(), String> + Send + Sync,
-{
-    fn validate(&self, event: &Event, state: &mut dyn StateRead) -> Result<(), String> {
-        (self.0)(event, state)
-    }
-}
-
 /// Test validator: rejects any field value (in creates, edits, and conflict
 /// resolutions) that is equal to one of `bad`.
 #[derive(Clone, Debug, Default)]
@@ -95,20 +83,6 @@ impl Validator for RejectValues {
                 fields.iter().try_for_each(|c| check(&c.value))
             }
             _ => Ok(()),
-        }
-    }
-}
-
-/// Test validator: rejects every event of the given kinds.
-#[derive(Clone, Debug, Default)]
-pub struct RejectKinds(pub Vec<crate::event::Kind>);
-
-impl Validator for RejectKinds {
-    fn validate(&self, event: &Event, _: &mut dyn StateRead) -> Result<(), String> {
-        if self.0.contains(&event.kind()) {
-            Err(format!("{:?} not allowed", event.kind()))
-        } else {
-            Ok(())
         }
     }
 }
