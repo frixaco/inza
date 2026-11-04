@@ -14,7 +14,8 @@ use crate::outcome::{ConflictInfo, ConflictKind, Outcome, parse_conflict};
 use crate::record::{CardEventKind, Field, Record};
 use crate::state::{StateRead, StateStore, resolve_card};
 use crate::types::{
-    CONFLICT_TYPE, FSRS_PARAMS_TYPE, FieldId, RESERVED_TYPES_START, RecordKey, Status, Version,
+    CONFLICT_TYPE, DeviceId, FSRS_PARAMS_TYPE, FieldId, RESERVED_TYPES_START, RecordKey, Status,
+    Version,
 };
 
 /// The clock guard limit: 5 minutes (§7).
@@ -120,10 +121,15 @@ fn must_exist(st: &mut dyn StateRead, key: &RecordKey) -> Result<Result<Record, 
 }
 
 /// Structural validation done by the sync crate before the [`Validator`]
-/// hook (§9.5). `Ok(Err(reason))` rejects the event.
+/// hook (§9.5). `Ok(Err(reason))` rejects the event. `retired`: device IDs
+/// that the sender held before (§9.4); its reviews under them are its own.
 ///
 /// [`Validator`]: crate::hooks::Validator
-pub fn structural(st: &mut dyn StateRead, ev: &Event) -> Result<Result<(), String>> {
+pub fn structural(
+    st: &mut dyn StateRead,
+    ev: &Event,
+    retired: &BTreeSet<DeviceId>,
+) -> Result<Result<(), String>> {
     macro_rules! tryr {
         ($e:expr) => {
             match $e {
@@ -183,7 +189,7 @@ pub fn structural(st: &mut dyn StateRead, ev: &Event) -> Result<Result<(), Strin
         }
         Body::ReviewUndo { review } => match st.card_event(review)? {
             Some(e) if e.kind == CardEventKind::Review => {
-                if review.device != ev.id.device {
+                if review.device != ev.id.device && !retired.contains(&review.device) {
                     return Ok(Err("a device can undo only its own reviews".into()));
                 }
             }
@@ -206,12 +212,14 @@ pub fn structural(st: &mut dyn StateRead, ev: &Event) -> Result<Result<(), Strin
 
 /// Computes the server outcome of an event against the current server
 /// state (§6.1, §6.3, §7). `size` is the encoded size of the event.
+/// `retired`: as for [`structural`].
 pub fn decide(
     st: &mut dyn StateStore,
     hooks: &Hooks,
     ev: &Event,
     size: usize,
     server_time: i64,
+    retired: &BTreeSet<DeviceId>,
 ) -> Result<Outcome> {
     let mut out = Outcome::applied();
     if ev.device_time > server_time.saturating_add(CLOCK_GUARD_MS) {
@@ -238,7 +246,7 @@ pub fn decide(
     if size > MAX_EVENT_BYTES {
         return Ok(reject(out, "event too large".into()));
     }
-    if let Err(r) = structural(st, ev)? {
+    if let Err(r) = structural(st, ev, retired)? {
         return Ok(reject(out, r));
     }
     // Without a type base the whole-record rule of §6.1 cannot apply, and

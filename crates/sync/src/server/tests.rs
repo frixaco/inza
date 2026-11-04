@@ -2401,3 +2401,73 @@ fn rate_limit_refills_and_keeps_accounts_apart() {
     assert!(l.check(&a, T0 - 1000).is_err());
     assert!(RateLimiter::new(0.0, 0.0).check(&a, T0).is_ok());
 }
+
+/// §7, §9.4: a review acked under the old device ID and an unsent
+/// `review_undo`, then a clash. The undo gets the new ID but still names
+/// the review by the old one, which the device retired; the server accepts
+/// it as the device's own review.
+#[test]
+fn undo_of_a_review_acked_under_a_retired_id_is_accepted() {
+    let mut s = server();
+    let mut a = device(1);
+    create(&mut a);
+    let card: RecordId = "c1".into();
+    let r = a
+        .commit(
+            vec![Body::Review {
+                card: card.clone(),
+                grade: 3,
+                duration_ms: 1,
+                state_before: vec![],
+                state_after: b"s".to_vec(),
+            }],
+            false,
+        )
+        .unwrap()[0];
+    sync(&mut a, &mut s);
+    let mut b = copy_device(&mut a, 7);
+    b.commit(vec![Body::ReviewUndo { review: r }], false)
+        .unwrap();
+    // a takes b's next device_seq on the server first.
+    edit(&mut a, 1, b"from a");
+    sync(&mut a, &mut s);
+    let mut t = DirectTransport {
+        server: &mut s,
+        account: acct(),
+        now: T0,
+    };
+    let rep = b.sync(&mut t).unwrap();
+    assert!(rep.done, "{rep:?}");
+    assert_eq!(rep.reidentified, 1, "{rep:?}");
+    sync(&mut a, &mut s);
+    for (name, d) in [("a", &a), ("b", &b)] {
+        assert!(
+            d.rejections().unwrap().is_empty(),
+            "{name}: {:?}",
+            d.rejections()
+        );
+        assert_eq!(d.card_state(&card).unwrap(), None, "{name}: undone");
+    }
+    assert_eq!(a.confirmed_digest().unwrap(), b.confirmed_digest().unwrap());
+    // A device that never held the old ID still cannot undo the review.
+    let mut c = device(9);
+    sync(&mut c, &mut s);
+    let r2 = a
+        .commit(
+            vec![Body::Review {
+                card: card.clone(),
+                grade: 3,
+                duration_ms: 1,
+                state_before: vec![],
+                state_after: b"t".to_vec(),
+            }],
+            false,
+        )
+        .unwrap()[0];
+    sync(&mut a, &mut s);
+    sync(&mut c, &mut s);
+    c.commit(vec![Body::ReviewUndo { review: r2 }], false)
+        .unwrap();
+    sync(&mut c, &mut s);
+    assert_eq!(c.rejections().unwrap().len(), 1);
+}
