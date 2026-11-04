@@ -307,3 +307,39 @@ test('the card follows the design system (B.2): deck and note in the bar; answer
   expect(await size('私はアンです。')).toBe('26px')
   expect(await size('I am Ann.')).toBe('14px')
 })
+
+test('user study settings: typed answers off, and a new-card limit across decks', async ({ browser }) => {
+  const { page } = await device(browser)
+  await importFolder(page, writeDeck({
+    'deck.yaml': manifest('e2e/typedoff', 'Typed off'),
+    'notes/a.yaml': `notes:
+  - {id: cafe, type: prompt_response, prompt: coffee shop, answer: café, typed: café}
+  - {id: haus, type: prompt_response, prompt: house, answer: das Haus}
+`,
+  }))
+  await page.goto('/settings')
+  const typed = page.getByRole('switch', { name: 'Typed answers' })
+  await expect(typed).toHaveAttribute('aria-checked', 'true')
+  await typed.click()
+  await expect(typed).toHaveAttribute('aria-checked', 'false')
+  await page.getByLabel('New cards, all decks').fill('1')
+  await page.getByLabel('New cards, all decks').blur()
+  await page.goto('/settings')
+  await expect(page.getByLabel('New cards, all decks')).toHaveValue('1')
+
+  await page.goto('/')
+  expect(await deckCounts(page, 'Typed off')).toEqual([1, 0, 0])
+  await page.goto('/study')
+  await expect(front(page)).toHaveText('coffee shop')
+  await expect(page.getByLabel('Type the answer')).toHaveCount(0)
+  await page.keyboard.press('Space')
+  await expect(page.locator('.card .cf-back')).toHaveText('café')
+  await expect(page.locator('.card .typed-result')).toHaveCount(0)
+
+  // Empty: no limit.
+  await page.goto('/settings')
+  await page.getByLabel('New cards, all decks').fill('')
+  await page.getByLabel('New cards, all decks').blur()
+  await page.goto('/')
+  await expect.poll(() => deckCounts(page, 'Typed off')).toEqual([2, 0, 0])
+})
