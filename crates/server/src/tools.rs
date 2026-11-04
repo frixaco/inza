@@ -444,13 +444,21 @@ fn asset_refs(files: &BTreeMap<String, Vec<u8>>) -> Assets {
         .collect()
 }
 
-/// Package files from `zip_base64` or `files`.
-fn package_files(a: &Value) -> OpResult<deck::Files> {
+/// A package as a call passes it.
+enum PackageArg {
+    /// `zip_base64`, decoded.
+    Zip(Vec<u8>),
+    /// `files`.
+    Files(deck::Files),
+}
+
+/// The package of a call: `zip_base64` or `files`.
+fn package_arg(a: &Value) -> OpResult<PackageArg> {
     if let Some(z) = a.get("zip_base64").and_then(Value::as_str) {
         let bytes = B64
             .decode(z.trim())
             .map_err(|e| invalid(format!("zip_base64: {e}")))?;
-        return deck::files_from_zip(&bytes).map_err(|r| OpError::Core(inza_core::Error::Deck(r)));
+        return Ok(PackageArg::Zip(bytes));
     }
     let Some(m) = a.get("files").and_then(Value::as_object) else {
         return Err(invalid("pass the package as `zip_base64` or `files`"));
@@ -469,7 +477,34 @@ fn package_files(a: &Value) -> OpResult<deck::Files> {
         };
         files.insert(p.clone(), bytes);
     }
-    Ok(files)
+    Ok(PackageArg::Files(files))
+}
+
+/// The bytes that the entries of a ZIP unpack to, read through and not
+/// held. `None`: more than `max`. A ZIP or entry that cannot be read counts
+/// what was read of it; the import then reports it as the validator does.
+fn unpacked_size(zip: &[u8], max: u64) -> Option<u64> {
+    use std::io::Read;
+    let Ok(mut archive) = zip::ZipArchive::new(std::io::Cursor::new(zip)) else {
+        return Some(0);
+    };
+    let mut total = 0u64;
+    let mut buf = vec![0u8; 64 * 1024];
+    for i in 0..archive.len() {
+        let Ok(entry) = archive.by_index(i) else {
+            continue;
+        };
+        let mut r = entry.take(max - total + 1);
+        while let Ok(n) = r.read(&mut buf)
+            && n > 0
+        {
+            total += n as u64;
+        }
+        if total > max {
+            return None;
+        }
+    }
+    Some(total)
 }
 
 /// Applies a flat or nested patch to a settings object: each key replaces
@@ -1025,9 +1060,31 @@ fn write_sync(s: &mut Store, name: &str, a: &Value) -> OpResult<Value> {
     }
 }
 
+/// `import_package`. A ZIP unpacks to at most the server's unpacked
+/// package budget ([`AppState::unpacked`](crate::app::AppState)), and holds
+/// its unpacked size of the budget until the import ends: the body limit
+/// and its budget count the compressed body, and a body of a few KiB can
+/// unpack to the deck format's 1 GiB.
 async fn import(ops: &CoreOps, account: &AccountId, source: Source, a: Value) -> OpResult<Value> {
-    let files = package_files(&a)?;
-    let prepared = inza_core::import::prepare(&files)?;
+    let package = package_arg(&a)?;
+    let budget = ops.state().unpacked();
+    let unpacked = match &package {
+        PackageArg::Zip(z) => unpacked_size(z, budget.bytes() as u64).ok_or_else(|| {
+            OpError::TooLarge(format!(
+                "the package unpacks to more than {} MiB, the most that this server imports at once; import it with the app or the CLI, or split the deck",
+                budget.bytes() / crate::api::MIB
+            ))
+        })?,
+        PackageArg::Files(_) => 0,
+    };
+    let _share = budget.share(unpacked as usize).await;
+    let prepared = crate::ops::blocking(move || {
+        Ok(match package {
+            PackageArg::Zip(z) => inza_core::import::prepare_zip_bytes(z)?,
+            PackageArg::Files(f) => inza_core::import::prepare_files(f)?,
+        })
+    })
+    .await?;
     let choices: ImportChoices = match a.get("choices") {
         None | Some(Value::Null) => ImportChoices::default(),
         Some(c) => {
@@ -1040,18 +1097,22 @@ async fn import(ops: &CoreOps, account: &AccountId, source: Source, a: Value) ->
             .await?;
         return Ok(json!({"preview": v}));
     }
-    let mut blobs = Vec::with_capacity(prepared.assets.len());
-    for x in prepared.assets.values() {
-        let mut bytes = Vec::with_capacity(x.size as usize);
-        if let Some(src) = &x.source {
-            src.read(&mut |chunk| {
-                bytes.extend_from_slice(chunk);
-                Ok(())
-            })
-            .map_err(|e| invalid(format!("asset {}: {e}", x.sha256)))?;
+    let (prepared, blobs) = crate::ops::blocking(move || {
+        let mut blobs = Vec::with_capacity(prepared.assets.len());
+        for x in prepared.assets.values() {
+            let mut bytes = Vec::with_capacity(x.size as usize);
+            if let Some(src) = &x.source {
+                src.read(&mut |chunk| {
+                    bytes.extend_from_slice(chunk);
+                    Ok(())
+                })
+                .map_err(|e| invalid(format!("asset {}: {e}", x.sha256)))?;
+            }
+            blobs.push(bytes);
         }
-        blobs.push(bytes);
-    }
+        Ok((prepared, blobs))
+    })
+    .await?;
     ops.put_blobs(account, blobs).await?;
     ops.write(account, source, "import_package", move |s| {
         Ok(s.apply_import(&prepared, &choices)?)

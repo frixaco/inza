@@ -201,6 +201,8 @@ pub enum OpError {
     Core(CoreError),
     /// Bad arguments.
     Invalid(String),
+    /// Arguments over a size limit of the server: HTTP 413.
+    TooLarge(String),
     /// The server rejected the events (§9.5), with the reasons.
     Rejected(Vec<String>),
     /// Another call took over this call's idempotency claim while it ran;
@@ -253,6 +255,7 @@ impl OpError {
                 v
             }
             OpError::Invalid(m) => json!({"kind": "invalid", "message": m}),
+            OpError::TooLarge(m) => json!({"kind": "too_large", "message": m}),
             OpError::Rejected(r) => {
                 json!({"kind": "rejected", "message": format!("the server rejected the change: {}", r.join("; ")), "reasons": r})
             }
@@ -277,6 +280,7 @@ impl OpError {
             )
             | OpError::Invalid(_) => StatusCode::UNPROCESSABLE_ENTITY,
             OpError::Rejected(_) | OpError::ClaimLost => StatusCode::CONFLICT,
+            OpError::TooLarge(_) => StatusCode::PAYLOAD_TOO_LARGE,
             OpError::Server(ServerError::TooManyRequests { .. }) => StatusCode::TOO_MANY_REQUESTS,
             _ => StatusCode::INTERNAL_SERVER_ERROR,
         }
@@ -334,7 +338,7 @@ pub struct CoreOps {
 }
 
 /// Runs blocking work (SQLite, FSRS) off the async threads.
-async fn blocking<T: Send + 'static>(
+pub(crate) async fn blocking<T: Send + 'static>(
     f: impl FnOnce() -> OpResult<T> + Send + 'static,
 ) -> OpResult<T> {
     tokio::task::spawn_blocking(f)

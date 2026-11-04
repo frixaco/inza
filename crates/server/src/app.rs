@@ -88,6 +88,11 @@ struct Inner {
     live_reads: tokio::sync::Semaphore,
     /// MiB of large API and MCP bodies being handled ([`api::large_bodies`]).
     large_bodies: Arc<api::BodyBudget>,
+    /// MiB that ZIP packages unpack to while they are imported
+    /// ([`crate::tools`], `import_package`). Of the same size as
+    /// `large_bodies`, but apart: a request that holds a share of that one
+    /// takes a share of this one, so one budget for both could deadlock.
+    unpacked: api::BodyBudget,
 }
 
 impl FromRef<AppState> for AuthContext {
@@ -129,6 +134,7 @@ impl AppState {
                 timeouts: p.timeouts,
                 live_reads: tokio::sync::Semaphore::new(live_reads),
                 large_bodies: Arc::new(api::BodyBudget::new(p.large_body_budget)),
+                unpacked: api::BodyBudget::new(p.large_body_budget),
             }),
         }
     }
@@ -163,6 +169,10 @@ impl AppState {
 
     pub(crate) fn large_bodies(&self) -> &Arc<api::BodyBudget> {
         &self.inner.large_bodies
+    }
+
+    pub(crate) fn unpacked(&self) -> &api::BodyBudget {
+        &self.inner.unpacked
     }
 
     /// Takes one request of the account's rate (§9.7): sync, API and MCP

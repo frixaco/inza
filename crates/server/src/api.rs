@@ -53,6 +53,18 @@ impl BodyBudget {
             total,
         }
     }
+
+    /// The whole budget, in bytes.
+    pub fn bytes(&self) -> usize {
+        self.total * MIB
+    }
+
+    /// Waits for a share of `bytes` (at most the whole budget), held until
+    /// the permit drops.
+    pub async fn share(&self, bytes: usize) -> Option<tokio::sync::SemaphorePermit<'_>> {
+        let n = bytes.div_ceil(MIB).min(self.total) as u32;
+        self.permits.acquire_many(n).await.ok()
+    }
 }
 
 /// API and MCP requests with a body over 1 MiB (packages with media) take
@@ -90,8 +102,7 @@ pub async fn large_bodies(
                 .into_response();
         }
     };
-    let share = bytes.len().div_ceil(MIB).min(budget.total) as u32;
-    let _share = budget.permits.acquire_many(share).await;
+    let _share = budget.share(bytes.len()).await;
     next.run(axum::extract::Request::from_parts(
         parts,
         axum::body::Body::from(bytes),

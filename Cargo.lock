@@ -4756,6 +4756,7 @@ dependencies = [
  "tracing-subscriber",
  "uuid",
  "workos",
+ "zip",
  "zstd",
 ]
 

@@ -1427,3 +1427,49 @@ fn large_api_bodies_wait_for_the_memory_budget() {
         .expect("after the budget is free");
     assert_eq!(s, 200, "{r}");
 }
+
+/// A ZIP package (`zip_base64`) unpacked up to 1 GiB in memory, the deck
+/// format's limit, from a body of a few KiB: the large body budget counts
+/// the body, not what it unpacks to, so a few such calls could take all
+/// the server's memory. Now a package may unpack to at most the budget,
+/// and it holds its unpacked size of the budget while it imports.
+#[test]
+fn a_small_zip_that_unpacks_past_the_budget_is_refused() {
+    use base64::Engine;
+    let ts = TestServer::start_with(Options {
+        large_body_budget: 2 * 1024 * 1024,
+        ..Options::default()
+    });
+    let zip = |asset: Vec<u8>| {
+        let mut files = inza_core::deck::Files::new();
+        files.insert(
+            "deck.yaml".into(),
+            b"format: open-deck\nid: me/z\ntitle: Z\n".to_vec(),
+        );
+        files.insert(
+            "notes/a.yaml".into(),
+            b"notes:\n  - id: talk\n    type: prompt_response\n    prompt:\n      - html: Listen\n        media:\n          - {kind: audio, src: assets/audio/a.mp3}\n    answer: A\n".to_vec(),
+        );
+        files.insert("assets/audio/a.mp3".into(), asset);
+        base64::engine::general_purpose::STANDARD.encode(inza_core::deck::files_to_zip(&files))
+    };
+    let tok = ts.token("bomb");
+    let bomb = zip(vec![0u8; 3 * 1024 * 1024]);
+    assert!(bomb.len() < 64 * 1024, "{}", bomb.len());
+    let (s, r) = api(
+        &ts,
+        &tok,
+        "import_package",
+        serde_json::json!({"zip_base64": bomb, "idempotency_key": "z1"}),
+    );
+    assert_eq!(s, 413, "{r}");
+    assert!(r["message"].as_str().unwrap().contains("2 MiB"), "{r}");
+    // Within the budget, a ZIP still imports.
+    let (s, r) = api(
+        &ts,
+        &tok,
+        "import_package",
+        serde_json::json!({"zip_base64": zip(vec![1u8; 512 * 1024]), "idempotency_key": "z2"}),
+    );
+    assert_eq!(s, 200, "{r}");
+}
