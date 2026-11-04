@@ -374,6 +374,9 @@ pub fn run_app(dir: &Path) -> Result<()> {
             w.dispatch_action(Box::new(TogglePalette), cx);
             a.navigate(Route::Edit("example/kaishi:oxygen".into()), w, cx)
         })?;
+        shoot(&mut cx, "edit-cloze", &|a, w, cx| {
+            a.navigate(Route::Edit("example/kaishi:wa-topic".into()), w, cx)
+        })?;
         let pkg2 = pkg.clone();
         shoot(&mut cx, "import-preview", &move |a, w, cx| {
             a.navigate(Route::Import(Some(pkg2.clone())), w, cx)

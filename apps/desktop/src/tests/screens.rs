@@ -776,3 +776,103 @@ fn archived_cards_show_in_their_tab_without_actions(cx: &mut TestAppContext) {
         .all(|r| !r.suspended)
     );
 }
+
+fn note_status(h: &mut super::Harness, key: &str) -> inza_core::RecordStatus {
+    h.store(|s| s.note(key).map(|n| n.status))
+        .unwrap_or(inza_core::RecordStatus::Deleted)
+}
+
+/// Archive makes the note read-only with Restore; Delete asks once more,
+/// then deletes and leaves.
+#[gpui_kit::test]
+fn the_editor_archives_restores_and_deletes(cx: &mut TestAppContext) {
+    use inza_core::RecordStatus;
+    let mut h = open(cx);
+    h.tall();
+    let key = "test/keys:oxygen";
+    h.go(Route::Edit(key.into()));
+    h.click("button archive");
+    assert_eq!(note_status(&mut h, key), RecordStatus::Archived);
+    assert!(h.drawn("button restore"));
+    assert!(!h.drawn("button save") && !h.drawn("button delete"));
+    h.click("button restore");
+    assert_eq!(note_status(&mut h, key), RecordStatus::Live);
+    assert!(!h.drawn("button restore"));
+    h.click("button delete");
+    assert_eq!(
+        note_status(&mut h, key),
+        RecordStatus::Live,
+        "one press asks"
+    );
+    assert_eq!(h.showing(), Screen::Edit);
+    h.click("button delete");
+    assert_eq!(note_status(&mut h, key), RecordStatus::Deleted);
+    assert_ne!(h.showing(), Screen::Edit);
+}
+
+/// Make cloze wraps the selected words in the next unused cloze; the
+/// save says what it did to the cards.
+#[gpui_kit::test]
+fn make_cloze_hides_the_selected_words(cx: &mut TestAppContext) {
+    let deck = Pkg {
+        id: "test/cloze",
+        title: "Cloze",
+        notes: "notes:\n  - {id: japan, type: cloze, text: '<span data-cloze=\"c1\">Tokyo</span> is in Japan.'}\n"
+            .into(),
+        ..Pkg::default()
+    };
+    let mut h = open_with(cx, &[deck]);
+    h.tall();
+    let key = "test/cloze:japan";
+    h.go(Route::Edit(key.into()));
+    let edit = h.page::<EditView>();
+    let text = edit.read_with(h.cx, |e, _| e.part_input(0));
+    // No selection: it says what to do.
+    h.click("button make-cloze-0");
+    assert_eq!(
+        edit.read_with(h.cx, |e, _| e.error().map(str::to_string)),
+        Some("Select the words to hide first.".into())
+    );
+    let value = text.read_with(h.cx, |t, _| t.value().to_string());
+    let at = value.find("Japan").unwrap();
+    text.update(h.cx, |t, cx| t.set_selected_range(at..at + 5, cx));
+    h.click("button make-cloze-0");
+    h.click("button save");
+    let html = h.store(|s| serde_json::to_value(s.note(key).unwrap().note).unwrap());
+    assert_eq!(
+        html["text"][0]["html"],
+        r#"<span data-cloze="c1">Tokyo</span> is in <span data-cloze="c2">Japan</span>."#
+    );
+    assert_eq!(
+        edit.read_with(h.cx, |e, _| e.result().map(str::to_string)),
+        Some("Saved: 1 new card.".into())
+    );
+}
+
+/// Each card of the note has a switch: off suspends that card only.
+#[gpui_kit::test]
+fn a_card_switch_suspends_only_that_card(cx: &mut TestAppContext) {
+    let deck = Pkg {
+        id: "test/rev",
+        title: "Rev",
+        notes: "notes:\n  - {id: hund, type: prompt_response, prompt: dog, answer: Hund, reverse: Hund}\n"
+            .into(),
+        ..Pkg::default()
+    };
+    let mut h = open_with(cx, &[deck]);
+    h.tall();
+    h.go(Route::Edit("test/rev:hund".into()));
+    h.click("switch card reverse");
+    let cards = h.store(|s| {
+        s.note_cards("test/rev:hund")
+            .unwrap()
+            .into_iter()
+            .map(|c| (c.variant, c.suspended))
+            .collect::<Vec<_>>()
+    });
+    assert_eq!(cards.len(), 2, "{cards:?}");
+    assert!(
+        cards.iter().all(|(v, s)| *s == (v == "reverse")),
+        "{cards:?}"
+    );
+}

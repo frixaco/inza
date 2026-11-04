@@ -117,6 +117,10 @@ pub enum Btn {
     Default,
     Solid,
     Ghost,
+    /// `.btn--danger`: a default button with the Again ink.
+    Danger,
+    /// `.btn--danger.is-confirm`: the second press deletes.
+    DangerConfirm,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -187,6 +191,20 @@ pub fn button(
 ) -> Stateful<Div> {
     let (face, edge, legend, weight, hover) = match kind {
         Btn::Default => (p.surface, p.line_strong, p.ink, FontWeight::MEDIUM, p.hover),
+        Btn::Danger => (
+            p.surface,
+            p.line_strong,
+            p.again_ink,
+            FontWeight::MEDIUM,
+            p.hover,
+        ),
+        Btn::DangerConfirm => (
+            p.again,
+            p.again,
+            p.on_again,
+            FontWeight::MEDIUM,
+            p.again.opacity(0.88),
+        ),
         Btn::Solid => (
             p.ink,
             p.ink,
