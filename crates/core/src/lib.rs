@@ -48,7 +48,8 @@ pub mod study;
 mod validate;
 
 pub use browse::{
-    CardRow, ConflictEntry, FieldChoice, SearchCounts, SearchPage, SearchQuery, StateFilter, Stats,
+    CardRow, ConflictEntry, FieldChoice, LostChange, LostField, RejectedEntry, SearchCounts,
+    SearchPage, SearchQuery, StateFilter, Stats,
 };
 pub use error::{Error, Result};
 pub use export::ExportOptions;

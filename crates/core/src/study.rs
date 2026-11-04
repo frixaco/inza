@@ -515,13 +515,13 @@ impl Store {
     pub fn delete_review_history(&mut self, card_ids: &[String]) -> Result<()> {
         self.atomically(|store| {
             let mut cards: Vec<RecordId> = Vec::new();
+            let mut seen = BTreeSet::new();
             for id in card_ids {
-                let rid = RecordId::from(id.as_str());
                 if store.record(&RecordKey::new(CARD, id.as_str()))?.is_none() {
                     return Err(not_found(format!("card {id}")));
                 }
-                if !cards.contains(&rid) {
-                    cards.push(rid);
+                if seen.insert(id.as_str()) {
+                    cards.push(RecordId::from(id.as_str()));
                 }
             }
             if cards.is_empty() {

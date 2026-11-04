@@ -178,6 +178,8 @@ pub struct ImportChoices {
     pub note_conflicts: BTreeMap<String, Pick>,
     /// Every conflict at once.
     pub all_conflicts: Option<Pick>,
+    /// Per deck field (`title`, `description`, `language`, `license`).
+    pub deck_conflicts: BTreeMap<String, Pick>,
     /// Notes missing from the package.
     pub missing: BTreeMap<String, MissingChoice>,
     pub all_missing: Option<MissingChoice>,
@@ -228,6 +230,9 @@ pub struct TargetPreview {
 pub struct FieldConflict {
     /// `prompt`, `masks/acl`, ... or `*` for the whole note.
     pub field: String,
+    /// The version of the last import (null: unknown or absent).
+    #[serde(default)]
+    pub base: serde_json::Value,
     pub learner: serde_json::Value,
     pub package: serde_json::Value,
     pub chosen: Pick,
@@ -253,7 +258,8 @@ pub struct NoteUpdate {
     pub conflicts: Vec<FieldConflict>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub type_change: Option<TypeChange>,
-    /// The note was archived (removed by an earlier import) and comes back.
+    /// The note was archived (removed by an earlier import) or deleted,
+    /// and comes back.
     pub restored: bool,
     /// `personal` was empty and is filled from the package.
     pub personal_filled: bool,
@@ -305,13 +311,16 @@ pub struct ImportPreview {
     pub missing: Vec<MissingNote>,
     /// Notes the learner deleted that the package contains again, whatever
     /// the choice: those in `ImportChoices::restore_deleted` are also in
-    /// `added`.
+    /// `updated` (restored).
     pub deleted: Vec<String>,
     pub renames: Vec<Rename>,
     pub cards: CardChanges,
     pub assets: AssetChanges,
     /// Deck metadata fields that take the package version.
     pub deck_fields: Vec<String>,
+    /// Deck metadata fields that the learner and the package both changed.
+    #[serde(default)]
+    pub deck_conflicts: Vec<FieldConflict>,
     /// The number of sync events apply writes, in one group.
     pub events: usize,
 }
@@ -399,14 +408,50 @@ fn import_assets(n: &deck::Note, prepared: &PreparedImport, existing: &Assets) -
     out
 }
 
-fn base_fields(p: &PreparedNote) -> Vec<(FieldId, Vec<u8>)> {
+/// A note's base content is kept up to this size; a larger one is left
+/// out, so that a note near the event limit still imports.
+const MAX_BASE_CONTENT: usize = 64 * 1024;
+
+/// The bookkeeping of the last import: field hashes, tags, type, and the
+/// content (`content`: [`model::note_content_fields`] of the package note),
+/// so a later preview can show what each side changed (DECK §11).
+fn base_fields(p: &PreparedNote, content: &BTreeMap<FieldId, Vec<u8>>) -> Vec<(FieldId, Vec<u8>)> {
     let mut tags = p.note.tags.clone();
     tags.sort();
+    let base: BTreeMap<&str, ciborium::Value> = p
+        .field_hashes
+        .keys()
+        .filter_map(|name| {
+            let v = content.get(&fid(name)?).filter(|v| !codec::is_null(v))?;
+            Some((name.as_str(), ciborium::Value::Bytes(v.clone())))
+        })
+        .collect();
+    let size: usize = base
+        .values()
+        .map(|v| v.as_bytes().map_or(0, Vec::len))
+        .sum();
     vec![
         (nf::BASE, enc(&p.field_hashes)),
         (nf::BASE_TAGS, enc(&tags)),
         (nf::BASE_TYPE, enc(p.note.note_type().as_str())),
+        (
+            nf::BASE_CONTENT,
+            if size <= MAX_BASE_CONTENT {
+                enc(&base)
+            } else {
+                NULL.to_vec()
+            },
+        ),
     ]
+}
+
+/// The base content's fields, by field ID ([`base_fields`]).
+fn base_content(rec: &Record) -> Result<BTreeMap<FieldId, Vec<u8>>> {
+    let m: Option<BTreeMap<String, ciborium::Value>> = dec_opt(rec.value(nf::BASE_CONTENT))?;
+    Ok(m.unwrap_or_default()
+        .into_iter()
+        .filter_map(|(k, v)| Some((fid(&k)?, v.into_bytes().ok()?)))
+        .collect())
 }
 
 impl Store {
@@ -579,8 +624,9 @@ impl Store {
         prepared: &PreparedImport,
         t: &TargetPreview,
         existing: Option<&Record>,
+        choices: &ImportChoices,
         out: &mut Vec<Body>,
-    ) -> Result<Vec<String>> {
+    ) -> Result<(Vec<String>, Vec<FieldConflict>)> {
         let m = &prepared.manifest;
         let key = schema::deck_key(&t.deck_id);
         let base = enc(&(&m.title, &m.description, &m.language, &m.license));
@@ -592,12 +638,8 @@ impl Store {
                 fields,
                 tags: Vec::new(),
             });
-            return Ok(vec![
-                "title".into(),
-                "description".into(),
-                "language".into(),
-                "license".into(),
-            ]);
+            let names = ["title", "description", "language", "license"];
+            return Ok((names.map(String::from).to_vec(), Vec::new()));
         };
         if rec.status != Status::Live {
             out.push(inza_sync::builder::restore(&key, rec));
@@ -622,10 +664,32 @@ impl Store {
         let names = ["title", "description", "language", "license"];
         let mut changes = Vec::new();
         let mut taken = Vec::new();
+        let mut conflicts = Vec::new();
         for i in 0..4 {
             let learner_changed = basev.as_ref().is_none_or(|b| b[i] != stored[i]);
             let package_changed = basev.as_ref().is_some_and(|b| b[i] != pkg[i]);
-            if package_changed && !learner_changed && stored[i] != pkg[i] {
+            if !package_changed || stored[i] == pkg[i] {
+                continue;
+            }
+            let take = if learner_changed {
+                let chosen = choices
+                    .deck_conflicts
+                    .get(names[i])
+                    .copied()
+                    .or(choices.all_conflicts)
+                    .unwrap_or_default();
+                conflicts.push(FieldConflict {
+                    field: names[i].into(),
+                    base: serde_json::json!(basev.as_ref().and_then(|b| b[i].clone())),
+                    learner: serde_json::json!(stored[i]),
+                    package: serde_json::json!(pkg[i]),
+                    chosen,
+                });
+                chosen == Pick::Package
+            } else {
+                true
+            };
+            if take {
                 changes.push((ids[i], codec::enc_opt(pkg[i].as_ref())));
                 taken.push(names[i].to_string());
             }
@@ -637,7 +701,7 @@ impl Store {
             changes.push((df::BASE_MANIFEST, base));
         }
         out.extend(self.edit_body(&key, changes)?);
-        Ok(taken)
+        Ok((taken, conflicts))
     }
 
     /// The planner shared by preview and apply.
@@ -649,7 +713,8 @@ impl Store {
         let (target, deck_rec) = self.target(prepared, choices)?;
         let deck_id = target.deck_id.clone();
         let mut bodies = Vec::new();
-        let deck_fields = self.deck_bodies(prepared, &target, deck_rec.as_ref(), &mut bodies)?;
+        let (deck_fields, deck_conflicts) =
+            self.deck_bodies(prepared, &target, deck_rec.as_ref(), choices, &mut bodies)?;
         let cards = self.records(CARD)?;
         let prefix = format!("{deck_id}:");
         let mut stored: BTreeMap<String, Stored> = BTreeMap::new();
@@ -679,6 +744,7 @@ impl Store {
             cards: CardChanges::default(),
             assets: AssetChanges::default(),
             deck_fields,
+            deck_conflicts,
             events: 0,
         };
         let pkg_ids: BTreeSet<&str> = prepared.notes.iter().map(|p| p.note.id.as_str()).collect();
@@ -725,17 +791,25 @@ impl Store {
             .collect();
         let mut rename_of_added: BTreeMap<String, String> = BTreeMap::new();
         let mut renamed_old: BTreeSet<String> = BTreeSet::new();
+        // Each missing note is hashed once: a package that renames every
+        // note pairs thousands of added and missing notes.
+        let mut missing_by_hash: BTreeMap<String, Vec<&String>> = BTreeMap::new();
+        for old in &missing_ids {
+            if let Some(n) = &stored[old.as_str()].note {
+                missing_by_hash
+                    .entry(deck::note_hash(n))
+                    .or_default()
+                    .push(old);
+            }
+        }
         for p in &prepared.notes {
             if stored.contains_key(&p.note.id) {
                 continue;
             }
-            if let Some(old) = missing_ids.iter().find(|old| {
-                !renamed_old.contains(old.as_str())
-                    && stored[old.as_str()]
-                        .note
-                        .as_ref()
-                        .is_some_and(|n| deck::note_hash(n) == p.content_hash)
-            }) {
+            if let Some(old) = missing_by_hash
+                .get(&p.content_hash)
+                .and_then(|olds| olds.iter().find(|old| !renamed_old.contains(old.as_str())))
+            {
                 let accepted = !choices.rejected_renames.contains(&p.note.id);
                 pv.renames.push(Rename {
                     old_note: (*old).clone(),
@@ -769,9 +843,9 @@ impl Store {
                     for (path, a) in &assets {
                         assets_after.insert(path.clone(), a.sha256.clone());
                     }
-                    let mut fields: Vec<_> =
-                        model::note_content_fields(&p.note).into_iter().collect();
-                    fields.extend(base_fields(p));
+                    let content = model::note_content_fields(&p.note);
+                    let book = base_fields(p, &content);
+                    let mut fields: Vec<_> = content.into_iter().chain(book).collect();
                     fields.push((nf::ASSETS, model::encode_assets(&assets)));
                     bodies.push(Body::RecordCreate {
                         key: nkey,
@@ -803,58 +877,21 @@ impl Store {
                         )?;
                     }
                 }
-                Some(s) if s.rec.status == Status::Deleted => {
+                Some(s) => {
                     // A note that a deck delete removed comes back with its
                     // deck; one the learner deleted only when asked. The
                     // preview lists every note the learner deleted, also
-                    // one chosen for restore (then it is added too), so a
+                    // one chosen for restore (then it is updated too), so a
                     // client keeps its row and the restore can be taken
-                    // back (DECK §11 Preview).
-                    if !crate::ops::deleted_with_deck(&s.rec) {
+                    // back (DECK §11 Preview). A tombstone keeps the last
+                    // content and base, so it merges per field like a
+                    // stored note.
+                    if s.rec.status == Status::Deleted && !crate::ops::deleted_with_deck(&s.rec) {
                         pv.deleted.push(nid.to_string());
                         if !choices.restore_deleted.contains(nid) {
                             continue;
                         }
                     }
-                    // Restore with the package version.
-                    bodies.push(inza_sync::builder::restore(&nkey, &s.rec));
-                    let assets = import_assets(
-                        &p.note,
-                        prepared,
-                        &model::decode_assets(s.rec.value(nf::ASSETS)),
-                    );
-                    for (path, a) in &assets {
-                        assets_after.insert(path.clone(), a.sha256.clone());
-                    }
-                    // `personal` belongs to the learner (DECK §11): the
-                    // package fills it only when the note has none.
-                    let mut content = model::note_content_fields(&p.note);
-                    if let Some(v) = s.rec.value(nf::PERSONAL).filter(|v| !codec::is_null(v)) {
-                        content.insert(nf::PERSONAL, v.to_vec());
-                    }
-                    let mut changes = model::content_changes(&s.rec, &content);
-                    changes.extend(base_fields(p));
-                    changes.push((nf::ASSETS, model::encode_assets(&assets)));
-                    changes.push((nf::KEEP, NULL.to_vec()));
-                    if crate::ops::deleted_with_deck(&s.rec) {
-                        changes.push((nf::DELETED_WITH_DECK, NULL.to_vec()));
-                    }
-                    bodies.extend(self.edit_body(&nkey, changes)?);
-                    self.tag_bodies(&nkey, &s.rec.tags, &tags_set(&p.note.tags), &mut bodies);
-                    let plan = CardPlan {
-                        deck: &deck_id,
-                        note: nid,
-                        positions: positions_of(nid, &variants, after_last),
-                        variants: variants.clone(),
-                        reposition: true,
-                        remap: BTreeMap::new(),
-                        removed: false,
-                    };
-                    let ch = self.plan_cards(&plan, &cards, &mut bodies)?;
-                    merge_changes(&mut pv.cards, ch);
-                    pv.added.push(nid.to_string());
-                }
-                Some(s) => {
                     let (upd, assets) = self.update_bodies(
                         &deck_id,
                         p,
@@ -1067,6 +1104,7 @@ impl Store {
             .collect();
         let base_type: Option<String> = dec_opt(rec.value(nf::BASE_TYPE))?;
         let stored_fields = model::note_content_fields(&cur);
+        let base_values = base_content(rec)?;
         let pkg_fields = model::note_content_fields(&p.note);
         let stored_hashes = deck::note_field_hashes(&cur);
         let pkg_type = p.note.note_type();
@@ -1077,7 +1115,7 @@ impl Store {
             tags_removed: Vec::new(),
             conflicts: Vec::new(),
             type_change: None,
-            restored: rec.status == Status::Archived,
+            restored: rec.status != Status::Live,
             personal_filled: false,
             merge_invalid: false,
         };
@@ -1108,6 +1146,7 @@ impl Store {
             let chosen = choices.conflict(nid, "*");
             u.conflicts.push(FieldConflict {
                 field: "*".into(),
+                base: serde_json::Value::Null,
                 learner: serde_json::to_value(&cur).unwrap_or_default(),
                 package: serde_json::to_value(&p.note).unwrap_or_default(),
                 chosen,
@@ -1184,6 +1223,7 @@ impl Store {
                         let chosen = choices.conflict(nid, name);
                         u.conflicts.push(FieldConflict {
                             field: name.clone(),
+                            base: json_of(&base_values, name),
                             learner: json_of(&stored_fields, name),
                             package: json_of(&pkg_fields, name),
                             chosen,
@@ -1247,9 +1287,16 @@ impl Store {
         let assets = import_assets(&merged_note, prepared, &existing_assets);
         let mut changes = model::content_changes(rec, &merged);
         let content_changed = !changes.is_empty();
-        let mut book = base_fields(p);
+        let mut book = base_fields(p, &pkg_fields);
         book.retain(|(f, v)| rec.value(*f) != Some(v.as_slice()));
         changes.extend(book);
+        if rec.status == Status::Deleted {
+            for f in [nf::KEEP, nf::DELETED_WITH_DECK] {
+                if rec.value(f).is_some_and(|v| !codec::is_null(v)) {
+                    changes.push((f, NULL.to_vec()));
+                }
+            }
+        }
         if assets != existing_assets {
             changes.push((nf::ASSETS, model::encode_assets(&assets)));
         }

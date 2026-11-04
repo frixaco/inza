@@ -206,6 +206,7 @@ impl SimStats {
 #[derive(Clone, Debug)]
 pub struct SimFailure {
     pub seed: u64,
+    pub steps: usize,
     pub message: String,
     pub trace: Vec<String>,
 }
@@ -215,8 +216,8 @@ impl fmt::Display for SimFailure {
         writeln!(f, "simulation failed, seed {}: {}", self.seed, self.message)?;
         writeln!(
             f,
-            "reproduce: INZA_SIM_SEED={} cargo test -p inza-sync --release sim_one_seed -- --ignored --nocapture",
-            self.seed
+            "reproduce: INZA_SIM_SEED={} INZA_SIM_STEPS={} cargo test -p inza-sync --release --test sim sim_one_seed -- --ignored --nocapture",
+            self.seed, self.steps
         )?;
         writeln!(f, "last actions:")?;
         for t in &self.trace {
@@ -1097,16 +1098,21 @@ impl Sim {
                     }
                     6 => self.server_write()?,
                     7 | 10 => {
-                        let sd = &mut self.devices[i];
-                        let dev = sd.dev.as_ref().unwrap();
+                        let dev = self.devices[i].dev.as_ref().unwrap();
                         let id = dev.device_id().map_err(|e| e.to_string())?;
-                        if sd.socket {
+                        if self.devices[i].socket {
                             self.live.close(&self.account, id);
-                            sd.socket = false;
-                        } else {
+                            self.devices[i].socket = false;
+                        } else if self.sync_device(i, &prof)? {
+                            // As the server does, a socket starts at the end
+                            // of a request it answered, not at a cursor the
+                            // device claims: after a failover that kept the
+                            // epoch, that cursor can be on the lost timeline.
+                            let dev = self.devices[i].dev.as_ref().unwrap();
+                            let id = dev.device_id().map_err(|e| e.to_string())?;
                             let c = dev.state().map_err(|e| e.to_string())?.cursor;
                             self.live.open(&self.account, id, c);
-                            sd.socket = true;
+                            self.devices[i].socket = true;
                         }
                     }
                     8 => {
@@ -1299,9 +1305,10 @@ impl Sim {
         Ok(())
     }
 
-    fn fail(&self, message: String) -> SimFailure {
+    fn fail(&self, steps: usize, message: String) -> SimFailure {
         SimFailure {
             seed: self.seed,
+            steps,
             message,
             trace: self.trace.clone(),
         }
@@ -1323,13 +1330,13 @@ pub fn run(cfg: &SimConfig) -> std::result::Result<SimStats, SimFailure> {
     }));
     match r {
         Ok(Ok(())) => Ok(sim.stats.clone()),
-        Ok(Err(m)) => Err(sim.fail(m)),
+        Ok(Err(m)) => Err(sim.fail(cfg.steps, m)),
         Err(p) => {
             let m = p
                 .downcast_ref::<String>()
                 .cloned()
                 .or_else(|| p.downcast_ref::<&str>().map(|s| s.to_string()));
-            Err(sim.fail(format!("panic: {}", m.unwrap_or_default())))
+            Err(sim.fail(cfg.steps, format!("panic: {}", m.unwrap_or_default())))
         }
     }
 }

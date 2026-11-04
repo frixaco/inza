@@ -604,6 +604,36 @@ fn group_split_across_batches_with_the_last_part_lost() {
     assert!(w.d(1).pending_ids().unwrap().is_empty());
 }
 
+/// A group that fits one batch is sent in one batch (§5.3), even when the
+/// events before it leave too little room in the current batch.
+#[test]
+fn group_that_fits_one_batch_is_not_split() {
+    let mut w = World::new(1, Faults::none());
+    let big = |i: usize| Body::RecordCreate {
+        key: note(&format!("big{i}")),
+        fields: vec![
+            (0, val("basic")),
+            (
+                1,
+                inza_sync::cbor::enc(ciborium::value::Value::Bytes(vec![i as u8; 400 * 1024])),
+            ),
+        ],
+        tags: vec![],
+    };
+    w.commit(0, vec![big(0)], false);
+    w.commit(0, vec![big(1), big(2)], true);
+    let req1 = w.d(0).build_request().unwrap();
+    assert_eq!(req1.batch.len(), 1, "the group waits for the next batch");
+    let r1 = call(&mut w.server, &req1);
+    assert_eq!(w.d(0).handle_response(r1).unwrap(), Next::Again);
+    let req2 = w.d(0).build_request().unwrap();
+    assert_eq!(req2.batch.len(), 2, "the whole group in one batch");
+    let r2 = call(&mut w.server, &req2);
+    w.d(0).handle_response(r2).unwrap();
+    w.heal();
+    w.check("group in one batch");
+}
+
 // ---- random message fates (proptest) ----
 
 #[derive(Clone, Debug)]

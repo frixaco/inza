@@ -427,6 +427,19 @@ fn tags_change_and_rename_with_children() {
     assert!(tags.contains(&("new".to_string(), 2)), "{tags:?}");
 }
 
+/// A rename into the tag's own child keeps every tag of the note under
+/// its new name: `a` → `a/b` makes `a/b` of `a`, and `a/b/b` of `a/b`.
+#[test]
+fn a_rename_into_a_child_tag_keeps_every_tag() {
+    let (mut s, _clock) = new_store();
+    s.create_deck(Some("me/t"), "Tags").unwrap();
+    let mut n = basic("n", "q", "a");
+    n.tags = vec!["a".into(), "a/b".into()];
+    let k = s.create_note("me/t", n, &Default::default()).unwrap();
+    s.rename_tag("a", "a/b").unwrap();
+    assert_eq!(s.note(&k).unwrap().note.tags, ["a/b", "a/b/b"]);
+}
+
 /// A full disk names the cause (not "cannot rollback - no transaction is
 /// active"), keeps the store as it was, and the store works again when
 /// there is space.

@@ -116,19 +116,7 @@ impl<'a> Ctx<'a> {
         let remote = lower.starts_with("http://")
             || lower.starts_with("https://")
             || lower.starts_with("//");
-        let message = if remote {
-            "Remote URLs are not allowed. Put the file in the package under `assets/`."
-        } else if lower.starts_with("data:") {
-            "`data:` URLs are not allowed. Put the file in the package under `assets/`."
-        } else if src.contains('\\') {
-            "Asset paths use `/`, not `\\`."
-        } else if !src.starts_with("assets/") {
-            "Asset paths start with `assets/`, relative to the package root."
-        } else if src.split('/').any(|s| s == "..") {
-            "Asset paths cannot contain `..`."
-        } else if src.split('/').skip(1).any(|s| s.is_empty() || s == ".") || src.ends_with('/') {
-            "Asset paths cannot contain empty or `.` segments."
-        } else {
+        let Some(message) = asset_path_problem(src) else {
             return true;
         };
         // The same file under `assets/`: a URL's file name, else the path
@@ -665,4 +653,33 @@ fn shape(c: &mut Ctx, path: &str, s: &Shape, size: Option<(f64, f64)>) {
             }
         }
     }
+}
+
+/// What is wrong with an asset path (§7), or `None` for a valid one.
+fn asset_path_problem(src: &str) -> Option<&'static str> {
+    let lower = src.to_ascii_lowercase();
+    Some(
+        if lower.starts_with("http://") || lower.starts_with("https://") || lower.starts_with("//")
+        {
+            "Remote URLs are not allowed. Put the file in the package under `assets/`."
+        } else if lower.starts_with("data:") {
+            "`data:` URLs are not allowed. Put the file in the package under `assets/`."
+        } else if src.contains('\\') {
+            "Asset paths use `/`, not `\\`."
+        } else if !src.starts_with("assets/") {
+            "Asset paths start with `assets/`, relative to the package root."
+        } else if src.split('/').any(|s| s == "..") {
+            "Asset paths cannot contain `..`."
+        } else if src.split('/').skip(1).any(|s| s.is_empty() || s == ".") || src.ends_with('/') {
+            "Asset paths cannot contain empty or `.` segments."
+        } else {
+            return None;
+        },
+    )
+}
+
+/// True for a valid asset path (§7): under `assets/`, with `/`
+/// separators and no `..`, empty, or `.` segment.
+pub fn is_asset_path(src: &str) -> bool {
+    asset_path_problem(src).is_none()
 }

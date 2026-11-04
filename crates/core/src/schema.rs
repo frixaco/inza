@@ -171,6 +171,9 @@ pub mod note {
         /// (not the learner one by one): the deck's re-import or restore
         /// brings it back.
         DELETED_WITH_DECK = 35, "deleted_with_deck";
+        /// The content of the last import, per merged field name, when
+        /// it is small enough (DECK §11: what each side changed).
+        BASE_CONTENT = 36, "base_content";
     }
     /// Mask fields have IDs at or above this value.
     pub const MASK_START: FieldId = 1 << 31;
