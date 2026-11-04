@@ -34,34 +34,12 @@ item is done or found. It is not a log: remove items that are done.
   at 10k notes); the CLI benchmark was not run again.
 - `add_asset` streams audio and video; an image file is still held whole
   while its header is read (as in an import scan).
-- Import: a note that comes back with its deck (or by `restore_deleted`)
-  takes the package content whole; only `personal` is kept. DECK §11 wants
-  the per-field merge with the tombstone's base.
-- Import: deck title, description, language, and license changed by both
-  the learner and the package keep the learner value with no conflict in
-  the preview (ABOUT: show the conflict).
 - Import: cards of notes the learner created keep their old position when
   a new package renumbers the package cards, so they can come before them.
-- SYNC §9.5: the sync issues list shows no lost value: the `issues` op
-  leaves out the event (`Device::issues` has it, unused).
-- SYNC §7, §9.4: a `review_undo` re-identified after a device ID clash
-  still names the old device ID and the server rejects it ("only its own
-  reviews"). The fix needs the requester's retired IDs in `check.rs`.
-- SYNC §5.3: a batch is filled to 1 MiB without regard to groups, so a
-  group that fits one batch can be split.
-- `sched::bury_manually`/`unbury` are used only by sched tests; the core
-  writes the same rule itself.
 - In-memory `export_zip` peaks at about 2.8× the deck size. Clients use the
   streamed export; the in-memory one remains for wasm.
-- The import preview cannot show what each side changed from the base
-  (DECK_DESIGN §11 Learner edits): `FieldConflict` (import.rs:234) has
-  the learner and package values only, no base value.
 - No reviews per day or streak for the design system's ReviewHeatmap
   (B.9): no client shows it.
-- Web undo calls the WASM `undo` (the newest change of the profile) behind
-  a per-tab check in TypeScript. An import or a history delete now stops
-  undo, but a sync of another device's change does not block it there
-  (ABOUT: undo is refused after a sync); native apps use `undo_own`.
 
 ## Open: server
 
@@ -94,9 +72,12 @@ item is done or found. It is not a log: remove items that are done.
   no `AppWidgetProvider` or Glance target. Tags are a text field, as on web.
 - Web: tags are a text field; DECK_DESIGN §11 names tag pickers (the core
   has `tags`). The import preview does not show deck field changes
-  (`deck_fields`) or a package change kept back because the merged note
-  broke a format rule (`merge_invalid`). A route change does not move
+  (`deck_fields`), deck field conflicts (`deck_conflicts`), the base value
+  of a conflict (`FieldConflict.base`), or a package change kept back
+  because the merged note broke a format rule (`merge_invalid`). A route change does not move
   focus to the new page, so a screen reader does not announce it.
+- No client shows the lost value of a rejected change (SYNC §9.5): the
+  core gives it (`issues` op `rejected`, `Store::rejected`).
 - Not run on `main` after the last merges: the iOS and Android suites and
   the web perf project (they passed in each branch).
 
