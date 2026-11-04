@@ -6,7 +6,7 @@
 //! refresh token. The server's development issuer (local mode) has none; the
 //! CLI asks it for a token directly. `--token` saves a given JWT.
 
-use std::io::Read;
+use std::io::{BufRead, Read};
 use std::time::{Duration, Instant};
 
 use serde::de::DeserializeOwned;
@@ -41,6 +41,7 @@ pub fn login(
     token: Option<String>,
 ) -> Result {
     let how = match token {
+        Some(t) if t == "-" => Login::Token(token_from_stdin()?),
         Some(t) => Login::Token(t),
         None => Login::Discover { client_id, account },
     };
@@ -53,6 +54,23 @@ pub fn login(
         )
     });
     Ok(())
+}
+
+/// `--token -`: the first line of stdin. A token in the arguments is
+/// visible to other users of the machine (`ps`).
+fn token_from_stdin() -> Result<String> {
+    let stdin = std::path::Path::new("<stdin>");
+    let mut t = String::new();
+    std::io::stdin()
+        .lock()
+        .take(ANSWER_LIMIT)
+        .read_line(&mut t)
+        .map_err(|e| Error::io(stdin, e))?;
+    let t = t.trim();
+    if t.is_empty() {
+        return Err(Error::usage("--token -: stdin has no token"));
+    }
+    Ok(t.to_string())
 }
 
 pub fn logout(cx: &mut Ctx) -> Result {

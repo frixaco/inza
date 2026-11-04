@@ -11,7 +11,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant, SystemTime};
 
 use common::mock::{Mock, Req, Resp};
-use common::{Env, error_of, json};
+use common::{Env, error_of, json, stdout};
 use serde_json::{Value, json};
 
 fn now_s() -> i64 {
@@ -405,6 +405,28 @@ fn a_hostile_issuer_cannot_crash_the_sign_in_or_write_to_the_terminal() {
             "{args:?}: {out:?}"
         );
     }
+}
+
+#[test]
+fn a_token_from_stdin_stays_out_of_the_arguments() {
+    let m = me_server();
+    let e = Env::new();
+    let o = e.run_in(
+        "profile",
+        &["--server", &m.url, "login", "--token", "-", "--json"],
+        Some("t-alice\n"),
+    );
+    assert!(o.status.success(), "{}", stdout(&o));
+    assert_eq!(json(&o)["account"], "alice");
+    assert_eq!(bearer(&m.to("/v1/api/me")[0]), "Bearer t-alice");
+    assert_eq!(e.config("profile")["token"]["access_token"], "t-alice");
+    // Empty input is not a token.
+    let o = e.run_in(
+        "profile",
+        &["--server", &m.url, "login", "--token", "-", "--json"],
+        Some(""),
+    );
+    error_of(&o, &["login", "--token", "-"], "usage");
 }
 
 #[test]
