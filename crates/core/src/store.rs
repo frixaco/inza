@@ -600,19 +600,33 @@ INSERT INTO core_undo SELECT * FROM core_undo_old; DROP TABLE core_undo_old; COM
     /// Blob IDs that live notes reference and this device does not have
     /// (to download on demand, §10).
     pub fn missing_media(&self) -> Result<Vec<String>> {
+        // Only the `assets` field of each note: reading whole records took
+        // most of `inza status`.
+        let c = self.device.connection();
+        let mut st = c.prepare_cached(
+            "SELECT f.value FROM l_fields f JOIN l_records r ON r.rtype=f.rtype AND r.id=f.id
+             WHERE f.rtype=?1 AND f.field=?2 AND r.status<>?3",
+        )?;
+        let rows = st.query_map(
+            params![NOTE, schema::note::ASSETS, Status::Deleted as u8],
+            |r| r.get::<_, Vec<u8>>(0),
+        )?;
         let mut want = BTreeSet::new();
-        for r in self.records(NOTE)?.values() {
-            if r.status != Status::Deleted {
-                want.extend(
-                    model::decode_assets(r.value(schema::note::ASSETS))
-                        .into_values()
-                        .map(|a| a.sha256),
-                );
-            }
+        for v in rows {
+            want.extend(
+                model::decode_assets(Some(&v?))
+                    .into_values()
+                    .map(|a| a.sha256),
+            );
         }
+        let mut local = c.prepare_cached("SELECT 1 FROM core_media WHERE sha256=?1")?;
         let mut out = Vec::new();
         for s in want {
-            if !self.has_media(&s)? {
+            let have = match codec::unhex(&s) {
+                Some(h) => local.exists(params![h.to_vec()])?,
+                None => false,
+            };
+            if !have {
                 out.push(s);
             }
         }
