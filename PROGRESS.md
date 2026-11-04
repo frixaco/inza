@@ -45,6 +45,13 @@ item is done or found. It is not a log: remove items that are done.
 
 ## Open: server
 
+- No scope checks per entry point (system-design.html, Auth guard): the
+  documents name no scopes. The 401 challenge and the resource metadata
+  list `SCOPES_SUPPORTED`, but no route requires one. Needs a decision on
+  the scope names.
+- Silent push (SYNC_DESIGN §8.1) is not delivered: the server has only
+  the logging `PushSender` (no APNs or FCM sender), and no client calls
+  `POST /v1/push/register`.
 - A 10k-note group writes 190k field rows in about 400 ms, mostly index work.
 - Load test numbers (SYNC_DESIGN §14) were last taken in debug mode; the
   1000-socket run was not repeated.
