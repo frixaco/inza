@@ -414,7 +414,15 @@ pub(crate) fn validate_note(note: &Note, assets: Option<AssetSet>) -> Vec<Issue>
                 &p,
                 ErrorCode::TagDuplicate,
                 format!("Tag `{tag}` appears twice in this note. Keep one."),
-                None,
+                Some(format!("tags: [{}]", {
+                    let mut once = std::collections::BTreeSet::new();
+                    note.tags
+                        .iter()
+                        .filter(|t| once.insert(t.as_str()))
+                        .map(String::as_str)
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                })),
             );
         }
     }
@@ -516,7 +524,10 @@ pub(crate) fn validate_note(note: &Note, assets: Option<AssetSet>) -> Vec<Issue>
                         &join(&mp, "id"),
                         ErrorCode::IdDuplicateMask,
                         format!("Mask ID `{}` is used twice in this note. Each mask needs its own ID; to cover several places with one mask, give it several shapes.", m.id),
-                        None,
+                        (2..)
+                            .map(|n| format!("{}-{n}", m.id))
+                            .find(|c| o.masks.iter().all(|x| x.id != *c))
+                            .map(|c| format!("id: {c}")),
                     );
                 }
                 c.content(&join(&mp, "answer"), &m.answer, BACK, false);

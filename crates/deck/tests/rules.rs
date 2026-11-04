@@ -445,6 +445,7 @@ fn tags() {
         ErrorCode::TagDuplicate,
     );
     assert_eq!(p.field.as_deref(), Some("tags[2]"));
+    assert_eq!(p.fix.as_deref(), Some("tags: [a, b]"));
     assert_ok(&pr(
         "prompt: a\nanswer: b\ntags: [jlpt/n5, jlpt, JLPT, 日本語/文法]",
     ));
@@ -503,6 +504,9 @@ fn unsupported_values() {
     assert_one(&occ("hide: some\n", "rect"), ErrorCode::HideUnknown);
     let p = assert_one(&occ("", "circle"), ErrorCode::ShapeKindUnknown);
     assert_eq!(p.field.as_deref(), Some("masks[0].shapes[0].kind"));
+    assert_eq!(p.fix.as_deref(), Some("kind: ellipse"));
+    let p = assert_one(&occ("", "rectangle"), ErrorCode::ShapeKindUnknown);
+    assert_eq!(p.fix.as_deref(), Some("kind: rect"));
     assert_ok(&occ("hide: one\n", "ellipse"));
     assert_ok(&occ("hide: all\n", "rect"));
 }
@@ -1177,6 +1181,7 @@ fn occlusion_masks() {
     ));
     let p = assert_one(&dup, ErrorCode::IdDuplicateMask);
     assert_eq!(p.field.as_deref(), Some("masks[1].id"));
+    assert_eq!(p.fix.as_deref(), Some("id: m-2"));
     let bad_id = note(&format!(
         "type: occlusion\nimage: {{src: assets/still.png, alt: x}}\nmasks:\n  - {{id: \"m:1\", answer: a, shapes: [{RECT}]}}"
     ));
