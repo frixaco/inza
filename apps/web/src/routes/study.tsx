@@ -9,7 +9,6 @@ import { CardBack, CardFace } from '../components/CardView'
 import { fmtInt, fmtNext, fmtSecs, undoText } from '../lib/format'
 import { screenUndo, useUndoLabel } from '../core/hooks'
 import { useMediaUrls, playList } from '../lib/media'
-import { nextOf } from '../lib/queue'
 import { Meter } from '../components/Meter'
 import { DismissibleNotice, ErrorNotice } from '../components/Notice'
 
@@ -98,13 +97,12 @@ function Study() {
   // Any change (a sync, an edit in another tab) may change the back.
   useEffect(() => core.onChanged(() => (ahead.current = null)), [])
 
-  /** The queue and its next card in one core call (`next_card` builds the
-   *  same queue again; at 20 000 cards each build takes most of a second). */
+  /** The queue's counts and its next card, with one queue build. */
   const loadNext = useCallback(async () => {
     try {
       await show(async () => {
-        const q = await core.run<StudyQueue>('queue', { filter })
-        return [nextOf(q), q.counts]
+        const r = await core.call<{ queue: StudyQueue; next: QueueEntry | null }>('study_next', { filter })
+        return [r.next, r.queue.counts]
       })
     } catch (e) {
       setError(errorMessage(e))
@@ -116,7 +114,7 @@ function Study() {
   }, [loadNext])
 
   // Done for now, with learning cards due later today: say so, and show
-  // the first one when `nextOf` would pick it (its due time less the
+  // the first one when the core would pick it (its due time less the
   // learn-ahead time).
   const [later, setLater] = useState<{ n: number; at: number } | null>(null)
   useEffect(() => {

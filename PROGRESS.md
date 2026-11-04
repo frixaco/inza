@@ -34,8 +34,6 @@ item is done or found. It is not a log: remove items that are done.
   at 10k notes); the CLI benchmark was not run again.
 - `add_asset` streams audio and video; an image file is still held whole
   while its header is read (as in an import scan).
-- Web: the study page computes the next card in TypeScript (`nextOf`, a
-  copy of `sched::next_card`); the `study_next` op gives both in one call.
 - Import: a note that comes back with its deck (or by `restore_deleted`)
   takes the package content whole; only `personal` is kept. DECK §11 wants
   the per-field merge with the tombstone's base.
