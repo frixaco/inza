@@ -2684,3 +2684,48 @@ fn migrations_from_an_empty_database_and_every_older_schema() {
         );
     }
 }
+
+/// A record ID too long for a Postgres index entry (about 2.7 KB, after
+/// compression): the insert failed, the request was HTTP 500, and every
+/// retry of the device's batch failed the same way, so the device's later
+/// events never synced. Now such an event is stored as rejected (§9.5),
+/// and the next one applies.
+#[test]
+fn an_event_with_a_record_id_too_long_to_index_does_not_block_the_device() {
+    let ts = TestServer::start();
+    let tok = ts.token("long-id");
+    let mut a = device(hooks(), 31);
+    // Text that does not compress: 3 bytes per character, no repeats.
+    let long: String = (0..2000u32)
+        .map(|i| char::from_u32(0x4e00 + i.wrapping_mul(7919) % 20000).unwrap())
+        .collect();
+    assert!(long.len() > 4000);
+    create(&mut a, &long, "front");
+    create(&mut a, "short", "front");
+    let mut t = ts.transport(&tok);
+    sync_done(&mut a, &mut t);
+    assert_eq!(a.rejections().unwrap().len(), 1, "{:?}", a.rejections());
+    assert_eq!(
+        ts.psql("SELECT count(*) FROM records WHERE account_id = 'long-id'"),
+        "1"
+    );
+    // A review of such a card: the server cannot store it either.
+    a.commit(
+        vec![Body::Review {
+            card: long.as_str().into(),
+            grade: 3,
+            duration_ms: 1,
+            state_before: vec![],
+            state_after: vec![],
+        }],
+        false,
+    )
+    .unwrap();
+    create(&mut a, "after", "front");
+    sync_done(&mut a, &mut t);
+    assert_eq!(a.rejections().unwrap().len(), 2, "{:?}", a.rejections());
+    assert_eq!(
+        ts.psql("SELECT count(*) FROM records WHERE account_id = 'long-id'"),
+        "2"
+    );
+}
