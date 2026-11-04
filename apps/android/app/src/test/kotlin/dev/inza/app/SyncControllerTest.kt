@@ -99,13 +99,14 @@ class SyncControllerTest {
     }
 
     /** A live socket on the mock server: answers each request with [REPLY] unless [answer] is false. */
-    private inner class ServerSocket(val answer: Boolean = true, val closeWith: Int? = null) : WebSocketListener() {
+    private inner class ServerSocket(val answer: Boolean = true, val closeWith: Int? = null, val closeOnOpen: Int? = null) : WebSocketListener() {
         @Volatile var socket: WebSocket? = null
         val requests = java.util.concurrent.atomic.AtomicInteger()
         @Volatile var closed = false
 
         override fun onOpen(webSocket: WebSocket, response: okhttp3.Response) {
             socket = webSocket
+            closeOnOpen?.let { webSocket.close(it, "token expired") }
         }
 
         override fun onMessage(webSocket: WebSocket, bytes: ByteString) {
@@ -259,6 +260,77 @@ class SyncControllerTest {
         runCurrent()
         assertEquals(listOf(0L, 30_000L), syncs)
         assertEquals(EPOCH + 40_000, (sync.status.value.outcome as SyncOutcome.WillRetry).atMs)
+    }
+
+    /**
+     * A server or proxy sends any Retry-After it likes. Only whole seconds
+     * count (RFC 9110 §10.2.3), and a huge number saturates: "-1" and a
+     * value past Long overflowed to a wait in the past, so the worker
+     * retried at once, again and again.
+     */
+    @Test
+    fun aRetryAfterOfAnySizeNeitherSpinsNorStopsSync() = runTest {
+        val cases = listOf(
+            "2" to 2_000L, "0" to 0L, " 7 " to 7_000L, "9223372036854775" to 9_223_372_036_854_775_000L,
+            "9223372036854776" to Long.MAX_VALUE, "99999999999999999999" to Long.MAX_VALUE,
+            "-1" to null, "1.5" to null, "1e3" to null, "Wed, 21 Oct 2015 07:28:00 GMT" to null,
+        )
+        for ((header, expected) in cases) {
+            server.enqueue(MockResponse().setResponseCode(429).setHeader("Retry-After", header))
+            val http = dev.inza.app.sync.OkHttpTransport(server.url("/").toString().trimEnd('/'), "t")
+            val reply = http.request("POST", "/v1/sync", null, null, ByteArray(0))
+            assertEquals(header, 429, reply.status.toInt())
+            assertEquals(header, expected, http.lastRetryAfterMs)
+            assertEquals(header, expected?.toULong(), reply.retryAfterMs)
+        }
+
+        // The worker waits at most an hour for a huge one, and backs off for one it cannot read.
+        val real = AccountStore.open(File(dir, "inza.sqlite").absolutePath)
+        server.enqueue(MockResponse().setResponseCode(429).setHeader("Retry-After", "9223372036854775807"))
+        server.enqueue(MockResponse().setResponseCode(429).setHeader("Retry-After", "-1"))
+        val most = object : Random() {
+            override fun nextBits(bitCount: Int) = error("not used")
+            override fun nextLong(until: Long) = until - 1
+        }
+        val (sync, _) = controller(fakeStore { real.sync(it) }, random = most)
+        sync.syncNow()
+        runCurrent()
+        assertEquals(EPOCH + SyncController.MAX_RETRY_AFTER_MS, (sync.status.value.outcome as SyncOutcome.WillRetry).atMs)
+        sync.syncNow()
+        runCurrent()
+        val now = EPOCH + testScheduler.currentTime
+        assertEquals("a full backoff step, not at once", now + 1_000, (sync.status.value.outcome as SyncOutcome.WillRetry).atMs)
+        assertEquals(2, syncs.size)
+    }
+
+    /**
+     * The media routes take the account rate (429 with Retry-After). A card
+     * fetches each image that is not on this device; after a 429 no media
+     * request goes out until Retry-After is over, else every image of every
+     * card sent another request the server refused.
+     */
+    @Test
+    fun mediaWaitsForTheRetryAfterOfA429() = runTest {
+        val real = AccountStore.open(File(dir, "inza.sqlite").absolutePath)
+        val (sync, _) = controller(fakeStore { ok })
+        server.enqueue(MockResponse().setResponseCode(429).setHeader("Retry-After", "30"))
+        suspend fun fetch(sha: String): ByteArray? {
+            val http = sync.mediaTransport() ?: return null
+            return try {
+                runCatching { real.fetchMedia(http, sha) }.getOrNull()
+            } finally {
+                sync.mediaReplied(http)
+            }
+        }
+        assertNull(fetch("a".repeat(64)))
+        assertEquals(1, server.requestCount)
+        assertNull(fetch("b".repeat(64)))
+        assertEquals("no request inside Retry-After", 1, server.requestCount)
+
+        advanceTimeBy(30_000)
+        server.enqueue(MockResponse().setResponseCode(404))
+        fetch("b".repeat(64))
+        assertTrue("asks again after it", server.requestCount > 1)
     }
 
     @Test
@@ -460,6 +532,38 @@ class SyncControllerTest {
         sync.setForeground(true)
         until("second socket registered") { second.requests.get() == 1 && sync.live.value }
         assertEquals("no backoff after 4001", listOf(0L, 0L), syncs)
+    }
+
+    /**
+     * The issuer's tokens expire at once (or the server's clock is ahead):
+     * each new socket closes with 4001 before any message. A new socket
+     * comes at once only the first time; then the backoff applies. Before,
+     * every 4001 opened the next socket and sent a POST with no wait.
+     */
+    @Test
+    fun socketsThatCloseWith4001BeforeAnyMessageBackOff() = runTest {
+        val most = object : Random() {
+            override fun nextBits(bitCount: Int) = error("not used")
+            override fun nextLong(until: Long) = until - 1
+        }
+        val sockets = List(3) { ServerSocket(closeOnOpen = SyncController.CLOSE_TOKEN_EXPIRED) }
+        sockets.forEach(::upgrade)
+        val (sync, _) = controller(fakeStore { ok }, random = most)
+        sync.setForeground(true)
+        // A new socket at once after the first 4001.
+        until("second socket closed") { sockets[1].closed && !sync.live.value && !sync.status.value.running }
+        val closedAt = testScheduler.currentTime
+        for (i in 0 until 20) {
+            Thread.sleep(10)
+            runCurrent()
+        }
+        assertNull("no third socket before the backoff", sockets[2].socket)
+        advanceTimeBy(1_999)
+        runCurrent()
+        assertNull(sockets[2].socket)
+        advanceTimeBy(1)
+        until("third socket after the backoff") { sockets[2].closed }
+        assertEquals(closedAt + 2_000, syncs.last())
     }
 
     @Test

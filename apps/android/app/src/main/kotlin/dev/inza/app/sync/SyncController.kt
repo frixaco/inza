@@ -247,7 +247,7 @@ class SyncController(
             summary.backoff -> retry("The server cannot take these changes yet.")
             else -> {
                 if (summary.done && foreground && !socket.exists && clock() >= socket.notBefore) socket.connect(token)
-                syncMedia(http)
+                syncMedia(token)
                 SyncOutcome.Synced(summary.unacked.toInt())
             }
         }
@@ -281,12 +281,33 @@ class SyncController(
      * Uploads the blobs the server lacks, and on an unmetered network fetches
      * the media of cards due soon (§10). A failure waits for the next sync.
      */
-    private fun syncMedia(http: OkHttpTransport) {
+    private fun syncMedia(token: String) {
+        if (mediaPaused) return
+        val http = transport(token)
         val download = if (unmetered()) "due_soon" else "none"
         val media = runCatching {
             AppJson.decodeFromString(MediaSyncReport.serializer(), syncStore.value.syncMedia(http, """{"download":"$download"}"""))
-        }.getOrNull() ?: return
+        }.also { mediaReplied(http) }.getOrNull() ?: return
         if (media.downloaded + media.uploaded > 0) core.remoteChanged()
+    }
+
+    /** No media request before this time: the server said to wait (429, §9.7). */
+    @Volatile private var mediaPausedUntil = 0L
+
+    private val mediaPaused: Boolean get() = clock() < mediaPausedUntil
+
+    /**
+     * A transport for one media request on demand (a card's image), or null
+     * when signed out or inside a 429's `Retry-After`: the media routes take
+     * the account rate, and each image of a card would send another request
+     * the server refuses. Pass it to [mediaReplied] after the request.
+     */
+    suspend fun mediaTransport(): OkHttpTransport? = if (mediaPaused) null else signIn.accessToken()?.let(::transport)
+
+    /** Notes the answer to a media request: after a 429, media waits for its `Retry-After`. */
+    fun mediaReplied(http: OkHttpTransport) {
+        if (http.lastFailedStatus != 429) return
+        mediaPausedUntil = clock() + (http.lastRetryAfterMs ?: BASE_BACKOFF_MS).coerceAtMost(MAX_RETRY_AFTER_MS)
     }
 
     /**
@@ -309,7 +330,7 @@ class SyncController(
             when (next) {
                 "done" -> {
                     core.remoteChanged()
-                    syncMedia(transport(token))
+                    syncMedia(token)
                     return SyncOutcome.Synced(0)
                 }
                 "again" -> core.remoteChanged()
@@ -326,7 +347,7 @@ class SyncController(
         } else {
             Log.i(TAG, "live push applied")
             core.remoteChanged()
-            signIn.accessToken()?.let { syncMedia(transport(it)) }
+            signIn.accessToken()?.let(::syncMedia)
             report(SyncOutcome.Synced((state.value.outcome as? SyncOutcome.Synced)?.waiting ?: 0))
             true
         }
@@ -414,13 +435,17 @@ class SyncController(
 
         /**
          * [w] closed; false when it is not this socket. A token that ran out
-         * (4001) may open a new socket at once (§8.1); else after a backoff.
+         * (4001) may open a new socket at once (§8.1), but only after a
+         * socket that got a message: with tokens that expire at once, each
+         * new socket closed with 4001 before any message, and the app
+         * opened sockets with no wait. Else after a backoff.
          */
         fun closed(w: WebSocket, code: Int, now: Long): Boolean {
             if (!owns(w)) return false
             Log.i(TAG, "live socket closed: $code")
             drop()
-            notBefore = if (code == CLOSE_TOKEN_EXPIRED) now else now + backoff(failures++)
+            val step = failures++
+            notBefore = if (code == CLOSE_TOKEN_EXPIRED && step == 0) now else now + backoff(step)
             return true
         }
 
@@ -454,9 +479,9 @@ class SyncController(
         }
     }
 
-    /** A retry after the server's `Retry-After`, else with full jitter. */
+    /** A retry after the server's `Retry-After` (at most an hour), else with full jitter. */
     private fun retry(message: String, afterMs: Long? = null): SyncOutcome.WillRetry =
-        SyncOutcome.WillRetry(message, clock() + (afterMs ?: backoff(backoffStep++)))
+        SyncOutcome.WillRetry(message, clock() + (afterMs?.coerceAtMost(MAX_RETRY_AFTER_MS) ?: backoff(backoffStep++)))
 
     /** Full jitter: a random wait up to 1 s · 2ⁿ, at most 5 minutes (§9.7). */
     private fun backoff(step: Int): Long {
@@ -469,6 +494,9 @@ class SyncController(
         private const val PERIOD_MS = 5 * 60_000L
         private const val BASE_BACKOFF_MS = 1_000L
         private const val MAX_BACKOFF_MS = 5 * 60_000L
+
+        /** The longest wait a server's `Retry-After` gets: a huge one (a broken proxy) must not stop sync. */
+        const val MAX_RETRY_AFTER_MS = 60 * 60_000L
 
         /** The worker's "no sync asked for" time. */
         private const val NOT_DUE = Long.MAX_VALUE
