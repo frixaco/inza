@@ -2,7 +2,6 @@ package dev.inza.app
 
 import dev.inza.app.core.Core
 import dev.inza.app.core.DayWatch
-import dev.inza.app.core.UserSettingsView
 import dev.inza.ffi.AccountStore
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.runBlocking

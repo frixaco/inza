@@ -41,8 +41,6 @@ import dev.inza.app.ui.components.SectionHeading
 import dev.inza.app.ui.components.Segmented
 import dev.inza.app.ui.components.SettingRow
 import dev.inza.app.ui.components.Switch
-import dev.inza.app.ui.components.T
-import dev.inza.app.ui.components.Type
 import dev.inza.cardview.theme.LocalInzaColors
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
