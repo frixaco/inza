@@ -412,7 +412,16 @@ struct ConflictEntry: Decodable {
 /// The `issues` operation: open conflicts and the events the server
 /// rejected (SYNC §9.5).
 struct SyncIssues: Decodable {
-    struct Rejected: Decodable { var reason: String; var seq: Int64? }
+    /// `inza_core::LostChange`: what a rejected change of this device held.
+    struct Lost: Decodable {
+        struct Field: Decodable { var fieldId: UInt32; var name: String; var value: JSONValue }
+        var recordType: String
+        var recordId: String
+        var fields: [Field]
+    }
+
+    /// `inza_core::RejectedEntry`.
+    struct Rejected: Decodable { var reason: String; var seq: Int64?; var lost: Lost? }
     var rejected: [Rejected]
     var conflicts: [ConflictEntry]
 }
