@@ -160,10 +160,6 @@ impl<'a> Tracked<'a> {
         &mut *self.st
     }
 
-    pub fn hooks(&self) -> &Hooks {
-        self.hooks
-    }
-
     fn card_type(&self) -> RecordType {
         self.hooks.schema.card_type
     }

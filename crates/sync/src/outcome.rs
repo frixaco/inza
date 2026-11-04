@@ -18,9 +18,7 @@ use ciborium::value::Value;
 use crate::cbor::{self, MapR, MapW, as_array, as_bytes, uint};
 use crate::error::{Result, decode_err};
 use crate::record::Record;
-use crate::types::{
-    CONFLICT_TYPE, DeviceId, EventId, FieldId, RecordId, RecordKey, Status, Version,
-};
+use crate::types::{DeviceId, EventId, FieldId, RecordId, RecordKey, Status, Version};
 
 #[derive(Clone, PartialEq, Eq, Debug, Default)]
 pub enum OutcomeStatus {
@@ -339,13 +337,6 @@ pub struct ConflictView {
 impl ConflictView {
     pub fn is_open(&self) -> bool {
         self.resolved_by.is_none()
-    }
-
-    pub fn key(&self) -> RecordKey {
-        RecordKey {
-            rtype: CONFLICT_TYPE,
-            id: self.id.clone(),
-        }
     }
 }
 

@@ -216,10 +216,6 @@ impl MapR {
         Ok(MapR { entries })
     }
 
-    pub fn get(&self, k: u64) -> Option<&Value> {
-        self.entries.iter().find(|(e, _)| *e == k).map(|(_, v)| v)
-    }
-
     pub fn take(&mut self, k: u64) -> Option<Value> {
         let i = self.entries.iter().position(|(e, _)| *e == k)?;
         Some(self.entries.swap_remove(i).1)
