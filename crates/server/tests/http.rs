@@ -1704,6 +1704,19 @@ fn request_size_limits() {
         .body(vec![0u8; MAX_DECOMPRESSED_BYTES + 128 * 1024])
         .send();
     assert!(r.as_ref().map_or(true, |r| r.status() == 413), "{r:?}");
+    // An API body without a length (chunked) over the API body limit.
+    let r = ts
+        .http
+        .post(format!("{}/v1/api/tools/list_decks", ts.url))
+        .bearer_auth(&tok)
+        .header("content-type", "application/json")
+        .body(reqwest::blocking::Body::new(std::io::Cursor::new(vec![
+            b' ';
+            inza_server::api::MAX_BODY_BYTES
+                + 1
+        ])))
+        .send();
+    assert!(r.as_ref().map_or(true, |r| r.status() == 413), "{r:?}");
     // More than 10 000 events, or more than 1 MiB of events, in one batch.
     let many = SyncRequest {
         batch: vec![vec![0xa0]; MAX_BATCH_EVENTS + 1],

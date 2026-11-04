@@ -28,6 +28,8 @@ tower-http = { version = "0.7", features = ["fs", "trace", "timeout", "set-heade
 # The accept loop of [`inza_server::serve`] (timeouts that `axum::serve` does not set).
 hyper = { version = "1", features = ["server", "http1", "http2"] }
 hyper-util = { version = "0.1", features = ["server-auto", "server-graceful", "service", "tokio"] }
+# The body limit error of `axum::body::to_bytes` ([`inza_server::api::large_bodies`]).
+http-body-util = "0.1"
 futures-util = { version = "0.3", default-features = false, features = ["std", "sink"] }
 # sqlx through its driver crates: the `sqlx` facade pulls `sqlx-sqlite`, whose
 # `libsqlite3-sys` conflicts with the one of rusqlite 0.41 in inza-sync (only

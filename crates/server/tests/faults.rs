@@ -1419,6 +1419,20 @@ fn large_api_bodies_wait_for_the_memory_budget() {
             Duration::from_secs(8),
         );
         assert!(waited.is_none(), "ran next to the held one: {waited:?}");
+        // So does one sent without a length (chunked): before, it passed
+        // the budget, which only read `Content-Length`.
+        let mut body = package("me/c", 3);
+        body["idempotency_key"] = "chunked".into();
+        let body = serde_json::to_vec(&body).unwrap();
+        let chunked = ts
+            .http
+            .post(format!("{}/v1/api/tools/import_package", ts.url))
+            .bearer_auth(&tb)
+            .header("content-type", "application/json")
+            .timeout(Duration::from_secs(8))
+            .body(reqwest::blocking::Body::new(std::io::Cursor::new(body)))
+            .send();
+        assert!(chunked.is_err(), "ran next to the held one: {chunked:?}");
         release(&rt, lock);
         let (s, r) = held.join().unwrap().expect("the held call");
         assert_eq!(s, 200, "{r}");

@@ -76,8 +76,9 @@ impl BodyBudget {
 /// over the budget waits; smaller requests never wait.
 ///
 /// The body is read first, so a slow upload does not hold a share. A body
-/// without a length, or over [`MAX_BODY_BYTES`], is left to the body limit
-/// of the route.
+/// over [`MAX_BODY_BYTES`] by its `Content-Length` is left to the body limit
+/// of the route. A body without a length (chunked) is read up to the limit
+/// and then takes the share of its size.
 pub async fn large_bodies(
     axum::extract::State(budget): axum::extract::State<std::sync::Arc<BodyBudget>>,
     req: axum::extract::Request,
@@ -86,23 +87,31 @@ pub async fn large_bodies(
     let len = req
         .headers()
         .get(axum::http::header::CONTENT_LENGTH)
-        .and_then(|v| v.to_str().ok()?.parse::<usize>().ok())
-        .unwrap_or(0);
-    if len <= MIB || len > MAX_BODY_BYTES {
-        return next.run(req).await;
+        .map(|v| v.to_str().ok().and_then(|v| v.parse::<usize>().ok()));
+    match len {
+        Some(Some(n)) if n <= MIB || n > MAX_BODY_BYTES => return next.run(req).await,
+        // No body: nothing to read.
+        None if req.method() == axum::http::Method::GET => return next.run(req).await,
+        _ => {}
     }
     let (parts, body) = req.into_parts();
     let bytes = match axum::body::to_bytes(body, MAX_BODY_BYTES).await {
         Ok(b) => b,
         Err(e) => {
-            return (
-                axum::http::StatusCode::BAD_REQUEST,
-                format!("the body could not be read: {e}"),
-            )
-                .into_response();
+            let over = std::error::Error::source(&e)
+                .is_some_and(|s| s.is::<http_body_util::LengthLimitError>());
+            let status = if over {
+                axum::http::StatusCode::PAYLOAD_TOO_LARGE
+            } else {
+                axum::http::StatusCode::BAD_REQUEST
+            };
+            return (status, format!("the body could not be read: {e}")).into_response();
         }
     };
-    let _share = budget.share(bytes.len()).await;
+    let _share = match bytes.len() > MIB {
+        true => budget.share(bytes.len()).await,
+        false => None,
+    };
     next.run(axum::extract::Request::from_parts(
         parts,
         axum::body::Body::from(bytes),
