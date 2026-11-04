@@ -339,6 +339,17 @@ impl InzaApp {
         }
     }
 
+    /// GPUI orders tab stops by paint order and starts from the focused
+    /// element. The screen's container holds the focus between controls,
+    /// so Tab went to its controls before the top bar. With the focus on
+    /// a container, Tab starts at the window's first stop (the top bar,
+    /// as on web) and ⇧Tab at its last.
+    fn leave_container(&self, window: &mut Window, cx: &mut App) {
+        if self.page.focus.is_focused(window) || self.focus.is_focused(window) {
+            window.blur(cx);
+        }
+    }
+
     /// Esc: a focused field lets go of the focus; else the screen closes.
     fn back(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let page_focus = self.page.focus.clone();
@@ -487,6 +498,10 @@ impl InzaApp {
             .flex_1()
             .min_w(px(0.0))
             .overflow_x_scroll()
+            // Room for a tab's focus ring, which the scroll clips; the
+            // negative margin keeps the tabs in place.
+            .p(px(5.0))
+            .mx(px(-5.0))
             .gap(px(2.0));
         for (tab, label) in TABS {
             let route = tab.route();
@@ -670,8 +685,14 @@ impl Render for InzaApp {
                 .on_action(cx.listener(|this, _: &ShowStats, window, cx| {
                     this.navigate(Route::Stats(None), window, cx)
                 }))
-                .on_action(|_: &FocusNext, window, cx| window.focus_next(cx))
-                .on_action(|_: &FocusPrevious, window, cx| window.focus_prev(cx))
+                .on_action(cx.listener(|this, _: &FocusNext, window, cx| {
+                    this.leave_container(window, cx);
+                    window.focus_next(cx)
+                }))
+                .on_action(cx.listener(|this, _: &FocusPrevious, window, cx| {
+                    this.leave_container(window, cx);
+                    window.focus_prev(cx)
+                }))
                 .on_action(cx.listener(|this, _: &ShowConflicts, window, cx| {
                     this.navigate(Route::Conflicts, window, cx)
                 }))
