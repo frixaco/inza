@@ -7,8 +7,8 @@ item is done or found. It is not a log: remove items that are done.
 
 - All 7 components (core, server, CLI, web, desktop, iOS, Android) exist and
   pass their own suites. Rounds 1–9 of 10 review passes are merged into
-  local `main`, and round 10 (final hostile audit) for the server. The
-  CLI's round 10 is on branch `p10-cli`.
+  local `main`, and round 10 (final hostile audit) for core, server, and
+  CLI. The desktop's round 10 is on branch `p10-desktop`.
 - Nothing from these passes is pushed to `origin`.
 
 ## How to check
@@ -68,18 +68,24 @@ item is done or found. It is not a log: remove items that are done.
 
 - CLI: a table's grid can have millions of columns (`colspan` up to 1000
   per cell: a 500 KB note has 20 million grid places). The CLI painter
-  prints only the columns where a cell starts; the web, desktop, iOS, and
-  Android painters were not checked with such a table.
+  prints only the columns where a cell starts. The desktop painter draws
+  at most 2000 cells per card (wide spans cost nothing there; 90 000
+  cells took 2 s per frame). The web, iOS, and Android painters were not
+  checked with such a table.
 - CLI: when the issuer rotates the refresh token and `config.json` cannot
   be written then (a full disk), the new token is lost and the next sync
   needs `inza login`.
 
 - Desktop: the Windows sleep detection was never compiled (no Windows
-  target). Media that arrives for the card on screen is read on the main
-  thread.
-- Desktop (pass 9, not done): the note editor has no Color tool and
-  Browse has no deck select, as web has. Tab reaches the screen's controls
-  before the top bar (GPUI orders tab stops by paint order).
+  target).
+- Desktop: some store calls still run on the main thread: the editor's
+  load and save, deck options, settings, the sync issues list, stats,
+  and Browse's preview of the selected row. Each is one note or one deck
+  (Browse ↓ with preview: 2.4 ms at 50 000 notes); not measured with
+  another thread holding the connection.
+- Desktop: the tokens are in `desktop.json` (mode 0600, folder 0700), not
+  in the OS keychain; no document names a keychain. As in the CLI, an
+  `http://` server gets the token unencrypted.
 - iOS: a real suspension cannot be tested on the simulator. Performance
   baselines exist only for one Mac and simulator.
 - iOS: no widget and no Dynamic Island (Live Activity) yet, though ABOUT
@@ -95,8 +101,9 @@ item is done or found. It is not a log: remove items that are done.
   because the merged note broke a format rule (`merge_invalid`). A route
   change does not move focus to the new page, so a screen reader does not
   announce it.
-- No client shows the lost value of a rejected change (SYNC §9.5): the
-  core gives it (`issues` op `rejected`, `Store::rejected`).
+- Web, iOS, and Android do not show the lost value of a rejected change
+  (SYNC §9.5); desktop does. The core gives it (`issues` op `rejected`,
+  `Store::rejected`).
 - Not run on `main` after the last merges: the iOS and Android suites and
   the web perf project (they passed in each branch).
 
