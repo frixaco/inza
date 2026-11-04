@@ -3,7 +3,7 @@
 
 use gpui_kit::TestAppContext;
 
-use super::{keys_deck, open, open_with, plain_deck};
+use super::{Pkg, keys_deck, open, open_with, plain_deck};
 use crate::app::{Route, Screen};
 use crate::screens::browse::BrowseView;
 use crate::screens::deck::DeckView;
@@ -577,11 +577,36 @@ fn a_long_package_error_wraps_in_its_box(cx: &mut TestAppContext) {
     .unwrap();
     h.go(Route::Import(Some(pkg)));
     h.run();
-    let error = h.cx.debug_bounds("error-text").expect("the package error");
+    let error =
+        h.cx.debug_bounds("problem-message")
+            .expect("the package problem");
     // The page column is 760 px wide with 24 px of padding each side.
     assert!(error.size.width <= gpui_kit::px(712.0), "{error:?}");
     assert!(
         error.size.height >= gpui_kit::px(40.0),
         "on more than one line: {error:?}"
     );
+}
+
+/// A refused package lists each problem in a row of its own, under one
+/// summary, as on web; before, the whole report was one block of text.
+#[gpui_kit::test]
+fn each_package_problem_is_a_row(cx: &mut TestAppContext) {
+    let mut h = open(cx);
+    let bad = Pkg {
+        id: "test/bad",
+        title: "Bad",
+        notes: "notes:\n  \
+         - {id: a, type: prompt_response, prompt: '<p class=\"x\">A</p>', answer: A}\n  \
+         - {id: b, type: prompt_response, prompt: B, answer: B, tags: [\"jlpt/\"]}\n"
+            .into(),
+        ..Pkg::default()
+    };
+    let path = bad.write(&h.dir.0.join("packages"));
+    h.go(Route::Import(Some(path)));
+    h.run();
+    let page = h.page::<ImportView>();
+    assert_eq!(page.read_with(h.cx, |v, _| v.stage_name()), "pick");
+    assert!(h.drawn("problem 0") && h.drawn("problem 1"));
+    assert!(!h.drawn("problem 2"));
 }

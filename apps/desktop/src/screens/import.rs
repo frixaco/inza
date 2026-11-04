@@ -48,7 +48,7 @@ pub struct ImportView {
     prepared: Option<Arc<PreparedImport>>,
     preview: Option<ImportPreview>,
     choices: ImportChoices,
-    error: Option<String>,
+    error: Option<inza_core::Error>,
     /// "Show all" pressed for the added list.
     show_all_added: bool,
     /// The read or the write in progress; dropping it drops its result.
@@ -121,9 +121,9 @@ impl ImportView {
         );
         self.reset(cx);
         self.stage = Stage::Reading(name);
-        let read = cx.background_executor().spawn(async move {
-            inza_core::import::prepare_path(&path).map_err(|e| e.to_string())
-        });
+        let read = cx
+            .background_executor()
+            .spawn(async move { inza_core::import::prepare_path(&path) });
         self.task = Some(cx.spawn_in(window, async move |this, cx| {
             let r = read.await;
             this.update(cx, |this, cx| {
@@ -160,7 +160,7 @@ impl ImportView {
                 self.preview = Some(p);
                 self.error = None;
             }
-            Err(e) => self.error = Some(e.to_string()),
+            Err(e) => self.error = Some(e),
         }
         cx.notify();
     }
@@ -181,11 +181,9 @@ impl ImportView {
         let store = self.state.read(cx).store_handle();
         self.stage = Stage::Applying;
         cx.notify();
-        let write = cx.background_executor().spawn(async move {
-            lock(&store)
-                .apply_import(&prepared, &choices)
-                .map_err(|e| e.to_string())
-        });
+        let write = cx
+            .background_executor()
+            .spawn(async move { lock(&store).apply_import(&prepared, &choices) });
         self.task = Some(cx.spawn_in(window, async move |this, cx| {
             let r = write.await;
             this.update(cx, |this, cx| {
@@ -771,7 +769,14 @@ impl Render for ImportView {
         let p = &p;
         let mut col = div().child(ui::page_head("Import", p));
         if let Some(e) = &self.error {
-            col = col.child(error_box(e, p));
+            let state = self.state.read(cx);
+            col = col.child(ui::core_error_notice(
+                e,
+                "The package",
+                "Nothing was imported.",
+                || state.problem("import the package", e),
+                p,
+            ));
         }
         col = match &self.stage {
             Stage::Pick => col.child(
@@ -844,22 +849,4 @@ impl Render for ImportView {
             .track_focus(&self.focus)
             .on_action(cx.listener(Self::apply))
     }
-}
-
-/// A package error: every problem with its place, as the validator lists
-/// them.
-fn error_box(e: &str, p: &Palette) -> Div {
-    let mut lines = e.lines();
-    let first = lines.next().unwrap_or_default().to_string();
-    let mut col = div()
-        .flex_1()
-        .min_w(px(0.0))
-        .flex()
-        .flex_col()
-        .gap(px(6.0))
-        .child(ui::error_text(first, p));
-    for l in lines.take(50) {
-        col = col.child(ui::mono(l.to_string(), p.ink2));
-    }
-    ui::notice(Some(p.again), p).child(col)
 }

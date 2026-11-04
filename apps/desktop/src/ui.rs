@@ -480,6 +480,84 @@ pub fn error_notice(message: impl Into<SharedString>, p: &Palette) -> Div {
     notice(Some(p.again), p).child(error_text(message, p).flex_1().min_w(px(0.0)))
 }
 
+/// The problems of a package or a note (DECK §11 Validation): one row per
+/// problem with its place, what is wrong, and the fix, at most 50, under
+/// `summary` (as the web app's `ErrorNotice`).
+pub fn problems_notice(
+    summary: impl Into<SharedString>,
+    problems: &[inza_core::deck::Problem],
+    p: &Palette,
+) -> Div {
+    let mut col = div()
+        .flex_1()
+        .min_w(px(0.0))
+        .flex()
+        .flex_col()
+        .gap(px(8.0))
+        .child(error_text(summary, p));
+    for (i, pr) in problems.iter().take(50).enumerate() {
+        let note = pr
+            .note_id
+            .clone()
+            .or_else(|| pr.note_index.map(|i| format!("notes[{i}]")));
+        let mut place = [pr.file.clone(), note, pr.field.clone()]
+            .into_iter()
+            .flatten()
+            .collect::<Vec<_>>()
+            .join(" · ");
+        if let Some(line) = pr.line {
+            place.push_str(&format!(":{line}"));
+        }
+        let mut row = div()
+            .debug_selector(move || format!("problem {i}"))
+            .flex()
+            .flex_col()
+            .gap(px(2.0))
+            .child(mono(place, p.ink3))
+            .child(
+                small(pr.message.clone(), p)
+                    .text_color(p.ink)
+                    .debug_selector(|| "problem-message".into()),
+            );
+        if let Some(fix) = &pr.fix {
+            row = row.child(mono(fix.clone(), p.good_ink));
+        }
+        col = col.child(row);
+    }
+    if problems.len() > 50 {
+        col = col.child(small(
+            format!(
+                "{} more",
+                crate::format::number((problems.len() - 50) as u32)
+            ),
+            p,
+        ));
+    }
+    notice(Some(p.again), p).child(col)
+}
+
+/// A failed core call: its problems row by row when it has them (a
+/// package or note the validator refused), else `message`.
+pub fn core_error_notice(
+    e: &inza_core::Error,
+    what: &str,
+    outcome: &str,
+    message: impl FnOnce() -> String,
+    p: &Palette,
+) -> Div {
+    match e {
+        inza_core::Error::Deck(r) if !r.problems.is_empty() => problems_notice(
+            format!(
+                "{what} has {}. {outcome}",
+                crate::format::plural(r.problems.len(), "problem")
+            ),
+            &r.problems,
+            p,
+        ),
+        _ => error_notice(message(), p),
+    }
+}
+
 /// A warning-toned [`notice`] the learner dismisses (a leech, an undo).
 pub fn dismissible_notice(
     message: impl Into<SharedString>,
