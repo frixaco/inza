@@ -139,6 +139,8 @@ struct Auth: Sendable {
     static let redirectScheme = "inza"
     static let redirect = "inza://auth/callback"
     static let scopes = "openid profile offline_access"
+    /// The longest an access token is used before it is renewed.
+    static let maxTokenLifetime: TimeInterval = 86_400
 
     /// The server URL the learner typed, checked: http or https, with a host.
     static func serverURL(_ text: String) throws -> URL {
@@ -164,6 +166,12 @@ struct Auth: Sendable {
                               method: .dev(token: server.appendingPathComponent("dev-issuer/token")))
         }
         let meta = try await issuerMetadata(issuerURL, host: issuerURL.host ?? issuer)
+        // RFC 8414 §3.3: the metadata names the issuer it came from, else
+        // its sign-in page and token endpoint are not this issuer's.
+        let named = (meta["issuer"] as? String).map { String($0.trimmingCharacters(in: ["/"])) }
+        guard named == issuer else {
+            throw SignInError.issuer("the issuer \(issuer) sent the metadata of \(named ?? "no issuer")")
+        }
         guard let token = (meta["token_endpoint"] as? String).flatMap(URL.init(string:)) else {
             throw SignInError.issuer("the issuer \(issuer) names no token endpoint")
         }
@@ -326,7 +334,10 @@ struct Auth: Sendable {
 
     private func credential(_ o: [String: Any], previous: String?, endpoint: String?, clientID: String?) throws -> Credential {
         guard let token = o["access_token"] as? String, !token.isEmpty else { throw SignInError.issuer("no access token in the answer") }
-        let ttl = (o["expires_in"] as? Double) ?? 3600
+        // The issuer's word, kept to 0 s ... 1 day: a negative or infinite
+        // value made an expiry the keychain write cannot encode, and a
+        // huge one would never renew the token before the server refuses it.
+        let ttl = min(max((o["expires_in"] as? Double) ?? 3600, 0), Self.maxTokenLifetime)
         return Credential(accessToken: token, expires: Date().addingTimeInterval(ttl),
                           refreshToken: (o["refresh_token"] as? String) ?? previous, tokenEndpoint: endpoint, clientID: clientID)
     }

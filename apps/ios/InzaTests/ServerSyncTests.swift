@@ -122,6 +122,82 @@ final class ServerSyncTests: XCTestCase {
         XCTAssertEqual(new, 6)
     }
 
+    /// SYNC §9.5: the server rejects a change (here the import group of
+    /// a note whose ID is over 1 KiB, `MAX_ID_BYTES`), so the server's
+    /// value stays and this device's change is gone everywhere else.
+    /// Sync issues list the reason once with the number of changes, and
+    /// what the lost note held, so the learner can write it again. Before,
+    /// the app listed one row per rejected event with only its number.
+    func testRejectedChangeShowsWhatItLost() async throws {
+        let a = try await device("a", account: "ios-rejected-\(UUID().uuidString)")
+        let long = String(repeating: "n", count: 1100)
+        let package = try writeDeck(in: dir, id: "rejected/long", title: "Long IDs", count: 1) { _ in
+            "  - {id: \(long), type: prompt_response, prompt: \"The lost prompt\", answer: The lost answer}\n"
+        }
+        try await importDeck(at: package, into: a.core)
+        try await a.sync.sync()
+        let rejected = try await a.core.syncIssues().rejected
+        XCTAssertGreaterThan(rejected.count, 1, "the whole import group")
+        let note = try XCTUnwrap(rejected.compactMap(\.lost).first { $0.recordType == "note" })
+        XCTAssertTrue(note.recordId.hasSuffix(long))
+        XCTAssertEqual(SyncIssuesViewController.lostText(note), "Prompt: The lost prompt · Answer: The lost answer")
+
+        let vc = SyncIssuesViewController()
+        vc.core = a.core
+        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
+        window.windowScene = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first
+        window.rootViewController = UINavigationController(rootViewController: vc)
+        window.isHidden = false
+        defer { window.isHidden = true }
+        await eventually("the lost note on screen", timeout: 10) {
+            vc.view.labels.contains { $0.text == "Prompt: The lost prompt · Answer: The lost answer" }
+        }
+        let reasons = Set(rejected.map(\.reason))
+        let rows = vc.view.labels.filter { label in reasons.contains(label.text ?? "") }
+        XCTAssertEqual(rows.count, reasons.count, "one row per reason")
+        XCTAssertTrue(vc.view.labels.contains { $0.text == "\(rejected.count) changes" })
+    }
+
+    /// Two devices edit the same 120 notes offline (a find and replace on
+    /// each): 120 open conflicts. Sync issues drew a card with both
+    /// versions of every field for each of them, and again after each
+    /// resolve; it now draws the first 50 and says how many more wait.
+    func testManyConflictsShowTheFirstFifty() async throws {
+        let account = "ios-many-conflicts-\(UUID().uuidString)"
+        let a = try await device("a", account: account)
+        let deck = try await importDeck(at: try writeDeck(in: dir, id: "many/conflicts", title: "Many", count: 120), into: a.core)
+        try await a.sync.sync()
+        let b = try await device("b", account: account)
+        try await b.sync.sync()
+        for (device, text) in [(a, "From A"), (b, "From B")] {
+            for i in 0..<120 {
+                let key = "\(deck):n\(i)"
+                let view = try await device.core.note(key: key)
+                var note = try XCTUnwrap(view["note"])
+                note["prompt"] = [["html": .string("\(text) \(i)")]]
+                try await device.core.editNote(key: key, note: note)
+            }
+        }
+        try await a.sync.sync()
+        try await b.sync.sync()
+        let open = try await b.core.syncIssues().conflicts.count
+        XCTAssertEqual(open, 120)
+
+        let vc = SyncIssuesViewController()
+        vc.core = b.core
+        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
+        window.windowScene = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first
+        window.rootViewController = UINavigationController(rootViewController: vc)
+        window.isHidden = false
+        defer { window.isHidden = true }
+        let start = Date()
+        await eventually("the conflicts on screen", timeout: 20) { vc.view.labels.contains { $0.text == "Edited on two devices" } }
+        recordNumber("sync issues, 120 conflicts: first draw", Date().timeIntervalSince(start) * 1000, "ms")
+        let cards = vc.view.labels.filter { $0.text == "Edited on two devices" }
+        XCTAssertEqual(cards.count, 50)
+        XCTAssertTrue(vc.view.labels.contains { $0.text == "… and 70 more conflicts" })
+    }
+
     /// SYNC §10: B has the note before A uploaded the image. The card shows
     /// a placeholder; after the next sync, the image appears.
     func testImageAppearsAfterItsBlobIsUploaded() async throws {

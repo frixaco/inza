@@ -404,6 +404,8 @@ final class SyncController {
     /// that failed runs again after a backoff: with a live socket open no
     /// poll would retry it.
     private func syncMedia(_ transport: URLSessionTransport) async {
+        if mediaPaused { return }
+        defer { mediaReplied(transport.lastReply) }
         let options = NetworkStatus.shared.isUnmetered ? #"{"download":"due_soon"}"# : #"{"download":"none"}"#
         var failed = true
         do {
@@ -436,6 +438,17 @@ final class SyncController {
             self?.mediaRetryWait = nil
             self?.syncSoon(after: 0)
         }
+    }
+
+    /// After a 429 on a media route, no media request goes out until its
+    /// Retry-After is over (§9.7; the media routes take the account rate).
+    private(set) var mediaPausedUntil: Date?
+    var mediaPaused: Bool { (mediaPausedUntil ?? .distantPast) > Date() }
+
+    /// Notes the server's answer to a media request.
+    func mediaReplied(_ reply: URLSessionTransport.Reply?) {
+        guard reply?.status == 429 else { return }
+        mediaPausedUntil = Date().addingTimeInterval(reply?.retryAfter ?? Self.backoffBase)
     }
 
     private var mediaFailures = 0
@@ -566,7 +579,12 @@ final class SyncController {
         pending?.resolve("closed")
         guard liveAllowed, settings.isSignedIn else { return }
         let expired = code == 4001 || (settings.credential?.expires ?? .distantPast) < Date().addingTimeInterval(60)
-        if expired {
+        // A socket that closes again before any message takes the backoff
+        // even with an expired token: with tokens that expire at once
+        // (the issuer's `expires_in`), every close looked expired, and the
+        // app renewed tokens and opened sockets in a loop.
+        socketFailures += 1
+        if expired, socketFailures == 1 {
             // §8.1: open again at once with a new token.
             reopen = Task { [weak self] in
                 guard let self, let server = try? Auth.serverURL(settings.serverURL),
@@ -577,7 +595,6 @@ final class SyncController {
         } else {
             // A POST after the backoff; when it reaches the head, the
             // socket opens again.
-            socketFailures += 1
             let wait = Self.backoff(failures: socketFailures, retryAfter: nil, random: random)
             let sleep = self.sleep
             reopen = Task { [weak self] in

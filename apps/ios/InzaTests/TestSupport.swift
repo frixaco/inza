@@ -3,6 +3,7 @@
 // `scripts/test-ios.sh` (`TEST_RUNNER_INZA_SYNC_SERVER`).
 
 import Foundation
+import UIKit
 import XCTest
 @testable import Inza
 
@@ -463,4 +464,11 @@ struct FaultProxy {
     }
 
     func reset() async throws { try await post("reset") }
+}
+
+extension UIView {
+    /// This view and every view under it.
+    var allSubviews: [UIView] { [self] + subviews.flatMap(\.allSubviews) }
+    /// The labels in this view and its subviews.
+    var labels: [UILabel] { allSubviews.compactMap { $0 as? UILabel } }
 }

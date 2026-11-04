@@ -8,7 +8,7 @@ item is done or found. It is not a log: remove items that are done.
 - All 7 components (core, server, CLI, web, desktop, iOS, Android) exist and
   pass their own suites. Rounds 1–9 of 10 review passes are merged into
   local `main`, and round 10 (final hostile audit) for core, server, CLI,
-  web and desktop. iOS and Android round 10 remain.
+  web, desktop and iOS. Android round 10 remains.
 - Nothing from these passes is pushed to `origin`.
 
 ## How to check
@@ -62,8 +62,8 @@ item is done or found. It is not a log: remove items that are done.
   DECK §5, checked by the deck validator and the core. Until then a valid
   package with one such note imports, and after the sync the whole deck
   is gone from the device (the server rejects the import group; web test:
-  51 notes, 103 rejected events); on web, Sync issues lists the lost
-  notes.
+  51 notes, 103 rejected events); on web and iOS, Sync issues lists the
+  lost notes.
 - The live socket takes the token in the URL (`?access_token=`, the only
   way a browser can send one): it reaches access logs, such as the
   platform's edge logs, and the server's own with `tower_http` at debug
@@ -80,8 +80,11 @@ item is done or found. It is not a log: remove items that are done.
 
 - A table's grid can have millions of columns (`colspan` up to 1000 per
   cell). The core cuts spans at 1000 columns; the CLI prints only the
-  columns where a cell starts; desktop draws at most 2000 cells per card.
-  The iOS and Android painters were not checked with such a table.
+  columns where a cell starts; desktop and iOS draw at most 2000 cells per
+  card (iOS: 1500 spanned columns lay out in 0.26 s on the simulator). The
+  Android painter was not checked with such a table.
+- iOS: a table wider than the card is cut at the card's edge; there is no
+  horizontal scroll.
 - CLI: when the issuer rotates the refresh token and `config.json` cannot
   be written then (a full disk), the new token is lost and the next sync
   needs `inza login`.
@@ -98,6 +101,13 @@ item is done or found. It is not a log: remove items that are done.
   `http://` server gets the token unencrypted.
 - iOS: a real suspension cannot be tested on the simulator. Performance
   baselines exist only for one Mac and simulator.
+- iOS: an HTTP answer (the server, the object store, the issuer) is read
+  whole into memory, with no size limit; a hostile server can send an
+  endless body. Desktop also reads to the end.
+- iOS: long lists show their first rows (import preview 50 per list,
+  conflicts 50, archive 50 notes per deck, import problems 100). The
+  archive has no Restore all: a note past the first 50 shows only after
+  others are restored.
 - iOS: no widget and no Dynamic Island (Live Activity) yet, though ABOUT
   names them; the app has no WidgetKit or ActivityKit target.
 - Android: `LiveTest` and the tablet AVD were not run in the last rounds
@@ -110,8 +120,8 @@ item is done or found. It is not a log: remove items that are done.
   broke a format rule (`merge_invalid`). A route
   change does not move focus to the new page, so a screen reader does not
   announce it.
-- Only web and desktop show the lost value of a rejected change (SYNC
-  §9.5; the core gives it in the `issues` op).
+- Android does not show the lost value of a rejected change (SYNC §9.5;
+  the core gives it in the `issues` op); web, desktop and iOS do.
 - Web: the session (with the refresh token) is in `localStorage`, which
   any script of the origin can read; the Content Security Policy is the
   guard. The issuer metadata's `issuer` is not compared with the

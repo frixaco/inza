@@ -238,6 +238,47 @@ final class SyncControllerTests: XCTestCase {
         XCTAssertEqual(SyncController.backoff(failures: 10, retryAfter: 30, random: top), 300)
     }
 
+    /// A server or proxy sends any Retry-After it likes. Only whole seconds
+    /// (RFC 9110 §10.2.3) count, and a huge number saturates: a negative,
+    /// fractional or infinite value crashed the transport (the conversion
+    /// to milliseconds trapped).
+    func testRetryAfterOfAnySizeReadsWithoutACrash() {
+        let cases: [(String, UInt64?)] = [
+            ("2", 2000), ("0", 0), (" 7 ", 7000), ("99999999999999999999", UInt64.max), ("18446744073709551", 18_446_744_073_709_551_000), ("18446744073709552", UInt64.max),
+            ("-1", nil), ("inf", nil), ("nan", nil), ("1e30", nil), ("1.5", nil), ("Wed, 21 Oct 2015 07:28:00 GMT", nil),
+        ]
+        defer { StubProtocol.reset() }
+        for (header, expected) in cases {
+            StubProtocol.handler = { _ in StubProtocol.Response(status: 429, headers: ["Retry-After": header], body: Data()) }
+            let t = URLSessionTransport(base: URL(string: "http://busy.invalid")!, token: "t", configuration: StubProtocol.configuration())
+            let reply = t.request(method: "POST", path: "/v1/sync", contentType: nil, range: nil, body: Data())
+            XCTAssertEqual(reply.status, 429, header)
+            XCTAssertEqual(reply.retryAfterMs, expected, header)
+            XCTAssertEqual(t.lastReply?.retryAfter, expected.map { TimeInterval($0) / 1000 }, header)
+        }
+    }
+
+    /// The media routes take the account rate (server round 10): 429 with
+    /// Retry-After. A card fetches each image it shows that is not on this
+    /// device; after a 429 no image fetch goes out until Retry-After is
+    /// over (as on web), else each card sent more requests that the server
+    /// refused. The image waits and loads after a later sync.
+    func testImageFetchesWaitForRetryAfter() async throws {
+        let c = make(configuration: StubProtocol.configuration(), engine: fake.engine)
+        StubProtocol.handler = { _ in StubProtocol.Response(status: 429, headers: ["Retry-After": "30"], body: Data()) }
+        let provider = CoreMediaProvider(core: c.core, sync: c)
+        let hash = { (c: Character) in String(repeating: c, count: 64) }
+        provider.media = ["a.png": MediaInfo(sha256: hash("a"), available: false), "b.png": MediaInfo(sha256: hash("b"), available: false)]
+        provider.loadImage(src: "a.png") { _ in }
+        await eventually("the first image waits") { provider.waiting["a.png"]?.count == 1 }
+        let sent = StubProtocol.requests.count
+        XCTAssertGreaterThan(sent, 0)
+        provider.loadImage(src: "b.png") { _ in }
+        await eventually("the second image waits") { provider.waiting["b.png"]?.count == 1 }
+        XCTAssertEqual(StubProtocol.requests.count, sent, "no request inside Retry-After")
+        XCTAssertEqual(c.mediaPausedUntil?.timeIntervalSinceNow ?? 0, 30, accuracy: 5)
+    }
+
     /// Failures retry by themselves with a growing wait; a success stops
     /// the retries and starts the count again.
     func testFailuresRetryWithGrowingWaitsUntilASuccess() async throws {

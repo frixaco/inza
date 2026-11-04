@@ -130,6 +130,29 @@ final class AppFlowTests: XCTestCase {
         XCTAssertTrue(left.isEmpty)
     }
 
+    /// A re-import removed 3000 notes. The archive drew a row with a
+    /// Restore button for each, on the main thread, and again after each
+    /// sync; it now draws the first 50 per deck and says how many more.
+    func testLargeArchiveDrawsTheFirstNotes() async throws {
+        let deck = try await importDeck(at: try writeDeck(in: dir, id: "big/archive", title: "Big", count: 3000), into: core)
+        var choices = ImportChoices()
+        choices.allMissing = "remove"
+        _ = try await core.applyImport(try prepareImport(path: try writeDeck(in: dir, id: deck, title: "Big", count: 0).path), choices: choices)
+
+        let vc = ArchiveViewController(core: core)
+        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
+        window.windowScene = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first
+        window.rootViewController = UINavigationController(rootViewController: vc)
+        window.isHidden = false
+        defer { window.isHidden = true }
+        let start = Date()
+        await eventually("the archive", timeout: 30) { vc.view.labels.contains { $0.text?.hasPrefix("Archived notes") == true } }
+        recordNumber("archive, 3000 notes: first draw", Date().timeIntervalSince(start) * 1000, "ms")
+        let restores = vc.view.allSubviews.filter { $0.accessibilityLabel?.hasPrefix("Restore ") == true }
+        XCTAssertEqual(restores.count, 50)
+        XCTAssertTrue(vc.view.labels.contains { $0.text == "… and \(2950.formatted()) more" })
+    }
+
     /// An archived deck leaves study and counts and is in the archive;
     /// Restore brings it back with its cards.
     func testArchivedDeckRestores() async throws {
@@ -197,6 +220,27 @@ final class AppFlowTests: XCTestCase {
         } catch {}
         let left = try FileManager.default.contentsOfDirectory(atPath: dir.path).filter { $0.hasPrefix("missing") }
         XCTAssertEqual(left, [])
+    }
+
+    /// The export file is named after the deck ID, which no document
+    /// bounds (a deck from a package or from sync). A 300-letter ID made a
+    /// file name over the 255-byte limit, so the export failed; any
+    /// character but letters, digits, `-`, `_` and `.` also went into the
+    /// name. The name is now cut to 100 safe characters.
+    func testExportOfADeckWithALongIDHasAShortFileName() async throws {
+        let id = "long/" + String(repeating: "a", count: 300)
+        let deck = try await importDeck(at: try writeDeck(in: dir, id: id, title: "Long", count: 2), into: core)
+        let info = try await self.deck(deck)
+        let url = DeckOptionsViewController.exportURL(for: info)
+        XCTAssertEqual(url.lastPathComponent, "long-" + String(repeating: "a", count: 95) + ".zip")
+        try await core.exportZip(deck: deck, includePersonal: false, to: url)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: url.path))
+        try? FileManager.default.removeItem(at: url)
+        for (raw, name) in [("../x", "x.zip"), (".hidden", "hidden.zip"), ("a b:c/d", "a-b-c-d.zip"), ("", "deck.zip")] {
+            var odd = info
+            odd.packageId = raw
+            XCTAssertEqual(DeckOptionsViewController.exportURL(for: odd).lastPathComponent, name, raw)
+        }
     }
 
     func testNotePreviewStripsMarkup() {
@@ -304,6 +348,151 @@ final class AppFlowTests: XCTestCase {
         let saved = try await core.note(key: key)
         XCTAssertEqual(saved["note"]?["prompt"]?.editableHTML, "Theirs?")
         XCTAssertEqual(saved["note"]?["answer"]?.editableHTML, "Theirs")
+    }
+
+    /// The preview screen over `core`, laid out in a phone window; its
+    /// texts once the first preview is drawn.
+    private func previewTexts(_ package: PreparedPackage, wait: String) async throws -> (ImportPreviewViewController, UIWindow, [String]) {
+        let vc = ImportPreviewViewController(package: package) { _ in }
+        vc.core = core
+        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
+        window.windowScene = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first
+        window.rootViewController = UINavigationController(rootViewController: vc)
+        window.isHidden = false
+        await eventually(wait, timeout: 20) { vc.view.labels.contains { $0.text == wait } }
+        return (vc, window, vc.view.labels.compactMap(\.text))
+    }
+
+    /// Deck fields that the learner and the package both changed are
+    /// conflicts with the learner's version by default (DECK §11); each
+    /// conflict says what the last import had. Before, the app neither
+    /// showed them nor sent a choice, so the package title could not be
+    /// taken.
+    func testDeckFieldConflictShowsTheLastImportAndTakesThePackage() async throws {
+        try await core.renameDeck("example/kaishi", to: "My Japanese")
+        let copy = dir.appendingPathComponent("kaishi-title", isDirectory: true)
+        try FileManager.default.copyItem(at: try sampleDeckURL, to: copy)
+        let manifest = copy.appendingPathComponent("deck.yaml")
+        try String(contentsOf: manifest, encoding: .utf8).replacingOccurrences(of: "Kaishi 1.5k", with: "Kaishi 2k")
+            .write(to: manifest, atomically: true, encoding: .utf8)
+        let package = try prepareImport(path: copy.path)
+        var choices = ImportChoices()
+        choices.target = .update("example/kaishi")
+        let preview = try await core.previewImport(package, choices: choices)
+        let title = try XCTUnwrap(preview.deckConflicts.first)
+        XCTAssertEqual([title.field, title.chosen], ["title", "learner"])
+        XCTAssertEqual(title.base, .string("Kaishi 1.5k"))
+
+        // The titles differ, so the screen starts with a separate deck.
+        let (vc, window, _) = try await previewTexts(package, wait: "Imported as a separate deck.")
+        defer { window.isHidden = true }
+        let target = try XCTUnwrap(vc.view.allSubviews.compactMap { $0 as? UISegmentedControl }.first { $0.titleForSegment(at: 0) == "Update this deck" })
+        target.selectedSegmentIndex = 0
+        target.sendActions(for: .valueChanged)
+        await eventually("the deck conflict", timeout: 10) { vc.view.labels.contains { $0.text == "Last import: Kaishi 1.5k" } }
+        let texts = vc.view.labels.compactMap(\.text)
+        XCTAssertTrue(texts.contains("1 conflict") && texts.contains("My Japanese") && texts.contains("Kaishi 2k"), "\(texts)")
+
+        choices.deckConflicts["title"] = "package"
+        _ = try await core.applyImport(package, choices: choices)
+        let saved = try await deck("example/kaishi")
+        XCTAssertEqual(saved.title, "Kaishi 2k")
+    }
+
+    /// A note field conflict also says what the last import had.
+    func testNoteConflictShowsTheLastImport() async throws {
+        let key = "example/kaishi:oxygen"
+        let view = try await core.note(key: key)
+        var note = try XCTUnwrap(view["note"])
+        note["prompt"] = [["html": "Mine?"]]
+        try await core.editNote(key: key, note: note)
+        let package = try samplePackage(in: dir, replacing: oxygenLine, with: oxygenLine.replacingOccurrences(of: "Symbol for oxygen?", with: "Theirs?"))
+        let (_, window, texts) = try await previewTexts(package, wait: "Last import: Symbol for oxygen?")
+        defer { window.isHidden = true }
+        XCTAssertTrue(texts.contains("Mine?") && texts.contains("Theirs?"), "\(texts)")
+    }
+
+    /// Apply reads the asset files of the package again (the core streams
+    /// them into the store), so the package must stay readable until then.
+    /// A package from the document picker is readable only while its
+    /// security-scoped access lasts; the app ended it right after the
+    /// prepare. The preview now holds the access until it closes.
+    func testPreviewKeepsThePackageReadableUntilItCloses() async throws {
+        let copy = dir.appendingPathComponent("kaishi-gone", isDirectory: true)
+        try FileManager.default.copyItem(at: try sampleDeckURL, to: copy)
+        let gone = try prepareImport(path: copy.path)
+        try FileManager.default.removeItem(at: copy)
+        do {
+            // A new store: this one has the sample's media already.
+            _ = try await makeCore(in: dir, name: "fresh.sqlite").applyImport(gone, choices: ImportChoices())
+            XCTFail("applied without the package files")
+        } catch {}
+
+        final class Access {}
+        weak var held: Access?
+        do {
+            var access: Access? = Access()
+            held = access
+            let package = try prepareImport(path: try sampleDeckURL.path)
+            let vc = ImportPreviewViewController(package: package, holding: access) { _ in }
+            access = nil
+            vc.core = core
+            let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
+            window.windowScene = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first
+            window.rootViewController = UINavigationController(rootViewController: vc)
+            window.isHidden = false
+            await eventually("the preview") { vc.view.labels.contains { $0.text == "Changes" } }
+            XCTAssertNotNil(held, "the open screen holds the access")
+            window.isHidden = true
+            window.rootViewController = nil
+        }
+        await eventually("the access ends with the screen") { held == nil }
+    }
+
+    /// A package with 3000 broken notes: the validator lists 3000
+    /// problems, and the sheet drew a row for each on the main thread.
+    /// It now lists the first 100 and says how many more there are.
+    func testThousandsOfProblemsListTheFirstHundred() async throws {
+        let package = try writeDeck(in: dir, id: "broken/many", title: "Broken", count: 3000) { i in "  - {id: n\(i), type: nope}\n" }
+        do {
+            _ = try prepareImport(path: package.path)
+            return XCTFail("a broken package was prepared")
+        } catch {
+            guard case let InzaError.Failed("deck", _, json) = error else { return XCTFail("\(error)") }
+            let all = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(json.utf8)) as? [String: Any])["problems"] as? [Any]
+            XCTAssertGreaterThanOrEqual(all?.count ?? 0, 3000)
+            let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
+            window.windowScene = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first
+            let root = UIViewController()
+            window.rootViewController = root
+            window.isHidden = false
+            defer { window.isHidden = true }
+            let start = Date()
+            ImportProblemsViewController.show(error, from: root)
+            let sheet = try XCTUnwrap((root.presentedViewController as? UINavigationController)?.topViewController)
+            sheet.view.layoutIfNeeded()
+            recordNumber("import problems, \(all?.count ?? 0): first draw", Date().timeIntervalSince(start) * 1000, "ms")
+            let rows = sheet.view.allSubviews.filter { $0.isAccessibilityElement && $0 is UIStackView }
+            XCTAssertEqual(rows.count, 100)
+            XCTAssertTrue(sheet.view.labels.contains { $0.text?.hasPrefix("… and \(((all?.count ?? 0) - 100).formatted()) more problems") == true })
+        }
+    }
+
+    /// A re-import that drops 3000 notes. The preview drew a Keep/Remove
+    /// row for each, and drew them all again after every choice: seconds
+    /// on the main thread. Long lists now show their first 50 rows; the
+    /// choice for all of them covers the rest.
+    func testLongListsInThePreviewStayShort() async throws {
+        let deck = try await importDeck(at: try writeDeck(in: dir, id: "big/drop", title: "Drop", count: 3000), into: core)
+        XCTAssertEqual(deck, "big/drop")
+        let package = try prepareImport(path: try writeDeck(in: dir, id: "big/drop", title: "Drop", count: 0).path)
+        let start = Date()
+        let (vc, window, texts) = try await previewTexts(package, wait: "… and \(2950.formatted()) more")
+        defer { window.isHidden = true }
+        recordNumber("import preview, 3000 missing notes: first draw", Date().timeIntervalSince(start) * 1000, "ms")
+        XCTAssertTrue(texts.contains("\(3000.formatted()) notes"), "\(texts.prefix(20))")
+        let rows = vc.view.allSubviews.filter { $0 is UISegmentedControl }
+        XCTAssertLessThanOrEqual(rows.count, 60)
     }
 
     /// A note type change lists the old and new cards; mapping the old
@@ -429,9 +618,4 @@ final class AppFlowTests: XCTestCase {
         let all = try await core.queue(decks: []).counts.new
         XCTAssertEqual(all, 7)
     }
-}
-
-private extension UIView {
-    /// The labels in this view and its subviews.
-    var labels: [UILabel] { ((self as? UILabel).map { [$0] } ?? []) + subviews.flatMap(\.labels) }
 }

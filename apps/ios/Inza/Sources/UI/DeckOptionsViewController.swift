@@ -298,13 +298,23 @@ final class DeckOptionsViewController: ScrollingFormViewController {
         }
     }
 
+    /// Where an export goes: the temporary folder, named after the deck's
+    /// package ID. No document bounds an ID, so the name keeps letters,
+    /// digits, `-`, `_` and `.` (the rest become `-`), at most 100 of
+    /// them: a long ID made a name over the file system's 255 bytes.
+    static func exportURL(for deck: DeckInfo) -> URL {
+        let allowed = CharacterSet(charactersIn: "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-_.")
+        let safe = String((deck.packageId ?? deck.id).unicodeScalars.map { allowed.contains($0) ? Character($0) : "-" })
+        let name = String(safe.trimmingCharacters(in: CharacterSet(charactersIn: "-.")).prefix(100))
+        return FileManager.default.temporaryDirectory.appendingPathComponent("\(name.isEmpty ? "deck" : name).zip")
+    }
+
     private func export() {
         let personal = includePersonal
         let deck = deck
         Task {
             do {
-                let name = (deck.packageId ?? deck.id).replacingOccurrences(of: "/", with: "-")
-                let url = FileManager.default.temporaryDirectory.appendingPathComponent("\(name).zip")
+                let url = Self.exportURL(for: deck)
                 try await AppCore.shared.exportZip(deck: deck.id, includePersonal: personal, to: url)
                 let share = UIActivityViewController(activityItems: [url], applicationActivities: nil)
                 share.popoverPresentationController?.sourceView = view

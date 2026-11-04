@@ -174,6 +174,8 @@ struct ImportPreview: Decodable {
 
     struct FieldConflict: Decodable {
         var field: String
+        /// The version of the last import; nil when unknown or absent.
+        var base: JSONValue?
         var learner: JSONValue
         var package: JSONValue
         var chosen: String
@@ -247,6 +249,11 @@ struct ImportPreview: Decodable {
     var renames: [Rename]
     var cards: CardChanges
     var assets: AssetChanges
+    /// Deck fields (`title`, `description`, `language`, `license`) that
+    /// take the package version.
+    var deckFields: [String] = []
+    /// Deck fields that the learner and the package both changed.
+    var deckConflicts: [FieldConflict] = []
 
     /// Every conflict, by note, including learner-created notes.
     var conflictNotes: [NoteUpdate] {
@@ -304,6 +311,8 @@ struct ImportChoices: Encodable {
     /// Note ID → every conflict of the note.
     var noteConflicts: [String: String] = [:]
     var allConflicts: String?
+    /// Deck field (`title`, …) → `learner` / `package`.
+    var deckConflicts: [String: String] = [:]
     /// Note ID → `keep` / `remove`.
     var missing: [String: String] = [:]
     var allMissing: String?
@@ -314,7 +323,7 @@ struct ImportChoices: Encodable {
     var typeMaps: [String: [String: String]] = [:]
 
     enum CodingKeys: String, CodingKey {
-        case target, conflicts, noteConflicts = "note_conflicts", allConflicts = "all_conflicts", missing, allMissing = "all_missing"
+        case target, conflicts, noteConflicts = "note_conflicts", allConflicts = "all_conflicts", deckConflicts = "deck_conflicts", missing, allMissing = "all_missing"
         case restoreDeleted = "restore_deleted", rejectedRenames = "rejected_renames", typeMaps = "type_maps"
     }
 
@@ -328,6 +337,7 @@ struct ImportChoices: Encodable {
         try c.encode(conflicts, forKey: .conflicts)
         try c.encode(noteConflicts, forKey: .noteConflicts)
         try c.encodeIfPresent(allConflicts, forKey: .allConflicts)
+        try c.encode(deckConflicts, forKey: .deckConflicts)
         try c.encode(missing, forKey: .missing)
         try c.encodeIfPresent(allMissing, forKey: .allMissing)
         try c.encode(restoreDeleted.sorted(), forKey: .restoreDeleted)
@@ -402,7 +412,16 @@ struct ConflictEntry: Decodable {
 /// The `issues` operation: open conflicts and the events the server
 /// rejected (SYNC §9.5).
 struct SyncIssues: Decodable {
-    struct Rejected: Decodable { var reason: String; var seq: Int64? }
+    /// `inza_core::LostChange`: what a rejected change of this device held.
+    struct Lost: Decodable {
+        struct Field: Decodable { var fieldId: UInt32; var name: String; var value: JSONValue }
+        var recordType: String
+        var recordId: String
+        var fields: [Field]
+    }
+
+    /// `inza_core::RejectedEntry`.
+    struct Rejected: Decodable { var reason: String; var seq: Int64?; var lost: Lost? }
     var rejected: [Rejected]
     var conflicts: [ConflictEntry]
 }

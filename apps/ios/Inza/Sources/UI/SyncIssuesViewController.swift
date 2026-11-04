@@ -3,12 +3,15 @@
 // the server kept, and the value that synced later. The learner picks one
 // per field or writes a new value. A conflict on a deleted record can keep the delete or restore the
 // record with the edit. Changes the server rejected (§9.5) are listed
-// below.
+// below, once per reason, with what this device's changes held. The
+// first 50 conflicts show; the next come as these are resolved.
 
 import InzaCardView
 import UIKit
 
 final class SyncIssuesViewController: ScrollingFormViewController {
+    var core: AppCore = .shared
+
     override init(nibName: String? = nil, bundle: Bundle? = nil) {
         super.init(nibName: nil, bundle: nil)
         title = "Sync issues"
@@ -26,7 +29,7 @@ final class SyncIssuesViewController: ScrollingFormViewController {
     @objc private func reload() {
         Task {
             do {
-                render(try await AppCore.shared.syncIssues())
+                render(try await core.syncIssues())
             } catch {
                 showError(error, title: "Could not load the sync issues")
             }
@@ -41,7 +44,9 @@ final class SyncIssuesViewController: ScrollingFormViewController {
             column.addArrangedSubview(label("No sync issues", .heading))
             return
         }
-        for conflict in issues.conflicts {
+        // A card each draws in about 13 ms, again after every resolve: the
+        // first ones only, the next come as these are resolved.
+        for conflict in issues.conflicts.prefix(Self.conflictLimit) {
             let card = ConflictCard(conflict, wide: traitCollection.horizontalSizeClass == .regular)
             card.onResolve = { [weak self, weak card] resolution in
                 card?.setBusy(true)
@@ -51,17 +56,72 @@ final class SyncIssuesViewController: ScrollingFormViewController {
             column.addArrangedSubview(label(ConflictCard.title(conflict.kind), .legendInk))
             column.addArrangedSubview(card)
         }
-        if !issues.rejected.isEmpty {
-            addSection("Rejected changes · the server kept its value", issues.rejected.map { r in
-                settingRow(r.reason, control: r.seq.map { label("#\($0)", .num) })
-            })
+        if issues.conflicts.count > Self.conflictLimit {
+            column.setCustomSpacing(16, after: column.arrangedSubviews.last ?? column)
+            column.addArrangedSubview(label("… and \((issues.conflicts.count - Self.conflictLimit).formatted()) more conflicts", .small))
         }
+        if !issues.rejected.isEmpty {
+            addSection("Rejected changes · the server kept its value", Self.rejectedRows(issues.rejected))
+        }
+    }
+
+    /// The most conflict cards drawn at once.
+    static let conflictLimit = 50
+
+    /// One row per reason, with the number of changes (an import is a
+    /// group of hundreds), and what the changes of this device held
+    /// (SYNC §9.5): the server kept its value, so this is the only copy.
+    private static func rejectedRows(_ rejected: [SyncIssues.Rejected]) -> [UIView] {
+        var reasons: [String] = []
+        var byReason: [String: [SyncIssues.Rejected]] = [:]
+        for r in rejected {
+            if byReason[r.reason] == nil { reasons.append(r.reason) }
+            byReason[r.reason, default: []].append(r)
+        }
+        return reasons.flatMap { reason -> [UIView] in
+            let group = byReason[reason] ?? []
+            let count = group.count == 1 ? group[0].seq.map { label("#\($0)", .num) } : label("\(group.count.formatted()) changes", .meta)
+            var rows = [settingRow(reason, control: count)]
+            // Cards follow their notes.
+            let lost = group.compactMap(\.lost).filter { $0.recordType != "card" }
+            if !lost.isEmpty { rows.append(lostView(lost)) }
+            return rows
+        }
+    }
+
+    private static func lostView(_ lost: [SyncIssues.Lost]) -> UIView {
+        var views: [UIView] = [label(lost.count == 1 ? "The change not kept" : "The \(lost.count.formatted()) changes not kept", .legendInk)]
+        for change in lost.prefix(50) {
+            let id = label("\(change.recordType) · \(change.recordId)", .meta, lines: 1)
+            id.lineBreakMode = .byTruncatingMiddle
+            views.append(id)
+            let text = lostText(change)
+            if !text.isEmpty { views.append(label(text, .small)) }
+        }
+        if lost.count > 50 { views.append(label("… and \((lost.count - 50).formatted()) more", .small)) }
+        let stack = UIStackView(arrangedSubviews: views)
+        stack.axis = .vertical
+        stack.spacing = 4
+        stack.isLayoutMarginsRelativeArrangement = true
+        stack.directionalLayoutMargins = NSDirectionalEdgeInsets(top: 4, leading: 0, bottom: 12, trailing: 0)
+        return stack
+    }
+
+    /// The values a lost change held, as `Prompt: … · Answer: …`. The
+    /// note type and the import's own bookkeeping (`base…`) are no
+    /// content.
+    static func lostText(_ lost: SyncIssues.Lost) -> String {
+        lost.fields.filter { $0.name != "type" && !$0.name.hasPrefix("base") && !$0.value.isNull }.compactMap { field -> String? in
+            let text = field.value.display.replacingOccurrences(of: "\n", with: " ")
+            guard !text.isEmpty, text != "—" else { return nil }
+            return "\(ConflictCard.fieldName(field.name)): \(text)"
+        }.joined(separator: " · ")
     }
 
     private func resolve(_ conflict: ConflictEntry, _ resolution: ConflictResolution, failed: @escaping () -> Void) {
         Task {
             do {
-                try await AppCore.shared.resolve(conflict: conflict.id, resolution)
+                try await core.resolve(conflict: conflict.id, resolution)
                 AppCore.localChange()
             } catch {
                 failed()

@@ -1,10 +1,13 @@
 // The import preview (DECK_DESIGN §11 Import and update): the target deck,
-// what changes, conflicts side by side (learner version by default; per
-// field, per note or all at once), notes missing from the package (Keep or
-// Remove), deleted notes (Skip or Restore), possible renames (move history
-// or keep separate), and a card map for each note type change. Each choice
+// what changes, conflicts side by side with what the last import had
+// (learner version by default; per field, per note or all at once; deck
+// fields too), notes missing from the package (Keep or Remove), deleted
+// notes (Skip or Restore), possible renames (move history or keep
+// separate), and a card map for each note type change. Long lists show
+// their first 50 rows; the choice for all covers the rest. Each choice
 // runs the preview again. Apply writes all of it in one transaction. A
-// package the validator refuses lists each problem in a row of its own.
+// package the validator refuses lists each problem (the first 100) in a row
+// of its own.
 
 import InzaCardView
 import UIKit
@@ -16,9 +19,14 @@ final class ImportPreviewViewController: ScrollingFormViewController {
     private var preview: ImportPreview?
     private let applyButton = InzaButton("Import", kind: .solid, size: .lg)
     private var generation = 0
+    var core: AppCore = .shared
+    /// Keeps the package readable while this screen is open: apply streams
+    /// the assets from the package files, not from the prepare.
+    private let access: AnyObject?
 
-    init(package: PreparedPackage, onApplied: @escaping (String) -> Void) {
+    init(package: PreparedPackage, holding access: AnyObject? = nil, onApplied: @escaping (String) -> Void) {
         self.package = package
+        self.access = access
         self.onApplied = onApplied
         super.init(nibName: nil, bundle: nil)
         title = "Import"
@@ -29,18 +37,20 @@ final class ImportPreviewViewController: ScrollingFormViewController {
     /// Reads and validates the package at `url` off the main thread, then
     /// shows its preview over `presenter`. Nothing is written until the
     /// learner applies it; `onApplied` gets the deck ID. `scoped`: a URL
-    /// from the document picker, readable only while it is accessed.
+    /// from the document picker, readable only while it is accessed. The
+    /// access lasts until the preview closes, since apply reads the asset
+    /// files again.
     static func present(packageAt url: URL, scoped: Bool, from presenter: UIViewController,
                         onApplied: @escaping (String) -> Void) {
-        let accessing = scoped && url.startAccessingSecurityScopedResource()
+        let access = scoped ? ScopedAccess(url) : nil
         let reading = UIAlertController(title: "Reading the package…", message: url.lastPathComponent, preferredStyle: .alert)
         presenter.present(reading, animated: true)
         Task { [weak presenter] in
-            defer { if accessing { url.stopAccessingSecurityScopedResource() } }
             do {
                 let package = try await AppCore.shared.prepareImport(path: url.path)
                 reading.dismiss(animated: true) {
-                    let nav = UINavigationController(rootViewController: ImportPreviewViewController(package: package, onApplied: onApplied))
+                    let preview = ImportPreviewViewController(package: package, holding: access, onApplied: onApplied)
+                    let nav = UINavigationController(rootViewController: preview)
                     nav.modalPresentationStyle = .formSheet
                     presenter?.present(nav, animated: true)
                 }
@@ -66,7 +76,7 @@ final class ImportPreviewViewController: ScrollingFormViewController {
         let choices = choices
         Task {
             do {
-                let preview = try await AppCore.shared.previewImport(package, choices: choices)
+                let preview = try await core.previewImport(package, choices: choices)
                 guard mine == generation else { return }
                 self.preview = preview
                 render()
@@ -122,60 +132,82 @@ final class ImportPreviewViewController: ScrollingFormViewController {
             summary.append(settingRow("Media", hint: text.joined(separator: " · "),
                                       control: label(ByteCountFormatter.string(fromByteCount: Int64(bytes), countStyle: .file), .num)))
         }
+        if p.target.mode == "update", !p.deckFields.isEmpty {
+            summary.append(settingRow("Deck details", hint: "From the package: " + p.deckFields.joined(separator: ", ")))
+        }
         addSection("Changes", summary)
 
         let conflicted = p.conflictNotes
-        if !conflicted.isEmpty {
-            let count = conflicted.reduce(0) { $0 + $1.conflicts.count }
+        if !conflicted.isEmpty || !p.deckConflicts.isEmpty {
+            let count = conflicted.reduce(p.deckConflicts.count) { $0 + $1.conflicts.count }
             let all = segmented(["All mine", "All package"], selected: nil) { [weak self] i in
                 self?.choices.conflicts = [:]
                 self?.choices.noteConflicts = [:]
+                self?.choices.deckConflicts = [:]
                 self?.choices.allConflicts = i == 0 ? "learner" : "package"
             }
-            var rows = [settingRow("\(count) conflict\(count == 1 ? "" : "s")", hint: "Your edit is kept unless you choose the package.", control: all)]
-            rows += conflicted.map(conflictRows)
+            var rows = [settingRow("\(count.formatted()) conflict\(count == 1 ? "" : "s")", hint: "Your edit is kept unless you choose the package.", control: all)]
+            if !p.deckConflicts.isEmpty { rows.append(deckConflictRows(p.deckConflicts)) }
+            rows += conflicted.prefix(Self.listLimit).map(conflictRows)
+            if let more = more(conflicted.count, "notes", hint: "All mine or All package chooses for them; else your edit is kept.") { rows.append(more) }
             addSection("Conflicts · your edit and the package changed the same field", rows)
         }
 
         if !p.missing.isEmpty {
             var rows: [UIView] = []
             if p.missing.filter({ !$0.remembered }).count > 1 {
-                rows.append(settingRow("\(p.missing.count) notes", control: segmented(["Keep all", "Remove all"], selected: nil) { [weak self] i in
+                rows.append(settingRow("\(p.missing.count.formatted()) notes", control: segmented(["Keep all", "Remove all"], selected: nil) { [weak self] i in
                     self?.choices.missing = [:]
                     self?.choices.allMissing = i == 0 ? "keep" : "remove"
                 }))
             }
-            for note in p.missing {
+            for note in p.missing.prefix(Self.listLimit) {
                 rows.append(settingRow(note.noteId, hint: note.remembered ? "Kept in an earlier import" : nil,
                                        control: segmented(["Keep", "Remove"], selected: note.choice == "remove" ? 1 : 0) { [weak self] i in
                     self?.choices.missing[note.noteId] = i == 0 ? "keep" : "remove"
                 }))
             }
+            if let more = more(p.missing.count, hint: "Keep all or Remove all chooses for them; else they are kept.") { rows.append(more) }
             addSection("Missing from the package · removed notes go to the archive", rows)
         }
 
         if !p.deleted.isEmpty {
-            let rows = p.deleted.map { id in
+            var rows: [UIView] = []
+            if p.deleted.count > 1 {
+                rows.append(settingRow("\(p.deleted.count.formatted()) notes", control: segmented(["Skip all", "Restore all"], selected: nil) { [weak self] i in
+                    self?.choices.restoreDeleted = i == 1 ? Set(p.deleted) : []
+                }))
+            }
+            rows += p.deleted.prefix(Self.listLimit).map { id in
                 settingRow(id, control: segmented(["Skip", "Restore"], selected: choices.restoreDeleted.contains(id) ? 1 : 0) { [weak self] i in
                     if i == 1 { self?.choices.restoreDeleted.insert(id) } else { self?.choices.restoreDeleted.remove(id) }
                 })
             }
+            if let more = more(p.deleted.count, hint: "Skip all or Restore all chooses for them; else they are skipped.") { rows.append(more) }
             addSection("Notes you deleted · not added back unless you restore them", rows)
         }
 
         if !p.renames.isEmpty {
-            let rows = p.renames.map { r in
+            var rows: [UIView] = []
+            if p.renames.count > 1 {
+                rows.append(settingRow("\(p.renames.count.formatted()) renames", control: segmented(["Move all", "Keep all separate"], selected: nil) { [weak self] i in
+                    self?.choices.rejectedRenames = i == 1 ? Set(p.renames.map(\.newNote)) : []
+                }))
+            }
+            rows += p.renames.prefix(Self.listLimit).map { r in
                 settingRow("\(r.oldNote) → \(r.newNote)", control: segmented(["Move history", "Keep separate"], selected: r.accepted ? 0 : 1) { [weak self] i in
                     if i == 1 { self?.choices.rejectedRenames.insert(r.newNote) } else { self?.choices.rejectedRenames.remove(r.newNote) }
                 })
             }
+            if let more = more(p.renames.count, hint: "Move all or Keep all separate chooses for them; else their history moves.") { rows.append(more) }
             addSection("Possible renames · same content, new ID", rows)
         }
 
         let typeChanges = p.updated.filter { $0.typeChange != nil }
         if !typeChanges.isEmpty {
-            addSection("Note type changes · a mapped card keeps its schedule and history; an answered card with no new card is archived",
-                       typeChanges.map(typeMapRows))
+            var rows = typeChanges.prefix(Self.listLimit).map(typeMapRows)
+            if let more = more(typeChanges.count, "notes", hint: "Their cards map by variant.") { rows.append(more) }
+            addSection("Note type changes · a mapped card keeps its schedule and history; an answered card with no new card is archived", rows)
         }
 
         if !p.added.isEmpty {
@@ -185,8 +217,8 @@ final class ImportPreviewViewController: ScrollingFormViewController {
         }
 
         if !updated.isEmpty {
-            var rows = updated.prefix(50).map { u in settingRow(u.noteId, hint: Self.summary(of: u)) }
-            if updated.count > 50 { rows.append(settingRow("… and \((updated.count - 50).formatted()) more")) }
+            var rows = updated.prefix(Self.listLimit).map { u in settingRow(u.noteId, hint: Self.summary(of: u)) }
+            if let more = more(updated.count) { rows.append(more) }
             addSection("Updated notes", rows)
         }
 
@@ -208,8 +240,19 @@ final class ImportPreviewViewController: ScrollingFormViewController {
         if !u.tagsRemoved.isEmpty { parts.append(u.tagsRemoved.map { "−\($0)" }.joined(separator: " ")) }
         if let t = u.typeChange { parts.append("type \(t.from) → \(t.to)") }
         if u.personalFilled { parts.append("personal notes filled") }
-        if u.restored { parts.append("restored from the archive") }
+        if u.restored { parts.append("comes back (it was archived or deleted)") }
         return parts.joined(separator: " · ")
+    }
+
+    /// Long lists show this many rows: a row each for thousands of notes
+    /// took seconds on the main thread, again after every choice. The
+    /// choice for all of them covers the rest.
+    static let listLimit = 50
+
+    /// "… and N more" under a list of `count` cut at `listLimit`.
+    private func more(_ count: Int, _ noun: String? = nil, hint: String? = nil) -> UIView? {
+        guard count > Self.listLimit else { return nil }
+        return settingRow("… and \((count - Self.listLimit).formatted()) more" + (noun.map { " \($0)" } ?? ""), hint: hint)
     }
 
     private func countRow(_ name: String, _ count: Int) -> UIView {
@@ -243,8 +286,7 @@ final class ImportPreviewViewController: ScrollingFormViewController {
     }
 
     /// The conflicts of one note: its ID, a choice for all of them when
-    /// there are several, and per field your version and the package
-    /// version, side by side on a wide screen. Tap one to keep it.
+    /// there are several, and the versions of each field.
     private func conflictRows(_ note: ImportPreview.NoteUpdate) -> UIView {
         var head: [UIView] = [label(note.noteId, .legendInk, lines: 1), UIView()]
         if note.conflicts.count > 1 {
@@ -259,21 +301,11 @@ final class ImportPreviewViewController: ScrollingFormViewController {
         top.spacing = 8
         top.alignment = .center
         var views: [UIView] = [top]
-        let wide = traitCollection.horizontalSizeClass == .regular
         for conflict in note.conflicts {
-            let pick = { [weak self] (choice: String) in
+            views += versions(conflict) { [weak self] choice in
                 self?.choices.conflicts[note.noteId, default: [:]][conflict.field] = choice
                 self?.refresh()
             }
-            let sides = UIStackView(arrangedSubviews: [
-                VersionButton(title: "Your version", value: conflict.learner, selected: conflict.chosen == "learner") { _ in pick("learner") },
-                VersionButton(title: "Package version", value: conflict.package, selected: conflict.chosen == "package") { _ in pick("package") },
-            ])
-            sides.axis = wide ? .horizontal : .vertical
-            sides.distribution = wide ? .fillEqually : .fill
-            sides.spacing = 8
-            let field = UIStackView(arrangedSubviews: [Badge(conflict.field == "*" ? "whole note" : conflict.field), UIView()])
-            views += [field, sides]
         }
         if note.mergeInvalid {
             views.append(label("The merged note broke a format rule, so your version is kept.", .small))
@@ -281,6 +313,40 @@ final class ImportPreviewViewController: ScrollingFormViewController {
         let stack = block(views)
         stack.alignment = .fill
         return stack
+    }
+
+    /// The deck fields both sides changed (title, description, language,
+    /// license), with the same choice per field.
+    private func deckConflictRows(_ conflicts: [ImportPreview.FieldConflict]) -> UIView {
+        var views: [UIView] = [label("Deck", .legendInk, lines: 1)]
+        for conflict in conflicts {
+            views += versions(conflict) { [weak self] choice in
+                self?.choices.deckConflicts[conflict.field] = choice
+                self?.refresh()
+            }
+        }
+        let stack = block(views)
+        stack.alignment = .fill
+        return stack
+    }
+
+    /// One conflict: the field, what the last import had, and your
+    /// version and the package version side by side on a wide screen.
+    /// Tap one to keep it.
+    private func versions(_ conflict: ImportPreview.FieldConflict, pick: @escaping (String) -> Void) -> [UIView] {
+        let wide = traitCollection.horizontalSizeClass == .regular
+        let sides = UIStackView(arrangedSubviews: [
+            VersionButton(title: "Your version", value: conflict.learner, selected: conflict.chosen == "learner") { _ in pick("learner") },
+            VersionButton(title: "Package version", value: conflict.package, selected: conflict.chosen == "package") { _ in pick("package") },
+        ])
+        sides.axis = wide ? .horizontal : .vertical
+        sides.distribution = wide ? .fillEqually : .fill
+        sides.spacing = 8
+        var views: [UIView] = [UIStackView(arrangedSubviews: [Badge(conflict.field == "*" ? "whole note" : conflict.field), UIView()])]
+        if let base = conflict.base, !base.isNull {
+            views.append(label("Last import: " + base.display.replacingOccurrences(of: "\n", with: " "), .meta, lines: 3))
+        }
+        return views + [sides]
     }
 
     /// A note whose type the package changes: which new card each old card
@@ -313,7 +379,7 @@ final class ImportPreviewViewController: ScrollingFormViewController {
         let choices = choices
         Task {
             do {
-                let deckId = try await AppCore.shared.applyImport(package, choices: choices)
+                let deckId = try await core.applyImport(package, choices: choices)
                 AppCore.localChange()
                 dismiss(animated: true) { self.onApplied(deckId) }
             } catch {
@@ -324,10 +390,24 @@ final class ImportPreviewViewController: ScrollingFormViewController {
     }
 }
 
+/// Access to a security-scoped URL (a file or folder from the document
+/// picker) for the life of this object.
+final class ScopedAccess: @unchecked Sendable {
+    private let url: URL
+    private let accessing: Bool
+
+    init(_ url: URL) {
+        self.url = url
+        accessing = url.startAccessingSecurityScopedResource()
+    }
+
+    deinit { if accessing { url.stopAccessingSecurityScopedResource() } }
+}
+
 /// Why a package was not imported. A package the validator refuses lists
-/// every problem in a row of its own: the place (file, note ID, field,
-/// line), what is wrong, and the corrected text (DECK §11 Validation).
-/// Other errors are an alert.
+/// each problem (the first 100) in a row of its own: the place (file,
+/// note ID, field, line), what is wrong, and the corrected text (DECK §11
+/// Validation). Other errors are an alert.
 final class ImportProblemsViewController: ScrollingFormViewController {
     private struct Report: Decodable { var problems: [Problem] }
 
@@ -370,8 +450,17 @@ final class ImportProblemsViewController: ScrollingFormViewController {
         let summary = label("The package has \(n.formatted()) problem\(n == 1 ? "" : "s"). Nothing was imported.", .body)
         summary.textColor = Palette.againInk
         column.addArrangedSubview(summary)
-        addSection(nil, problems.map(Self.row))
+        // A row each for thousands of problems held the main thread for
+        // minutes: the first ones; fixing them shows the next.
+        var rows = problems.prefix(Self.problemLimit).map(Self.row)
+        if problems.count > Self.problemLimit {
+            rows.append(label("… and \((problems.count - Self.problemLimit).formatted()) more problems. Fix these and import again to see the rest.", .small))
+        }
+        addSection(nil, rows)
     }
+
+    /// The most problems listed.
+    static let problemLimit = 100
 
     private static func row(_ p: Problem) -> UIView {
         var place = [p.file, p.noteId, p.field].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " · ")

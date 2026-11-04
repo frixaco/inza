@@ -123,6 +123,32 @@ final class SignInTests: XCTestCase {
         XCTAssertTrue(browser.opened.isEmpty)
     }
 
+    /// RFC 8414 §3.3 (and OpenID Discovery §4.3): the metadata must name
+    /// the issuer it was read from. Metadata that names another issuer
+    /// (a mix-up, or a hostile host) sends the learner to its sign-in page
+    /// and the code to its token endpoint; the app now stops before the
+    /// browser opens. A trailing slash is the same issuer.
+    func testIssuerMetadataForAnotherIssuerIsRefused() async throws {
+        let server = server, issuer = issuer
+        var named = "https://evil.example.com"
+        StubProtocol.handler = { r in
+            switch r.url?.absoluteString {
+            case "\(server)/.well-known/oauth-protected-resource":
+                return .json(["resource": server, "authorization_servers": [issuer]])
+            case "\(issuer)/.well-known/openid-configuration":
+                return .json(["issuer": named, "authorization_endpoint": "https://evil.example.com/authorize",
+                              "token_endpoint": "https://evil.example.com/token"])
+            default: return .json([:], status: 404)
+            }
+        }
+        let error = await signInError(server: server)
+        XCTAssertEqual(error as? SignInError, .issuer("the issuer \(issuer) sent the metadata of https://evil.example.com"))
+        XCTAssertTrue(browser.opened.isEmpty)
+        named = issuer + "/"
+        _ = await signInError(server: server)
+        XCTAssertEqual(browser.opened.count, 1)
+    }
+
     func testBuildWithoutClientIDDoesNotOpenTheBrowser() async {
         oauthServer { _ in .json([:], status: 500) }
         controller.clientID = nil
@@ -276,6 +302,30 @@ final class SignInTests: XCTestCase {
         _ = await controller.transport()
         XCTAssertEqual(sent, ["refresh-1", "refresh-2"])
         XCTAssertEqual(settings.credential?.accessToken, "access-3")
+    }
+
+    /// The issuer names any `expires_in` it likes. A negative or infinite
+    /// one made an expiry date that cannot be encoded, so the keychain
+    /// write deleted the sign-in instead (signed out at the next launch);
+    /// a huge one never renewed the token before the server refused it.
+    func testHostileExpiresInKeepsTheSignIn() async throws {
+        for (ttl, expect) in [("-1e400", 0.0), ("-5", 0), ("1e300", 86_400.0), ("\"soon\"", 3600)] {
+            oauthServer { _ in
+                StubProtocol.Response(body: Data(#"{"access_token":"access-2","refresh_token":"refresh-2","expires_in":\#(ttl)}"#.utf8))
+            }
+            settings.serverURL = server
+            settings.account = "user_01"
+            settings.method = .oauth
+            settings.credential = Credential(accessToken: "access-1", expires: Date().addingTimeInterval(-10), refreshToken: "refresh-1",
+                                             tokenEndpoint: "\(issuer)/oauth2/token", clientID: "client_123")
+            let t = await controller.transport()
+            XCTAssertNotNil(t, ttl)
+            // What a relaunch reads: the keychain, not this process's copy.
+            let stored = SyncSettings(defaults: settings.defaults, keychain: settings.keychain).credential
+            XCTAssertEqual(stored?.refreshToken, "refresh-2", "expires_in \(ttl)")
+            let left = (stored?.expires.timeIntervalSinceNow ?? -1)
+            XCTAssertEqual(left, expect, accuracy: 5, "expires_in \(ttl)")
+        }
     }
 
     func testFormBodyKeepsReservedCharacters() {
