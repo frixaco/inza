@@ -72,7 +72,7 @@ final class URLSessionTransport: HttpTransport, @unchecked Sendable {
                 return
             }
             guard let http = response as? HTTPURLResponse else { return }
-            let retry = (http.value(forHTTPHeaderField: "Retry-After")).flatMap(Double.init).map { UInt64($0 * 1000) }
+            let retry = http.value(forHTTPHeaderField: "Retry-After").flatMap(Self.retryAfterMs)
             reply = HttpReply(
                 status: UInt16(clamping: http.statusCode),
                 contentType: http.value(forHTTPHeaderField: "Content-Type") ?? "",
@@ -86,6 +86,17 @@ final class URLSessionTransport: HttpTransport, @unchecked Sendable {
             lock.unlock()
         }
         return reply
+    }
+
+    /// `Retry-After` in whole seconds (RFC 9110 §10.2.3), as milliseconds;
+    /// a value too large for them saturates. Anything else (a date, a
+    /// sign, a fraction) is ignored: the backoff applies.
+    static func retryAfterMs(_ header: String) -> UInt64? {
+        let digits = header.trimmingCharacters(in: .whitespaces)
+        guard !digits.isEmpty, digits.allSatisfy(\.isASCII), digits.allSatisfy(\.isNumber) else { return nil }
+        guard let seconds = UInt64(digits) else { return .max }
+        let (ms, overflow) = seconds.multipliedReportingOverflow(by: 1000)
+        return overflow ? .max : ms
     }
 }
 

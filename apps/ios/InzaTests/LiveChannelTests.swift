@@ -187,6 +187,28 @@ final class LiveChannelTests: XCTestCase {
         XCTAssertEqual(StubProtocol.requests.map { $0.url?.path ?? "" }, ["/dev-issuer/token"])
     }
 
+    /// The issuer gives tokens that expire at once (`expires_in: 0`), and
+    /// the server drops each new socket before it opens. A new token and
+    /// a new socket come at once only the first time; then the backoff
+    /// applies. Before, each close counted as an expired token, and the
+    /// app opened sockets and renewed tokens in a loop with no wait.
+    func testSocketThatKeepsFailingWithShortTokensBacksOff() async throws {
+        StubProtocol.handler = { request in
+            guard request.url?.path == "/dev-issuer/token" else { throw URLError(.cannotConnectToHost) }
+            return .json(["access_token": "fresh", "expires_in": 0])
+        }
+        let socket = try await openLive()
+        settings.credential = Credential(accessToken: "short", expires: Date())
+        socket.serverClose(1011)
+        await eventually("a new socket at once") { sockets.count == 2 }
+        sockets[1].serverClose(1006)
+        await eventually("the backoff") { clock.pending.contains(2) }
+        await settle()
+        XCTAssertEqual(sockets.count, 2, "no third socket before the backoff")
+        clock.fire(2)
+        await eventually("a POST after the backoff") { fake.calls == 2 }
+    }
+
     /// A ping with no pong in 10 s closes a half-open socket.
     func testHalfOpenSocketCloses() async throws {
         let socket = try await openLive()

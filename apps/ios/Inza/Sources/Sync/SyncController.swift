@@ -566,7 +566,12 @@ final class SyncController {
         pending?.resolve("closed")
         guard liveAllowed, settings.isSignedIn else { return }
         let expired = code == 4001 || (settings.credential?.expires ?? .distantPast) < Date().addingTimeInterval(60)
-        if expired {
+        // A socket that closes again before any message takes the backoff
+        // even with an expired token: with tokens that expire at once
+        // (the issuer's `expires_in`), every close looked expired, and the
+        // app renewed tokens and opened sockets in a loop.
+        socketFailures += 1
+        if expired, socketFailures == 1 {
             // §8.1: open again at once with a new token.
             reopen = Task { [weak self] in
                 guard let self, let server = try? Auth.serverURL(settings.serverURL),
@@ -577,7 +582,6 @@ final class SyncController {
         } else {
             // A POST after the backoff; when it reaches the head, the
             // socket opens again.
-            socketFailures += 1
             let wait = Self.backoff(failures: socketFailures, retryAfter: nil, random: random)
             let sleep = self.sleep
             reopen = Task { [weak self] in
