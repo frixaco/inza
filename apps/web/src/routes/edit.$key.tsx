@@ -38,6 +38,9 @@ const FIELDS: Record<string, FieldSpec[]> = {
   ],
 }
 
+/** The colors a deck may use (DECK_DESIGN §6 Color). */
+const COLORS = ['red', 'orange', 'yellow', 'green', 'blue', 'purple', 'gray']
+
 const TYPE_NAME: Record<string, string> = { prompt_response: 'Prompt and answer', cloze: 'Cloze', occlusion: 'Image occlusion' }
 
 interface CardInfo {
@@ -142,24 +145,28 @@ function Edit() {
     }
   }
 
-  /** Wraps the selected text of a cloze `text` part in a new cloze. */
-  const makeCloze = (i: number) => {
-    const el = areas.current.get(`text-${i}`)
-    if (!note || !el) return
+  /** Wraps the selected text of a part in `open`…`</span>`, so learners
+   *  make clozes and colors without writing markup (DECK_DESIGN §11
+   *  Authoring help). */
+  const wrapSelection = (field: string, i: number, open: string, empty: string) => {
+    const el = areas.current.get(`${field}-${i}`)
+    if (!el) return
     const { selectionStart: a, selectionEnd: b, value } = el
     if (a === b) {
-      setError({ kind: 'invalid', message: 'Select the words to hide first.' })
+      setError({ kind: 'invalid', message: empty })
       return
     }
     setError(null)
-    const html = ((note.text as Part[] | undefined) ?? []).map((p) => p.html ?? '')
-    const id = nextClozeId(html)
-    const open = `<span data-cloze="${id}">`
-    setPart('text', i, value.slice(0, a) + open + value.slice(a, b) + '</span>' + value.slice(b))
+    setPart(field, i, value.slice(0, a) + open + value.slice(a, b) + '</span>' + value.slice(b))
     requestAnimationFrame(() => {
       el.focus()
       el.setSelectionRange(a + open.length, b + open.length)
     })
+  }
+
+  const makeCloze = (i: number) => {
+    const html = ((note?.text as Part[] | undefined) ?? []).map((p) => p.html ?? '')
+    wrapSelection('text', i, `<span data-cloze="${nextClozeId(html)}">`, 'Select the words to hide first.')
   }
 
   useEffect(() => {
@@ -225,9 +232,23 @@ function Edit() {
                     {label}{parts.length > 1 ? ` · ${p.label ?? `part ${i + 1}`}` : p.label ? ` · ${p.label}` : ''}
                   </label>
                   {!required && !archived ? <span className="t-meta">Optional</span> : null}
-                  {field === 'text' && note.type === 'cloze' && !archived ? (
-                    <button type="button" className="btn btn--sm editor-field__tool" onMouseDown={(e) => e.preventDefault()} onClick={() => makeCloze(i)}>Make cloze</button>
-                  ) : null}
+                  {archived ? null : (
+                    <span className="row editor-field__tool">
+                      {field === 'text' && note.type === 'cloze' ? (
+                        <button type="button" className="btn btn--sm" onMouseDown={(e) => e.preventDefault()} onClick={() => makeCloze(i)}>Make cloze</button>
+                      ) : null}
+                      <label className="field field--select field--sm">
+                        <select
+                          aria-label={`Color for ${label}${parts.length > 1 ? ` part ${i + 1}` : ''}`}
+                          value=""
+                          onChange={(e) => wrapSelection(field, i, `<span style="color: ${e.target.value}">`, 'Select the words to color first.')}
+                        >
+                          <option value="" disabled>Color</option>
+                          {COLORS.map((c) => <option key={c} value={c}>{c}</option>)}
+                        </select>
+                      </label>
+                    </span>
+                  )}
                 </div>
                 {hint && i === 0 ? <span className="setting__hint">{hint}</span> : null}
                 <textarea

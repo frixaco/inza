@@ -278,6 +278,8 @@ button { font: inherit; }
 .editor-field__head { display: flex; align-items: center; gap: 8px; min-height: 36px; }
 .editor-field__head .setting__name { flex: 0 1 auto; }
 .editor-field__tool { margin-left: auto; }
+.field--sm { height: var(--h-sm); }
+.field--sm select { font-size: 14px; }
 .editor-field .textarea { margin-top: 2px; }
 
 @media (max-width: 640px) {
