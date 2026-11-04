@@ -1023,6 +1023,13 @@ fn undo_record(s: &Store) -> OpResult<Option<(String, Vec<u8>)>> {
         .map_err(CoreError::from)?
         .collect::<rusqlite::Result<_>>()
         .map_err(CoreError::from)?;
+    // An operation the core cannot undo (an import, a review history
+    // delete) leaves a stop row: its log entry gets no ops, so undo stops.
+    for (_, ops) in &rows {
+        if inza_core::store::is_stop(ops)? {
+            return Ok(None);
+        }
+    }
     match rows.len() {
         0 => Ok(None),
         1 => Ok(rows.into_iter().next()),

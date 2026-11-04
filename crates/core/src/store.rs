@@ -1048,8 +1048,9 @@ pub(crate) enum UndoOp {
     },
 }
 
-/// Whether encoded undo ops are a [`UndoOp::Stop`].
-fn is_stop(ops: &[u8]) -> Result<bool> {
+/// Whether encoded undo ops (a `core_undo` row) are a stop: an operation
+/// that cannot be undone, such as an import.
+pub fn is_stop(ops: &[u8]) -> Result<bool> {
     Ok(matches!(
         codec::dec::<Vec<UndoOp>>(ops)?.as_slice(),
         [UndoOp::Stop]
