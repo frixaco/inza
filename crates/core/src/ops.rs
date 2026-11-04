@@ -381,7 +381,9 @@ impl Store {
                 ch.push((df::PRESET, enc(p)));
             }
             let key = schema::deck_key(id);
-            let rec = store.record(&key)?.ok_or_else(|| not_found(id))?;
+            let rec = store
+                .record(&key)?
+                .ok_or_else(|| not_found(format!("deck {id}")))?;
             let ch: Vec<_> = ch
                 .into_iter()
                 .filter(|(f, v)| rec.value(*f).unwrap_or(&NULL) != v.as_slice())
@@ -410,7 +412,7 @@ impl Store {
         let rec = self
             .record(&key)?
             .filter(|r| r.status != Status::Deleted)
-            .ok_or_else(|| not_found(id))?;
+            .ok_or_else(|| not_found(format!("deck {id}")))?;
         let mut bodies = Vec::new();
         let cards = self.records(CARD)?;
         let prefix = format!("{id}:");
@@ -510,7 +512,9 @@ impl Store {
     pub fn archive_deck(&mut self, id: &str) -> Result<()> {
         self.atomically(|store| {
             let key = schema::deck_key(id);
-            let rec = store.record(&key)?.ok_or_else(|| not_found(id))?;
+            let rec = store
+                .record(&key)?
+                .ok_or_else(|| not_found(format!("deck {id}")))?;
             store.commit_undoable(
                 "Archive deck",
                 vec![inza_sync::builder::archive(&key, &rec)],
@@ -525,7 +529,9 @@ impl Store {
     pub fn restore_deck(&mut self, id: &str) -> Result<()> {
         self.atomically(|store| {
             let key = schema::deck_key(id);
-            let rec = store.record(&key)?.ok_or_else(|| not_found(id))?;
+            let rec = store
+                .record(&key)?
+                .ok_or_else(|| not_found(format!("deck {id}")))?;
             let mut bodies = vec![inza_sync::builder::restore(&key, &rec)];
             if rec.status == Status::Deleted {
                 store.restore_deck_notes(id, &mut bodies)?;

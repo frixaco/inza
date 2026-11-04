@@ -26,6 +26,14 @@ fn decks_create_edit_archive_restore_delete() {
     ));
     let generated = s.create_deck(None, "Generated").unwrap();
     assert!(generated.starts_with("local/"), "{generated}");
+    // A missing deck is named as a deck.
+    for e in [
+        s.archive_deck("me/x").unwrap_err(),
+        s.restore_deck("me/x").unwrap_err(),
+        s.delete_deck("me/x").unwrap_err(),
+    ] {
+        assert_eq!(e.to_string(), "not found: deck me/x");
+    }
 
     s.edit_deck(
         &a,
