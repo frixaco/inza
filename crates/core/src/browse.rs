@@ -173,6 +173,34 @@ pub struct ConflictFieldEntry {
     pub proposed: serde_json::Value,
 }
 
+/// A rejected event in the sync issues list (SYNC §9.5).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct RejectedEntry {
+    pub event_device: String,
+    pub event_seq: u64,
+    pub seq: u64,
+    pub kind: u16,
+    pub reason: String,
+    /// The change the rejection lost. Only this device has it, while the
+    /// outbox keeps the event.
+    pub lost: Option<LostChange>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct LostChange {
+    pub record_type: String,
+    pub record_id: String,
+    /// The field values of a create, edit, or conflict resolve.
+    pub fields: Vec<LostField>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct LostField {
+    pub field_id: u32,
+    pub name: String,
+    pub value: serde_json::Value,
+}
+
 /// The learner's choice for one conflict field.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "choice", rename_all = "snake_case")]
@@ -490,6 +518,80 @@ impl Store {
         let mut out = Vec::new();
         for c in self.device.conflicts(open_only)? {
             out.push(conflict_entry(&c));
+        }
+        Ok(out)
+    }
+
+    /// The rejected events of the sync issues list, with the change that
+    /// each lost when it was this device's (SYNC §9.5).
+    pub fn rejected(&self) -> Result<Vec<RejectedEntry>> {
+        use inza_sync::device::Issue;
+        use inza_sync::event::{Body, Event};
+        let mut out = Vec::new();
+        for issue in self.device.issues()? {
+            let Issue::Rejected {
+                rejection: r,
+                own_event,
+            } = issue
+            else {
+                continue;
+            };
+            let lost = match own_event.map(|b| Event::decode(&b)).transpose()? {
+                None => None,
+                Some(ev) => {
+                    let (key, fields): (_, Vec<(u32, &[u8])>) = match &ev.body {
+                        Body::RecordCreate { key, fields, .. } => (
+                            Some(key.clone()),
+                            fields.iter().map(|(f, v)| (*f, v.as_slice())).collect(),
+                        ),
+                        Body::RecordEdit { key, fields, .. } => (
+                            Some(key.clone()),
+                            fields
+                                .iter()
+                                .map(|c| (c.field, c.value.as_slice()))
+                                .collect(),
+                        ),
+                        Body::RecordDelete { key, .. }
+                        | Body::RecordArchive { key, .. }
+                        | Body::RecordRestore { key, .. }
+                        | Body::TagsChange { key, .. } => (Some(key.clone()), Vec::new()),
+                        Body::ConflictResolve {
+                            conflict, fields, ..
+                        } => (
+                            self.device
+                                .conflicts(false)?
+                                .into_iter()
+                                .find(|c| &c.id == conflict)
+                                .map(|c| c.target),
+                            fields
+                                .iter()
+                                .map(|c| (c.field, c.value.as_slice()))
+                                .collect(),
+                        ),
+                        _ => (None, Vec::new()),
+                    };
+                    key.map(|key| LostChange {
+                        record_type: type_name(key.rtype),
+                        record_id: schema::id_str(&key.id),
+                        fields: fields
+                            .into_iter()
+                            .map(|(f, v)| LostField {
+                                field_id: f,
+                                name: model::field_name(key.rtype, f, Some(v)),
+                                value: model::value_json(v),
+                            })
+                            .collect(),
+                    })
+                }
+            };
+            out.push(RejectedEntry {
+                event_device: r.event.device.to_string(),
+                event_seq: r.event.seq,
+                seq: r.seq,
+                kind: r.kind,
+                reason: r.reason,
+                lost,
+            });
         }
         Ok(out)
     }

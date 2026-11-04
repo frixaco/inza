@@ -230,6 +230,17 @@ fn two_devices_edit_review_and_converge() {
     sync(&mut b, &mut server, now + 2);
     assert_eq!(a.device().rejections().unwrap().len(), 1);
     assert_eq!(b.device().rejections().unwrap().len(), 1);
+    // The issues list gives the reason and the lost value (§9.5).
+    let issues = inza_core::api::call(&mut a, "issues", &serde_json::json!({})).unwrap();
+    let r = &issues["rejected"][0];
+    assert!(!r["reason"].as_str().unwrap().is_empty());
+    assert_eq!(r["lost"]["record_type"], "note");
+    assert_eq!(r["lost"]["record_id"], "example/kaishi:oxygen");
+    assert_eq!(r["lost"]["fields"][0]["name"], "answer");
+    assert_eq!(
+        r["lost"]["fields"][0]["value"],
+        serde_json::json!([{"html": r#"<img src="x">"#}])
+    );
     let ox = a.note("example/kaishi:oxygen").unwrap().note;
     assert_eq!(
         prompt_response(&ox).answer[0].html.as_deref(),

@@ -41,7 +41,7 @@
 //! | `card_history` | `card` | `[[time, grade, schedule, live]]` |
 //! | `conflicts` | `open_only?` | `[ConflictEntry]` |
 //! | `resolve_conflict` | `id`, `choices: {field_id: FieldChoice}`, `restore?` | |
-//! | `issues` | | rejected events and open conflicts |
+//! | `issues` | | `rejected: [RejectedEntry]` (with the `lost` change of this device's events) and open `conflicts` |
 //! | `user_settings` / `set_user_settings` | `settings` | `UserSettingsView` |
 //! | `preset` / `set_preset` | `id` / `preset` | `PresetView` |
 //! | `deck_preset` | `id` | `PresetView` |
@@ -185,13 +185,7 @@ pub fn call(s: &mut Store, op: &str, a: &Value) -> Result<Value> {
             out(s.resolve_conflict(&arg::<String>(a, "id")?, &choices, opt(a, "restore")?)?)
         }
         "issues" => {
-            let rejected: Vec<Value> = s
-                .device()
-                .rejections()?
-                .into_iter()
-                .map(|r| json!({"event_device": r.event.device.to_string(), "event_seq": r.event.seq, "seq": r.seq, "kind": r.kind, "reason": r.reason}))
-                .collect();
-            Ok(json!({"rejected": rejected, "conflicts": out(s.conflicts(true)?)?}))
+            Ok(json!({"rejected": out(s.rejected()?)?, "conflicts": out(s.conflicts(true)?)?}))
         }
         "user_settings" => out(s.user_settings()?),
         "set_user_settings" => out(s.set_user_settings(&arg(a, "settings")?)?),
