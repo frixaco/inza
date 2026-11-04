@@ -179,4 +179,8 @@ test('an import the server rejects shows its reason once, with the number of cha
   await expect(rows).toHaveCount(1)
   await expect(rows).toContainText('an ID is longer than 1024 bytes')
   await expect(rows.locator('.t-meta')).toHaveText(/^\d+ changes$/)
+  // The server kept nothing of them: this device shows what they held.
+  await rows.getByText(/changes not kept/).click()
+  await expect(rows.locator('.lost')).toContainText(`n${'x'.repeat(1100)}`)
+  await expect(rows.locator('.lost')).toContainText('Prompt: Long')
 })

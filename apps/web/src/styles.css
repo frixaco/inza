@@ -239,6 +239,10 @@ button { font: inherit; }
 .list__item { display: flex; align-items: center; gap: 12px; min-height: 52px; padding: 8px 16px; }
 .list__item + .list__item { border-top: 1px solid var(--line); }
 .list__item--col { flex-direction: column; align-items: stretch; }
+.list__item--wrap { flex-wrap: wrap; }
+.lost { flex: 1 0 100%; min-width: 0; overflow-wrap: anywhere; }
+.lost summary { cursor: pointer; padding: 4px 0; }
+.lost__id { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .list__title { flex: 1 1 auto; min-width: 0; font: 500 15px/20px var(--font-ui); color: var(--ink); overflow: hidden; text-overflow: ellipsis; }
 .list__more { padding: 10px 16px; border-top: 1px solid var(--line); }
 .versions { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }

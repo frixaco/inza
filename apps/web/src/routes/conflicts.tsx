@@ -50,15 +50,46 @@ function Conflicts() {
           <div className="section__head"><span className="legend legend--ink">Rejected changes</span><span className="legend">the server kept its value</span></div>
           <div className="list">
             {byReason(rejected).map(([reason, rs]) => (
-              <div key={`${rs[0].event_device}:${rs[0].event_seq}`} className="list__item">
+              <div key={`${rs[0].event_device}:${rs[0].event_seq}`} className="list__item list__item--wrap">
                 <span className="list__title">{reason}</span>
                 <span className="t-meta mono">{rs.length > 1 ? `${fmtInt(rs.length)} changes` : `#${rs[0].seq}`}</span>
+                <Lost rs={rs} />
               </div>
             ))}
           </div>
         </section>
       ) : null}
     </main>
+  )
+}
+
+/** What the rejected changes of this device held (SYNC §9.5): the server
+ *  kept its value, so this is the only copy. Notes and decks with the
+ *  values they held; cards follow their notes, and the import's own
+ *  bookkeeping (`base…`) is no content. */
+function Lost({ rs }: { rs: Issues['rejected'] }) {
+  const lost = rs.flatMap((r) => (r.lost && r.lost.record_type !== 'card' ? [r.lost] : []))
+  if (!lost.length) return null
+  return (
+    <details className="lost">
+      <summary className="t-small">{lost.length > 1 ? `The ${fmtInt(lost.length)} changes not kept` : 'The change not kept'}</summary>
+      <ul className="problems">
+        {lost.slice(0, 50).map((l, i) => (
+          <li key={i}>
+            <span className="mono c-ink-3 lost__id">{l.record_type} · {l.record_id}</span>
+            <span className="t-small c-ink">
+              {l.fields
+                .filter((f) => !f.name.startsWith('base'))
+                .map((f) => [fieldName(f.name), contentText(f.value)])
+                .filter(([, v]) => v && v !== '{}' && v !== '[]')
+                .map(([n, v]) => `${n}: ${v}`)
+                .join(' · ')}
+            </span>
+          </li>
+        ))}
+        {lost.length > 50 ? <li className="t-small">{fmtInt(lost.length - 50)} more</li> : null}
+      </ul>
+    </details>
   )
 }
 
