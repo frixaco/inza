@@ -689,13 +689,15 @@ INSERT INTO core_undo SELECT * FROM core_undo_old; DROP TABLE core_undo_old; COM
             "INSERT INTO core_undo(label, ops, time) VALUES (?1, ?2, ?3)",
             params![label, codec::enc(ops), now],
         )?;
+        // The new row has the highest ID, so the rows the log keeps are
+        // those above `row - UNDO_LIMIT`.
         let row = c.last_insert_rowid();
-        self.own.rows.push(row);
-        let c = self.device.connection();
         c.execute(
-            "DELETE FROM core_undo WHERE id <= (SELECT MAX(id) FROM core_undo) - ?1",
-            params![UNDO_LIMIT],
+            "DELETE FROM core_undo WHERE id <= ?1",
+            params![row - UNDO_LIMIT],
         )?;
+        self.own.rows.retain(|r| *r > row - UNDO_LIMIT);
+        self.own.rows.push(row);
         Ok(())
     }
 
@@ -869,7 +871,7 @@ INSERT INTO core_undo SELECT * FROM core_undo_old; DROP TABLE core_undo_old; COM
             c.query_row("SELECT max(id) FROM core_undo", [], |r| r.get(0))?;
         let mut mine = c.prepare_cached("SELECT 1 FROM core_undo WHERE id=?1")?;
         let mut any = false;
-        for id in &self.own.rows {
+        for id in self.own.rows.iter().rev() {
             if mine.exists(params![id])? {
                 any = true;
                 break;
