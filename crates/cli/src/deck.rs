@@ -15,7 +15,7 @@ use crate::Ctx;
 use crate::cli::{DeckCmd, PickArg, SchemaArg};
 use crate::error::{Error, Result};
 use crate::output::{Ansi, prompt, stdout_line};
-use crate::text::{count, one_line, short_value, table, truncate};
+use crate::text::{count, one_line, printable, short_value, table, truncate};
 
 pub fn run(cx: &mut Ctx, c: DeckCmd) -> Result<ExitCode> {
     match c {
@@ -205,7 +205,12 @@ fn check(cx: &Ctx, path: &Path) -> ExitCode {
                 count(r.cards.unwrap_or(0), "card")
             )
         } else {
-            let list: Vec<String> = r.problems.iter().map(|p| p.to_string()).collect();
+            // Problems quote file names and content of the package.
+            let list: Vec<String> = r
+                .problems
+                .iter()
+                .map(|p| printable(&p.to_string()))
+                .collect();
             format!(
                 "{}\n\n{}.",
                 list.join("\n\n"),

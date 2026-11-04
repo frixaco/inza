@@ -212,6 +212,21 @@ fn a_failed_refresh_is_auth_only_when_the_issuer_refuses() {
 /// for the token `at`. `token` answers the polls in turn; `oidc` serves the
 /// OpenID metadata, else only the RFC 8414 location has it.
 fn device_server(token: Vec<Resp>, oidc: bool) -> Mock {
+    device_server_with(
+        json!({
+            "device_code": "dc",
+            "user_code": "UC-1",
+            "verification_uri": "https://v.example/device",
+            "expires_in": 60,
+            "interval": 1,
+        }),
+        token,
+        oidc,
+    )
+}
+
+/// [`device_server`] with this answer to the device authorization.
+fn device_server_with(device: Value, token: Vec<Resp>, oidc: bool) -> Mock {
     let token: Vec<_> = token.into_iter().map(Arc::new).collect();
     let n = AtomicUsize::new(0);
     let url = Arc::new(std::sync::OnceLock::<String>::new());
@@ -234,16 +249,7 @@ fn device_server(token: Vec<Resp>, oidc: bool) -> Mock {
             ),
             "/issuer/.well-known/openid-configuration" if oidc => meta(),
             "/.well-known/oauth-authorization-server/issuer" => meta(),
-            "/issuer/device" => Resp::json(
-                200,
-                json!({
-                    "device_code": "dc",
-                    "user_code": "UC-1",
-                    "verification_uri": "https://v.example/device",
-                    "expires_in": 60,
-                    "interval": 1,
-                }),
-            ),
+            "/issuer/device" => Resp::json(200, device.clone()),
             "/issuer/token" => {
                 let i = n.fetch_add(1, Ordering::SeqCst).min(token.len() - 1);
                 let a = &token[i];
@@ -349,6 +355,56 @@ fn device_flow_keeps_polling_after_a_server_error_and_stops_when_denied() {
     let msg = e.err(&["login", "--server", &m.url], "usage");
     assert!(msg.contains("--client-id"), "{msg}");
     e.err(&["login", "--server", &m.url, "--account", "x"], "usage");
+}
+
+#[test]
+fn a_hostile_issuer_cannot_crash_the_sign_in_or_write_to_the_terminal() {
+    // An endless code lifetime, and escape sequences (OSC 52 sets the
+    // clipboard) in every text the issuer sends.
+    let esc = "\u{1b}]52;c;cHduZWQ=\u{7}\u{1b}[2J\r\u{9b}31m";
+    let m = device_server_with(
+        json!({
+            "device_code": "dc",
+            "user_code": format!("UC{esc}"),
+            "verification_uri": format!("https://v.example/{esc}"),
+            "expires_in": u64::MAX,
+            "interval": 1,
+        }),
+        vec![Resp::json(
+            400,
+            json!({"error": format!("bad{esc}"), "error_description": esc}),
+        )],
+        true,
+    );
+    let e = Env::new();
+    let o = e.run(&["login", "--server", &m.url, "--client-id", "cid"]);
+    let err = String::from_utf8_lossy(&o.stderr);
+    assert_eq!(o.status.code(), Some(1), "{err}");
+    assert!(err.contains("sign-in failed: bad"), "{err}");
+    assert!(
+        !err.contains(['\u{1b}', '\u{7}', '\r', '\u{9b}']),
+        "the issuer's text reached the terminal: {err:?}"
+    );
+    assert_eq!(m.to("/issuer/token").len(), 1);
+
+    // An account name from the server.
+    let m = Mock::start(move |r| match r.path.as_str() {
+        "/v1/api/me" => Resp::json(200, json!({"account": format!("a{esc}")})),
+        _ => Resp::status(404),
+    });
+    let e = Env::new();
+    for args in [
+        &["--server", &m.url, "login", "--token", "t"][..],
+        &["status"],
+    ] {
+        let o = e.run(args);
+        assert!(o.status.success(), "{args:?}");
+        let out = String::from_utf8_lossy(&o.stdout);
+        assert!(
+            !out.contains(['\u{1b}', '\u{7}', '\r', '\u{9b}']),
+            "{args:?}: {out:?}"
+        );
+    }
 }
 
 #[test]

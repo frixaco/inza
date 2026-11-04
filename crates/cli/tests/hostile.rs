@@ -90,6 +90,45 @@ fn pipes_and_devices_never_block_a_package_read() {
     );
 }
 
+#[cfg(unix)]
+#[test]
+fn a_package_cannot_write_to_the_terminal_through_problems() {
+    // Escape sequences in a file name and in note content that the
+    // problems quote. OSC 52 sets the clipboard.
+    let esc = "\u{1b}]52;c;cHduZWQ=\u{7}\u{1b}[2J\r";
+    let e = Env::new();
+    package(&e, "pkg");
+    e.write(
+        &format!("pkg/notes/x{esc}.yaml"),
+        "notes:\n  - {id: b, type: bad}\n",
+    );
+    e.write(
+        "pkg/notes/y.yaml",
+        "notes:\n  - {id: \"c\\e[31m\", type: prompt_response, prompt: \"<x\\e[2J>\", answer: A}\n",
+    );
+    let bad = |b: &[u8]| b.iter().any(|b| matches!(b, 0x1b | 0x07 | b'\r'));
+    let o = e.run(&["deck", "check", "pkg"]);
+    assert_eq!(o.status.code(), Some(1));
+    assert!(!bad(&o.stdout), "{:?}", common::stdout(&o));
+    assert!(common::stdout(&o).contains("note.type_unknown"));
+    let o = e.run(&["deck", "import", "pkg", "--yes"]);
+    assert_eq!(o.status.code(), Some(1));
+    assert!(!bad(&o.stderr), "{:?}", String::from_utf8_lossy(&o.stderr));
+    // JSON keeps the text as it is, escaped by JSON.
+    let o = e.run(&["deck", "check", "pkg", "--json"]);
+    let v = json(&o);
+    let files: Vec<&str> = v["problems"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|p| p["file"].as_str())
+        .collect();
+    assert!(
+        files.contains(&format!("notes/x{esc}.yaml").as_str()),
+        "{v}"
+    );
+}
+
 #[test]
 fn values_may_start_with_a_hyphen_after_an_equals_sign() {
     let e = Env::new();

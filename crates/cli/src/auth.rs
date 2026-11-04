@@ -18,7 +18,7 @@ use crate::error::{Error, Result};
 use crate::net::{client, reason, retry_after_ms};
 use crate::output::stderr_line;
 use crate::profile::{Profile, Token, normalize_server};
-use crate::text::now_ms;
+use crate::text::{now_ms, printable};
 
 /// The path of the server's development issuer (`DEV_ISSUER=1`).
 const DEV_ISSUER_PATH: &str = "/dev-issuer";
@@ -29,6 +29,10 @@ const SCOPES: &str = "openid profile offline_access";
 const EXPIRY_MARGIN_S: i64 = 60;
 /// The largest answer to a sign-in request.
 const ANSWER_LIMIT: u64 = 1 << 20;
+/// The longest wait between two polls of the device flow.
+const MAX_POLL_INTERVAL_S: u64 = 60;
+/// The longest a device flow waits for the sign-in.
+const MAX_CODE_LIFETIME_S: u64 = 3600;
 
 pub fn login(
     cx: &mut Ctx,
@@ -44,7 +48,8 @@ pub fn login(
     cx.out.emit(&signed, |_| {
         format!(
             "Signed in to {} as {}. Run `inza sync` to sync this device.",
-            signed.server, signed.account
+            signed.server,
+            printable(&signed.account)
         )
     });
     Ok(())
@@ -349,19 +354,23 @@ fn device_flow(
             ])
             .send(),
     )?;
+    // The issuer's text, without escape sequences.
+    let code = printable(&d.user_code);
     match &d.verification_uri_complete {
         Some(u) => stderr_line(format_args!(
-            "To sign in, open {u}\nand check that it shows the code {}.",
-            d.user_code
+            "To sign in, open {}\nand check that it shows the code {code}.",
+            printable(u)
         )),
         None => stderr_line(format_args!(
-            "To sign in, open {}\nand enter the code {}.",
-            d.verification_uri, d.user_code
+            "To sign in, open {}\nand enter the code {code}.",
+            printable(&d.verification_uri)
         )),
     }
     let expired = || Error::auth("the sign-in code expired: run `inza login` again");
-    let deadline = Instant::now() + Duration::from_secs(d.expires_in);
-    let mut interval = d.interval.unwrap_or(5).max(1);
+    // The issuer's numbers, within reason: a huge one must neither
+    // overflow the deadline nor make the poll wait forever.
+    let deadline = Instant::now() + Duration::from_secs(d.expires_in.min(MAX_CODE_LIFETIME_S));
+    let mut interval = d.interval.unwrap_or(5).clamp(1, MAX_POLL_INTERVAL_S);
     loop {
         std::thread::sleep(Duration::from_secs(interval));
         if Instant::now() > deadline {
@@ -380,8 +389,8 @@ fn device_flow(
         let (status, _, body) = match answer(r) {
             Ok(x) => x,
             Err(e) => {
-                stderr_line(format_args!("sign-in: {e}; trying again"));
-                interval = (interval * 2).min(60);
+                stderr_line(format_args!("sign-in: {}; trying again", printable(&e)));
+                interval = (interval * 2).min(MAX_POLL_INTERVAL_S);
                 continue;
             }
         };
@@ -389,7 +398,7 @@ fn device_flow(
             stderr_line(format_args!(
                 "sign-in: the issuer answered HTTP {status}; trying again"
             ));
-            interval = (interval * 2).min(60);
+            interval = (interval * 2).min(MAX_POLL_INTERVAL_S);
             continue;
         }
         if status.is_success() {
@@ -401,7 +410,7 @@ fn device_flow(
             .map_err(|_| Error::network(format!("sign-in: the issuer answered HTTP {status}")))?;
         match e.error.as_str() {
             "authorization_pending" => {}
-            "slow_down" => interval += 5,
+            "slow_down" => interval = (interval + 5).min(MAX_POLL_INTERVAL_S),
             "access_denied" => return Err(Error::auth("the sign-in was denied")),
             "expired_token" => return Err(expired()),
             _ => return Err(Error::auth(format!("sign-in failed: {e}"))),
@@ -418,7 +427,7 @@ fn token_from(
     Token {
         access_token: t.access_token,
         refresh_token: t.refresh_token.or(previous_refresh),
-        expires_at: t.expires_in.map(|s| now_s() + s),
+        expires_at: t.expires_in.map(|s| now_s().saturating_add(s)),
         token_endpoint: token_endpoint.map(str::to_string),
         client_id: client_id.map(str::to_string),
     }

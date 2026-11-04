@@ -23,7 +23,7 @@ use crate::error::{Error, Result};
 use crate::net::{Http, client};
 use crate::output::{Ansi, stderr_line};
 use crate::profile::{Profile, normalize_server};
-use crate::text::count;
+use crate::text::{count, one_line};
 
 /// Sync attempts after a transient failure, so a command never hangs for
 /// the full §9.7 cap.
@@ -280,8 +280,9 @@ pub fn status(cx: &mut Ctx) -> Result {
         .server()
         .unwrap_or("(none: run `inza login --server URL`)")
         .to_string();
-    let account = match (&p.cfg.account, &p.cfg.token) {
-        (Some(a), Some(_)) => a.clone(),
+    // The account name comes from the server.
+    let account = match (p.cfg.account.as_deref().map(one_line), &p.cfg.token) {
+        (Some(a), Some(_)) => a,
         (Some(a), None) => format!("{a} (signed out: run `inza login`)"),
         (None, _) => "(not signed in: run `inza login`)".into(),
     };
