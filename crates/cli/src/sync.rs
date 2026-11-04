@@ -1,16 +1,15 @@
 //! `inza sync` and `inza status`: the local replica and the server.
 //!
 //! Sync runs `inza_core::http::HttpTransport` over blocking reqwest, events
-//! first (SYNC_DESIGN §8), then media (§10). Network failures, timeouts,
-//! 429, and 5xx are retried with the §9.7 backoff until five fail in a row;
-//! a refused token is refreshed once. One sync runs at a time per profile
-//! (§8.5).
+//! first (SYNC_DESIGN §8), then media (§10). For each, network failures,
+//! timeouts, 429, and 5xx are retried with the §9.7 backoff until five fail
+//! in a row; a refused token is refreshed once. One sync runs at a time per
+//! profile (§8.5).
 
 use std::time::Duration;
 
 use inza_core::http::HttpTransport;
 use inza_core::sync::Error as SyncError;
-use inza_core::sync::device::SyncReport;
 use inza_core::sync::wire::Backoff;
 use inza_core::{MediaDownload, MediaSyncOptions, MediaSyncReport, Store};
 use serde::Serialize;
@@ -87,8 +86,11 @@ fn sync(p: &mut Profile, s: &mut Store, download: MediaDownload) -> Result<SyncS
         client: client(),
         oversized: false,
     });
-    let rep = sync_events(p, s, &mut t, &server)?;
-    let media = t.sync_media(s, &MediaSyncOptions { download })?;
+    let rep = retrying(p, s, &mut t, &server, |s, t| s.sync(t))?;
+    // The media routes take the account's rate too (§9.7): the same
+    // retries. A new run starts the media sync again where the store is.
+    let opts = MediaSyncOptions { download };
+    let media = retrying(p, s, &mut t, &server, |s, t| t.sync_media(s, &opts))?;
     Ok(SyncSummary {
         server,
         up_to_date: rep.done,
@@ -104,18 +106,19 @@ fn sync(p: &mut Profile, s: &mut Store, download: MediaDownload) -> Result<SyncS
     })
 }
 
-/// The event sync, with retries. The retries count failures in a row: a
-/// round that went further than any before in this run (the outbox at its
-/// smallest, or the cursor at its highest) starts the count again, so a
-/// long sync on a bad network ends only when it stops moving. Best values,
-/// not the last ones: a server reset moves the cursor back, and then
-/// forward again is not progress.
-fn sync_events(
+/// The event sync or the media sync (`run`), with retries. The retries
+/// count failures in a row: a round that went further than any before in
+/// this run (the outbox at its smallest, or the cursor at its highest)
+/// starts the count again, so a long sync on a bad network ends only when
+/// it stops moving. Best values, not the last ones: a server reset moves
+/// the cursor back, and then forward again is not progress.
+fn retrying<T>(
     p: &mut Profile,
     s: &mut Store,
     t: &mut HttpTransport<Http>,
     server: &str,
-) -> Result<SyncReport> {
+    mut run: impl FnMut(&mut Store, &mut HttpTransport<Http>) -> inza_core::Result<T>,
+) -> Result<T> {
     let progress = |s: &Store| -> Result<(usize, u64)> {
         let d = s.device();
         Ok((d.unacked()?, d.state()?.cursor))
@@ -124,8 +127,8 @@ fn sync_events(
     let mut backoff = Backoff::new();
     let mut refreshed = false;
     loop {
-        let err = match s.sync(t) {
-            Ok(rep) => return Ok(rep),
+        let err = match run(s, t) {
+            Ok(r) => return Ok(r),
             Err(inza_core::Error::Sync(e)) => e,
             Err(e) => return Err(e.into()),
         };
