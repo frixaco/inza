@@ -259,6 +259,27 @@ fn an_export_never_writes_through_a_planted_link() {
 }
 
 #[test]
+fn a_wide_table_prints_its_cells_not_its_grid() {
+    // 20 rows of 1000 cells of 1000 columns each: a grid of 20 million
+    // places in a note of about 500 KB.
+    let cells = "<td colspan=\"1000\">x</td>".repeat(1000);
+    let table = format!("<table>{}</table>", format!("<tr>{cells}</tr>").repeat(20));
+    let e = Env::new();
+    e.ok(&["deck", "create", "me/h", "H"]);
+    e.write(
+        "n.json",
+        &serde_json::json!({"id": "t", "type": "prompt_response", "prompt": table, "answer": "A"})
+            .to_string(),
+    );
+    e.ok(&["note", "add", "me/h", "n.json"]);
+    let o = e.run(&["card", "show", "me/h:t:"]);
+    assert!(o.status.success());
+    // Each cell once, with its separator: about 4 bytes per cell.
+    assert!(o.stdout.len() < 200_000, "{} bytes", o.stdout.len());
+    assert_eq!(o.stdout.iter().filter(|b| **b == b'x').count(), 20_000);
+}
+
+#[test]
 fn values_may_start_with_a_hyphen_after_an_equals_sign() {
     let e = Env::new();
     e.ok(&["deck", "create", "me/h", "H"]);

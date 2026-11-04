@@ -285,7 +285,7 @@ impl Painter<'_> {
                 if !caption.is_empty() {
                     self.blocks(caption, indent);
                 }
-                let rows: Vec<(bool, Vec<Option<String>>)> = [head, body, foot]
+                let rows: Vec<(bool, Vec<(u32, String)>)> = [head, body, foot]
                     .iter()
                     .enumerate()
                     .flat_map(|(group, rows)| rows.iter().map(move |r| (group, r)))
@@ -295,9 +295,34 @@ impl Painter<'_> {
                         *leading &= group == 0 || all_th;
                         Some((*leading, r))
                     })
-                    .map(|(is_head, r)| (is_head, self.table_row(r, *columns)))
+                    .map(|(is_head, r)| (is_head, self.table_row(r)))
                     .collect();
-                for line in table(&rows, *columns as usize, a) {
+                // Only the grid columns where a cell starts: a cell spans
+                // its columns, and up to 1000 each, so the grid of a short
+                // note can have millions of columns.
+                let starts: std::collections::BTreeSet<u32> = rows
+                    .iter()
+                    .flat_map(|(_, cells)| cells.iter().map(|(c, _)| *c))
+                    .filter(|c| c < columns)
+                    .collect();
+                let index: BTreeMap<u32, usize> = starts
+                    .into_iter()
+                    .enumerate()
+                    .map(|(i, c)| (c, i))
+                    .collect();
+                let rows: Vec<(bool, Vec<Option<String>>)> = rows
+                    .into_iter()
+                    .map(|(is_head, cells)| {
+                        let mut row = vec![None; index.len()];
+                        for (c, text) in cells {
+                            if let Some(&i) = index.get(&c) {
+                                row[i] = Some(text);
+                            }
+                        }
+                        (is_head, row)
+                    })
+                    .collect();
+                for line in table(&rows, index.len(), a) {
                     self.out.push(format!("{indent}{line}"));
                 }
             }
@@ -308,10 +333,10 @@ impl Painter<'_> {
         }
     }
 
-    /// The cells of a row by grid column; a cell spans `colspan` columns
-    /// and its text sits in the first.
-    fn table_row(&self, row: &TableRow, columns: u32) -> Vec<Option<String>> {
-        let mut cells = vec![None; columns as usize];
+    /// The cells of a row with their first grid column; a cell spans
+    /// `colspan` columns and its text sits in the first.
+    fn table_row(&self, row: &TableRow) -> Vec<(u32, String)> {
+        let mut cells = Vec::new();
         for c in &row.cells {
             let mut sub = Painter {
                 opts: self.opts,
@@ -323,9 +348,7 @@ impl Painter<'_> {
             if c.header {
                 text = self.ansi().bold(&text);
             }
-            if let Some(slot) = cells.get_mut(c.column as usize) {
-                *slot = Some(text);
-            }
+            cells.push((c.column, text));
         }
         cells
     }
