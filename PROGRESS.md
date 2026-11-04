@@ -45,8 +45,6 @@ item is done or found. It is not a log: remove items that are done.
 
 ## Open: server
 
-- Some statements have no statement timeout: `set_push_target`,
-  `push_targets`, the `accounts_*` queries, `NOTIFY`.
 - A 10k-note group writes 190k field rows in about 400 ms, mostly index work.
 - Load test numbers (SYNC_DESIGN §14) were last taken in debug mode; the
   1000-socket run was not repeated.

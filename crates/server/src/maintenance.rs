@@ -8,7 +8,7 @@ use inza_sync::media::{DELETE_DELAY_MS, MediaIndex, ObjectStore, STAGING_TTL_MS}
 use inza_sync::server::{Server, ServerError};
 
 use crate::app::AppState;
-use crate::db::{PgStore, pg};
+use crate::db::PgStore;
 use crate::ops::{CLAIM_STALE_MS, IDEMPOTENCY_KEEP_MS, delete_old_idempotency};
 use crate::s3::S3Store;
 use crate::{now_ms, snapshot};
@@ -98,9 +98,7 @@ pub fn run_maintenance(
         );
     }
     let before = now - s.cfg.log_retention_ms;
-    let accounts = tokio::runtime::Handle::current()
-        .block_on(s.store.accounts_with_events_before(before))
-        .map_err(pg)?;
+    let accounts = s.store.accounts_with_events_before(before)?;
     for a in accounts {
         s.prune_log(&a, now)
             .map_err(|e| inza_sync::Error::Storage(format!("{e:?}")))?;

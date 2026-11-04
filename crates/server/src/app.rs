@@ -48,7 +48,7 @@ use sqlx_postgres::Postgres;
 use tower_http::trace::TraceLayer;
 
 use crate::auth::{self, AuthContext, Authed};
-use crate::db::{PgStore, PgTx, Timing, pg};
+use crate::db::{PgStore, PgTx, Timing};
 use crate::live::{self, CHANNEL, Hub};
 use crate::now_ms;
 use crate::ops::CoreOps;
@@ -305,10 +305,14 @@ impl AppState {
             let key = live::channel_key(&account);
             let mut wait = std::time::Duration::from_millis(100);
             for attempt in 1.. {
-                let r = query::<Postgres>("SELECT pg_notify($1, $2)")
-                    .bind(CHANNEL)
-                    .bind(&key)
-                    .execute(&st.inner.store.pool)
+                let store = &st.inner.store;
+                let r = store
+                    .bounded(
+                        query::<Postgres>("SELECT pg_notify($1, $2)")
+                            .bind(CHANNEL)
+                            .bind(&key)
+                            .execute(&store.pool),
+                    )
                     .await;
                 match r {
                     Ok(_) => break,
@@ -653,7 +657,7 @@ async fn push_register(
         .await
     {
         Ok(()) => StatusCode::NO_CONTENT.into_response(),
-        Err(e) => error_response(ServerError::Internal(pg(e))),
+        Err(e) => error_response(ServerError::Internal(e)),
     }
 }
 

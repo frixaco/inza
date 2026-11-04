@@ -132,9 +132,7 @@ pub async fn build(cfg: &Config, push: Arc<dyn PushSender>) -> Result<(Router, A
 /// independent of traffic.)
 fn epoch_jump(s: &mut Server<PgStore>) -> inza_sync::Result<()> {
     let epoch = s.store.current_epoch()?;
-    let accounts = tokio::runtime::Handle::current()
-        .block_on(s.store.accounts_on_other_epoch(&epoch))
-        .map_err(db::pg)?;
+    let accounts = s.store.accounts_on_other_epoch(&epoch)?;
     if !accounts.is_empty() {
         tracing::warn!(
             n = accounts.len(),
