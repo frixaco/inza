@@ -1473,3 +1473,36 @@ fn a_small_zip_that_unpacks_past_the_budget_is_refused() {
     );
     assert_eq!(s, 200, "{r}");
 }
+
+/// An idempotency key too long for the key's index entry made the call
+/// fail with HTTP 500 after the claim insert. Now a key over 255 bytes is
+/// an argument error, and nothing runs.
+#[test]
+fn a_long_idempotency_key_is_an_argument_error() {
+    let ts = TestServer::start();
+    let tok = ts.token("long-key");
+    let key: String = (0..2000u32)
+        .map(|i| char::from_u32(0x4e00 + i.wrapping_mul(7919) % 20000).unwrap())
+        .collect();
+    let (s, r) = api(
+        &ts,
+        &tok,
+        "create_deck",
+        serde_json::json!({"id": "me/k", "title": "K", "idempotency_key": key}),
+    );
+    assert_eq!(s, 422, "{r}");
+    assert_eq!(r["kind"], "invalid", "{r}");
+    let r = ts
+        .http
+        .post(format!("{}/v1/api/ops/decks", ts.url))
+        .bearer_auth(&tok)
+        .header("idempotency-key", "k".repeat(256))
+        .json(&serde_json::json!({}))
+        .send()
+        .unwrap();
+    assert_eq!(r.status().as_u16(), 422);
+    assert_eq!(
+        ts.psql("SELECT count(*) FROM events WHERE account_id = 'long-key'"),
+        "0"
+    );
+}

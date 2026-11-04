@@ -317,6 +317,7 @@ pub fn tools() -> Vec<ToolDef> {
     for t in &mut v {
         if t.write {
             t.schema["properties"]["idempotency_key"] = json!({"type": "string", "minLength": 1,
+                "maxLength": crate::ops::MAX_IDEMPOTENCY_KEY_BYTES,
                 "description": "A unique key for this change. Retrying with the same key returns the first result and changes nothing."});
             if let Some(r) = t.schema["required"].as_array_mut() {
                 r.push(json!("idempotency_key"));

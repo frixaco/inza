@@ -75,6 +75,10 @@ pub const CLAIM_STALE_MS: i64 = 5 * 60 * 1000;
 /// a week covers that, and the table does not grow for ever.
 pub const IDEMPOTENCY_KEEP_MS: i64 = 7 * 24 * 3600 * 1000;
 
+/// The longest idempotency key. A key is part of the table's primary key,
+/// and Postgres cannot index an entry of more than about 2.7 KB.
+pub const MAX_IDEMPOTENCY_KEY_BYTES: usize = 255;
+
 /// Rows that one statement of [`delete_old_idempotency`] deletes, so that
 /// a large table is never locked for long.
 const IDEMPOTENCY_DELETE_BATCH: i64 = 1000;
@@ -751,8 +755,16 @@ impl CoreOps {
     where
         F: Future<Output = OpResult<Value>>,
     {
+        let Some(key) = key else {
+            let _guard = self.lock(account).await;
+            return f.await;
+        };
+        if key.len() > MAX_IDEMPOTENCY_KEY_BYTES {
+            return Err(invalid(format!(
+                "the idempotency key is longer than {MAX_IDEMPOTENCY_KEY_BYTES} bytes"
+            )));
+        }
         let _guard = self.lock(account).await;
-        let Some(key) = key else { return f.await };
         let owner = loop {
             match self.claim(account, key, tool).await? {
                 Claim::Mine(owner) => break owner,
