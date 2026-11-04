@@ -417,7 +417,7 @@ impl Render for Gallery {
                 let on_grade: ui::OnGrade = Rc::new(move |grade, window, cx| {
                     let _ = this.update(cx, |g, cx| g.grade(grade.as_number() as u8, window, cx));
                 });
-                ui::grade_bar(None, on_grade, &p).into_any_element()
+                ui::grade_bar(None, None, on_grade, &p).into_any_element()
             } else {
                 ui::reveal_button(&p)
                     .on_click(cx.listener(|this, _, window, cx| this.reveal(window, cx)))

@@ -1401,7 +1401,7 @@ pub fn chrome_with(
         .pb(px(40.0))
         .child(face);
     body = if top {
-        body.pt(px(40.0))
+        body.pt(px(56.0))
     } else {
         body.justify_center().pt(px(24.0))
     };

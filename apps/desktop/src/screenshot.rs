@@ -296,6 +296,16 @@ pub fn run_app(dir: &Path) -> Result<()> {
     let cut = yaml.find("  # A typed answer").unwrap_or(yaml.len());
     std::fs::write(&notes, &yaml[..cut])?;
 
+    // An open sync issue: the same answer changed on two devices.
+    {
+        use crate::screens::conflicts::{make_conflict, set_answer};
+        let key = "example/kaishi:de-tisch";
+        make_conflict(
+            &mut store,
+            |o| set_answer(o, key, "der Tisch (m.)"),
+            |s| set_answer(s, key, "der Tisch, die Tische"),
+        );
+    }
     let mut cx = headless();
     let state = cx.update(|cx| cx.new(|cx| AppState::new(store, acct, false, cx)));
     let out = dir.join("app");
@@ -341,6 +351,23 @@ pub fn run_app(dir: &Path) -> Result<()> {
         shoot(&mut cx, "decks", &|a, w, cx| {
             a.navigate(Route::Decks, w, cx)
         })?;
+        shoot(&mut cx, "palette", &|_, w, cx| {
+            w.dispatch_action(Box::new(TogglePalette), cx)
+        })?;
+        // The palette closes; Tab twice: the focus ring on Study all.
+        shoot(&mut cx, "decks-focus", &|_, w, cx| {
+            w.dispatch_action(Box::new(TogglePalette), cx);
+            // After this update: a key dispatch updates the app.
+            let window = w.window_handle();
+            cx.defer(move |cx| {
+                for _ in 0..2 {
+                    let tab = Keystroke::parse("tab").expect("a key");
+                    window
+                        .update(cx, |_, w, cx| w.dispatch_keystroke(tab, cx))
+                        .ok();
+                }
+            });
+        })?;
         shoot(&mut cx, "study-front", &|a, w, cx| {
             a.navigate(Route::Study(Some("example/kaishi".into())), w, cx)
         })?;
@@ -364,12 +391,20 @@ pub fn run_app(dir: &Path) -> Result<()> {
             w.dispatch_action(Box::new(TogglePalette), cx);
             a.navigate(Route::Edit("example/kaishi:oxygen".into()), w, cx)
         })?;
+        shoot(&mut cx, "edit-cloze", &|a, w, cx| {
+            a.navigate(Route::Edit("example/kaishi:wa-topic".into()), w, cx)
+        })?;
         let pkg2 = pkg.clone();
         shoot(&mut cx, "import-preview", &move |a, w, cx| {
             a.navigate(Route::Import(Some(pkg2.clone())), w, cx)
         })?;
         shoot(&mut cx, "browse", &|a, w, cx| {
             a.navigate(Route::Browse(None), w, cx)
+        })?;
+        shoot(&mut cx, "browse-actions", &|a, w, cx| {
+            if let Some(b) = a.page::<crate::screens::browse::BrowseView>() {
+                b.update(cx, |b, cx| b.mark_two(w, cx));
+            }
         })?;
         shoot(&mut cx, "stats", &|a, w, cx| {
             a.navigate(Route::Stats(None), w, cx)
@@ -439,10 +474,6 @@ pub fn run_app(dir: &Path) -> Result<()> {
                     });
                 }
             })
-        })?;
-        shoot(&mut cx, "palette", &|a, w, cx| {
-            a.navigate(Route::Decks, w, cx);
-            w.dispatch_action(Box::new(TogglePalette), cx);
         })?;
         close(&mut cx, handle);
     }

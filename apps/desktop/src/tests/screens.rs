@@ -3,9 +3,10 @@
 
 use gpui_kit::TestAppContext;
 
-use super::{keys_deck, open, open_with, plain_deck};
+use super::{Pkg, keys_deck, open, open_with, plain_deck};
 use crate::app::{Route, Screen};
 use crate::screens::browse::BrowseView;
+use crate::screens::conflicts::{make_conflict, set_answer};
 use crate::screens::deck::DeckView;
 use crate::screens::edit::EditView;
 use crate::screens::import::ImportView;
@@ -275,11 +276,14 @@ fn browse_search_tabs_and_suspend(cx: &mut TestAppContext) {
     h.keys("enter s");
     assert_eq!(h.suspended(), 1);
     assert_eq!(browse.read_with(h.cx, |b, _| b.shown_count()), 10);
-    // All → New → Learning → Review → Suspended.
+    // All → New → Learning → Review → Suspended → Archived.
     h.keys("right right right right");
     assert_eq!(browse.read_with(h.cx, |b, _| b.tab_name()), "Suspended");
     assert_eq!(browse.read_with(h.cx, |b, _| b.shown_count()), 1);
-    h.keys("right");
+    // → stops at the last tab.
+    h.keys("right right");
+    assert_eq!(browse.read_with(h.cx, |b, _| b.tab_name()), "Archived");
+    h.keys("left");
     assert_eq!(browse.read_with(h.cx, |b, _| b.tab_name()), "Suspended");
     h.keys("down s");
     assert_eq!(h.suspended(), 0);
@@ -577,11 +581,320 @@ fn a_long_package_error_wraps_in_its_box(cx: &mut TestAppContext) {
     .unwrap();
     h.go(Route::Import(Some(pkg)));
     h.run();
-    let error = h.cx.debug_bounds("error-text").expect("the package error");
+    let error =
+        h.cx.debug_bounds("problem-message")
+            .expect("the package problem");
     // The page column is 760 px wide with 24 px of padding each side.
     assert!(error.size.width <= gpui_kit::px(712.0), "{error:?}");
     assert!(
         error.size.height >= gpui_kit::px(40.0),
         "on more than one line: {error:?}"
     );
+}
+
+/// A refused package lists each problem in a row of its own, under one
+/// summary, as on web; before, the whole report was one block of text.
+#[gpui_kit::test]
+fn each_package_problem_is_a_row(cx: &mut TestAppContext) {
+    let mut h = open(cx);
+    let bad = Pkg {
+        id: "test/bad",
+        title: "Bad",
+        notes: "notes:\n  \
+         - {id: a, type: prompt_response, prompt: '<p class=\"x\">A</p>', answer: A}\n  \
+         - {id: b, type: prompt_response, prompt: B, answer: B, tags: [\"jlpt/\"]}\n"
+            .into(),
+        ..Pkg::default()
+    };
+    let path = bad.write(&h.dir.0.join("packages"));
+    h.go(Route::Import(Some(path)));
+    h.run();
+    let page = h.page::<ImportView>();
+    assert_eq!(page.read_with(h.cx, |v, _| v.stage_name()), "pick");
+    assert!(h.drawn("problem 0") && h.drawn("problem 1"));
+    assert!(!h.drawn("problem 2"));
+}
+
+/// A learner writes a new value for a conflicting field (SYNC §6.2): it
+/// starts as the kept value and replaces both versions.
+#[gpui_kit::test]
+fn a_written_value_resolves_a_sync_issue(cx: &mut TestAppContext) {
+    let mut h = open(cx);
+    let key = "test/keys:oxygen";
+    h.store(|s| {
+        make_conflict(
+            s,
+            |o| set_answer(o, key, "O from the phone"),
+            |s| set_answer(s, key, "O from here"),
+        )
+    });
+    h.go(Route::Conflicts);
+    h.tall();
+    h.click("version new-0-0");
+    h.keys("cmd-a");
+    h.type_text("O (oxygen)");
+    // Only the answer conflicts, so it is the one field.
+    h.click("button resolve-0");
+    assert!(h.store(|s| s.conflicts(true).unwrap().is_empty()));
+    assert_eq!(answer_of(&mut h, key), "O (oxygen)");
+}
+
+/// On a note deleted on another device and edited here, the edit is
+/// chosen at the start: "Restore with the edit" brings it back.
+#[gpui_kit::test]
+fn a_restore_brings_back_the_edit(cx: &mut TestAppContext) {
+    let mut h = open(cx);
+    let key = "test/keys:oxygen";
+    h.store(|s| {
+        make_conflict(
+            s,
+            |o| {
+                o.delete_note(key).unwrap();
+            },
+            |s| set_answer(s, key, "O from here"),
+        )
+    });
+    h.go(Route::Conflicts);
+    h.tall();
+    h.click("button restore-0");
+    assert!(h.store(|s| s.conflicts(true).unwrap().is_empty()));
+    assert_eq!(answer_of(&mut h, key), "O from here");
+}
+
+fn answer_of(h: &mut super::Harness, key: &str) -> String {
+    h.store(|s| {
+        let n = s.note(key).unwrap().note;
+        match n.body {
+            inza_core::deck::NoteBody::PromptResponse(p) => p.answer[0].html.clone().unwrap(),
+            _ => panic!("not a prompt"),
+        }
+    })
+}
+
+/// The schedule of each card of the plain deck, in package order.
+fn dues(h: &mut super::Harness) -> Vec<(String, inza_core::sched::Due, bool)> {
+    h.store(|s| {
+        let mut rows = s.search(&inza_core::SearchQuery::default()).unwrap().rows;
+        rows.sort_by(|a, b| a.note_key.cmp(&b.note_key));
+        rows.into_iter()
+            .map(|r| (r.note_key, r.due, r.suspended))
+            .collect()
+    })
+}
+
+/// Space and the check boxes mark cards; each action changes only the
+/// marked cards, and the marks go when it is done.
+#[gpui_kit::test]
+fn marked_cards_take_the_browse_actions(cx: &mut TestAppContext) {
+    use inza_core::sched::Due;
+    let mut h = open_with(cx, &[plain_deck("test/plain", "Plain", "p", 3)]);
+    h.tall();
+    h.go(Route::Browse(None));
+    // The list starts in package order: p-000, p-001, p-002.
+    h.keys("escape down space down space");
+    assert!(h.drawn("button set-due"));
+    // Set due date: in 3 to 3 days.
+    h.click("button set-due");
+    let form = h
+        .page::<BrowseView>()
+        .read_with(h.cx, |b, _| b.form_inputs());
+    for input in form {
+        h.focus(&input);
+        h.keys("backspace");
+        h.type_text("3");
+    }
+    h.click("button apply");
+    assert!(!h.drawn("button set-due"), "the marks go");
+    let day = |d: &Due| matches!(d, Due::Day { .. });
+    let d = dues(&mut h);
+    assert!(day(&d[0].1) && day(&d[1].1), "{d:?}");
+    assert!(matches!(d[2].1, Due::New { .. }));
+
+    // Reposition is for new cards only: with a review card marked its form
+    // does not open.
+    h.click("check mark 0");
+    h.click("check mark 2");
+    h.click("button reposition");
+    assert!(!h.drawn("button apply"));
+    // Forget makes the first card new again.
+    h.click("check mark 2");
+    h.click("button forget");
+    h.click("button apply");
+    let d = dues(&mut h);
+    assert!(matches!(d[0].1, Due::New { .. }), "{d:?}");
+    assert!(day(&d[1].1));
+
+    // Reposition the last new card to the front.
+    h.click("check mark 2");
+    h.click("button reposition");
+    h.click("button apply");
+    let d = dues(&mut h);
+    assert_eq!(d[2].1, Due::New { position: 0 }, "{d:?}");
+
+    // Suspend, from the check box of the header: every card.
+    h.click("check mark-all");
+    h.click("button mark-suspend");
+    assert!(dues(&mut h).iter().all(|(_, _, s)| *s));
+}
+
+/// Archived cards show only in their tab, with no marks or actions.
+#[gpui_kit::test]
+fn archived_cards_show_in_their_tab_without_actions(cx: &mut TestAppContext) {
+    let mut h = open_with(cx, &[plain_deck("test/plain", "Plain", "p", 2)]);
+    // An answered card is archived with its note (a new one is deleted).
+    h.store(|s| {
+        let all = inza_core::StudyFilter::default();
+        s.answer(
+            "test/plain:p-000:",
+            inza_core::sched::Grade::Good,
+            2_000,
+            &all,
+        )
+        .unwrap();
+        s.archive_note("test/plain:p-000").unwrap();
+    });
+    h.go(Route::Browse(None));
+    let browse = h.page::<BrowseView>();
+    h.keys("escape");
+    assert_eq!(browse.read_with(h.cx, |b, _| b.shown_count()), 1);
+    h.keys("right right right right right");
+    assert_eq!(browse.read_with(h.cx, |b, _| b.tab_name()), "Archived");
+    assert_eq!(browse.read_with(h.cx, |b, _| b.shown_count()), 1);
+    assert!(!h.drawn("check mark-all") && !h.drawn("check mark 0"));
+    h.keys("down space s");
+    assert!(!h.drawn("button set-due"));
+    assert!(!h.drawn("button suspend"));
+    assert_eq!(h.suspended(), 0);
+    assert!(
+        h.store(|s| s.search(&inza_core::SearchQuery {
+            include_archived: true,
+            ..Default::default()
+        }))
+        .unwrap()
+        .rows
+        .iter()
+        .all(|r| !r.suspended)
+    );
+}
+
+fn note_status(h: &mut super::Harness, key: &str) -> inza_core::RecordStatus {
+    h.store(|s| s.note(key).map(|n| n.status))
+        .unwrap_or(inza_core::RecordStatus::Deleted)
+}
+
+/// Archive makes the note read-only with Restore; Delete asks once more,
+/// then deletes and leaves.
+#[gpui_kit::test]
+fn the_editor_archives_restores_and_deletes(cx: &mut TestAppContext) {
+    use inza_core::RecordStatus;
+    let mut h = open(cx);
+    h.tall();
+    let key = "test/keys:oxygen";
+    h.go(Route::Edit(key.into()));
+    h.click("button archive");
+    assert_eq!(note_status(&mut h, key), RecordStatus::Archived);
+    assert!(h.drawn("button restore"));
+    assert!(!h.drawn("button save") && !h.drawn("button delete"));
+    h.click("button restore");
+    assert_eq!(note_status(&mut h, key), RecordStatus::Live);
+    assert!(!h.drawn("button restore"));
+    h.click("button delete");
+    assert_eq!(
+        note_status(&mut h, key),
+        RecordStatus::Live,
+        "one press asks"
+    );
+    assert_eq!(h.showing(), Screen::Edit);
+    h.click("button delete");
+    assert_eq!(note_status(&mut h, key), RecordStatus::Deleted);
+    assert_ne!(h.showing(), Screen::Edit);
+}
+
+/// Make cloze wraps the selected words in the next unused cloze; the
+/// save says what it did to the cards.
+#[gpui_kit::test]
+fn make_cloze_hides_the_selected_words(cx: &mut TestAppContext) {
+    let deck = Pkg {
+        id: "test/cloze",
+        title: "Cloze",
+        notes: "notes:\n  - {id: japan, type: cloze, text: '<span data-cloze=\"c1\">Tokyo</span> is in Japan.'}\n"
+            .into(),
+        ..Pkg::default()
+    };
+    let mut h = open_with(cx, &[deck]);
+    h.tall();
+    let key = "test/cloze:japan";
+    h.go(Route::Edit(key.into()));
+    let edit = h.page::<EditView>();
+    let text = edit.read_with(h.cx, |e, _| e.part_input(0));
+    // No selection: it says what to do.
+    h.click("button make-cloze-0");
+    assert_eq!(
+        edit.read_with(h.cx, |e, _| e.error().map(str::to_string)),
+        Some("Select the words to hide first.".into())
+    );
+    let value = text.read_with(h.cx, |t, _| t.value().to_string());
+    let at = value.find("Japan").unwrap();
+    text.update(h.cx, |t, cx| t.set_selected_range(at..at + 5, cx));
+    h.click("button make-cloze-0");
+    h.click("button save");
+    let html = h.store(|s| serde_json::to_value(s.note(key).unwrap().note).unwrap());
+    assert_eq!(
+        html["text"][0]["html"],
+        r#"<span data-cloze="c1">Tokyo</span> is in <span data-cloze="c2">Japan</span>."#
+    );
+    assert_eq!(
+        edit.read_with(h.cx, |e, _| e.result().map(str::to_string)),
+        Some("Saved: 1 new card.".into())
+    );
+}
+
+/// Each card of the note has a switch: off suspends that card only.
+#[gpui_kit::test]
+fn a_card_switch_suspends_only_that_card(cx: &mut TestAppContext) {
+    let deck = Pkg {
+        id: "test/rev",
+        title: "Rev",
+        notes: "notes:\n  - {id: hund, type: prompt_response, prompt: dog, answer: Hund, reverse: Hund}\n"
+            .into(),
+        ..Pkg::default()
+    };
+    let mut h = open_with(cx, &[deck]);
+    h.tall();
+    h.go(Route::Edit("test/rev:hund".into()));
+    h.click("switch card reverse");
+    let cards = h.store(|s| {
+        s.note_cards("test/rev:hund")
+            .unwrap()
+            .into_iter()
+            .map(|c| (c.variant, c.suspended))
+            .collect::<Vec<_>>()
+    });
+    assert_eq!(cards.len(), 2, "{cards:?}");
+    assert!(
+        cards.iter().all(|(v, s)| *s == (v == "reverse")),
+        "{cards:?}"
+    );
+}
+
+/// Tab reaches the buttons and ↵ presses the focused one; a click does
+/// not take the focus, so the screen's keys still work after it.
+#[gpui_kit::test]
+fn tab_reaches_buttons_and_a_click_keeps_the_screen_keys(cx: &mut TestAppContext) {
+    let mut h = open(cx);
+    // The screen's controls come first (Import, Study all, the deck,
+    // Options), then the top bar: Decks, Browse. A key press is a key down
+    // and a key up; the up presses the focused button.
+    h.keys("tab tab tab tab tab tab enter");
+    h.cx.simulate_event(gpui_kit::KeyUpEvent {
+        keystroke: gpui_kit::Keystroke::parse("enter").unwrap(),
+    });
+    h.run();
+    assert_eq!(h.showing(), Screen::Browse);
+    let browse = h.page::<BrowseView>();
+    h.keys("escape down");
+    h.click("button suspend");
+    assert_eq!(h.suspended(), 1);
+    h.keys("down");
+    assert_eq!(browse.read_with(h.cx, |b, _| b.selected_index()), Some(1));
 }

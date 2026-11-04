@@ -98,22 +98,25 @@ mod imp {
         ITEM.with(|cell| {
             let mut cell = cell.borrow_mut();
             let it = cell.get_or_insert_with(|| create(mtm));
+            let (title, line) = super::texts(n);
             if let Some(button) = it.item.button(mtm) {
-                let title = if n > 0 {
-                    format!(" {n}")
-                } else {
-                    String::new()
-                };
                 button.setTitle(&NSString::from_str(&title));
             }
-            let line = match n {
-                0 => "Nothing due today".to_string(),
-                1 => "1 card due today".to_string(),
-                n => format!("{n} cards due today"),
-            };
             it.due.setTitle(&NSString::from_str(&line));
         });
     }
+}
+
+/// The item's title beside its icon, and the first line of its menu.
+#[cfg(any(target_os = "macos", test))]
+fn texts(due: u32) -> (String, String) {
+    if due == 0 {
+        return (String::new(), "Nothing due today".into());
+    }
+    (
+        format!(" {}", crate::format::number(due)),
+        format!("{} due today", crate::format::plural(due as usize, "card")),
+    )
 }
 
 #[cfg(target_os = "macos")]
@@ -121,3 +124,16 @@ pub use imp::set_due;
 
 #[cfg(not(target_os = "macos"))]
 pub fn set_due(_n: u32) {}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn the_due_count_reads_with_separators() {
+        assert_eq!(super::texts(0), (String::new(), "Nothing due today".into()));
+        assert_eq!(super::texts(1).1, "1 card due today");
+        assert_eq!(
+            super::texts(1234),
+            (" 1,234".into(), "1,234 cards due today".into())
+        );
+    }
+}

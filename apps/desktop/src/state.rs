@@ -50,7 +50,7 @@ pub struct Overview {
     pub decks: Vec<DeckRow>,
     /// Every deck together.
     pub all: DueCounts,
-    pub open_conflicts: usize,
+    pub open_issues: usize,
     /// Local changes the server has not confirmed.
     pub unacked: usize,
     /// False until the first read finishes.
@@ -491,12 +491,13 @@ fn read_overview(store: &Mutex<Store>) -> inza_core::Result<Overview> {
     decks.sort_by_cached_key(|r| r.deck.title.to_lowercase());
     // One lock per statement: a guard lives to the end of its statement.
     let all = s().queue(&StudyFilter::default())?.counts;
-    let open_conflicts = s().conflicts(true)?.len();
+    let conflicts = s().conflicts(true)?.len();
+    let open_issues = conflicts + s().device().rejections()?.len();
     let unacked = s().device().unacked()?;
     Ok(Overview {
         decks,
         all,
-        open_conflicts,
+        open_issues,
         unacked,
         loaded: true,
     })

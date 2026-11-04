@@ -117,6 +117,10 @@ pub enum Btn {
     Default,
     Solid,
     Ghost,
+    /// `.btn--danger`: a default button with the Again ink.
+    Danger,
+    /// `.btn--danger.is-confirm`: the second press deletes.
+    DangerConfirm,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -187,6 +191,20 @@ pub fn button(
 ) -> Stateful<Div> {
     let (face, edge, legend, weight, hover) = match kind {
         Btn::Default => (p.surface, p.line_strong, p.ink, FontWeight::MEDIUM, p.hover),
+        Btn::Danger => (
+            p.surface,
+            p.line_strong,
+            p.again_ink,
+            FontWeight::MEDIUM,
+            p.hover,
+        ),
+        Btn::DangerConfirm => (
+            p.again,
+            p.again,
+            p.on_again,
+            FontWeight::MEDIUM,
+            p.again.opacity(0.88),
+        ),
         Btn::Solid => (
             p.ink,
             p.ink,
@@ -209,11 +227,47 @@ pub fn button(
         .text_color(legend)
         .cursor_pointer()
         .active(|s| s.opacity(0.9));
+    let b = tab_stop(b, p);
     if kind == Btn::Ghost {
         let ink = p.ink;
         b.hover(move |s| s.bg(hover).text_color(ink))
     } else {
         b.shadow(shadow(p)).hover(move |s| s.bg(hover))
+    }
+}
+
+/// A control Tab reaches, with `:focus-visible`: a 2 px focus ring 2 px
+/// outside it. ↵ or Space presses it. A click does not take the focus
+/// from the screen, so the screen's keys still work after it.
+pub fn tab_stop(control: Stateful<Div>, p: &Palette) -> Stateful<Div> {
+    let (gap, focus) = (p.bg, p.focus);
+    focusable(control)
+        // A later shadow paints over an earlier one: the gap goes last.
+        .focus_visible(move |s| s.shadow(vec![ring(focus, 4.0, false), ring(gap, 2.0, false)]))
+}
+
+/// [`tab_stop`] with the ring 2 px inside (`.tab:focus-visible`).
+fn tab_stop_inset(control: Stateful<Div>, p: &Palette) -> Stateful<Div> {
+    let focus = p.focus;
+    focusable(control).focus_visible(move |s| s.shadow(vec![ring(focus, 2.0, true)]))
+}
+
+/// The `Button` key context keeps the screens' single keys (Space, ↵, …)
+/// off a focused control, so they press it.
+fn focusable(control: Stateful<Div>) -> Stateful<Div> {
+    control
+        .key_context("Button")
+        .tab_index(0)
+        .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
+}
+
+fn ring(color: Hsla, spread: f32, inset: bool) -> BoxShadow {
+    BoxShadow {
+        color,
+        offset: point(px(0.0), px(0.0)),
+        blur_radius: px(0.0),
+        spread_radius: px(spread),
+        inset,
     }
 }
 
@@ -248,7 +302,7 @@ pub fn switch(id: impl Into<ElementId>, on: bool, p: &Palette) -> Stateful<Div> 
             inset: false,
         }]);
     let id = id.into();
-    div()
+    let switch = div()
         .debug_selector(|| format!("switch {id}"))
         .id(id)
         .relative()
@@ -258,7 +312,32 @@ pub fn switch(id: impl Into<ElementId>, on: bool, p: &Palette) -> Stateful<Div> 
         .rounded_full()
         .bg(if on { p.ink } else { p.heat2 })
         .cursor_pointer()
-        .child(knob)
+        .child(knob);
+    tab_stop(switch, p)
+}
+
+/// A check box: `input[type=checkbox]` with the ink accent.
+pub fn checkbox(id: impl Into<ElementId>, checked: bool, p: &Palette) -> Stateful<Div> {
+    let id = id.into();
+    let b = div()
+        .debug_selector(|| format!("check {id}"))
+        .id(id)
+        .flex_none()
+        .size(px(16.0))
+        .rounded(px(4.0))
+        .border_1()
+        .flex()
+        .items_center()
+        .justify_center()
+        .cursor_pointer();
+    let b = tab_stop(b, p);
+    if checked {
+        b.bg(p.ink)
+            .border_color(p.ink)
+            .child(text("✓", 12.0, 14.0, FontWeight::BOLD, p.bg))
+    } else {
+        b.bg(p.surface).border_color(p.line_strong)
+    }
 }
 
 /// `.hint-side`: a control and its shortcut.
@@ -283,13 +362,22 @@ pub enum Badge {
 
 /// `.badge`, with the dot for the queue kinds.
 pub fn badge(s: impl Into<SharedString>, kind: Badge, p: &Palette) -> Div {
-    let (color, bg, dot) = match kind {
-        Badge::New => (p.easy_ink, p.easy.opacity(0.12), true),
-        Badge::Learn => (p.again_ink, p.again.opacity(0.12), true),
-        Badge::Review => (p.good_ink, p.good.opacity(0.12), true),
-        Badge::Warn => (p.hard_ink, p.hard.opacity(0.16), true),
-        Badge::Neutral => (p.ink2, p.sunk, false),
-        Badge::Suspended => (p.ink3, transparent_black(), false),
+    let led = matches!(
+        kind,
+        Badge::New | Badge::Learn | Badge::Review | Badge::Warn
+    );
+    badge_led(s, kind, led, p)
+}
+
+/// [`badge`] with or without its `.led` dot: a count has none.
+pub fn badge_led(s: impl Into<SharedString>, kind: Badge, led: bool, p: &Palette) -> Div {
+    let (color, bg) = match kind {
+        Badge::New => (p.easy_ink, p.easy.opacity(0.12)),
+        Badge::Learn => (p.again_ink, p.again.opacity(0.12)),
+        Badge::Review => (p.good_ink, p.good.opacity(0.12)),
+        Badge::Warn => (p.hard_ink, p.hard.opacity(0.16)),
+        Badge::Neutral => (p.ink2, p.sunk),
+        Badge::Suspended => (p.ink3, transparent_black()),
     };
     let mut b = div()
         .h(px(24.0))
@@ -308,7 +396,7 @@ pub fn badge(s: impl Into<SharedString>, kind: Badge, p: &Palette) -> Div {
     if kind == Badge::Suspended {
         b = b.border_1().border_color(p.line_strong);
     }
-    if dot {
+    if led {
         b = b.child(div().size(px(6.0)).rounded_full().bg(color));
     }
     b.child(s.into())
@@ -416,6 +504,7 @@ pub fn seg(
             .cursor_pointer()
             .child(label)
             .on_click(handler);
+        b = tab_stop(b, p);
         b = if on {
             b.bg(p.surface).text_color(p.ink).shadow(shadow(p))
         } else {
@@ -480,6 +569,97 @@ pub fn error_notice(message: impl Into<SharedString>, p: &Palette) -> Div {
     notice(Some(p.again), p).child(error_text(message, p).flex_1().min_w(px(0.0)))
 }
 
+/// The problems of a package or a note (DECK §11 Validation): one row per
+/// problem with its place, what is wrong, and the fix, at most 50, under
+/// `summary` (as the web app's `ErrorNotice`).
+pub fn problems_notice(
+    summary: impl Into<SharedString>,
+    problems: &[inza_core::deck::Problem],
+    p: &Palette,
+) -> Div {
+    let mut col = div()
+        .flex_1()
+        .min_w(px(0.0))
+        .flex()
+        .flex_col()
+        .gap(px(8.0))
+        .child(error_text(summary, p));
+    for (i, pr) in problems.iter().take(50).enumerate() {
+        let note = pr
+            .note_id
+            .clone()
+            .or_else(|| pr.note_index.map(|i| format!("notes[{i}]")));
+        let mut place = [pr.file.clone(), note, pr.field.clone()]
+            .into_iter()
+            .flatten()
+            .collect::<Vec<_>>()
+            .join(" · ");
+        if let Some(line) = pr.line {
+            place.push_str(&format!(":{line}"));
+        }
+        let mut row = div()
+            .debug_selector(move || format!("problem {i}"))
+            .flex()
+            .flex_col()
+            .gap(px(2.0))
+            .child(mono(place, p.ink3))
+            .child(
+                small(pr.message.clone(), p)
+                    .text_color(p.ink)
+                    .debug_selector(|| "problem-message".into()),
+            );
+        if let Some(fix) = &pr.fix {
+            row = row.child(mono(fix.clone(), p.good_ink));
+        }
+        col = col.child(row);
+    }
+    if problems.len() > 50 {
+        col = col.child(small(
+            format!(
+                "{} more",
+                crate::format::number((problems.len() - 50) as u32)
+            ),
+            p,
+        ));
+    }
+    notice(Some(p.again), p).child(col)
+}
+
+/// A failed core call: its problems row by row when it has them (a
+/// package or note the validator refused), else `message`.
+pub fn core_error_notice(
+    e: &inza_core::Error,
+    what: &str,
+    outcome: &str,
+    message: impl FnOnce() -> String,
+    p: &Palette,
+) -> Div {
+    match e {
+        inza_core::Error::Deck(r) if !r.problems.is_empty() => problems_notice(
+            format!(
+                "{what} has {}. {outcome}",
+                crate::format::plural(r.problems.len(), "problem")
+            ),
+            &r.problems,
+            p,
+        ),
+        _ => error_notice(message(), p),
+    }
+}
+
+/// A warning-toned [`notice`] the learner dismisses (a leech, an undo).
+pub fn dismissible_notice(
+    message: impl Into<SharedString>,
+    on_dismiss: OnClick,
+    p: &Palette,
+) -> Div {
+    notice(Some(p.hard), p)
+        .items_center()
+        .debug_selector(|| "info-notice".into())
+        .child(small(message, p).text_color(p.ink).flex_1().min_w(px(0.0)))
+        .child(button("dismiss", "Dismiss", Btn::Ghost, Size::Sm, p).on_click(on_dismiss))
+}
+
 /// One `.tab`: its label, a count in its colour, and whether it is on.
 pub struct Tab {
     pub label: SharedString,
@@ -519,6 +699,7 @@ pub fn tabs(id: &'static str, tabs: Vec<Tab>, p: &Palette) -> Div {
             .hover(move |s| s.text_color(ink))
             .child(tab.label)
             .on_click(tab.on_click);
+        t = tab_stop_inset(t, p);
         if let Some((n, tone)) = tab.count {
             t = t.child(text(n, 13.0, 18.0, FontWeight::MEDIUM, tone));
         }
@@ -578,26 +759,14 @@ pub fn stats<const N: usize>(items: [Div; N]) -> Div {
 
 /// `.version`: one side of a side-by-side choice.
 pub fn version(
-    id: impl Into<ElementId>,
+    id: SharedString,
     caption: &'static str,
     value: String,
     chosen: bool,
     on_click: OnClick,
     p: &Palette,
 ) -> Stateful<Div> {
-    let edge = p.line_strong;
-    let mut d = div()
-        .id(id)
-        .flex_1()
-        .min_w(px(0.0))
-        .flex()
-        .flex_col()
-        .gap(px(6.0))
-        .px(px(12.0))
-        .py(px(10.0))
-        .rounded(px(8.0))
-        .cursor_pointer()
-        .child(legend(caption, p))
+    version_box(id, caption, chosen, p)
         .child(text(
             if value.trim().is_empty() {
                 "—".to_string()
@@ -609,10 +778,34 @@ pub fn version(
             FontWeight::NORMAL,
             p.ink,
         ))
-        .on_click(on_click);
+        .on_click(on_click)
+}
+
+/// `.version` with its caption and no value.
+pub fn version_box(
+    id: SharedString,
+    caption: &'static str,
+    chosen: bool,
+    p: &Palette,
+) -> Stateful<Div> {
+    let edge = p.line_strong;
+    let d = div()
+        .id(id.clone())
+        .debug_selector(move || format!("version {id}"))
+        .flex_1()
+        .min_w(px(0.0))
+        .flex()
+        .flex_col()
+        .gap(px(6.0))
+        .px(px(12.0))
+        .py(px(10.0))
+        .rounded(px(8.0))
+        .cursor_pointer()
+        .child(legend(caption, p));
+    let d = tab_stop(d, p);
     // `.version[aria-pressed]`: an ink border doubled by an inset ring, so
     // the content does not move.
-    d = if chosen {
+    if chosen {
         d.bg(p.surface)
             .border_1()
             .border_color(p.ink)
@@ -628,8 +821,7 @@ pub fn version(
             .border_1()
             .border_color(p.line)
             .hover(move |s| s.border_color(edge))
-    };
-    d
+    }
 }
 
 /// `.main`: a scrolling page with the centered 760 px column. A screen
@@ -810,8 +1002,14 @@ pub fn reveal_button(p: &Palette) -> Stateful<Div> {
 }
 
 /// `.grades`: Again, Hard, Good, Easy (keys 1–4); Good is the solid, wider
-/// button. `next`: the next interval under each grade's label.
-pub fn grade_bar(next: Option<[String; 4]>, on_grade: OnGrade, p: &Palette) -> Div {
+/// button. `next`: the next interval under each grade's label. `pressed`
+/// fills with its grade's colour (`.is-pressed`), as a press does.
+pub fn grade_bar(
+    next: Option<[String; 4]>,
+    pressed: Option<inza_core::sched::Grade>,
+    on_grade: OnGrade,
+    p: &Palette,
+) -> Div {
     use inza_core::sched::Grade;
     let buttons = Grade::ALL.into_iter().enumerate().map(|(i, grade)| {
         let n = grade.as_number();
@@ -829,13 +1027,15 @@ pub fn grade_bar(next: Option<[String; 4]>, on_grade: OnGrade, p: &Palette) -> D
             Grade::Good => (p.on_good, p.good_press, p.good_press, p.on_good),
             Grade::Easy => (p.easy_ink, p.easy, p.easy_press, p.on_easy),
         };
-        let (face, edge, sub, hover) = if good {
-            (p.good, p.good, p.on_good, p.good_press)
+        let (face, edge, tone, sub, hover) = if pressed == Some(grade) {
+            (fill, fill_edge, on, on, fill)
+        } else if good {
+            (p.good, p.good, tone, p.on_good, p.good_press)
         } else {
-            (p.surface, p.line_strong, p.ink2, p.hover)
+            (p.surface, p.line_strong, tone, p.ink2, p.hover)
         };
         let on_grade = on_grade.clone();
-        div()
+        let b = div()
             .id(("grade", n as usize))
             .relative()
             .h(px(56.0))
@@ -852,7 +1052,7 @@ pub fn grade_bar(next: Option<[String; 4]>, on_grade: OnGrade, p: &Palette) -> D
             .border_1()
             .border_color(edge)
             .rounded(px(10.0))
-            .shadow(shadow(p))
+            .when(pressed != Some(grade), |b| b.shadow(shadow(p)))
             .text_color(tone)
             .cursor_pointer()
             .hover(move |s| s.bg(hover))
@@ -887,7 +1087,8 @@ pub fn grade_bar(next: Option<[String; 4]>, on_grade: OnGrade, p: &Palette) -> D
                         .child(ivl),
                 )
             })
-            .on_click(move |_, window, cx| on_grade(grade, window, cx))
+            .on_click(move |_, window, cx| on_grade(grade, window, cx));
+        tab_stop(b, p)
     });
     div().flex().w_full().gap(px(8.0)).children(buttons)
 }
