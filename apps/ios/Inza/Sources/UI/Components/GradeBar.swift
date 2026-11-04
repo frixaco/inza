@@ -41,8 +41,13 @@ final class GradeBar: UIView {
         for (button, text) in zip(buttons, labels) { button.interval = text }
     }
 
-    func setEnabled(_ enabled: Bool) {
-        buttons.forEach { $0.isEnabled = enabled }
+    /// The grade being saved shows pressed in its colour until the next
+    /// card shows (`.is-pressed`); nil takes grades again.
+    func setPressed(_ grade: Int?) {
+        for b in buttons {
+            b.isPressed = b.grade == grade
+            b.isEnabled = grade == nil
+        }
     }
 }
 
@@ -95,19 +100,20 @@ final class GradeButton: UIButton {
     required init?(coder: NSCoder) { fatalError() }
 
     override var isHighlighted: Bool { didSet { update() } }
-    override var isEnabled: Bool { didSet { update() } }
+    var isPressed = false { didSet { update() } }
 
     private func update() {
         let good = grade == 3
-        let tone: UIColor = [Palette.againInk, Palette.hardInk, Palette.onGood, Palette.easyInk][grade - 1]
+        let tone: UIColor = [Palette.againInk, Palette.hardInk, UIColor.white, Palette.easyInk][grade - 1]
         let fill: UIColor = [Palette.again, Palette.hard, Palette.goodPress, Palette.easy][grade - 1]
         let fillEdge: UIColor = [Palette.againPress, Palette.hardPress, Palette.goodPress, Palette.easyPress][grade - 1]
         let on: UIColor = grade == 2 ? Palette.onHard : .white
         var face = good ? Palette.good : Palette.surface
         var edge = good ? Palette.good : Palette.lineStrong
         var titleColor = tone
-        var sub = good ? Palette.onGood : Palette.ink2
-        if isHighlighted {
+        var sub = good ? UIColor.white : Palette.ink2
+        let down = isHighlighted || isPressed
+        if down {
             face = fill; edge = fillEdge; titleColor = on; sub = on
         }
         let t = traitCollection
@@ -115,9 +121,8 @@ final class GradeButton: UIButton {
         layer.borderColor = edge.resolvedColor(with: t).cgColor
         title.textColor = titleColor
         ivl.textColor = sub
-        alpha = isEnabled ? 1 : 0.5
         layer.shadowColor = Palette.shadow.resolvedColor(with: t).cgColor
-        layer.shadowOpacity = isHighlighted ? 0 : 1
+        layer.shadowOpacity = down ? 0 : 1
         layer.shadowRadius = 1
         layer.shadowOffset = CGSize(width: 0, height: 1)
     }

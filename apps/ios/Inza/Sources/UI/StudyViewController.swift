@@ -19,7 +19,7 @@ final class StudyViewController: UIViewController {
     private let revealButton = InzaButton("Show answer", kind: .solid, size: .xl)
     private let grades = GradeBar()
     private lazy var doneView = StudyDoneView(onBack: { [weak self] in self?.close() }, onUndo: { [weak self] in self?.undo() })
-    private let notice = NoticeView()
+    private let notice = DismissibleNotice()
 
     private let media = CoreMediaProvider()
     /// Shows a learning card that comes back today when it is due.
@@ -77,6 +77,7 @@ final class StudyViewController: UIViewController {
         config.media = media
         cardView.configuration = config
         cardView.header = cardBar
+        cardView.faceTop = 56
         cardView.onContentSizeChange = { [weak self] in self?.view.setNeedsLayout() }
         cardView.typedInputs.onSubmit = { [weak self] in self?.reveal() }
         scroll.alwaysBounceVertical = true
@@ -90,7 +91,9 @@ final class StudyViewController: UIViewController {
         dock.addSubview(revealButton)
         dock.addSubview(grades)
         doneView.isHidden = true
-        [header, scroll, dock, doneView, notice].forEach(view.addSubview)
+        notice.isHidden = true
+        notice.onDismiss = { [weak self] in self?.hideNotice() }
+        [header, notice, scroll, dock, doneView].forEach(view.addSubview)
 
         registerForTraitChanges([UITraitHorizontalSizeClass.self]) { (vc: StudyViewController, _: UITraitCollection) in
             vc.view.setNeedsLayout()
@@ -141,6 +144,7 @@ final class StudyViewController: UIViewController {
         let current = session.current
         header.set(answered: session.answered, counts: session.counts, current: current?.entry.kind)
         undoItem.isEnabled = session.canUndo
+        undoItem.accessibilityLabel = session.undoLabel.map(undoText) ?? "Undo"
         learningTimer?.invalidate()
         learningTimer = nil
         scroll.isHidden = current == nil
@@ -152,7 +156,7 @@ final class StudyViewController: UIViewController {
         case let .done(nextLearningAt):
             drawn = nil
             media.stop()
-            doneView.set(answered: session.answered, nextLearningAt: nextLearningAt, canUndo: session.canUndo)
+            doneView.set(answered: session.answered, nextLearningAt: nextLearningAt, undoLabel: session.undoLabel)
             doneView.isHidden = false
             if let at = nextLearningAt {
                 learningTimer = Timer.scheduledTimer(withTimeInterval: max(1, at.timeIntervalSinceNow), repeats: false) { [weak self] _ in
@@ -171,8 +175,8 @@ final class StudyViewController: UIViewController {
 
     private func draw(_ c: StudySession.Current) {
         let shown = c.shown
-        cardBar.set(deck: shown.deckTitle, kind: c.entry.kind)
-        grades.setEnabled(true)
+        cardBar.set(deck: shown.deckTitle, note: shown.noteKey, kind: c.entry.kind)
+        grades.setPressed(nil)
         if let answers = c.answers {
             grades.setIntervals((1...4).map { answers.outcome($0).schedule.nextLabel() })
         }
@@ -191,16 +195,27 @@ final class StudyViewController: UIViewController {
         UIAccessibility.post(notification: .screenChanged, argument: cardView)
     }
 
-    private func show(_ n: StudySession.Notice) {
-        let text = switch n {
-        case .leechSuspended: "This card is a leech and is now suspended."
-        case .leechTagged: "This card is a leech. It has the leech tag."
-        case .buried: "Card buried until tomorrow."
-        case .suspended: "Card suspended. Browse can unsuspend it."
-        case let .undone(label): "Undone: \(label.lowercased())."
-        case .undoBlocked: "Not undone: the account changed after your last change here."
+    /// The notice for `n`, as on web: it names the leech or the change.
+    static func text(_ n: StudySession.Notice) -> String {
+        switch n {
+        case .leechSuspended: "That card is a leech: it was suspended. Edit it or unsuspend it in its note."
+        case .leechTagged: "That card is a leech: it was tagged leech. Rewriting it often helps."
+        case .buried: "That card is buried until tomorrow."
+        case .suspended: "That card is suspended. Browse can unsuspend it."
+        case let .undone(label): "Undone: \(label)."
+        case let .notUndone(reason): reason
         }
-        notice.show(text)
+    }
+
+    private func show(_ n: StudySession.Notice) {
+        notice.show(Self.text(n))
+        notice.isHidden = false
+        view.setNeedsLayout()
+    }
+
+    private func hideNotice() {
+        notice.isHidden = true
+        view.setNeedsLayout()
     }
 
     // MARK: Layout
@@ -216,7 +231,14 @@ final class StudyViewController: UIViewController {
         // Header (`.study__bar`): count and counts on one line, the meter below.
         let headerHeight = header.sizeThatFits(CGSize(width: width, height: 0)).height
         header.frame = CGRect(x: x, y: safe.top + 8, width: width, height: headerHeight)
-        let y = header.frame.maxY + 12
+        var y = header.frame.maxY + 12
+        if !notice.isHidden {
+            let height = notice.systemLayoutSizeFitting(CGSize(width: width, height: 0),
+                                                        withHorizontalFittingPriority: .required,
+                                                        verticalFittingPriority: .fittingSizeLevel).height
+            notice.frame = CGRect(x: x, y: y, width: width, height: height)
+            y = notice.frame.maxY + 12
+        }
 
         // Dock: the answer bar or the grades, above the home indicator.
         let barWidth = min(width, 560)
@@ -246,10 +268,6 @@ final class StudyViewController: UIViewController {
         doneView.frame = CGRect(x: (bounds.width - doneWidth) / 2, y: max(y, (bounds.height - doneSize.height) / 2 - 24),
                                 width: doneWidth, height: doneSize.height)
 
-        let noticeSize = notice.sizeThatFits(CGSize(width: width, height: 200))
-        let noticeBottom = dock.isHidden ? bounds.height - max(safe.bottom, 16) : dock.frame.minY
-        notice.frame = CGRect(x: (bounds.width - noticeSize.width) / 2, y: noticeBottom - noticeSize.height - 12,
-                              width: noticeSize.width, height: noticeSize.height)
     }
 
     // MARK: Actions
@@ -262,13 +280,22 @@ final class StudyViewController: UIViewController {
 
     private func grade(_ grade: Int) {
         guard session.current?.revealed == true else { return }
-        grades.setEnabled(false)
+        hideNotice()
+        grades.setPressed(grade)
         media.stop()
-        run("Could not save the answer") { try await $0.answer(grade) }
+        Task {
+            do {
+                try await session.answer(grade)
+            } catch {
+                grades.setPressed(nil)
+                showError(error, title: "Could not save the answer")
+            }
+        }
     }
 
     private func undo() {
         guard session.canUndo else { return }
+        hideNotice()
         run("Could not undo") { try await $0.undo() }
     }
 

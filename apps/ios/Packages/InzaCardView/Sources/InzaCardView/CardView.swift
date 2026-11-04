@@ -27,6 +27,14 @@ public final class CardView: UIView {
         didSet { contentSizeDidChange() }
     }
 
+    /// nil: the face centers in the room below the header (`.card__face`).
+    /// A value: the face starts that far below the header, so the front
+    /// stays where it is when the reveal adds the answer below it
+    /// (`.study .card__face`: 56px).
+    public var faceTop: CGFloat? {
+        didSet { contentSizeDidChange() }
+    }
+
     /// Called when the content height changes (a hint opens, an image loads).
     public var onContentSizeChange: (() -> Void)?
 
@@ -88,7 +96,7 @@ public final class CardView: UIView {
         guard configuration.showsSurface else { return .zero }
         // `.card__face` padding: 24 24 40, a little tighter on phones.
         let side: CGFloat = bounds.width > 0 && bounds.width < 360 ? 16 : 24
-        return UIEdgeInsets(top: 24, left: side, bottom: 32, right: side)
+        return UIEdgeInsets(top: faceTop ?? 24, left: side, bottom: 32, right: side)
     }
 
     private func rebuild() {
@@ -148,8 +156,7 @@ public final class CardView: UIView {
         let p = padding
         let width = max(0, bounds.width - p.left - p.right)
         let height = faceHeight(width: bounds.width) - p.top - p.bottom
-        // The face centers in the room below the header, like `.card__face`.
-        let free = max(0, bounds.height - top - p.top - p.bottom - height)
+        let free = faceTop == nil ? max(0, bounds.height - top - p.top - p.bottom - height) : 0
         content.frame = CGRect(x: p.left, y: top + p.top + free / 2, width: width, height: height)
     }
 

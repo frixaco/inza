@@ -205,8 +205,8 @@ final class AppCore: @unchecked Sendable {
     }
 }
 
-/// A learner-facing message for a core error. Deck format errors list each
-/// problem with its file and fix.
+/// A learner-facing message for a core error, as a sentence. Deck format
+/// errors list each problem with its file and fix.
 func describe(_ error: Error) -> String {
     guard case let InzaError.Failed(kind, message, json) = error else { return error.localizedDescription }
     if kind == "deck",
@@ -221,7 +221,11 @@ func describe(_ error: Error) -> String {
         let more = problems.count > 12 ? "\n… and \(problems.count - 12) more" : ""
         return "The package has \(problems.count) problem\(problems.count == 1 ? "" : "s"). Nothing was imported.\n\n" + lines.joined(separator: "\n") + more
     }
-    return message
+    // The core's message as a sentence, without its kind ("invalid: …").
+    let text = message.hasPrefix("invalid: ") ? String(message.dropFirst(9)) : message
+    guard let first = text.first else { return text }
+    let sentence = first.uppercased() + text.dropFirst()
+    return ".?!".contains(sentence.last!) ? sentence : sentence + "."
 }
 
 /// The account database could not be written.

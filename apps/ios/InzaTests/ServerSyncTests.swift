@@ -82,10 +82,11 @@ final class ServerSyncTests: XCTestCase {
         }
     }
 
-    /// Sync runs on the transfer connection and pulls another device's
-    /// change, which is not a change of this app: undo still takes back
-    /// the learner's last answer.
-    func testUndoAfterASyncTakesBackTheAnswer() async throws {
+    /// A sync that pulls another device's change refuses undo (ABOUT:
+    /// undo takes back only the app's own last change, and is refused
+    /// after a sync changed the account): the answer stays, and the
+    /// notice says why. A sync that pulls nothing keeps undo.
+    func testUndoIsRefusedAfterASyncPulledAnotherDevicesChange() async throws {
         let account = "ios-undo-\(UUID().uuidString)"
         let a = try await device("a", account: account)
         let deck = try await importSample(into: a.core)
@@ -100,6 +101,8 @@ final class ServerSyncTests: XCTestCase {
         try await session.reveal(typed: [:])
         try await session.answer(3)
         try await a.sync.sync()
+        let kept = await a.core.undoLabel()
+        XCTAssertEqual(kept, "Answer", "pushing the answer changes nothing else")
         let key = "example/kaishi:oxygen"
         let view = try await b.core.note(key: key)
         var note = try XCTUnwrap(view["note"])
@@ -110,13 +113,13 @@ final class ServerSyncTests: XCTestCase {
         let pulled = try await a.core.note(key: key)
         XCTAssertEqual(pulled["note"]?["prompt"]?.editableHTML, "Edited on B", "A pulled B's edit")
         let label = await a.core.undoLabel()
-        XCTAssertEqual(label, "Answer", "a pulled change does not take undo away")
+        XCTAssertNil(label, "a pulled change of another device takes undo away")
 
         try await session.undo()
-        XCTAssertEqual(notices, [.undone("Answer")])
-        XCTAssertEqual(session.answered, 0)
+        XCTAssertEqual(notices, [.notUndone("Not undone: another program or a sync changed this account after your last change here. Undo takes back only your own last change.")])
+        XCTAssertEqual(session.answered, 1)
         let new = try await a.core.queue(decks: [deck]).counts.new
-        XCTAssertEqual(new, 7)
+        XCTAssertEqual(new, 6)
     }
 
     /// SYNC §10: B has the note before A uploaded the image. The card shows
