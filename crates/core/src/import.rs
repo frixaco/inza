@@ -1222,7 +1222,7 @@ impl Store {
         }
         // Tags: per-tag merge, never a conflict.
         let pkg_tags = tags_set(&p.note.tags);
-        let want_tags: BTreeSet<String> = if whole && !take_package_whole {
+        let want_tags: BTreeSet<String> = if whole && !take_package_whole && base.is_none() {
             rec.tags.clone()
         } else if base.is_none() {
             pkg_tags.clone()

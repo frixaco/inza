@@ -363,6 +363,8 @@ fn note_type_changes_map_cards() {
     }
     set_answer(&mut s, "t/merge:e1", "L");
     set_answer(&mut s, "t/merge:e2", "L");
+    s.change_tags(&["t/merge:e1".to_string()], &["mine".to_string()], &[])
+        .unwrap();
     let before = snapshot(&mut s, &["t/merge:t1:c1", "t/merge:b1:", "t/merge:e1:"]);
     let b1_history = history(&s, "t/merge:b1:");
     let t1_c2 = snapshot(&mut s, &["t/merge:t1:c2"]);
@@ -376,7 +378,7 @@ fn note_type_changes_map_cards() {
       - {id: c1, answer: A, shapes: [{kind: rect, x: 0, y: 0, w: 1, h: 1}]}
       - {id: m9, answer: B, shapes: [{kind: rect, x: 0, y: 0, w: 1, h: 1}]}
   - {id: b1, type: cloze, text: '<span data-cloze="c1">A</span>'}
-  - {id: e1, type: cloze, text: '<span data-cloze="c1">A</span>'}
+  - {id: e1, type: cloze, tags: [pkg], text: '<span data-cloze="c1">A</span>'}
   - {id: e2, type: cloze, text: '<span data-cloze="c1">A</span>'}
 "#);
     v2.insert("assets/images/i.webp".into(), image_bytes());
@@ -439,6 +441,8 @@ fn note_type_changes_map_cards() {
         NoteType::PromptResponse
     );
     assert_eq!(answer_of(&s, "t/merge:e1"), "L");
+    // Tags still merge per tag in a whole-note conflict.
+    assert_eq!(s.note("t/merge:e1").unwrap().note.tags, ["mine", "pkg"]);
     // e2 took the package: a cloze now; its answered old card is archived
     // with its history; the new card is new.
     assert_eq!(
