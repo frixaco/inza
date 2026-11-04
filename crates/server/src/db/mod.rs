@@ -100,6 +100,11 @@ pub fn migrator() -> Migrator {
                 "idempotency owner",
                 include_str!("../../migrations/0008_idempotency_owner.sql"),
             ),
+            m(
+                9,
+                "undo log every change",
+                include_str!("../../migrations/0009_undo_log_every_change.sql"),
+            ),
         ]),
         ..Migrator::DEFAULT
     }

@@ -5,7 +5,8 @@
 //!
 //! - every write takes an `idempotency_key`; a repeated key returns the
 //!   stored result and writes nothing;
-//! - every write is recorded in the undo log; `undo` reverts the newest;
+//! - every write is recorded in the undo log; `undo` reverts the newest,
+//!   and stops at an import or a review history deletion;
 //! - `delete_review_history` needs a confirmation token from a dry run;
 //! - notes are written in the deck format (DECK_DESIGN.md) and checked by
 //!   the same validator as `inza deck check`, with the same errors.
@@ -307,7 +308,7 @@ pub fn tools() -> Vec<ToolDef> {
         ToolDef {
             name: "undo",
             title: "Undo",
-            description: "Reverts the newest change made through MCP or the API that is not undone yet (the undo log), against the current state. Review history deletion cannot be undone.\n\nExample: {\"idempotency_key\": \"undo-1\"}",
+            description: "Reverts the newest change made through MCP or the API that is not undone yet (the undo log), against the current state; call it again for the change before. An import and a review history deletion cannot be undone: when one is the newest change, undo fails and changes nothing.\n\nExample: {\"idempotency_key\": \"undo-1\"}",
             write: true,
             destructive: false,
             schema: obj(json!({}), &[]),
