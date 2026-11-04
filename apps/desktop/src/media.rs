@@ -22,14 +22,36 @@ use inza_render::{Card, MediaKind, Section};
 /// from a phone would hold 190 MB of pixels and a texture of that size.
 pub const MAX_SIDE: u32 = 2048;
 
+/// The most pixels an image may have to decode: 50 megapixels, more than
+/// a 48 MP phone photo. A file of a few bytes can claim a picture of
+/// 10 000 × 10 000 (400 MB decoded); such an image shows as a
+/// placeholder.
+pub const MAX_PIXELS: u64 = 50_000_000;
+
 /// Decodes PNG, JPEG, WebP, or GIF bytes (first frame) for GPUI, which
 /// wants BGRA, at most [`MAX_SIDE`] on its longest side. The painter
 /// sizes images by their natural size from the core, so a smaller decode
 /// draws the same.
+///
+/// One decode runs at a time: a card with several large images decoded
+/// them on every core at once, each up to [`MAX_PIXELS`] × 4 bytes.
 pub fn decode(bytes: &[u8]) -> Option<Arc<RenderImage>> {
-    let mut img = image::load_from_memory(bytes).ok()?;
+    static ONE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
+    let reader = || image::ImageReader::new(std::io::Cursor::new(bytes)).with_guessed_format();
+    let (w, h) = reader().ok()?.into_dimensions().ok()?;
+    if u64::from(w) * u64::from(h) > MAX_PIXELS {
+        return None;
+    }
+    let mut limits = image::Limits::default();
+    limits.max_alloc = Some(MAX_PIXELS * 4 + (1 << 20));
+    let mut r = reader().ok()?;
+    r.limits(limits);
+    let mut img = r.decode().ok()?;
     if img.width().max(img.height()) > MAX_SIDE {
-        img = img.resize(MAX_SIDE, MAX_SIDE, image::imageops::FilterType::Triangle);
+        // Box sampling: no float copy of the whole picture, as a filter
+        // resize makes.
+        img = img.thumbnail(MAX_SIDE, MAX_SIDE);
     }
     let mut rgba = img.into_rgba8();
     for px in rgba.as_chunks_mut::<4>().0 {
@@ -214,6 +236,36 @@ mod tests {
             .unwrap();
         let s = decode(&png).unwrap().size(0);
         assert_eq!((s.width.0, s.height.0), (300, 200));
+    }
+
+    /// A 42-byte GIF whose screen is `w`×`h` with one 1×1 frame.
+    fn gif_bomb(w: u16, h: u16) -> Vec<u8> {
+        let mut g = b"GIF89a".to_vec();
+        g.extend(w.to_le_bytes());
+        g.extend(h.to_le_bytes());
+        g.extend([0, 0, 0]);
+        // One 1×1 frame with a local table of two colors.
+        g.push(0x2c);
+        g.extend([0, 0, 0, 0, 1, 0, 1, 0, 0x80]);
+        g.extend([0, 0, 0, 255, 255, 255]);
+        // LZW, code size 2: clear, pixel 0, end.
+        g.extend([2, 2, 0x44, 0x01, 0, 0x3b]);
+        g
+    }
+
+    /// A tiny file that claims a huge picture (a GIF screen of 10 000 ×
+    /// 10 000 is 400 MB of pixels) is not decoded: a card with a few of
+    /// them made the app take gigabytes at once, one decode per core. A
+    /// photo of 48 megapixels still decodes.
+    #[test]
+    fn a_tiny_file_with_a_huge_picture_is_not_decoded() {
+        let small = gif_bomb(300, 200);
+        let s = decode(&small).expect("a small GIF decodes").size(0);
+        assert_eq!((s.width.0, s.height.0), (300, 200));
+        assert!(decode(&gif_bomb(10_000, 10_000)).is_none());
+        let photo = gif_bomb(8000, 6000);
+        let s = decode(&photo).expect("48 megapixels decode").size(0);
+        assert_eq!((s.width.0, s.height.0), (2048, 1536));
     }
 
     /// One image larger than the whole budget still shows.
