@@ -35,6 +35,20 @@ describe('databaseName', () => {
     expect(databaseName()).toBe('main.sqlite3')
   })
 
+  test('two accounts never share a database, even when their IDs differ only in replaced characters', () => {
+    // Account IDs are the issuer's `sub`, any string. A shared file would
+    // push one account's data to the other.
+    signedInAs('alice')
+    databaseName()
+    signedInAs('a.b')
+    const first = databaseName()
+    signedInAs('a_b')
+    const second = databaseName()
+    expect(second).not.toBe(first)
+    signedInAs('a.b')
+    expect(databaseName()).toBe(first)
+  })
+
   test('signed out, the last used database stays open', () => {
     signedInAs('alice')
     databaseName()
