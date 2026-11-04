@@ -258,6 +258,27 @@ final class SyncControllerTests: XCTestCase {
         }
     }
 
+    /// The media routes take the account rate (server round 10): 429 with
+    /// Retry-After. A card fetches each image it shows that is not on this
+    /// device; after a 429 no image fetch goes out until Retry-After is
+    /// over (as on web), else each card sent more requests that the server
+    /// refused. The image waits and loads after a later sync.
+    func testImageFetchesWaitForRetryAfter() async throws {
+        let c = make(configuration: StubProtocol.configuration(), engine: fake.engine)
+        StubProtocol.handler = { _ in StubProtocol.Response(status: 429, headers: ["Retry-After": "30"], body: Data()) }
+        let provider = CoreMediaProvider(core: c.core, sync: c)
+        let hash = { (c: Character) in String(repeating: c, count: 64) }
+        provider.media = ["a.png": MediaInfo(sha256: hash("a"), available: false), "b.png": MediaInfo(sha256: hash("b"), available: false)]
+        provider.loadImage(src: "a.png") { _ in }
+        await eventually("the first image waits") { provider.waiting["a.png"]?.count == 1 }
+        let sent = StubProtocol.requests.count
+        XCTAssertGreaterThan(sent, 0)
+        provider.loadImage(src: "b.png") { _ in }
+        await eventually("the second image waits") { provider.waiting["b.png"]?.count == 1 }
+        XCTAssertEqual(StubProtocol.requests.count, sent, "no request inside Retry-After")
+        XCTAssertEqual(c.mediaPausedUntil?.timeIntervalSinceNow ?? 0, 30, accuracy: 5)
+    }
+
     /// Failures retry by themselves with a growing wait; a success stops
     /// the retries and starts the count again.
     func testFailuresRetryWithGrowingWaitsUntilASuccess() async throws {

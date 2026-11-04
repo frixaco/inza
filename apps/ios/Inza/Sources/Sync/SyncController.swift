@@ -404,6 +404,8 @@ final class SyncController {
     /// that failed runs again after a backoff: with a live socket open no
     /// poll would retry it.
     private func syncMedia(_ transport: URLSessionTransport) async {
+        if mediaPaused { return }
+        defer { mediaReplied(transport.lastReply) }
         let options = NetworkStatus.shared.isUnmetered ? #"{"download":"due_soon"}"# : #"{"download":"none"}"#
         var failed = true
         do {
@@ -436,6 +438,17 @@ final class SyncController {
             self?.mediaRetryWait = nil
             self?.syncSoon(after: 0)
         }
+    }
+
+    /// After a 429 on a media route, no media request goes out until its
+    /// Retry-After is over (§9.7; the media routes take the account rate).
+    private(set) var mediaPausedUntil: Date?
+    var mediaPaused: Bool { (mediaPausedUntil ?? .distantPast) > Date() }
+
+    /// Notes the server's answer to a media request.
+    func mediaReplied(_ reply: URLSessionTransport.Reply?) {
+        guard reply?.status == 429 else { return }
+        mediaPausedUntil = Date().addingTimeInterval(reply?.retryAfter ?? Self.backoffBase)
     }
 
     private var mediaFailures = 0
