@@ -78,6 +78,7 @@ fn fields_merge_three_ways() {
     assert_eq!(both.conflicts[0].chosen, Pick::Learner);
     assert_eq!(both.conflicts[0].learner.to_string(), r#"[{"html":"L"}]"#);
     assert_eq!(both.conflicts[0].package.to_string(), r#"[{"html":"B2"}]"#);
+    assert_eq!(both.conflicts[0].base.to_string(), r#"[{"html":"A"}]"#);
 
     // A choice per field wins over one per note, which wins over all.
     let chosen = |s: &mut Store, c: ImportChoices| {
@@ -788,7 +789,10 @@ fn a_deleted_note_that_comes_back_merges_with_its_base() {
         let k = format!("{D}:{note}");
         assert_eq!(s.note(&k).unwrap().status, RecordStatus::Live);
         assert_eq!(answer_of(s, &k), answer);
-        assert_eq!(pr(&s.note(&k).unwrap().note).prompt[0].html.as_deref(), Some("P2"));
+        assert_eq!(
+            pr(&s.note(&k).unwrap().note).prompt[0].html.as_deref(),
+            Some("P2")
+        );
     };
     // With its deck.
     s.delete_deck(D).unwrap();
@@ -810,6 +814,65 @@ fn a_deleted_note_that_comes_back_merges_with_its_base() {
     };
     check(&mut s2, &restore, "b", "LB");
     assert_eq!(s2.device().check_local_view().unwrap(), None);
+}
+
+/// A deck field that the learner and the package both changed, to
+/// different values, is a conflict in the preview, with the base; the
+/// default keeps the learner version (ABOUT Re-import).
+#[test]
+fn deck_fields_changed_on_both_sides_are_conflicts() {
+    let (mut s, _clock) = new_store();
+    let pkg = |description: &str, license: &str| {
+        let mut f = v("  - {id: a, type: prompt_response, prompt: P, answer: A}\n");
+        f.insert(
+            "deck.yaml".into(),
+            format!(
+                "format: open-deck\nid: {D}\ntitle: Merge\ndescription: {description}\nlicense: {license}\n"
+            )
+            .into_bytes(),
+        );
+        f
+    };
+    import(&mut s, &pkg("D1", "L1"), &ImportChoices::default());
+    let edit = inza_core::DeckEdit {
+        description: Some(Some("Mine".into())),
+        license: Some(Some("L1 mine".into())),
+        ..Default::default()
+    };
+    s.edit_deck(D, &edit).unwrap();
+    // The package changes the description only; both change the license.
+    let v2 = prepare(&pkg("D1", "L2"));
+    let pv = s.preview_import(&v2, &ImportChoices::default()).unwrap();
+    assert!(pv.deck_fields.is_empty(), "{pv:#?}");
+    assert_eq!(pv.deck_conflicts.len(), 1, "{pv:#?}");
+    let c = &pv.deck_conflicts[0];
+    assert_eq!(c.field, "license");
+    assert_eq!(
+        (c.base.clone(), c.learner.clone(), c.package.clone()),
+        ("L1".into(), "L1 mine".into(), "L2".into())
+    );
+    assert_eq!(c.chosen, Pick::Learner);
+    let take = ImportChoices {
+        deck_conflicts: [("license".to_string(), Pick::Package)].into(),
+        ..Default::default()
+    };
+    assert_eq!(
+        s.preview_import(&v2, &take).unwrap().deck_conflicts[0].chosen,
+        Pick::Package
+    );
+    s.apply_import(&v2, &ImportChoices::default()).unwrap();
+    let d = s.deck(D).unwrap();
+    assert_eq!(
+        (d.description.as_deref(), d.license.as_deref()),
+        (Some("Mine"), Some("L1 mine"))
+    );
+    // The kept value is still a learner edit: a third package that changes
+    // it again is a conflict again; taken, the package value wins.
+    let v3 = prepare(&pkg("D1", "L3"));
+    let pv = s.preview_import(&v3, &take).unwrap();
+    assert_eq!(pv.deck_conflicts[0].base, "L2");
+    s.apply_import(&v3, &take).unwrap();
+    assert_eq!(s.deck(D).unwrap().license.as_deref(), Some("L3"));
 }
 
 /// An update replaces an asset whose bytes changed and removes an asset

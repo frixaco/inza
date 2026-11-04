@@ -162,6 +162,7 @@ fn check_record(
             }
             r.get::<BTreeMap<String, String>>(nf::BASE);
             r.get::<Vec<String>>(nf::BASE_TAGS);
+            r.get::<BTreeMap<String, ciborium::Value>>(nf::BASE_CONTENT);
             if let Some(t) = r.get::<String>(nf::BASE_TYPE) {
                 deck::NoteType::parse(&t).ok_or(format!("unknown note type `{t}`"))?;
             }

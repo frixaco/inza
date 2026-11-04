@@ -279,7 +279,12 @@ fn import_study_reimport() {
     };
     let pv_restore = s.preview_import(&p2, &restore).unwrap();
     assert_eq!(pv_restore.deleted, vec!["rust-borrow-scope".to_string()]);
-    assert!(pv_restore.updated.iter().any(|u| u.note_id == "rust-borrow-scope" && u.restored));
+    assert!(
+        pv_restore
+            .updated
+            .iter()
+            .any(|u| u.note_id == "rust-borrow-scope" && u.restored)
+    );
     assert!(!pv.added.contains(&"rust-borrow-scope".to_string()));
     assert_eq!(pv.renames.len(), 1);
     assert_eq!(pv.renames[0].old_note, "wa-topic");
