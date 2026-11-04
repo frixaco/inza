@@ -3,7 +3,8 @@
 // the server kept, and the value that synced later. The learner picks one
 // per field or writes a new value. A conflict on a deleted record can keep the delete or restore the
 // record with the edit. Changes the server rejected (§9.5) are listed
-// below, once per reason, with what this device's changes held.
+// below, once per reason, with what this device's changes held. The
+// first 50 conflicts show; the next come as these are resolved.
 
 import InzaCardView
 import UIKit
@@ -43,7 +44,9 @@ final class SyncIssuesViewController: ScrollingFormViewController {
             column.addArrangedSubview(label("No sync issues", .heading))
             return
         }
-        for conflict in issues.conflicts {
+        // A card each draws in about 13 ms, again after every resolve: the
+        // first ones only, the next come as these are resolved.
+        for conflict in issues.conflicts.prefix(Self.conflictLimit) {
             let card = ConflictCard(conflict, wide: traitCollection.horizontalSizeClass == .regular)
             card.onResolve = { [weak self, weak card] resolution in
                 card?.setBusy(true)
@@ -53,10 +56,17 @@ final class SyncIssuesViewController: ScrollingFormViewController {
             column.addArrangedSubview(label(ConflictCard.title(conflict.kind), .legendInk))
             column.addArrangedSubview(card)
         }
+        if issues.conflicts.count > Self.conflictLimit {
+            column.setCustomSpacing(16, after: column.arrangedSubviews.last ?? column)
+            column.addArrangedSubview(label("… and \((issues.conflicts.count - Self.conflictLimit).formatted()) more conflicts", .small))
+        }
         if !issues.rejected.isEmpty {
             addSection("Rejected changes · the server kept its value", Self.rejectedRows(issues.rejected))
         }
     }
+
+    /// The most conflict cards drawn at once.
+    static let conflictLimit = 50
 
     /// One row per reason, with the number of changes (an import is a
     /// group of hundreds), and what the changes of this device held
