@@ -343,3 +343,27 @@ test('user study settings: typed answers off, and a new-card limit across decks'
   await page.goto('/')
   await expect.poll(() => deckCounts(page, 'Typed off')).toEqual([2, 0, 0])
 })
+
+test('done for now: a learning card comes back by itself when it is due', async ({ browser }) => {
+  const { page } = await device(browser)
+  await importFolder(page, writeDeck({
+    'deck.yaml': manifest('e2e/soon', 'Soon deck'),
+    'notes/a.yaml': 'notes:\n  - {id: a, type: prompt_response, prompt: Soon prompt, answer: Soon answer}\n',
+  }))
+  // No learn-ahead, and a first learning step of 3 s.
+  await page.goto('/settings')
+  await page.getByLabel('Learn ahead').fill('0')
+  await page.getByLabel('Learn ahead').blur()
+  await page.goto('/')
+  await page.getByRole('link', { name: 'Soon deck options' }).click()
+  await page.getByLabel('Learning steps', { exact: true }).fill('0.05')
+  await page.getByRole('button', { name: 'Save options' }).click()
+  await expect(page.getByText('Saved', { exact: true })).toBeVisible()
+
+  await page.goto('/study')
+  await expect(front(page)).toHaveText('Soon prompt')
+  await page.keyboard.press('Space')
+  await page.keyboard.press('1')
+  await expect(page.getByText(/^1 card answered this session\. 1 learning card comes back today, the next in \ds\.$/)).toBeVisible()
+  await expect(front(page)).toHaveText('Soon prompt', { timeout: 15_000 })
+})

@@ -6,7 +6,7 @@ import type {
   AllAnswers, AnswerResult, DeckView, DueCounts, Grade, QueueEntry, MediaSlot, QueueEntryKind, ShownCard, StudyFilter, StudyQueue, TypedComparison,
 } from '../core/types'
 import { CardBack, CardFace } from '../components/CardView'
-import { fmtInt, fmtNext, undoText } from '../lib/format'
+import { fmtInt, fmtNext, fmtSecs, undoText } from '../lib/format'
 import { screenUndo, useUndoLabel } from '../core/hooks'
 import { useMediaUrls, playList } from '../lib/media'
 import { nextOf } from '../lib/queue'
@@ -114,6 +114,27 @@ function Study() {
   useEffect(() => {
     loadNext()
   }, [loadNext])
+
+  // Done for now, with learning cards due later today: say so, and show
+  // the first one when `nextOf` would pick it (its due time less the
+  // learn-ahead time).
+  const [later, setLater] = useState<{ n: number; at: number } | null>(null)
+  useEffect(() => {
+    setLater(null)
+    if (!done) return
+    let live = true
+    let timer: ReturnType<typeof setTimeout> | undefined
+    core.run<StudyQueue>('queue', { filter }).then((q) => {
+      const due = q.learning[0]?.due_ms
+      if (!live || due == null) return
+      setLater({ n: q.learning.length, at: due })
+      timer = setTimeout(loadNext, Math.max(0, due - q.learn_ahead_secs * 1000 - Date.now()))
+    }, () => {})
+    return () => {
+      live = false
+      clearTimeout(timer)
+    }
+  }, [done, counts, filter, loadNext])
 
   useEffect(() => {
     if (!deck) return
@@ -265,7 +286,7 @@ function Study() {
 
   const onPlay = (m: MediaSlot) => playList([{ key: m.key, kind: m.kind, src: m.src }], urls)
 
-  const title = deckTitle || (deck ? deck : 'All decks')
+  const title = deckTitle || deck || 'All decks'
 
   if (error) {
     return (
@@ -284,8 +305,10 @@ function Study() {
         <div className="empty">
           <p className="t-heading" style={{ margin: 0 }}>Done for now.</p>
           <p className="t-body" style={{ margin: 0 }}>
-            {answered ? `${fmtInt(answered)} cards answered this session. ` : ''}
-            {counts && counts.learning ? `${counts.learning} learning cards come back soon.` : 'Nothing else is due today.'}
+            {answered ? `${fmtInt(answered)} card${answered === 1 ? '' : 's'} answered this session. ` : ''}
+            {later
+              ? `${later.n === 1 ? '1 learning card comes' : `${fmtInt(later.n)} learning cards come`} back today, the next in ${fmtSecs((later.at - Date.now()) / 1000)}.`
+              : 'Nothing else is due today.'}
           </p>
           <div className="row">
             <Link to="/" className="btn btn--solid">Back to decks</Link>
@@ -374,7 +397,7 @@ function SessionBar({ answered, counts, kind }: { answered: number; counts: DueC
     <div className="study__bar">
       <div className="study__head">
         <span className="session__count">{fmtInt(answered)} <small>/ {fmtInt(answered + left)}</small></span>
-        <div className="counts counts--lg" aria-label="Cards left">
+        <div className="counts counts--lg" role="group" aria-label={`Cards left: ${fmtInt(counts?.new ?? 0)} new, ${fmtInt(counts?.learning ?? 0)} learning, ${fmtInt(counts?.review ?? 0)} due`}>
           <div className="counts__row">
             {count(counts?.new, 'c-new', kind === 'new')}
             {count(counts?.learning, 'c-learn', kind.includes('learning'))}

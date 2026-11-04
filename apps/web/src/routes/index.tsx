@@ -67,9 +67,7 @@ function Decks() {
           <kbd className="kbd" aria-hidden="true">I</kbd>
         </span>
         {due > 0 ? (
-          <span className="hint-side">
-            <Link to="/study" search={{ deck: undefined }} className="btn btn--solid">Study all</Link>
-          </span>
+          <Link to="/study" search={{ deck: undefined }} className="btn btn--solid">Study all</Link>
         ) : null}
       </div>
       {error ? <ErrorNotice error={error} /> : null}
