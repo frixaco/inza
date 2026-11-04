@@ -173,7 +173,9 @@ fn check_record(
                     .ok_or("`assets` is a map of path → [SHA-256, width, height]")?;
                 // An export writes these paths into a folder.
                 if let Some(p) = assets.keys().find(|p| !deck::is_asset_path(p)) {
-                    return Err(format!("`assets` has the path `{p}`, which is not under `assets/`"));
+                    return Err(format!(
+                        "`assets` has the path `{p}`, which is not under `assets/`"
+                    ));
                 }
             }
         }

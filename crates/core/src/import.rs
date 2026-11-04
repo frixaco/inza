@@ -796,7 +796,10 @@ impl Store {
         let mut missing_by_hash: BTreeMap<String, Vec<&String>> = BTreeMap::new();
         for old in &missing_ids {
             if let Some(n) = &stored[old.as_str()].note {
-                missing_by_hash.entry(deck::note_hash(n)).or_default().push(old);
+                missing_by_hash
+                    .entry(deck::note_hash(n))
+                    .or_default()
+                    .push(old);
             }
         }
         for p in &prepared.notes {

@@ -776,10 +776,9 @@ fn read_texts(
                         .map(|p| format!(", line {}", p.line))
                         .unwrap_or_default();
                     let at = format!("{first_file}{line}");
-                    let mut p = duplicate_note(&note.id, &at, &mut next, |id| {
-                        seen.contains_key(id)
-                    })
-                    .file(path);
+                    let mut p =
+                        duplicate_note(&note.id, &at, &mut next, |id| seen.contains_key(id))
+                            .file(path);
                     p.note_id = Some(note.id.clone());
                     p.note_index = Some(i);
                     if let Some(pos) = pn.id_pos {

@@ -269,7 +269,10 @@ fn an_asset_path_from_sync_never_leaves_the_export_folder() {
     assets.insert("../../escape.txt".into(), a);
     let body = s
         .device()
-        .edit_body(&key, vec![(nf::ASSETS, inza_core::model::encode_assets(&assets))])
+        .edit_body(
+            &key,
+            vec![(nf::ASSETS, inza_core::model::encode_assets(&assets))],
+        )
         .unwrap();
     assert!(matches!(
         s.device_mut().commit(vec![body.clone()], false),
@@ -283,6 +286,10 @@ fn an_asset_path_from_sync_never_leaves_the_export_folder() {
     assert!(!dir.join("a").join("escape.txt").exists());
     let zip = s.export_zip("t/m", &Default::default()).unwrap();
     let files = inza_core::deck::files_from_zip(&zip).unwrap();
-    assert!(files.keys().all(|k| !k.contains("..")), "{:?}", files.keys());
+    assert!(
+        files.keys().all(|k| !k.contains("..")),
+        "{:?}",
+        files.keys()
+    );
     let _ = std::fs::remove_dir_all(&dir);
 }

@@ -899,7 +899,11 @@ fn a_zip_with_two_unnamed_entries_is_invalid() {
     let r = files_from_zip(&zip).unwrap_err();
     assert!(!r.problems.is_empty());
     for p in &r.problems {
-        assert_eq!((p.code, p.file.as_deref()), (ErrorCode::PackageZipInvalid, None), "{r}");
+        assert_eq!(
+            (p.code, p.file.as_deref()),
+            (ErrorCode::PackageZipInvalid, None),
+            "{r}"
+        );
     }
 }
 
