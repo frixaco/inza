@@ -66,3 +66,28 @@ test('the command palette keeps focus while open; Tab does not move behind it, a
   await page.keyboard.press('Escape')
   await expect(dialog).toBeHidden()
 })
+
+test('a table whose cells span a huge grid shows its cells quickly', async ({ browser }) => {
+  test.setTimeout(180_000)
+  // 12 000 cells of colspan 1000 (the HTML maximum): a grid of 12 million
+  // columns in a note of about 300 KB, which the core accepts.
+  const cells = '<td colspan="1000">x</td>'.repeat(4_000)
+  const table = `<table><tr>${cells}</tr><tr>${cells}</tr><tr>${cells}</tr></table>`
+  const { page } = await device(browser)
+  await importFolder(page, writeDeck({
+    'deck.yaml': manifest('e2e/wide', 'Wide table'),
+    'notes/a.yaml': `notes:\n  - id: wide\n    type: prompt_response\n    prompt: Wide\n    answer: '${table}'\n`,
+  }))
+  await page.goto('/study')
+  await expect(front(page)).toContainText('Wide')
+  const t = Date.now()
+  await page.keyboard.press('Space')
+  await expect(page.locator('.card .cf-back td').first()).toBeVisible({ timeout: 120_000 })
+  // The page answers again (layout is done).
+  await page.evaluate(() => new Promise(requestAnimationFrame))
+  const ms = Date.now() - t
+  console.log(`[numbers] wide table (12 000 cells × colspan 1000): reveal ${ms} ms`)
+  expect(ms).toBeLessThan(3_000)
+  // The page never scrolls sideways: the table scrolls inside the card.
+  expect(await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth)).toBeLessThanOrEqual(0)
+})
