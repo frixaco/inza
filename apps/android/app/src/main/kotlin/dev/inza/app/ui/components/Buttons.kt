@@ -39,6 +39,7 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
@@ -247,7 +248,10 @@ private fun GradeButton(grade: Grade, interval: String?, saving: Boolean, modifi
             .background(face)
             .border(1.dp, edge, shape)
             .clickable(interaction, indication = null, role = Role.Button, onClick = onClick)
-            .semantics { contentDescription = listOfNotNull(grade.label, interval).joinToString(", ") },
+            .semantics {
+                contentDescription = listOfNotNull(grade.label, interval).joinToString(", ")
+                if (saving) stateDescription = "Saving"
+            },
         contentAlignment = Alignment.Center,
     ) {
         if (LocalHardwareKeyboard.current) {
