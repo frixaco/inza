@@ -225,12 +225,23 @@ class Core(
 
     suspend fun issues(): SyncIssues = read("issues") { decode(SyncIssues.serializer(), op("issues")) }
 
-    /** Keeps one side of each field; [restore] brings back a deleted record with its edit. */
-    suspend fun resolveConflict(conflict: Conflict, choices: Map<Int, ConflictSide>, restore: Boolean = false) = write("resolveConflict") {
+    /** Settles each field as chosen (SYNC_DESIGN §6.2); [restore] brings back a deleted record with its edit. */
+    suspend fun resolveConflict(conflict: Conflict, choices: Map<Int, FieldChoice>, restore: Boolean = false) = write("resolveConflict") {
         op("resolve_conflict", buildJsonObject {
             put("id", conflict.id)
             putJsonObject("choices") {
-                for ((field, side) in choices) putJsonObject(field.toString()) { put("choice", side.wire) }
+                for ((field, choice) in choices) {
+                    putJsonObject(field.toString()) {
+                        when (choice) {
+                            FieldChoice.Current -> put("choice", "current")
+                            FieldChoice.Proposed -> put("choice", "proposed")
+                            is FieldChoice.Value -> {
+                                put("choice", "value")
+                                put("value", choice.value)
+                            }
+                        }
+                    }
+                }
             }
             put("restore", restore)
         })

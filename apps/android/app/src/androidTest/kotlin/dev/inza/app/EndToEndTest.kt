@@ -19,7 +19,19 @@ import androidx.compose.ui.test.performTextReplacement
 import androidx.compose.ui.unit.dp
 import androidx.test.espresso.intent.Intents
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import dev.inza.app.core.AppJson
+import dev.inza.app.core.ImportChoices
+import dev.inza.app.core.NoteView
+import dev.inza.app.core.SearchQuery
+import dev.inza.app.sync.OkHttpTransport
+import dev.inza.app.ui.editedNote
 import dev.inza.app.sync.SyncOutcome
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
 import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -193,4 +205,49 @@ class EndToEndTest {
         // The app is open, so the live socket opens again too.
         d.until("live socket open again") { graph.sync.live.value }
     }
+
+    /**
+     * Two devices change the same field: the deck list counts the issue, and
+     * Sync issues settles it with a value the learner writes (SYNC_DESIGN
+     * §6.2), which every device then has.
+     */
+    @Test
+    fun aConflictSettlesWithANewValue() {
+        assumeTrue("needs -e server <url>", server != null)
+        d.signIn("e2e-conflict-${System.currentTimeMillis()}")
+        val key = runBlocking {
+            val core = graph.core
+            val deck = core.applyImport(core.prepareImport(d.packageFile("media-deck", deckId).absolutePath), ImportChoices()).deckId
+            core.search(SearchQuery(deck = deck, text = "Mandelbrot")).rows.first().noteKey
+        }
+        val synced = System.currentTimeMillis()
+        graph.sync.syncNow()
+        d.until("the import on the server") { d.settledAfter(synced) }
+
+        d.replica().use { other ->
+            val note = AppJson.decodeFromString(NoteView.serializer(), other.call("note", """{"key":"$key"}""")).note
+            val edited = editedNote(note, mapOf("answer" to listOf("Set A")), "")
+            other.call("edit_note", buildJsonObject { put("key", key); put("note", edited) }.toString())
+            other.sync(OkHttpTransport(graph.account.serverUrl, runBlocking { graph.signIn.accessToken() }!!))
+        }
+        runBlocking {
+            val note = graph.core.note(key).note
+            graph.core.editNote(key, editedNote(note, mapOf("answer" to listOf("Set B")), ""))
+        }
+        val edited = System.currentTimeMillis()
+        graph.sync.syncNow()
+        d.until("the conflict pulled") { d.settledAfter(edited) }
+
+        d.waitFor("sync issue to settle")
+        d.waitFor("Review").performClick()
+        d.waitFor("Edited on two devices")
+        compose.onNodeWithContentDescription("New value for Answer").performTextReplacement("The Mandelbrot set, both edits")
+        d.waitFor("Keep chosen versions").performClick()
+        d.waitFor("No sync issues")
+        assertEquals(JsonPrimitive("The Mandelbrot set, both edits"), contentValue(runBlocking { graph.core.note(key).note["answer"] }))
+    }
+
+    /** A content value as one HTML string: the short form, or a list of one part. */
+    private fun contentValue(v: JsonElement?) =
+        (v as? JsonArray)?.single()?.let { (it as JsonObject)["html"] } ?: v
 }

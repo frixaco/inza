@@ -85,14 +85,38 @@ fun agoLabel(atMs: Long, nowMs: Long): String {
 }
 
 /**
- * A stored field value for reading side by side: a string as it is, a list
- * one item per line, anything else as compact JSON, and no value as `—`.
+ * A stored field value for reading side by side, as text: the text of its
+ * HTML, a content part as `label: text`, a mask as its answer, one list
+ * item per line; anything else as compact JSON, and no value as `—`.
  */
-fun jsonText(value: JsonElement): String = when (value) {
-    JsonNull -> "—"
-    is JsonPrimitive -> value.content.ifEmpty { "—" }
-    is JsonArray -> value.joinToString("\n") { jsonText(it) }.ifEmpty { "—" }
-    is JsonObject -> value.toString()
+fun contentText(value: JsonElement): String = valueText(value).ifEmpty { "—" }
+
+private fun valueText(value: JsonElement): String = when (value) {
+    JsonNull -> ""
+    is JsonPrimitive -> if (value.isString) htmlText(value.content) else value.content
+    is JsonArray -> value.map(::valueText).filter { it.isNotEmpty() }.joinToString("\n")
+    is JsonObject -> when {
+        "html" in value || "label" in value -> {
+            val text = value["html"]?.let(::valueText).orEmpty()
+            (value["label"] as? JsonPrimitive)?.content?.let { "$it: $text" } ?: text
+        }
+        "answer" in value -> valueText(value.getValue("answer"))
+        else -> value.toString()
+    }
+}
+
+private val tag = Regex("<[^>]*>")
+private val entities = mapOf("&lt;" to "<", "&gt;" to ">", "&quot;" to "\"", "&#39;" to "'", "&nbsp;" to " ", "&amp;" to "&")
+
+/** The text of safe HTML (DECK_DESIGN §6): no tags, the entities the format uses decoded. */
+private fun htmlText(html: String): String =
+    entities.entries.fold(html.replace(tag, "")) { text, (entity, char) -> text.replace(entity, char) }
+
+/** A card by its note type and variant ID (DECK_DESIGN §9): `Forward card`, `Cloze c2`, `Mask acl`. */
+fun variantName(type: String, variant: String): String = when (type) {
+    "prompt_response" -> if (variant == "reverse") "Reverse card" else "Forward card"
+    "cloze" -> "Cloze $variant"
+    else -> "Mask $variant"
 }
 
 /** How long until something: `in 1 min`, `in 14 min`, `in 2 h`. */

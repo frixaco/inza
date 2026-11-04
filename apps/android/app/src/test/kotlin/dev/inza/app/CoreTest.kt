@@ -3,6 +3,7 @@ package dev.inza.app
 import dev.inza.app.core.Core
 import dev.inza.app.core.Grade
 import dev.inza.app.core.ImportChoices
+import dev.inza.app.core.Pick
 import dev.inza.app.core.QueueKind
 import dev.inza.app.core.SearchQuery
 import dev.inza.app.core.TargetChoice
@@ -88,6 +89,34 @@ class CoreTest {
         assertEquals(TargetMode.Separate, core.previewImport(core.prepareImport(sample), separate).target.mode)
         core.applyImport(core.prepareImport(sample), separate)
         assertEquals(2, core.decks().size)
+    }
+
+    /**
+     * Import conflicts take a pick per field, per note, or for all at once
+     * (DECK_DESIGN §11 Learner edits); a narrower pick wins over a wider one.
+     */
+    @Test
+    fun importConflictsTakeAPickPerNoteOrForAll() = runBlocking<Unit> {
+        val deckId = importSample()
+        val key = core.search(SearchQuery(deck = deckId, text = "oxygen")).rows.first().noteKey
+        val stored = core.note(key).note
+        core.editNote(key, editedNote(stored, mapOf("prompt" to listOf("Oxygen?"), "answer" to listOf("O, mine")), ""))
+        val changed = File(dir, "kaishi").also { File(sample).copyRecursively(it) }
+        val notes = File(changed, "notes/0001-0250.yaml")
+        notes.writeText(notes.readText().replace("prompt: \"Symbol for oxygen?\", answer: O}", "prompt: \"Oxygen symbol?\", answer: O2}"))
+        val pkg = core.prepareImport(changed.absolutePath)
+        fun picks(choices: ImportChoices) = runBlocking {
+            core.previewImport(pkg, choices).conflicted.single().conflicts.associate { it.field to it.chosen }
+        }
+
+        assertEquals(mapOf("answer" to Pick.Learner, "prompt" to Pick.Learner), picks(ImportChoices()))
+        val all = ImportChoices().pickAll(Pick.Package)
+        assertEquals(mapOf("answer" to Pick.Package, "prompt" to Pick.Package), picks(all))
+        val note = all.pickNote(key.substringAfter(':'), Pick.Learner)
+        assertEquals(mapOf("answer" to Pick.Learner, "prompt" to Pick.Learner), picks(note))
+        assertEquals(mapOf("answer" to Pick.Package, "prompt" to Pick.Learner), picks(note.pick(key.substringAfter(':'), "answer", Pick.Package)))
+        // A wider pick made later replaces the narrower ones.
+        assertEquals(mapOf("answer" to Pick.Package, "prompt" to Pick.Package), picks(note.pickAll(Pick.Package)))
     }
 
     @Test
@@ -204,6 +233,8 @@ class CoreTest {
             val error = e.toUserError()
             assertEquals(error.message, "deck", error.kind)
             assertTrue("${error.problems}", error.problems.any { "prompt" in it.toString() })
+            // The core's message lists the problems again; the rows show them once.
+            assertTrue(error.message, error.problems.none { it.message in error.message })
         }
         assertEquals(stored.note, core.note(row.noteKey).note)
     }

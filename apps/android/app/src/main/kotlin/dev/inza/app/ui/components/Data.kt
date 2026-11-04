@@ -49,7 +49,7 @@ import dev.inza.cardview.theme.InzaFonts
 import dev.inza.cardview.theme.InzaTokens
 import dev.inza.cardview.theme.LocalInzaColors
 
-enum class BadgeKind { Neutral, New, Learn, Review, Suspended }
+enum class BadgeKind { Neutral, New, Learn, Review, Warn, Suspended }
 
 /** `.badge`, with the queue dot for queue kinds. */
 @Composable
@@ -59,6 +59,7 @@ fun Badge(text: String, kind: BadgeKind = BadgeKind.Neutral, modifier: Modifier 
         BadgeKind.New -> c.easyInk to c.easy.copy(alpha = 0.12f)
         BadgeKind.Learn -> c.againInk to c.again.copy(alpha = 0.12f)
         BadgeKind.Review -> c.goodInk to c.good.copy(alpha = 0.12f)
+        BadgeKind.Warn -> c.hardInk to c.hard.copy(alpha = 0.16f)
         BadgeKind.Suspended -> c.ink3 to Color.Transparent
         BadgeKind.Neutral -> c.ink2 to c.sunk
     }
