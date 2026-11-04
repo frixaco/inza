@@ -199,6 +199,27 @@ final class AppFlowTests: XCTestCase {
         XCTAssertEqual(left, [])
     }
 
+    /// The export file is named after the deck ID, which no document
+    /// bounds (a deck from a package or from sync). A 300-letter ID made a
+    /// file name over the 255-byte limit, so the export failed; any
+    /// character but letters, digits, `-`, `_` and `.` also went into the
+    /// name. The name is now cut to 100 safe characters.
+    func testExportOfADeckWithALongIDHasAShortFileName() async throws {
+        let id = "long/" + String(repeating: "a", count: 300)
+        let deck = try await importDeck(at: try writeDeck(in: dir, id: id, title: "Long", count: 2), into: core)
+        let info = try await self.deck(deck)
+        let url = DeckOptionsViewController.exportURL(for: info)
+        XCTAssertEqual(url.lastPathComponent, "long-" + String(repeating: "a", count: 95) + ".zip")
+        try await core.exportZip(deck: deck, includePersonal: false, to: url)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: url.path))
+        try? FileManager.default.removeItem(at: url)
+        for (raw, name) in [("../x", "x.zip"), (".hidden", "hidden.zip"), ("a b:c/d", "a-b-c-d.zip"), ("", "deck.zip")] {
+            var odd = info
+            odd.packageId = raw
+            XCTAssertEqual(DeckOptionsViewController.exportURL(for: odd).lastPathComponent, name, raw)
+        }
+    }
+
     func testNotePreviewStripsMarkup() {
         XCTAssertEqual(ArchiveViewController.preview(["text": [["html": "In Rust, <span data-cloze=\"c1\">one</span> &amp; two"]]]), "In Rust, one & two")
         XCTAssertEqual(ArchiveViewController.preview(["prompt": "<p>Q?</p>"]), "Q?")
