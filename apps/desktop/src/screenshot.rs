@@ -296,6 +296,16 @@ pub fn run_app(dir: &Path) -> Result<()> {
     let cut = yaml.find("  # A typed answer").unwrap_or(yaml.len());
     std::fs::write(&notes, &yaml[..cut])?;
 
+    // An open sync issue: the same answer changed on two devices.
+    {
+        use crate::screens::conflicts::{make_conflict, set_answer};
+        let key = "example/kaishi:de-tisch";
+        make_conflict(
+            &mut store,
+            |o| set_answer(o, key, "der Tisch (m.)"),
+            |s| set_answer(s, key, "der Tisch, die Tische"),
+        );
+    }
     let mut cx = headless();
     let state = cx.update(|cx| cx.new(|cx| AppState::new(store, acct, false, cx)));
     let out = dir.join("app");

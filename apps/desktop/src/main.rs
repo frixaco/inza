@@ -344,7 +344,7 @@ fn menus(cx: &mut App) {
             MenuItem::action("Decks", ShowDecks),
             MenuItem::action("Browse", ShowBrowse),
             MenuItem::action("Stats", ShowStats),
-            MenuItem::action("Conflicts", ShowConflicts),
+            MenuItem::action("Sync Issues", ShowConflicts),
             MenuItem::separator(),
             MenuItem::action("Command Palette", TogglePalette),
             MenuItem::action("Toggle Dark Theme", ToggleTheme),

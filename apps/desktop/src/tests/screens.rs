@@ -6,6 +6,7 @@ use gpui_kit::TestAppContext;
 use super::{Pkg, keys_deck, open, open_with, plain_deck};
 use crate::app::{Route, Screen};
 use crate::screens::browse::BrowseView;
+use crate::screens::conflicts::{make_conflict, set_answer};
 use crate::screens::deck::DeckView;
 use crate::screens::edit::EditView;
 use crate::screens::import::ImportView;
@@ -609,4 +610,60 @@ fn each_package_problem_is_a_row(cx: &mut TestAppContext) {
     assert_eq!(page.read_with(h.cx, |v, _| v.stage_name()), "pick");
     assert!(h.drawn("problem 0") && h.drawn("problem 1"));
     assert!(!h.drawn("problem 2"));
+}
+
+/// A learner writes a new value for a conflicting field (SYNC §6.2): it
+/// starts as the kept value and replaces both versions.
+#[gpui_kit::test]
+fn a_written_value_resolves_a_sync_issue(cx: &mut TestAppContext) {
+    let mut h = open(cx);
+    let key = "test/keys:oxygen";
+    h.store(|s| {
+        make_conflict(
+            s,
+            |o| set_answer(o, key, "O from the phone"),
+            |s| set_answer(s, key, "O from here"),
+        )
+    });
+    h.go(Route::Conflicts);
+    h.tall();
+    h.click("version new-0-0");
+    h.keys("cmd-a");
+    h.type_text("O (oxygen)");
+    // Only the answer conflicts, so it is the one field.
+    h.click("button resolve-0");
+    assert!(h.store(|s| s.conflicts(true).unwrap().is_empty()));
+    assert_eq!(answer_of(&mut h, key), "O (oxygen)");
+}
+
+/// On a note deleted on another device and edited here, the edit is
+/// chosen at the start: "Restore with the edit" brings it back.
+#[gpui_kit::test]
+fn a_restore_brings_back_the_edit(cx: &mut TestAppContext) {
+    let mut h = open(cx);
+    let key = "test/keys:oxygen";
+    h.store(|s| {
+        make_conflict(
+            s,
+            |o| {
+                o.delete_note(key).unwrap();
+            },
+            |s| set_answer(s, key, "O from here"),
+        )
+    });
+    h.go(Route::Conflicts);
+    h.tall();
+    h.click("button restore-0");
+    assert!(h.store(|s| s.conflicts(true).unwrap().is_empty()));
+    assert_eq!(answer_of(&mut h, key), "O from here");
+}
+
+fn answer_of(h: &mut super::Harness, key: &str) -> String {
+    h.store(|s| {
+        let n = s.note(key).unwrap().note;
+        match n.body {
+            inza_core::deck::NoteBody::PromptResponse(p) => p.answer[0].html.clone().unwrap(),
+            _ => panic!("not a prompt"),
+        }
+    })
 }

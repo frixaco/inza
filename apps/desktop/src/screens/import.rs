@@ -439,7 +439,7 @@ impl ImportView {
                                     .flex()
                                     .gap(px(8.0))
                                     .child(ui::version(
-                                        ("mine", i),
+                                        format!("mine-{i}").into(),
                                         "Your version",
                                         format::content_text(&c.learner),
                                         c.chosen == Pick::Learner,
@@ -447,7 +447,7 @@ impl ImportView {
                                         p,
                                     ))
                                     .child(ui::version(
-                                        ("pkg", i),
+                                        format!("pkg-{i}").into(),
                                         "Package version",
                                         format::content_text(&c.package),
                                         c.chosen == Pick::Package,

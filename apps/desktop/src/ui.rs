@@ -669,26 +669,14 @@ pub fn stats<const N: usize>(items: [Div; N]) -> Div {
 
 /// `.version`: one side of a side-by-side choice.
 pub fn version(
-    id: impl Into<ElementId>,
+    id: SharedString,
     caption: &'static str,
     value: String,
     chosen: bool,
     on_click: OnClick,
     p: &Palette,
 ) -> Stateful<Div> {
-    let edge = p.line_strong;
-    let mut d = div()
-        .id(id)
-        .flex_1()
-        .min_w(px(0.0))
-        .flex()
-        .flex_col()
-        .gap(px(6.0))
-        .px(px(12.0))
-        .py(px(10.0))
-        .rounded(px(8.0))
-        .cursor_pointer()
-        .child(legend(caption, p))
+    version_box(id, caption, chosen, p)
         .child(text(
             if value.trim().is_empty() {
                 "—".to_string()
@@ -700,10 +688,33 @@ pub fn version(
             FontWeight::NORMAL,
             p.ink,
         ))
-        .on_click(on_click);
+        .on_click(on_click)
+}
+
+/// `.version` with its caption and no value.
+pub fn version_box(
+    id: SharedString,
+    caption: &'static str,
+    chosen: bool,
+    p: &Palette,
+) -> Stateful<Div> {
+    let edge = p.line_strong;
+    let d = div()
+        .id(id.clone())
+        .debug_selector(move || format!("version {id}"))
+        .flex_1()
+        .min_w(px(0.0))
+        .flex()
+        .flex_col()
+        .gap(px(6.0))
+        .px(px(12.0))
+        .py(px(10.0))
+        .rounded(px(8.0))
+        .cursor_pointer()
+        .child(legend(caption, p));
     // `.version[aria-pressed]`: an ink border doubled by an inset ring, so
     // the content does not move.
-    d = if chosen {
+    if chosen {
         d.bg(p.surface)
             .border_1()
             .border_color(p.ink)
@@ -719,8 +730,7 @@ pub fn version(
             .border_1()
             .border_color(p.line)
             .hover(move |s| s.border_color(edge))
-    };
-    d
+    }
 }
 
 /// `.main`: a scrolling page with the centered 760 px column. A screen

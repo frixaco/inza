@@ -91,7 +91,7 @@ const TABS: [(Screen, &str); 6] = [
     (Screen::Browse, "Browse"),
     (Screen::Stats, "Stats"),
     (Screen::Import, "Import"),
-    (Screen::Conflicts, "Conflicts"),
+    (Screen::Conflicts, "Sync issues"),
     (Screen::Settings, "Settings"),
 ];
 
@@ -440,7 +440,7 @@ impl InzaApp {
             Command::new("Import", "deck package…", "", ImportDeck),
             Command::new("Open", "stats", "", ShowStats),
             Command::new("Open", "browse", "", ShowBrowse),
-            Command::new("Open", "conflicts", "", ShowConflicts),
+            Command::new("Open", "sync issues", "", ShowConflicts),
             Command::new("Open", "settings", "", OpenSettings),
             Command::new("Open", "decks", "", ShowDecks),
             Command::new("Sync", "now", "", SyncNow),
@@ -457,7 +457,7 @@ impl InzaApp {
             (Some((from, _)), Screen::Edit) => from.screen.tab(),
             (_, screen) => screen.tab(),
         };
-        let conflicts = self.state.read(cx).overview.open_conflicts;
+        let issues = self.state.read(cx).overview.open_issues;
         // In a narrow window the tabs scroll sideways under the brand and
         // the end of the bar, as on web.
         let mut nav = div()
@@ -469,10 +469,6 @@ impl InzaApp {
             .overflow_x_scroll()
             .gap(px(2.0));
         for (tab, label) in TABS {
-            let label: SharedString = match tab {
-                Screen::Conflicts if conflicts > 0 => format!("{label} {conflicts}").into(),
-                _ => label.into(),
-            };
             let route = tab.route();
             let mut b = ui::button(
                 SharedString::from(format!("nav-{label}")),
@@ -485,6 +481,13 @@ impl InzaApp {
                 cx.listener(move |this, _, window, cx| this.navigate(route.clone(), window, cx)),
             )
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation());
+            // The open sync issues (SYNC §8.5), so a conflict that a sync
+            // brought is not missed.
+            if tab == Screen::Conflicts && issues > 0 {
+                b = b
+                    .gap(px(6.0))
+                    .child(ui::badge(format::number(issues as u32), Badge::Warn, p));
+            }
             if tab == current {
                 b = b.bg(p.hover).text_color(p.ink);
             }
@@ -576,7 +579,7 @@ impl InzaApp {
 pub fn sync_badge(state: &AppState) -> (&'static str, Badge) {
     let s = &state.sync_status;
     if !state.signed_in() {
-        ("Local only", Badge::Neutral)
+        ("Not signed in", Badge::Neutral)
     } else if s.syncing {
         ("Syncing…", Badge::Neutral)
     } else if let Some(e) = &s.error {
