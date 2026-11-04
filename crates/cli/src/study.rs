@@ -439,17 +439,21 @@ fn counts_line(c: DueCounts, a: Ansi) -> String {
 }
 
 /// `1 Again 1m  2 Hard 6m  3 Good 10m  4 Easy 3d · u undo · b bury · s suspend · q quit: `
+///
+/// As the design system's grade bar: each grade is one unit in one color
+/// (Again red, Hard yellow, Good green, Easy blue), and Good, the answer
+/// given most, is bold.
 fn grade_line(p: &AllAnswers, today: i32, a: Ansi) -> String {
     let now = now_ms();
-    let g = |n: &str, name: &str, s: &Schedule| {
-        format!("{} {name} {}", a.bold(n), a.dim(&next_in(s, today, now)))
+    let g = |sgr: &str, n: &str, name: &str, s: &Schedule| {
+        a.sgr(sgr, &format!("{n} {name} {}", next_in(s, today, now)))
     };
     format!(
         "{}  {}  {}  {}  {} ",
-        g("1", "Again", &p.again.schedule),
-        g("2", "Hard", &p.hard.schedule),
-        g("3", "Good", &p.good.schedule),
-        g("4", "Easy", &p.easy.schedule),
+        g("31", "1", "Again", &p.again.schedule),
+        g("33", "2", "Hard", &p.hard.schedule),
+        g("1;32", "3", "Good", &p.good.schedule),
+        g("34", "4", "Easy", &p.easy.schedule),
         a.dim("· u undo · b bury · s suspend · q quit:")
     )
 }
