@@ -46,7 +46,7 @@ fn obj(props: Value, required: &[&str]) -> Value {
     json!({"type": "object", "properties": props, "required": required, "additionalProperties": false})
 }
 
-const NOTE_DOC: &str = "A note in the deck format: a JSON object with the same fields as a note in a note file (DECK_DESIGN.md §3, §8), or the same note as a YAML string. Content fields take an HTML string or a list of parts. `id` is optional on create (one is generated); keep IDs stable.";
+const NOTE_DOC: &str = "A note in the Open Deck format: a JSON object, or the same note as a YAML string. Every note: `id` (optional on create; keep IDs stable, they keep the review history), `type`, `tags` (hierarchical: `jlpt/n5`), `language`, `media`. `prompt_response`: `prompt`, `answer`, optional `reverse` (the front of a second, reverse card), `hint`, `typed` (the expected typed answer). `cloze`: `text` with `<span data-cloze=\"c1\" title=\"hint\">answer</span>` (one card per cloze ID), optional `extra`, `typed: true`. `occlusion`: `image` {src, alt}, `masks` [{id, answer, shapes: [{kind: rect|ellipse, x, y, w, h} or {kind: polygon, points: [[x, y], ...]}]}], optional `hide` (all|one), `prompt`, `extra`. A content field is safe HTML or a list of parts {html, label, language, media}. A media item is {kind: image|audio|video, src: \"assets/...\", alt (images), side: front|back|both}; send files the account does not have in `assets`. Color only as `<span style=\"color: blue\">` (red, orange, yellow, green, blue, purple, gray); no class, img, or script. Every rule: the resource inza://format-rules or the tool format_help.";
 
 /// Every operation, in a stable order.
 pub fn tools() -> Vec<ToolDef> {
@@ -212,7 +212,7 @@ pub fn tools() -> Vec<ToolDef> {
         ToolDef {
             name: "create_note",
             title: "Create a note",
-            description: "Adds a note to a deck. Its cards go after the deck's existing new cards. Invalid notes return the validator's problems with the fix, as `inza deck check` does.\n\nExamples:\n{\"deck\": \"me/chem\", \"note\": {\"id\": \"oxygen\", \"type\": \"prompt_response\", \"prompt\": \"Symbol for oxygen?\", \"answer\": \"O\", \"tags\": [\"elements\"]}, \"idempotency_key\": \"chem-oxygen-1\"}\n{\"deck\": \"me/rust\", \"note\": {\"id\": \"ownership\", \"type\": \"cloze\", \"text\": \"Each value has <span data-cloze=\\\"c1\\\">one owner</span>.\"}, \"idempotency_key\": \"rust-own-1\"}",
+            description: "Adds a note to a deck. Its cards go after the deck's existing new cards. Invalid notes return the validator's problems with the fix, as `inza deck check` does.\n\nExamples:\n{\"deck\": \"me/chem\", \"note\": {\"id\": \"oxygen\", \"type\": \"prompt_response\", \"prompt\": \"Symbol for oxygen?\", \"answer\": \"O\", \"tags\": [\"elements\"]}, \"idempotency_key\": \"chem-oxygen-1\"}\n{\"deck\": \"me/rust\", \"note\": {\"id\": \"ownership\", \"type\": \"cloze\", \"text\": \"Each value has <span data-cloze=\\\"c1\\\">one owner</span>.\"}, \"idempotency_key\": \"rust-own-1\"}\n{\"deck\": \"me/jp\", \"note\": {\"id\": \"jp-watashi\", \"type\": \"prompt_response\", \"prompt\": [{\"html\": \"私\", \"language\": \"ja\", \"media\": [{\"kind\": \"audio\", \"src\": \"assets/audio/watashi.mp3\", \"side\": \"back\"}]}], \"answer\": \"I (polite)\", \"reverse\": \"I (polite)\"}, \"assets\": {\"assets/audio/watashi.mp3\": \"SUQzBAAAAAAA...\"}, \"idempotency_key\": \"jp-watashi-1\"}\n{\"deck\": \"me/anatomy\", \"note\": {\"id\": \"knee\", \"type\": \"occlusion\", \"image\": {\"src\": \"assets/images/knee.png\", \"alt\": \"Knee ligaments\"}, \"masks\": [{\"id\": \"acl\", \"answer\": \"Anterior cruciate ligament\", \"shapes\": [{\"kind\": \"rect\", \"x\": 510, \"y\": 320, \"w\": 180, \"h\": 70}]}]}, \"assets\": {\"assets/images/knee.png\": \"iVBORw0KGgo...\"}, \"idempotency_key\": \"knee-1\"}",
             write: true,
             destructive: false,
             schema: obj(
@@ -285,7 +285,7 @@ pub fn tools() -> Vec<ToolDef> {
         ToolDef {
             name: "import_package",
             title: "Import a deck package",
-            description: "Imports or updates a deck from a package (DECK_DESIGN §11): new notes are added, changed notes merge per field, learner edits are kept, and scheduling and history never change. Pass the package as `zip_base64`, or as `files` (path → text, or {\"base64\": ...} for media). Run with `preview: true` first to see what changes; invalid packages return every validator problem with its fix. `choices` sets conflicts, missing notes (keep/remove), and the target deck.\n\nExample: {\"files\": {\"deck.yaml\": \"format: open-deck\\nid: me/chem\\ntitle: Chemistry\\n\", \"notes/a.yaml\": \"notes:\\n  - {id: oxygen, type: prompt_response, prompt: Symbol for oxygen?, answer: O}\\n\"}, \"preview\": true, \"idempotency_key\": \"import-chem-1\"}",
+            description: "Imports or updates a deck from a package (DECK_DESIGN §11): new notes are added, changed notes merge per field, learner edits are kept, and scheduling and history never change. Pass the package as `zip_base64`, or as `files` (path → text, or {\"base64\": ...} for media). A package is `deck.yaml` (format: open-deck, id: author/name, title), note files `notes/*.yaml` (a `notes:` list), and the media under `assets/`. Run with `preview: true` first to see what changes: an import cannot be undone. Invalid packages return every validator problem with its fix. `choices` sets conflicts, missing notes (keep/remove), and the target deck.\n\nExample: {\"files\": {\"deck.yaml\": \"format: open-deck\\nid: me/chem\\ntitle: Chemistry\\n\", \"notes/a.yaml\": \"notes:\\n  - {id: oxygen, type: prompt_response, prompt: Symbol for oxygen?, answer: O}\\n\"}, \"preview\": true, \"idempotency_key\": \"import-chem-1\"}",
             write: true,
             destructive: false,
             schema: obj(
@@ -1132,4 +1132,26 @@ async fn delete_history(
     };
     ops.commit(account, source, "delete_review_history", ran)
         .await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The notes in the examples of the note tools are valid: an agent
+    /// that copies one gets no validator error.
+    #[test]
+    fn note_examples_are_valid_notes() {
+        let mut n = 0;
+        for t in tools().iter().filter(|t| t.name.ends_with("_note")) {
+            for line in t.description.lines().filter(|l| l.starts_with('{')) {
+                let v: Value = serde_json::from_str(line).unwrap_or_else(|e| panic!("{line}: {e}"));
+                if let Some(note) = v.get("note") {
+                    parse_note(note, None).unwrap_or_else(|e| panic!("{line}: {}", e.to_json()));
+                    n += 1;
+                }
+            }
+        }
+        assert!(n >= 4, "{n} examples");
+    }
 }
