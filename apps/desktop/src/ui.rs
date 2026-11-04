@@ -227,11 +227,47 @@ pub fn button(
         .text_color(legend)
         .cursor_pointer()
         .active(|s| s.opacity(0.9));
+    let b = tab_stop(b, p);
     if kind == Btn::Ghost {
         let ink = p.ink;
         b.hover(move |s| s.bg(hover).text_color(ink))
     } else {
         b.shadow(shadow(p)).hover(move |s| s.bg(hover))
+    }
+}
+
+/// A control Tab reaches, with `:focus-visible`: a 2 px focus ring 2 px
+/// outside it. ↵ or Space presses it. A click does not take the focus
+/// from the screen, so the screen's keys still work after it.
+pub fn tab_stop(control: Stateful<Div>, p: &Palette) -> Stateful<Div> {
+    let (gap, focus) = (p.bg, p.focus);
+    focusable(control)
+        // A later shadow paints over an earlier one: the gap goes last.
+        .focus_visible(move |s| s.shadow(vec![ring(focus, 4.0, false), ring(gap, 2.0, false)]))
+}
+
+/// [`tab_stop`] with the ring 2 px inside (`.tab:focus-visible`).
+fn tab_stop_inset(control: Stateful<Div>, p: &Palette) -> Stateful<Div> {
+    let focus = p.focus;
+    focusable(control).focus_visible(move |s| s.shadow(vec![ring(focus, 2.0, true)]))
+}
+
+/// The `Button` key context keeps the screens' single keys (Space, ↵, …)
+/// off a focused control, so they press it.
+fn focusable(control: Stateful<Div>) -> Stateful<Div> {
+    control
+        .key_context("Button")
+        .tab_index(0)
+        .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
+}
+
+fn ring(color: Hsla, spread: f32, inset: bool) -> BoxShadow {
+    BoxShadow {
+        color,
+        offset: point(px(0.0), px(0.0)),
+        blur_radius: px(0.0),
+        spread_radius: px(spread),
+        inset,
     }
 }
 
@@ -266,7 +302,7 @@ pub fn switch(id: impl Into<ElementId>, on: bool, p: &Palette) -> Stateful<Div> 
             inset: false,
         }]);
     let id = id.into();
-    div()
+    let switch = div()
         .debug_selector(|| format!("switch {id}"))
         .id(id)
         .relative()
@@ -276,7 +312,8 @@ pub fn switch(id: impl Into<ElementId>, on: bool, p: &Palette) -> Stateful<Div> 
         .rounded_full()
         .bg(if on { p.ink } else { p.heat2 })
         .cursor_pointer()
-        .child(knob)
+        .child(knob);
+    tab_stop(switch, p)
 }
 
 /// A check box: `input[type=checkbox]` with the ink accent.
@@ -293,6 +330,7 @@ pub fn checkbox(id: impl Into<ElementId>, checked: bool, p: &Palette) -> Statefu
         .items_center()
         .justify_center()
         .cursor_pointer();
+    let b = tab_stop(b, p);
     if checked {
         b.bg(p.ink)
             .border_color(p.ink)
@@ -457,6 +495,7 @@ pub fn seg(
             .cursor_pointer()
             .child(label)
             .on_click(handler);
+        b = tab_stop(b, p);
         b = if on {
             b.bg(p.surface).text_color(p.ink).shadow(shadow(p))
         } else {
@@ -651,6 +690,7 @@ pub fn tabs(id: &'static str, tabs: Vec<Tab>, p: &Palette) -> Div {
             .hover(move |s| s.text_color(ink))
             .child(tab.label)
             .on_click(tab.on_click);
+        t = tab_stop_inset(t, p);
         if let Some((n, tone)) = tab.count {
             t = t.child(text(n, 13.0, 18.0, FontWeight::MEDIUM, tone));
         }
@@ -753,6 +793,7 @@ pub fn version_box(
         .rounded(px(8.0))
         .cursor_pointer()
         .child(legend(caption, p));
+    let d = tab_stop(d, p);
     // `.version[aria-pressed]`: an ink border doubled by an inset ring, so
     // the content does not move.
     if chosen {
@@ -985,7 +1026,7 @@ pub fn grade_bar(
             (p.surface, p.line_strong, tone, p.ink2, p.hover)
         };
         let on_grade = on_grade.clone();
-        div()
+        let b = div()
             .id(("grade", n as usize))
             .relative()
             .h(px(56.0))
@@ -1037,7 +1078,8 @@ pub fn grade_bar(
                         .child(ivl),
                 )
             })
-            .on_click(move |_, window, cx| on_grade(grade, window, cx))
+            .on_click(move |_, window, cx| on_grade(grade, window, cx));
+        tab_stop(b, p)
     });
     div().flex().w_full().gap(px(8.0)).children(buttons)
 }

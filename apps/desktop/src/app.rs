@@ -45,6 +45,9 @@ actions!(
         TogglePalette,
         /// Esc: leave a field, else leave the screen.
         Back,
+        /// Tab and ⇧Tab: the next or previous button.
+        FocusNext,
+        FocusPrevious,
     ]
 );
 
@@ -642,6 +645,8 @@ impl Render for InzaApp {
                 .on_action(cx.listener(|this, _: &ShowStats, window, cx| {
                     this.navigate(Route::Stats(None), window, cx)
                 }))
+                .on_action(|_: &FocusNext, window, cx| window.focus_next(cx))
+                .on_action(|_: &FocusPrevious, window, cx| window.focus_prev(cx))
                 .on_action(cx.listener(|this, _: &ShowConflicts, window, cx| {
                     this.navigate(Route::Conflicts, window, cx)
                 }))

@@ -351,6 +351,19 @@ pub fn run_app(dir: &Path) -> Result<()> {
         shoot(&mut cx, "decks", &|a, w, cx| {
             a.navigate(Route::Decks, w, cx)
         })?;
+        // Tab twice: the focus ring on Study all.
+        shoot(&mut cx, "decks-focus", &|_, w, cx| {
+            // After this update: a key dispatch updates the app.
+            let window = w.window_handle();
+            cx.defer(move |cx| {
+                for _ in 0..2 {
+                    let tab = Keystroke::parse("tab").expect("a key");
+                    window
+                        .update(cx, |_, w, cx| w.dispatch_keystroke(tab, cx))
+                        .ok();
+                }
+            });
+        })?;
         shoot(&mut cx, "study-front", &|a, w, cx| {
             a.navigate(Route::Study(Some("example/kaishi".into())), w, cx)
         })?;

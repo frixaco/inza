@@ -231,7 +231,8 @@ actions!(
 );
 
 /// Key bindings by screen context. Single keys skip text fields
-/// (`!Input`); `secondary` is ⌘ on macOS and Ctrl elsewhere.
+/// (`!Input`) and a focused button (`!Button`: ↵ and Space press it);
+/// `secondary` is ⌘ on macOS and Ctrl elsewhere.
 fn bind_keys(cx: &mut App) {
     use crate::app::*;
     use crate::screens::{browse, decks, edit, import, study};
@@ -246,29 +247,55 @@ fn bind_keys(cx: &mut App) {
         ("secondary-shift-d", Box::new(ToggleTheme), None),
         ("secondary-k", Box::new(TogglePalette), None),
         ("escape", Box::new(Back), Some("Inza")),
-        ("enter", Box::new(decks::StudyAll), Some("Decks")),
-        ("i", Box::new(decks::OpenImport), Some("Decks")),
+        ("tab", Box::new(FocusNext), Some("Inza")),
+        ("shift-tab", Box::new(FocusPrevious), Some("Inza")),
+        ("enter", Box::new(decks::StudyAll), Some("Decks && !Button")),
+        ("i", Box::new(decks::OpenImport), Some("Decks && !Button")),
         (
             "space",
             Box::new(study::ShowAnswer),
-            Some("Study && !Input"),
+            Some("Study && !Input && !Button"),
         ),
         (
             "enter",
             Box::new(study::ShowAnswer),
-            Some("Study && !Input"),
+            Some("Study && !Input && !Button"),
         ),
-        ("1", Box::new(study::Again), Some("Study && !Input")),
-        ("2", Box::new(study::Hard), Some("Study && !Input")),
-        ("3", Box::new(study::Good), Some("Study && !Input")),
-        ("4", Box::new(study::Easy), Some("Study && !Input")),
-        ("z", Box::new(study::Undo), Some("Study && !Input")),
+        (
+            "1",
+            Box::new(study::Again),
+            Some("Study && !Input && !Button"),
+        ),
+        (
+            "2",
+            Box::new(study::Hard),
+            Some("Study && !Input && !Button"),
+        ),
+        (
+            "3",
+            Box::new(study::Good),
+            Some("Study && !Input && !Button"),
+        ),
+        (
+            "4",
+            Box::new(study::Easy),
+            Some("Study && !Input && !Button"),
+        ),
+        (
+            "z",
+            Box::new(study::Undo),
+            Some("Study && !Input && !Button"),
+        ),
         (
             "secondary-z",
             Box::new(study::Undo),
-            Some("Study && !Input"),
+            Some("Study && !Input && !Button"),
         ),
-        ("e", Box::new(study::EditNote), Some("Study && !Input")),
+        (
+            "e",
+            Box::new(study::EditNote),
+            Some("Study && !Input && !Button"),
+        ),
         // Inside a typed-answer field, over the field's own Tab.
         ("tab", Box::new(study::NextField), Some("Study > Input")),
         (
@@ -276,37 +303,45 @@ fn bind_keys(cx: &mut App) {
             Box::new(study::PreviousField),
             Some("Study > Input"),
         ),
-        ("r", Box::new(study::Replay), Some("Study && !Input")),
+        (
+            "r",
+            Box::new(study::Replay),
+            Some("Study && !Input && !Button"),
+        ),
         (
             "up",
             Box::new(browse::SelectPrevious),
-            Some("Browse && !Input"),
+            Some("Browse && !Input && !Button"),
         ),
         (
             "down",
             Box::new(browse::SelectNext),
-            Some("Browse && !Input"),
+            Some("Browse && !Input && !Button"),
         ),
         (
             "left",
             Box::new(browse::PreviousTab),
-            Some("Browse && !Input"),
+            Some("Browse && !Input && !Button"),
         ),
-        ("right", Box::new(browse::NextTab), Some("Browse && !Input")),
+        (
+            "right",
+            Box::new(browse::NextTab),
+            Some("Browse && !Input && !Button"),
+        ),
         (
             "enter",
             Box::new(browse::OpenNote),
-            Some("Browse && !Input"),
+            Some("Browse && !Input && !Button"),
         ),
         (
             "s",
             Box::new(browse::ToggleSuspend),
-            Some("Browse && !Input"),
+            Some("Browse && !Input && !Button"),
         ),
         (
             "space",
             Box::new(browse::ToggleMark),
-            Some("Browse && !Input"),
+            Some("Browse && !Input && !Button"),
         ),
         ("secondary-enter", Box::new(import::Apply), Some("Import")),
         // Also inside a field, where the field's own ⌘↵ would add a line.

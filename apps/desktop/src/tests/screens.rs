@@ -876,3 +876,25 @@ fn a_card_switch_suspends_only_that_card(cx: &mut TestAppContext) {
         "{cards:?}"
     );
 }
+
+/// Tab reaches the buttons and ↵ presses the focused one; a click does
+/// not take the focus, so the screen's keys still work after it.
+#[gpui_kit::test]
+fn tab_reaches_buttons_and_a_click_keeps_the_screen_keys(cx: &mut TestAppContext) {
+    let mut h = open(cx);
+    // The screen's controls come first (Import, Study all, the deck,
+    // Options), then the top bar: Decks, Browse. A key press is a key down
+    // and a key up; the up presses the focused button.
+    h.keys("tab tab tab tab tab tab enter");
+    h.cx.simulate_event(gpui_kit::KeyUpEvent {
+        keystroke: gpui_kit::Keystroke::parse("enter").unwrap(),
+    });
+    h.run();
+    assert_eq!(h.showing(), Screen::Browse);
+    let browse = h.page::<BrowseView>();
+    h.keys("escape down");
+    h.click("button suspend");
+    assert_eq!(h.suspended(), 1);
+    h.keys("down");
+    assert_eq!(browse.read_with(h.cx, |b, _| b.selected_index()), Some(1));
+}

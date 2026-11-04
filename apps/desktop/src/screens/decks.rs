@@ -129,7 +129,8 @@ fn deck_row(i: usize, r: &DeckRow, p: &Palette) -> impl IntoElement {
         .overflow_hidden()
         .cursor_pointer()
         .hover(move |s| s.bg(hover))
-        .on_click(move |_, window, cx| window.dispatch_action(study.boxed_clone(), cx))
+        .on_click(move |_, window, cx| window.dispatch_action(study.boxed_clone(), cx));
+    let row = ui::tab_stop(row, p)
         .child(
             div()
                 .flex()
