@@ -12,6 +12,8 @@ enum SyncError: LocalizedError, Equatable {
     case updateRequired
     /// This device holds the data of another account (the label).
     case otherAccount(String)
+    /// The server was reached, but its answer failed (the sentence).
+    case failed(String)
 
     var errorDescription: String? {
         switch self {
@@ -21,6 +23,7 @@ enum SyncError: LocalizedError, Equatable {
         case .updateRequired: "Update Inza to sync. Changes stay on this device until then."
         case let .otherAccount(label):
             "This device holds the decks of \(label). Sync never mixes two accounts."
+        case let .failed(sentence): "Failed: \(sentence)"
         }
     }
 }
@@ -416,6 +419,8 @@ final class SyncController {
         } catch {
             let status = transport.lastReply?.status ?? 0
             let reason = switch status {
+            // The sentence, without its period.
+            case _ where transport.lastReply?.tooLarge != nil: String(transport.lastReply?.tooLarge?.dropLast() ?? "")
             case 0: "the server cannot be reached"
             case 500...: "the server failed (HTTP \(status))"
             default: describe(error)
@@ -633,6 +638,7 @@ final class SyncController {
             return (SyncError.offline, true, nil)
         default: break
         }
+        if let sentence = reply?.tooLarge { return (SyncError.failed(sentence), true, nil) }
         switch reply?.status {
         case 0: return (SyncError.offline, true, nil)
         case 426: return (SyncError.updateRequired, false, nil)

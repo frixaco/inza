@@ -560,6 +560,18 @@ struct Stats: Decodable {
     var timeTodayMs: Int64
     var forecast: [ForecastDay]
     var retention: Retention
+    /// One year of days, oldest first, the last one today (the
+    /// ReviewHeatmap); empty when no card matches.
+    var reviewsPerDay: [DayReviews]
+    var streakDays: Int
+    var totalReviews: Int
+}
+
+/// `inza_core::DayReviews`: `day` counts days since 1970-01-01 at the
+/// user's day boundary.
+struct DayReviews: Decodable, Equatable {
+    var day: Int
+    var reviews: Int
 }
 
 /// `inza_core::PresetView`, kept as JSON so a save sends back every field,

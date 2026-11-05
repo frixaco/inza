@@ -156,11 +156,24 @@ final class StubProtocol: URLProtocol, @unchecked Sendable {
         var status: Int = 200
         var headers: [String: String] = ["Content-Type": "application/json"]
         var body = Data()
+        /// Instead of `body`: this many spaces, sent 1 MiB at a time
+        /// until the client stops loading.
+        var stream: Int?
 
         static func json(_ object: Any, status: Int = 200) -> Response {
             Response(status: status, body: try! JSONSerialization.data(withJSONObject: object))
         }
+
+        /// `total` bytes; `declared` adds a Content-Length of that size.
+        static func large(_ total: Int, declared: Bool) -> Response {
+            var r = Response(stream: total)
+            if declared { r.headers["Content-Length"] = String(total) }
+            return r
+        }
     }
+
+    private var stopped = false
+    private var thread: Thread?
 
     nonisolated(unsafe) static var handler: ((URLRequest) throws -> Response)?
     private static let lock = NSLock()
@@ -202,6 +215,13 @@ final class StubProtocol: URLProtocol, @unchecked Sendable {
             let r = try handler(request)
             let response = HTTPURLResponse(url: request.url!, statusCode: r.status, httpVersion: "HTTP/1.1", headerFields: r.headers)!
             client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+            if let total = r.stream {
+                // One chunk per turn of this thread's run loop, so a
+                // `stopLoading` (on the same thread) ends the stream.
+                thread = Thread.current
+                sendChunk(NSNumber(value: total))
+                return
+            }
             client?.urlProtocol(self, didLoad: r.body)
             client?.urlProtocolDidFinishLoading(self)
         } catch {
@@ -209,7 +229,16 @@ final class StubProtocol: URLProtocol, @unchecked Sendable {
         }
     }
 
-    override func stopLoading() {}
+    @objc private func sendChunk(_ left: NSNumber) {
+        guard !stopped else { return }
+        let n = min(left.intValue, 1 << 20)
+        guard n > 0 else { return client!.urlProtocolDidFinishLoading(self) }
+        client?.urlProtocol(self, didLoad: Data(repeating: 0x20, count: n))
+        perform(#selector(sendChunk), on: thread!, with: NSNumber(value: left.intValue - n), waitUntilDone: false,
+                modes: [RunLoop.Mode.default.rawValue])
+    }
+
+    override func stopLoading() { stopped = true }
 
     private static func read(_ stream: InputStream) -> Data {
         stream.open()
@@ -222,6 +251,99 @@ final class StubProtocol: URLProtocol, @unchecked Sendable {
             data.append(buffer, count: n)
         }
         return data
+    }
+}
+
+/// An HTTP server on 127.0.0.1 that answers each request with `total`
+/// spaces (with a Content-Length when `declared`), written until the
+/// client closes the connection: `sent()` is what the socket took, so a
+/// client that stops reading stops the server near its limit plus what
+/// the sockets buffer.
+final class EndlessServer: @unchecked Sendable {
+    let url: URL
+    private let listener: Int32
+    private let lock = NSCondition()
+    private var bytes = 0
+    private var open = 0
+    private var served = 0
+
+    init(total: Int, declared: Bool) throws {
+        let fd = socket(AF_INET, SOCK_STREAM, 0)
+        var addr = sockaddr_in()
+        addr.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
+        addr.sin_family = sa_family_t(AF_INET)
+        addr.sin_addr.s_addr = inet_addr("127.0.0.1")
+        var len = socklen_t(MemoryLayout<sockaddr_in>.size)
+        let ok = withUnsafeMutablePointer(to: &addr) {
+            $0.withMemoryRebound(to: sockaddr.self, capacity: 1) {
+                bind(fd, $0, len) == 0 && listen(fd, 8) == 0 && getsockname(fd, $0, &len) == 0
+            }
+        }
+        listener = fd
+        guard ok else {
+            close(fd)
+            throw URLError(.cannotConnectToHost)
+        }
+        url = URL(string: "http://127.0.0.1:\(UInt16(bigEndian: addr.sin_port))")!
+        Thread.detachNewThread { [self] in
+            while true {
+                let c = accept(fd, nil, nil)
+                if c < 0 { return }
+                lock.lock()
+                open += 1
+                lock.unlock()
+                Thread.detachNewThread { self.serve(c, total: total, declared: declared) }
+            }
+        }
+    }
+
+    deinit { close(listener) }
+
+    private func serve(_ c: Int32, total: Int, declared: Bool) {
+        var on: Int32 = 1
+        setsockopt(c, SOL_SOCKET, SO_NOSIGPIPE, &on, socklen_t(MemoryLayout<Int32>.size))
+        // The whole request: its head, then the body it declares.
+        var request = [UInt8]()
+        var buffer = [UInt8](repeating: 0, count: 65536)
+        while true {
+            let text = String(decoding: request, as: UTF8.self)
+            if let end = text.range(of: "\r\n\r\n") {
+                let length = text[..<end.lowerBound].split(separator: "\r\n")
+                    .first { $0.lowercased().hasPrefix("content-length:") }
+                    .flatMap { Int($0.split(separator: ":")[1].trimmingCharacters(in: .whitespaces)) } ?? 0
+                if request.count >= text[..<end.upperBound].utf8.count + length { break }
+            }
+            let n = read(c, &buffer, buffer.count)
+            if n <= 0 { break }
+            request += buffer[..<n]
+        }
+        let head = "HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\n" + (declared ? "Content-Length: \(total)\r\n" : "")
+            + "Connection: close\r\n\r\n"
+        var ok = write(c, head, head.utf8.count) > 0
+        let chunk = [UInt8](repeating: 0x20, count: 1 << 16)
+        var sent = 0
+        while ok, sent < total {
+            let n = chunk.withUnsafeBytes { write(c, $0.baseAddress, min(chunk.count, total - sent)) }
+            ok = n > 0
+            if ok { sent += n }
+        }
+        close(c)
+        lock.lock()
+        bytes += sent
+        open -= 1
+        served += 1
+        lock.broadcast()
+        lock.unlock()
+    }
+
+    /// The body bytes the server got out, once every connection so far
+    /// has ended (at most 30 s).
+    func sent() -> Int {
+        lock.lock()
+        defer { lock.unlock() }
+        let deadline = Date().addingTimeInterval(30)
+        while open > 0 || served == 0, lock.wait(until: deadline) {}
+        return bytes
     }
 }
 

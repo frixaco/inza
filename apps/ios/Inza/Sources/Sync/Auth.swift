@@ -282,7 +282,7 @@ struct Auth: Sendable {
     func account(server: URL, token: String) async throws -> String {
         var request = URLRequest(url: server.appendingPathComponent("v1/api/me"))
         request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
-        let object = try await json(request, host: server.host ?? "")
+        let object = try await json(request, host: server.host ?? "", limit: AnswerLimit.server)
         guard let account = object["account"] as? String else { throw SignInError.notInzaServer(server.host ?? "") }
         return account
     }
@@ -307,13 +307,15 @@ struct Auth: Sendable {
 
     /// A JSON object from `request`. No answer: `unreachable`; 404 or not
     /// JSON: `notInzaServer`; an OAuth error: `issuer`.
-    private func json(_ request: URLRequest, host: String) async throws -> [String: Any] {
+    /// The answer is read up to `limit` (`AnswerTooLarge`): the issuer's
+    /// metadata and tokens 1 MiB, an API answer 16 MiB.
+    private func json(_ request: URLRequest, host: String, limit: AnswerLimit.Limit = AnswerLimit.issuer) async throws -> [String: Any] {
         var request = request
         request.timeoutInterval = 15
         let data: Data
-        let response: URLResponse
+        let response: URLResponse?
         do {
-            (data, response) = try await session.data(for: request)
+            (data, response) = try await LimitedRead.data(session, request, limit: limit)
         } catch let error as URLError {
             switch error.code {
             case .appTransportSecurityRequiresSecureConnection: throw SignInError.insecureServer
