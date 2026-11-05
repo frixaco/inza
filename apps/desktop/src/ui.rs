@@ -757,6 +757,79 @@ pub fn stats<const N: usize>(items: [Div; N]) -> Div {
     div().flex().gap(px(16.0)).children(items)
 }
 
+/// `.h0`–`.h4`: the heat of a level (0: no reviews).
+pub fn heat(level: u8, p: &Palette) -> Hsla {
+    [p.sunk, p.heat1, p.heat2, p.heat3, p.ink][level.min(4) as usize]
+}
+
+/// `.heatmap`: one column per week, Monday at the top, oldest first. `days`
+/// are the heat levels of the days from `first_day` (a day number, days
+/// since 1970-01-01) to today, the last one. The days of this week after
+/// today show as `.is-future`; today has the orange ring.
+pub fn heatmap(scroll: &ScrollHandle, first_day: i32, days: &[u8], p: &Palette) -> Stateful<Div> {
+    let lead = weekday(first_day);
+    let weeks = heatmap_weeks(first_day, days.len());
+    let cell = || div().size(px(16.0)).rounded(px(4.0));
+    let mut grid = div()
+        .id("heatmap")
+        .debug_selector(|| "heatmap".into())
+        .track_scroll(scroll)
+        .overflow_x_scroll()
+        // Room for today's ring, which the scroll clips.
+        .p(px(4.0))
+        .m(px(-4.0))
+        .flex()
+        .gap(px(4.0));
+    for w in 0..weeks {
+        let mut col = div().flex().flex_col().gap(px(4.0)).flex_none();
+        for i in w * 7..w * 7 + 7 {
+            col = col.child(match i.checked_sub(lead) {
+                None => cell(),
+                Some(d) if d + 1 == days.len() => cell()
+                    .bg(heat(days[d], p))
+                    .shadow(vec![ring(p.orange, 3.0, false), ring(p.bg, 1.5, false)]),
+                Some(d) if d < days.len() => cell().bg(heat(days[d], p)),
+                Some(_) => cell().border_1().border_color(p.line),
+            });
+        }
+        grid = grid.child(col);
+    }
+    // After the last week: the room for today's ring at the end of the
+    // scroll, and the item that [`heatmap_weeks`] scrolls to.
+    grid.child(div().flex_none())
+}
+
+/// The day of the week of a day number: 0 is Monday (1970-01-01 was a
+/// Thursday).
+fn weekday(day: i32) -> usize {
+    (day + 3).rem_euclid(7) as usize
+}
+
+/// The columns of a [`heatmap`] of `n` days from `first_day`: its last
+/// item (index) is the end, after this week.
+pub fn heatmap_weeks(first_day: i32, n: usize) -> usize {
+    (weekday(first_day) + n).div_ceil(7)
+}
+
+/// `.heatmap__legend`: Less, the five levels, More, and `right`.
+pub fn heatmap_legend(right: impl Into<SharedString>, p: &Palette) -> Div {
+    let mut scale = div()
+        .flex()
+        .items_center()
+        .gap(px(4.0))
+        .child(meta("Less", p).pr(px(6.0)));
+    for l in 0..5 {
+        scale = scale.child(div().size(px(11.0)).rounded(px(3.0)).bg(heat(l, p)));
+    }
+    div()
+        .flex()
+        .items_center()
+        .justify_between()
+        .gap(px(12.0))
+        .child(scale.child(meta("More", p).pl(px(6.0))))
+        .child(meta(right, p))
+}
+
 /// `.version`: one side of a side-by-side choice.
 pub fn version(
     id: SharedString,
