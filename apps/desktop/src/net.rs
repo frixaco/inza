@@ -12,7 +12,7 @@
 //!
 //! Every function blocks; the app calls them on its sync thread.
 
-use std::io::{Read, Write};
+use std::io::{self, Read, Write};
 use std::net::TcpListener;
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
@@ -60,12 +60,76 @@ fn http_with(timeout: Duration) -> reqwest::blocking::Client {
         .expect("http client")
 }
 
+/// The most Inza reads of one answer, so a hostile or broken server cannot
+/// fill the memory with an endless body: a sync or API answer (SYNC §8.6:
+/// the server also stops at 16 MiB), a media file (SYNC §10), and the
+/// issuer's metadata and tokens.
+const MAX_SYNC_ANSWER: u64 = inza_core::sync::wire::MAX_DECOMPRESSED_BYTES as u64;
+const MAX_MEDIA_ANSWER: u64 = inza_core::sync::media::MAX_BLOB_BYTES;
+const MAX_ISSUER_ANSWER: u64 = 1 << 20;
+
+/// The end of the message for an answer over its limit.
+const STOPPED: &str = "Inza stopped reading it.";
+
+/// Reads an answer's body, at most `limit` bytes: a longer body (declared
+/// or sent) is an error that names `what` sent it.
+fn read_body(
+    mut r: impl Read,
+    declared: Option<u64>,
+    limit: u64,
+    what: &str,
+) -> io::Result<Vec<u8>> {
+    let too_large = || {
+        io::Error::other(format!(
+            "{what} sent an answer larger than {} MiB. {STOPPED}",
+            limit >> 20
+        ))
+    };
+    if declared.is_some_and(|n| n > limit) {
+        return Err(too_large());
+    }
+    let mut body = Vec::new();
+    r.by_ref().take(limit + 1).read_to_end(&mut body)?;
+    if body.len() as u64 > limit {
+        return Err(too_large());
+    }
+    Ok(body)
+}
+
+/// A body that fails once its end time passed (checked before each read).
+struct Deadline<R>(R, Instant);
+
+impl<R: Read> Read for Deadline<R> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        if Instant::now() > self.1 {
+            return Err(io::Error::new(
+                io::ErrorKind::TimedOut,
+                "the answer took too long",
+            ));
+        }
+        self.0.read(buf)
+    }
+}
+
+/// A JSON answer from the issuer, at most [`MAX_ISSUER_ANSWER`].
+fn issuer_json(r: reqwest::blocking::Response) -> Res<Value> {
+    json_body(r, MAX_ISSUER_ANSWER, "The sign-in server")
+}
+
+fn json_body(r: reqwest::blocking::Response, limit: u64, what: &str) -> Res<Value> {
+    let declared = r.content_length();
+    let body = read_body(Deadline(r, Instant::now() + TIMEOUT), declared, limit, what)
+        .map_err(|e| e.to_string())?;
+    serde_json::from_slice(&body)
+        .map_err(|e| format!("{what} sent an answer that is not JSON: {e}"))
+}
+
 fn get_json(c: &reqwest::blocking::Client, url: &str) -> Res<Value> {
     let r = c.get(url).send().map_err(|e| format!("GET {url}: {e}"))?;
     if !r.status().is_success() {
         return Err(format!("GET {url}: HTTP {}", r.status()));
     }
-    r.json().map_err(|e| format!("GET {url}: {e}"))
+    json_body(r, MAX_ISSUER_ANSWER, url)
 }
 
 fn b64(bytes: &[u8]) -> String {
@@ -136,8 +200,8 @@ pub fn login(
             .json(&json!({"sub": user, "ttl_s": 30 * 24 * 3600}))
             .send()
             .and_then(|r| r.error_for_status())
-            .and_then(|r| r.json())
-            .map_err(|e| format!("dev issuer: {e}"))?;
+            .map_err(|e| format!("dev issuer: {e}"))
+            .and_then(issuer_json)?;
         lock(acct).update(|c| c.set_token(&t, None))?;
     } else {
         let meta = get_json(
@@ -282,8 +346,8 @@ fn pkce(
             ("code_verifier", verifier.as_str()),
         ])
         .send()
-        .and_then(|r| r.json())
-        .map_err(|e| format!("token: {e}"))?;
+        .map_err(|e| format!("token: {e}"))
+        .and_then(issuer_json)?;
     if t.get("access_token").is_none() {
         return Err(format!("sign-in failed: {t}"));
     }
@@ -308,8 +372,8 @@ fn device(
             ("resource", server),
         ])
         .send()
-        .and_then(|r| r.json())
-        .map_err(|e| format!("device authorization: {e}"))?;
+        .map_err(|e| format!("device authorization: {e}"))
+        .and_then(issuer_json)?;
     let device_code = r["device_code"]
         .as_str()
         .ok_or_else(|| format!("device authorization failed: {r}"))?
@@ -344,8 +408,8 @@ fn device(
                 ("client_id", client_id),
             ])
             .send()
-            .and_then(|r| r.json())
-            .map_err(|e| format!("token: {e}"))?;
+            .map_err(|e| format!("token: {e}"))
+            .and_then(issuer_json)?;
         match t["error"].as_str() {
             None => return Ok(t),
             Some("authorization_pending") => {}
@@ -375,7 +439,7 @@ pub fn account_info(acct: &Mutex<Account>) -> Res<Value> {
             r.status()
         ));
     }
-    r.json().map_err(|e| e.to_string())
+    json_body(r, MAX_SYNC_ANSWER, "The server")
 }
 
 /// The access token, refreshed when it expired and a refresh token exists.
@@ -417,7 +481,6 @@ pub fn access_token(acct: &Mutex<Account>) -> Result<String, SyncError> {
             ("client_id", cid.as_str()),
         ])
         .send()
-        .and_then(|r| r.json())
         .map_err(|e| {
             let kind = if e.is_connect() || e.is_timeout() {
                 SyncErrorKind::Offline
@@ -425,7 +488,8 @@ pub fn access_token(acct: &Mutex<Account>) -> Result<String, SyncError> {
                 SyncErrorKind::Failed
             };
             SyncError::new(kind, format!("Token refresh: {e}"))
-        })?;
+        })
+        .and_then(|r| issuer_json(r).map_err(failed))?;
     if t.get("access_token").is_none() {
         return Err(expired());
     }
@@ -488,6 +552,7 @@ impl HttpClient for Client {
             true => e.without_url().to_string(),
             false => e.to_string(),
         };
+        let started = Instant::now();
         let r = b.send().map_err(fail)?;
         let status = r.status().as_u16();
         let content_type = r
@@ -501,24 +566,28 @@ impl HttpClient for Client {
             .get("retry-after")
             .and_then(|v| v.to_str().ok()?.parse::<u64>().ok())
             .map(|s| s.saturating_mul(1000));
-        let body = if absolute {
-            // Each read waits up to the timeout, not the whole body.
-            let mut body = Vec::new();
-            let mut r = r;
-            r.read_to_end(&mut body).map_err(|e| {
-                match e.get_ref().is_some_and(|i| i.is::<reqwest::Error>()) {
-                    true => fail(
-                        *e.into_inner()
-                            .and_then(|i| i.downcast().ok())
-                            .expect("checked"),
-                    ),
-                    false => e.to_string(),
-                }
-            })?;
-            body
-        } else {
-            r.bytes().map_err(fail)?.to_vec()
-        };
+        // Each read waits up to the timeout. A media transfer has no end
+        // time; a server answer must end within the timeout too.
+        let declared = r.content_length();
+        let body = match absolute {
+            true => read_body(r, declared, MAX_MEDIA_ANSWER, "The media store"),
+            false => read_body(
+                Deadline(r, started + self.timeout),
+                declared,
+                MAX_SYNC_ANSWER,
+                "The server",
+            ),
+        }
+        .map_err(
+            |e| match e.get_ref().is_some_and(|i| i.is::<reqwest::Error>()) {
+                true => fail(
+                    *e.into_inner()
+                        .and_then(|i| i.downcast().ok())
+                        .expect("checked"),
+                ),
+                false => e.to_string(),
+            },
+        )?;
         Ok(HttpResponse {
             status,
             content_type,
@@ -621,6 +690,10 @@ pub fn live(acct: &Mutex<Account>) -> Result<crate::live::Live, crate::live::Clo
 fn sync_error(e: inza_core::Error) -> SyncError {
     use inza_core::sync::Error as E;
     match e {
+        // An answer over its size limit: the server was reached.
+        inza_core::Error::Sync(E::Network(m)) if m.ends_with(STOPPED) => {
+            SyncError::new(SyncErrorKind::Failed, m)
+        }
         inza_core::Error::Sync(E::Network(m)) => SyncError::new(
             SyncErrorKind::Offline,
             format!("Cannot reach the server: {m}"),
@@ -682,7 +755,10 @@ mod tests {
 
     /// A client with a 1 s timeout.
     fn client() -> Client {
-        let timeout = Duration::from_secs(1);
+        client_with(Duration::from_secs(1))
+    }
+
+    fn client_with(timeout: Duration) -> Client {
         Client {
             base: String::new(),
             token: String::new(),
@@ -947,5 +1023,123 @@ mod tests {
             .expect("the slow upload");
         assert_eq!(r.status, 200);
         assert!(t0.elapsed() > Duration::from_secs(1), "{:?}", t0.elapsed());
+    }
+
+    /// A server that answers with `total` bytes of JSON whitespace, with
+    /// or without a declared length, and then says how many bytes it got
+    /// out before the client stopped reading.
+    fn large(total: u64, declared: bool) -> (String, std::sync::mpsc::Receiver<u64>) {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let url = server(move |mut r, mut s, len| {
+            let mut req = vec![0; len];
+            r.read_exact(&mut req).unwrap();
+            let len = match declared {
+                true => format!("content-length: {total}\r\n"),
+                false => String::new(),
+            };
+            let _ = write!(
+                s,
+                "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\n{len}connection: close\r\n\r\n"
+            );
+            let chunk = vec![b' '; 1 << 20];
+            let mut sent = 0;
+            while sent < total && s.write_all(&chunk).is_ok() {
+                sent += chunk.len() as u64;
+            }
+            let _ = tx.send(sent);
+        });
+        (url, rx)
+    }
+
+    /// What the server got out: the client stopped near `limit`, plus
+    /// what the sockets buffer.
+    fn sent(rx: std::sync::mpsc::Receiver<u64>, limit: u64) {
+        let sent = rx.recv_timeout(Duration::from_secs(30)).unwrap();
+        assert!(sent < limit + (8 << 20), "{} MiB sent", sent >> 20);
+    }
+
+    /// A sync or API answer is read up to 16 MiB (SYNC §8.6). A larger
+    /// one, sent or declared, fails with a sentence for the learner,
+    /// not as "offline", and Inza stops reading it.
+    #[test]
+    fn a_server_answer_over_16_mib_fails() {
+        let limit = 16 << 20;
+        for declared in [false, true] {
+            let (url, rx) = large(256 << 20, declared);
+            let mut c = client_with(Duration::from_secs(30));
+            c.base = url;
+            let e = c
+                .request(HttpRequest {
+                    method: "POST",
+                    body: vec![1],
+                    ..get("/v1/sync")
+                })
+                .unwrap_err();
+            assert_eq!(
+                e,
+                "The server sent an answer larger than 16 MiB. Inza stopped reading it."
+            );
+            sent(rx, limit);
+            let shown = sync_error(inza_core::Error::Sync(inza_core::sync::Error::Network(
+                e.clone(),
+            )));
+            assert!(matches!(shown.kind, SyncErrorKind::Failed));
+            assert_eq!(shown.message, e);
+        }
+        // `/v1/api/me` too.
+        let (url, rx) = large(256 << 20, false);
+        let r = http().get(&url).send().unwrap();
+        let e = json_body(r, MAX_SYNC_ANSWER, "The server").unwrap_err();
+        assert!(e.contains("larger than 16 MiB"), "{e}");
+        sent(rx, limit);
+
+        // The limit itself is allowed.
+        let body = read_body(&[7u8; 10][..], None, 10, "x").unwrap();
+        assert_eq!(body.len(), 10);
+        assert!(read_body(&[7u8; 11][..], None, 10, "x").is_err());
+        assert!(read_body(&[7u8; 10][..], Some(11), 10, "x").is_err());
+    }
+
+    /// A media file is read up to 100 MiB (SYNC §10).
+    #[test]
+    fn a_media_answer_over_100_mib_fails() {
+        let (url, rx) = large(256 << 20, false);
+        let e = client_with(Duration::from_secs(30))
+            .request(get(&url))
+            .unwrap_err();
+        assert_eq!(
+            e,
+            "The media store sent an answer larger than 100 MiB. Inza stopped reading it."
+        );
+        sent(rx, MAX_MEDIA_ANSWER);
+    }
+
+    /// The issuer's metadata and token answers are read up to 1 MiB.
+    #[test]
+    fn an_issuer_answer_over_1_mib_fails() {
+        let (url, rx) = large(64 << 20, false);
+        let e = get_json(&http(), &url).unwrap_err();
+        assert!(
+            e.ends_with("sent an answer larger than 1 MiB. Inza stopped reading it."),
+            "{e}"
+        );
+        sent(rx, MAX_ISSUER_ANSWER);
+
+        let (url, rx) = large(64 << 20, false);
+        let e = device(
+            &http(),
+            &url,
+            "http://127.0.0.1:1/token",
+            "cid",
+            "http://s",
+            &|_| {},
+            &|| false,
+        )
+        .unwrap_err();
+        assert_eq!(
+            e,
+            "The sign-in server sent an answer larger than 1 MiB. Inza stopped reading it."
+        );
+        sent(rx, MAX_ISSUER_ANSWER);
     }
 }
