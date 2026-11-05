@@ -455,7 +455,16 @@ data class Stats(
     @SerialName("time_today_ms") val timeTodayMs: Long = 0,
     val forecast: List<ForecastDay> = emptyList(),
     val retention: TrueRetention = TrueRetention(),
+    /** One year of days, oldest first, the last one today (the ReviewHeatmap); empty when no card matches. */
+    @SerialName("reviews_per_day") val reviewsPerDay: List<DayReviews> = emptyList(),
+    /** Days in a row with reviews, up to today (or yesterday, before today's first review). */
+    @SerialName("streak_days") val streakDays: Int = 0,
+    @SerialName("total_reviews") val totalReviews: Int = 0,
 )
+
+/** `DayReviews`: [day] counts days since 1970-01-01 at the user's day boundary. */
+@Serializable
+data class DayReviews(val day: Int, val reviews: Int)
 
 @Serializable
 data class ConflictField(

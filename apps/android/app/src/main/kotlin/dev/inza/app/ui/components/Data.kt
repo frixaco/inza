@@ -216,11 +216,11 @@ fun Tabs(items: List<Pair<String, String?>>, selected: Int, onSelect: (Int) -> U
 
 /** `.stat`: a legend above a value. */
 @Composable
-fun Stat(label: String, value: String, modifier: Modifier = Modifier) {
+fun Stat(label: String, value: String, modifier: Modifier = Modifier, color: Color = LocalInzaColors.current.ink) {
     val c = LocalInzaColors.current
     Column(modifier.semantics(mergeDescendants = true) {}, verticalArrangement = Arrangement.spacedBy(2.dp)) {
         T(label, Type.legend, c.ink3, maxLines = 1)
-        T(value, Type.stat, c.ink, maxLines = 1)
+        T(value, Type.stat, color, maxLines = 1)
     }
 }
 

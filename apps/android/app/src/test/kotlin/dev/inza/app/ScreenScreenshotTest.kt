@@ -42,6 +42,7 @@ import dev.inza.app.core.LostChange
 import dev.inza.app.core.LostField
 import dev.inza.app.core.Rejection
 import dev.inza.app.core.ShownCard
+import dev.inza.app.core.DayReviews
 import dev.inza.app.core.Stats
 import dev.inza.app.core.SyncIssues
 import dev.inza.app.core.TargetMode
@@ -164,6 +165,12 @@ private val stats = Stats(
     timeTodayMs = 9 * 60_000 + 30_000,
     forecast = List(30) { ForecastDay(it, learning = if (it < 2) 6 - it * 3 else 0, review = 20 + (it * 7) % 23) },
     retention = TrueRetention(120, 14, 80, 6, 0.913f, 0.896f, 0.93f),
+    // A year to a Saturday: rest days, a slow start, busier weeks, and a 38-day streak.
+    reviewsPerDay = List(365) { i ->
+        DayReviews(20_764 - 364 + i, if (i < 327 && (i * 7 + i / 9) % 5 == 0) 0 else if (i < 120) (i * 13) % 17 else 10 + (i * 37) % 90)
+    },
+    streakDays = 38,
+    totalReviews = 9_812,
 )
 
 private val issues = SyncIssues(
@@ -276,6 +283,8 @@ class TabletScreenScreenshotTest {
     @Test fun homeAndStudy() = capture(compose, "tablet_home_study") {
         TwoPane(420.dp, list = { Home(selected = "example/kaishi") }, detail = { Study(card(Side.Back), wide = true) })
     }
+
+    @Test fun stats() = capture(compose, "tablet_stats") { StatsContent(stats, 30) {} }
 
     @Test fun homeNoDeck() = capture(compose, "tablet_home_empty_pane") {
         TwoPane(420.dp, list = { Home() }, detail = { EmptyState("Choose a deck", "Its cards show here, one at a time.") })
