@@ -233,7 +233,7 @@ private fun FailedContent(error: UserError, onBack: () -> Unit) {
 fun ImportPreviewContent(preview: ImportPreview, choices: ImportChoices, onChoices: (ChoiceChange) -> Unit, onApply: () -> Unit) {
     val c = LocalInzaColors.current
     val target = preview.target
-    LazyColumn(Modifier.fillMaxSize()) {
+    LazyColumn(Modifier.fillMaxSize().testTag("import-list")) {
         item {
             Centered {
                 Spacer(Modifier.height(8.dp))
@@ -243,6 +243,7 @@ fun ImportPreviewContent(preview: ImportPreview, choices: ImportChoices, onChoic
                 SummarySection(preview)
             }
         }
+        deckConflictSection(preview.deckConflicts, onChoices)
         conflictSection(preview.conflicted, choices, onChoices)
         typeChangeSection(preview.updated.filter { it.typeChange != null }, onChoices)
         renameSection(preview, choices, onChoices)
@@ -253,7 +254,7 @@ fun ImportPreviewContent(preview: ImportPreview, choices: ImportChoices, onChoic
             item {
                 Centered {
                     SectionHeading("Kept as they are", "Merging the package into these notes would break the deck format, so your version stays.")
-                    T(invalid.joinToString(", ") { it.noteId }, Type.mono, c.ink2)
+                    T(invalid.take(MAX_ROWS).joinToString(", ") { it.noteId } + more(invalid.size), Type.mono, c.ink2)
                 }
             }
         }
@@ -298,7 +299,15 @@ private fun TargetSection(preview: ImportPreview, choices: ImportChoices, onChoi
 private fun SummarySection(preview: ImportPreview) {
     SectionHeading("What changes")
     Panel {
-        Fact("Notes", counted(preview.added.size to "added", preview.changed.size to "updated", preview.unchanged.size to "unchanged", preview.missing.size to "missing from the package"))
+        // A restored note (archived or deleted before) is in `updated` with `restored`.
+        val restored = preview.updated.count { it.restored }
+        Fact(
+            "Notes",
+            counted(
+                preview.added.size to "added", preview.changed.size - restored to "updated", restored to "restored",
+                preview.unchanged.size to "unchanged", preview.missing.size to "missing from the package",
+            ),
+        )
         Divider()
         val cards = preview.cards
         Fact("Cards", counted(cards.new.size to "new", cards.kept.size to "kept", cards.restored.size to "restored", cards.archived.size to "archived", cards.deleted.size to "deleted"))
@@ -317,6 +326,17 @@ private fun SummarySection(preview: ImportPreview) {
         if (preview.deckFields.isNotEmpty()) {
             Divider()
             Fact("Deck details", "From the package: " + preview.deckFields.joinToString(", "))
+        }
+    }
+}
+
+/** Deck details that the learner and the package both changed: a choice each, side by side. */
+private fun LazyListScope.deckConflictSection(conflicts: List<FieldConflict>, onChoices: (ChoiceChange) -> Unit) {
+    if (conflicts.isEmpty()) return
+    item { Centered { SectionHeading("Your deck details and the package differ", "Your version stays unless you pick the package's.") } }
+    items(conflicts, key = { "deck-conflict:${it.field}" }) { conflict ->
+        Centered(Modifier.padding(top = 8.dp)) {
+            ConflictChoice(conflict) { pick -> onChoices { copy(deckConflicts = deckConflicts + (conflict.field to pick)) } }
         }
     }
 }
@@ -362,6 +382,9 @@ private fun ConflictChoice(conflict: FieldConflict, onPick: (Pick) -> Unit) {
         Version("Your version", contentText(conflict.learner), conflict.chosen == Pick.Learner, Modifier.weight(1f)) { onPick(Pick.Learner) }
         Version("Package version", contentText(conflict.`package`), conflict.chosen == Pick.Package, Modifier.weight(1f)) { onPick(Pick.Package) }
     }
+    if (conflict.base != kotlinx.serialization.json.JsonNull) {
+        T("Last import: ${contentText(conflict.base)}", Type.small, LocalInzaColors.current.ink3, Modifier.padding(top = 6.dp), maxLines = 4)
+    }
 }
 
 /** The new type's cards for each old card: a mapped card keeps its schedule and history (DECK_DESIGN §11). */
@@ -369,12 +392,14 @@ private fun LazyListScope.typeChangeSection(notes: List<NoteUpdate>, onChoices: 
     if (notes.isEmpty()) return
     item {
         Centered {
-            val c = LocalInzaColors.current
             SectionHeading("Note types change", "A mapped card keeps its schedule and history; an answered card with no new card is archived.")
-            Panel {
-                notes.forEachIndexed { i, note ->
-                    val change = note.typeChange ?: return@forEachIndexed
-                    if (i > 0) Divider()
+        }
+    }
+    items(notes, key = { "type:${it.noteId}" }) { note ->
+        Centered {
+            val c = LocalInzaColors.current
+            run {
+                    val change = note.typeChange ?: return@run
                     Column(Modifier.padding(vertical = 8.dp)) {
                         Row(Modifier.padding(top = 4.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             T(note.noteId, Type.mono, c.ink, Modifier.weight(1f, fill = false))
@@ -391,8 +416,8 @@ private fun LazyListScope.typeChangeSection(notes: List<NoteUpdate>, onChoices: 
                             }
                         }
                     }
-                }
             }
+            Divider()
         }
     }
 }
@@ -402,15 +427,20 @@ private fun LazyListScope.renameSection(preview: ImportPreview, choices: ImportC
     item {
         Centered {
             SectionHeading("Possible renames", "A note left the package and a similar one came in. As a rename, the new note keeps the old one's progress.")
-            Panel {
-                preview.renames.forEachIndexed { i, r ->
-                    if (i > 0) Divider()
-                    SettingRow("${r.oldNote} → ${r.newNote}", if (r.accepted) "Same note, renamed" else "Two different notes") {
-                        Switch(r.accepted, { on ->
-                            onChoices { copy(rejectedRenames = if (on) rejectedRenames - r.newNote else rejectedRenames + r.newNote) }
-                        }, "Treat ${r.oldNote} → ${r.newNote} as a rename")
-                    }
+            if (preview.renames.size > 1) {
+                ButtonRow {
+                    Btn("All renames", { onChoices { copy(rejectedRenames = emptySet()) } }, size = BtnSize.Sm)
+                    Btn("None", { onChoices { copy(rejectedRenames = preview.renames.map { it.newNote }.toSet()) } }, size = BtnSize.Sm)
                 }
+            }
+        }
+    }
+    items(preview.renames, key = { "rename:${it.newNote}" }) { r ->
+        Centered {
+            SettingRow("${r.oldNote} → ${r.newNote}", if (r.accepted) "Same note, renamed" else "Two different notes") {
+                Switch(r.accepted, { on ->
+                    onChoices { copy(rejectedRenames = if (on) rejectedRenames - r.newNote else rejectedRenames + r.newNote) }
+                }, "Treat ${r.oldNote} → ${r.newNote} as a rename")
             }
         }
     }
@@ -444,7 +474,15 @@ private fun LazyListScope.missingSection(preview: ImportPreview, choices: Import
 private fun LazyListScope.deletedSection(deleted: List<String>, choices: ImportChoices, onChoices: (ChoiceChange) -> Unit) {
     if (deleted.isEmpty()) return
     item {
-        Centered { SectionHeading("Notes you deleted", "The package has them again. They stay deleted unless you restore them.") }
+        Centered {
+            SectionHeading("Notes you deleted", "The package has them again. They stay deleted unless you restore them.")
+            if (deleted.size > 1) {
+                ButtonRow {
+                    Btn("Restore all", { onChoices { copy(restoreDeleted = deleted.toSet()) } }, size = BtnSize.Sm)
+                    Btn("Restore none", { onChoices { copy(restoreDeleted = emptySet()) } }, size = BtnSize.Sm)
+                }
+            }
+        }
     }
     items(deleted, key = { "deleted:$it" }) { id ->
         Centered {
@@ -489,6 +527,12 @@ fun Version(
         content?.invoke()
     }
 }
+
+/** The most note IDs a line of the preview names. */
+private const val MAX_ROWS = 50
+
+/** ` and 12 more` when [total] passes [MAX_ROWS]. */
+private fun more(total: Int): String = if (total > MAX_ROWS) " and ${number(total - MAX_ROWS)} more" else ""
 
 /** `6 added · 1 updated`, leaving out zeros; `No changes` when all are zero. */
 private fun counted(vararg parts: Pair<Int, String>): String =

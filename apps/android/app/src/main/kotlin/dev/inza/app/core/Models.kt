@@ -220,6 +220,8 @@ enum class Pick {
 data class FieldConflict(
     /** `prompt`, `masks/acl`, … or `*` for the whole note. */
     val field: String,
+    /** The version of the last import (null: unknown or absent). */
+    val base: JsonElement = JsonNull,
     val learner: JsonElement = JsonNull,
     val `package`: JsonElement = JsonNull,
     val chosen: Pick = Pick.Learner,
@@ -302,6 +304,8 @@ data class ImportPreview(
     val cards: CardChanges = CardChanges(),
     val assets: AssetChanges = AssetChanges(),
     @SerialName("deck_fields") val deckFields: List<String> = emptyList(),
+    /** Deck details (`title`, `description`, …) that the learner and the package both changed. */
+    @SerialName("deck_conflicts") val deckConflicts: List<FieldConflict> = emptyList(),
 ) {
     /** Notes whose import asks the learner to pick a version. */
     val conflicted: List<NoteUpdate> get() = (updated + learnerCreated).filter { it.conflicts.isNotEmpty() }
@@ -330,6 +334,8 @@ data class ImportChoices(
     @SerialName("note_conflicts") val noteConflicts: Map<String, Pick> = emptyMap(),
     /** A pick for every conflict at once. */
     @SerialName("all_conflicts") val allConflicts: Pick? = null,
+    /** Deck detail → pick. */
+    @SerialName("deck_conflicts") val deckConflicts: Map<String, Pick> = emptyMap(),
     val missing: Map<String, MissingChoice> = emptyMap(),
     @SerialName("all_missing") val allMissing: MissingChoice? = null,
     /** Added note IDs whose possible rename the learner rejects. */
@@ -347,8 +353,8 @@ data class ImportChoices(
     /** One pick for every conflict of [note]; it replaces the note's picks per field. */
     fun pickNote(note: String, pick: Pick) = copy(conflicts = conflicts - note, noteConflicts = noteConflicts + (note to pick))
 
-    /** One pick for every conflict; it replaces every other pick. */
-    fun pickAll(pick: Pick) = copy(conflicts = emptyMap(), noteConflicts = emptyMap(), allConflicts = pick)
+    /** One pick for every conflict, the deck's too; it replaces every other pick. */
+    fun pickAll(pick: Pick) = copy(conflicts = emptyMap(), noteConflicts = emptyMap(), deckConflicts = emptyMap(), allConflicts = pick)
 
     fun missingAll(choice: MissingChoice) = copy(missing = emptyMap(), allMissing = choice)
 

@@ -139,7 +139,7 @@ private val preview = ImportPreview(
         NoteUpdate(
             "kaishi-0002-私",
             packageFields = listOf("prompt"),
-            conflicts = listOf(FieldConflict("answer", JsonPrimitive("I (polite)"), JsonPrimitive("I (polite, general)"), Pick.Learner)),
+            conflicts = listOf(FieldConflict("answer", base = JsonPrimitive("I"), learner = JsonPrimitive("I (polite)"), `package` = JsonPrimitive("I (polite, general)"), chosen = Pick.Learner)),
         ),
     ),
     unchanged = List(240) { "n$it" },
