@@ -1,6 +1,6 @@
 import { expect, test } from 'bun:test'
 import { nextClozeId } from './cloze'
-import { dayDate, fmtSecs } from './format'
+import { dayDate, fmtSecs, heatLevels } from './format'
 
 test('nextClozeId continues after the highest number, never fills gaps', () => {
   expect(nextClozeId(['no cloze'])).toBe('c1')
@@ -26,4 +26,12 @@ test('dayDate is the calendar date of a day number, in no time zone', () => {
   expect(dayDate(20761, new Date(2026, 9, 29))).toBe('Nov 4')
   expect(dayDate(0, new Date(2026, 9, 29))).toBe('Jan 1, 1970')
   expect(dayDate(20819, new Date(2026, 9, 29))).toBe('Jan 1, 2027')
+})
+
+test('heatLevels: quartiles of the days with reviews, the busiest day 4', () => {
+  expect(heatLevels([0, 8, 1, 7, 2, 6, 3, 5, 4, 0])).toEqual([0, 4, 1, 4, 1, 3, 2, 3, 2, 0])
+  // One day with reviews, or many of the same count, is the busiest.
+  expect(heatLevels([0, 0, 3])).toEqual([0, 0, 4])
+  expect(heatLevels([5, 0, 5])).toEqual([4, 0, 4])
+  expect(heatLevels([0, 0])).toEqual([0, 0])
 })

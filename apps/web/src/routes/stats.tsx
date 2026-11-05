@@ -1,8 +1,9 @@
 import { createFileRoute, useNavigate } from '@tanstack/react-router'
+import { useEffect, useRef } from 'react'
 import { core } from '../core/client'
 import { useCore } from '../core/hooks'
 import type { DeckView, Stats } from '../core/types'
-import { fmtInt } from '../lib/format'
+import { dayDate, fmtInt, heatLevels } from '../lib/format'
 import { ErrorNotice } from '../components/Notice'
 
 export const Route = createFileRoute('/stats')({
@@ -25,6 +26,44 @@ function Stat({ label, value, cls }: { label: string; value: string; cls?: strin
       <span className="legend">{label}</span>
       <span className={`stat__value ${cls ?? ''}`}>{value}</span>
     </div>
+  )
+}
+
+/** The ReviewHeatmap (design system B.9): one column per week, Monday at
+ *  the top, oldest first; today has the orange ring, the rest of this week
+ *  is outlined. Opens scrolled to today. */
+function ReviewHeatmap({ days }: { days: { day: number; reviews: number }[] }) {
+  const box = useRef<HTMLDivElement>(null)
+  useEffect(() => {
+    if (box.current) box.current.scrollLeft = box.current.scrollWidth
+  }, [days])
+  if (!days.length) return null
+  const levels = heatLevels(days.map((d) => d.reviews))
+  // Day 0 (1970-01-01) was a Thursday: row 3 with Monday as row 0.
+  const row = (day: number) => (((day + 3) % 7) + 7) % 7
+  const first = row(days[0].day)
+  const rest = 6 - row(days[days.length - 1].day)
+  const weeks = Math.ceil((first + days.length + rest) / 7)
+  return (
+    <>
+      <div className="heatmap" ref={box}>
+        <div className="heatmap__grid" role="img" aria-label={`Reviews per day, last ${weeks} weeks`}>
+          {days.map((d, i) => (
+            <i
+              key={d.day}
+              className={`h${levels[i]}${i === days.length - 1 ? ' is-today' : ''}`}
+              style={i === 0 ? { gridRowStart: first + 1 } : undefined}
+              title={`${dayDate(d.day)}: ${fmtInt(d.reviews)} ${d.reviews === 1 ? 'review' : 'reviews'}`}
+            />
+          ))}
+          {Array.from({ length: rest }, (_, i) => <i key={`f${i}`} className="is-future" />)}
+        </div>
+      </div>
+      <div className="heatmap__legend">
+        <span className="heatmap__scale"><span>Less</span><i className="h0" /><i className="h1" /><i className="h2" /><i className="h3" /><i className="h4" /><span>More</span></span>
+        <span>{weeks} weeks</span>
+      </div>
+    </>
   )
 }
 
@@ -52,6 +91,16 @@ function StatsPage() {
       {st.error ? <ErrorNotice error={st.error} /> : null}
       {s && r ? (
         <>
+          <section className="section">
+            <div className="section__head"><span className="legend legend--ink">Reviews</span><span className="legend">one year</span></div>
+            <div className="stats">
+              <Stat label="Today" value={fmtInt(s.reviews_today)} />
+              <Stat label="Streak" value={`${fmtInt(s.streak_days)} d`} />
+              <Stat label="Retention" value={pct(r.retention)} cls={r.retention != null ? 'c-good' : 'c-zero'} />
+              <Stat label="Reviews" value={fmtInt(s.total_reviews)} />
+            </div>
+            <ReviewHeatmap days={s.reviews_per_day} />
+          </section>
           <section className="section">
             <div className="section__head"><span className="legend legend--ink">Today</span></div>
             <div className="stats">

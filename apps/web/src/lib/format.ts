@@ -83,3 +83,11 @@ export function dayDate(day: number, now = new Date()): string {
   const sameYear = d.getUTCFullYear() === now.getFullYear()
   return d.toLocaleDateString('en-US', { timeZone: 'UTC', month: 'short', day: 'numeric', ...(sameYear ? {} : { year: 'numeric' }) })
 }
+
+/** The heat class of each day (design system A.3): 0 without reviews,
+ *  else the quartile (1–4) of the learner's own days with reviews that the
+ *  day's count reaches: the busiest days are 4. */
+export function heatLevels(counts: number[]): number[] {
+  const busy = counts.filter((n) => n > 0)
+  return counts.map((n) => (n === 0 ? 0 : Math.ceil((4 * busy.filter((x) => x <= n).length) / busy.length)))
+}
