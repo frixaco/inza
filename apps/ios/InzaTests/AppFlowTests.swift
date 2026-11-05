@@ -37,6 +37,36 @@ final class AppFlowTests: XCTestCase {
         return id
     }
 
+    // MARK: Stats
+
+    /// The ReviewHeatmap (B.9): the core's year of days, the streak and
+    /// all reviews; heat by the quartile of the learner's own days with
+    /// reviews (as on web, not a share of the busiest day); the grid opens
+    /// scrolled to today.
+    func testReviewHeatmapOpensAtToday() async throws {
+        let deck = "example/kaishi"
+        let card = try await core.queue(decks: [deck]).main[0].cardId
+        _ = try await core.answer(card: card, grade: 3, durationMs: 1000, decks: [deck])
+        let s = try await core.stats(decks: [], days: 30)
+        XCTAssertEqual(s.reviewsPerDay.count, 365)
+        XCTAssertEqual(s.reviewsPerDay.last?.reviews, 1)
+        XCTAssertEqual([s.streakDays, s.totalReviews], [1, 1])
+
+        XCTAssertEqual(ReviewHeatmapView.levels([0, 1, 2, 2, 5, 9, 0, 3]), [0, 1, 2, 2, 4, 4, 0, 3])
+        XCTAssertEqual(ReviewHeatmapView.weekday(0), 3, "1970-01-01 was a Thursday")
+
+        let map = ReviewHeatmapView(days: s.reviewsPerDay)
+        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
+        let box = map.framed
+        box.frame = CGRect(x: 16, y: 100, width: 358, height: 200)
+        window.addSubview(box)
+        window.isHidden = false
+        defer { window.isHidden = true }
+        box.layoutIfNeeded()
+        XCTAssertGreaterThan(map.contentSize.width, map.bounds.width, "a year is wider than a phone")
+        XCTAssertEqual(map.contentOffset.x, map.contentSize.width - map.bounds.width, "opens at today")
+    }
+
     // MARK: Browse
 
     /// Browse has a row for every match and reads them a page at a time:
