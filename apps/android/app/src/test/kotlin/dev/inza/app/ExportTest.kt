@@ -1,5 +1,6 @@
 package dev.inza.app
 
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -32,5 +33,25 @@ class ExportTest {
         val whole = ByteArrayOutputStream()
         writeWhole(file, { whole }) { error("a whole write deletes nothing") }
         assertTrue(bytes.contentEquals(whole.toByteArray()))
+    }
+
+    /**
+     * The system's save dialog gets the deck title as the file name. No
+     * document bounds a title: 300 letters (or 100 kanji, 300 bytes) went
+     * over the 255-byte file name limit and the export failed, and `/` or
+     * `:` went into the name. The name is now at most 200 bytes of the
+     * title, without characters that file systems refuse.
+     */
+    @Test
+    fun theFileNameIsAShortSafePartOfTheTitle() {
+        for (title in listOf("a".repeat(300), "漢".repeat(100), "😀".repeat(100))) {
+            val name = exportFileName(title)
+            assertTrue(name, name.endsWith(".zip") && name.toByteArray().size <= 204)
+            assertTrue(name, title.startsWith(name.removeSuffix(".zip")))
+        }
+        assertEquals("a-b-c.zip", exportFileName("a/b:c"))
+        assertEquals("x.zip", exportFileName("../x"))
+        assertEquals("Kaishi 1.5k.zip", exportFileName("Kaishi 1.5k"))
+        assertEquals("deck.zip", exportFileName("\u0000/."))
     }
 }

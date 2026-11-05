@@ -136,7 +136,7 @@ class MainActivity : ComponentActivity(), Host {
 
     override fun exportPackage(deckId: String, title: String, personal: Boolean) {
         pendingExport = arrayOf(deckId, title, personal.toString())
-        createDocument.launch("$title.zip")
+        createDocument.launch(exportFileName(title))
     }
 
     /** Writes the deck's package to [uri]; it finishes when the activity goes away. */
@@ -183,6 +183,28 @@ internal fun writeWhole(file: File, open: () -> OutputStream, delete: () -> Unit
         runCatching(delete)
         throw e
     }
+}
+
+/**
+ * The file name the save dialog suggests for a deck: its title without
+ * characters that file systems refuse (`/ \\ : * ? " < > |`, control
+ * characters) or leading dots, at most 200 UTF-8 bytes. No document bounds
+ * a title, and a name over 255 bytes failed the export.
+ */
+internal fun exportFileName(title: String): String {
+    val safe = title.map { if (it in "/\\:*?\"<>|" || it.isISOControl()) '-' else it }.joinToString("").trim().trimStart('.', '-').trimEnd('.', '-', ' ')
+    val name = StringBuilder()
+    var bytes = 0
+    var i = 0
+    while (i < safe.length) {
+        val cp = safe.codePointAt(i)
+        val len = String(Character.toChars(cp)).toByteArray().size
+        if (bytes + len > 200) break
+        name.appendCodePoint(cp)
+        bytes += len
+        i += Character.charCount(cp)
+    }
+    return "${name.toString().trimEnd('.', '-', ' ').ifEmpty { "deck" }}.zip"
 }
 
 private const val ROUTES = "routes"
