@@ -25,10 +25,13 @@ item is done or found. It is not a log: remove items that are done.
 ## Open: core
 
 - Cold study index with the queue table (`core_queue`): 22 ms at 30 000
-  notes on a laptop (41 ms before). Not measured again on the Android
-  emulator (about 1 s before). The triggers cost an import of a new deck
-  about 10% (1.55 → 1.71 s at 30 000 notes), and an answer on web writes
-  9 pages instead of 8.
+  notes on a laptop (41 ms before). On the iOS simulator at 20 000 notes,
+  on a new connection: the first card with its counts (`study_next`)
+  14 ms and the deck counts 14 ms with the release core, 60–77 ms with
+  the dev core the tests use; the open itself is under 1 ms. Not
+  measured again on the Android emulator (about 1 s before). The
+  triggers cost an import of a new deck about 10% (1.55 → 1.71 s at
+  30 000 notes), and an answer on web writes 9 pages instead of 8.
 
 ## Open: server
 
@@ -96,11 +99,12 @@ item is done or found. It is not a log: remove items that are done.
   in the OS keychain; no document names a keychain. As in the CLI, an
   `http://` server gets the token unencrypted.
 - iOS: a real suspension cannot be tested on the simulator. Performance
-  baselines exist only for one Mac and simulator.
-- iOS: an HTTP answer (the server, the object store, the issuer) is read
-  whole into memory, with no size limit; a hostile server can send an
-  endless body. Desktop caps each read (16 MiB sync and API, 100 MiB
-  media, 1 MiB issuer, apps/desktop/src/net.rs).
+  baselines exist only for one Mac and simulator; the cold study load
+  test (`testColdStudyLoad`) has none yet.
+- iOS test script: once in pass 11 the full-disk image (12 MB) stayed
+  attached after a run, and the next run's `hdiutil create -ov` then
+  hung until the image was detached by hand (`hdiutil detach -force`).
+  The cause is not known.
 - iOS: long lists show their first rows (import preview 50 per list,
   conflicts 50, archive 50 notes per deck, import problems 100). The
   archive has no Restore all: a note past the first 50 shows only after
@@ -117,7 +121,8 @@ item is done or found. It is not a log: remove items that are done.
   change does not move focus to the new page, so a screen reader does not
   announce it.
 - Android: an HTTP answer (the server, the object store, the issuer) is
-  read whole into memory, with no size limit, as on iOS.
+  read whole into memory, with no size limit. Desktop, the CLI and iOS
+  cap each read (16 MiB sync and API, 100 MiB media, 1 MiB issuer).
 - Web: the session (with the refresh token) is in `localStorage`, which
   any script of the origin can read; the Content Security Policy is the
   guard. The issuer metadata's `issuer` is not compared with the
@@ -127,9 +132,20 @@ item is done or found. It is not a log: remove items that are done.
 - The wasm `InzaStore.sync(request)` (blocking, for synchronous XHR) has
   no user: the web worker runs the stepped sync (`syncJob`). It can go
   from crates/wasm.
-- iOS and Android do not show the ReviewHeatmap (design system B.9); web
-  and desktop do. The core gives it in `stats`: `reviews_per_day` (one
+- Android does not show the ReviewHeatmap (design system B.9); web,
+  desktop and iOS do. The core gives it in `stats`: `reviews_per_day` (one
   year to today), `streak_days`, and `total_reviews`.
+- ReviewHeatmap heat differs on desktop: web, the CLI and iOS take the
+  quartile of the learner's own days with reviews; desktop takes a
+  quarter of the busiest day (apps/desktop/src/screens/stats.rs
+  `heat_levels`), so a day with 2 reviews among days of 1, 2, 3, 5 and 9
+  is level 2 on web and 1 on desktop.
+- iOS keeps the blocking `sync` (not `sync_job`): it runs on the
+  transfer connection's own queue, so no screen waits for it, and the
+  core holds no transaction across a request. On that queue an
+  on-demand image (`fetch_media`) and a live message wait for a running
+  sync, mostly for its media part, which the stepped sync does not
+  cover.
 - Not run on `main` after the last merges: the iOS and Android suites and
   the web perf project (they passed in each branch).
 
