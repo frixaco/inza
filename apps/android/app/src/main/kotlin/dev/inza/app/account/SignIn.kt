@@ -9,10 +9,11 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
-import kotlinx.serialization.SerializationException
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.doubleOrNull
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
@@ -27,12 +28,11 @@ import java.io.IOException
 import java.security.MessageDigest
 import java.security.SecureRandom
 
-/** An OAuth token response. */
-@Serializable
+/** An OAuth token response; [expiresInSecs] is the issuer's `expires_in`, kept to 0 s … 1 day. */
 data class Tokens(
-    @SerialName("access_token") val accessToken: String,
-    @SerialName("expires_in") val expiresInSecs: Long? = null,
-    @SerialName("refresh_token") val refreshToken: String? = null,
+    val accessToken: String,
+    val expiresInSecs: Long? = null,
+    val refreshToken: String? = null,
 )
 
 class SignInException(message: String) : IOException(message)
@@ -101,8 +101,12 @@ class SignIn(private val account: Account, private val http: OkHttpClient, priva
         }
         val meta = runCatching { getJson("$issuer/.well-known/oauth-authorization-server") }
             .getOrElse { getJson("$issuer/.well-known/openid-configuration") }
-        val authorize = meta.string("authorization_endpoint") ?: throw SignInException("$issuer offers no browser sign-in.")
-        val tokenEndpoint = meta.string("token_endpoint") ?: throw SignInException("$issuer names no token endpoint.")
+        // RFC 8414 §3.3: the metadata names the issuer it came from, else its pages are not this issuer's.
+        val named = meta.string("issuer")?.trimEnd('/')
+        if (named != issuer) throw SignInException("$issuer sent the sign-in details of ${named ?: "no issuer"}.")
+        // The browser opens the page: an `intent:` or `file:` URL would open an app or a file instead.
+        val authorize = meta.string("authorization_endpoint")?.takeIf(::isWebUrl) ?: throw SignInException("$issuer offers no browser sign-in.")
+        val tokenEndpoint = meta.string("token_endpoint")?.takeIf(::isWebUrl) ?: throw SignInException("$issuer names no token endpoint.")
         val verifier = randomToken(32)
         val state = randomToken(16)
         account.pendingSignIn = AppJson.encodeToString(Pending.serializer(), Pending(verifier, state, tokenEndpoint, server))
@@ -126,11 +130,12 @@ class SignIn(private val account: Account, private val http: OkHttpClient, priva
     suspend fun complete(redirect: Uri): String = withContext(Dispatchers.IO) {
         val pending = account.pendingSignIn?.let { AppJson.decodeFromString(Pending.serializer(), it) }
             ?: throw SignInException("This sign-in was not started on this device. Try again.")
+        // Any app or page can open the redirect: only the answer with this sign-in's state counts (RFC 6749 §10.12).
+        if (redirect.getQueryParameter("state") != pending.state) throw SignInException("The sign-in did not match. Try again.")
         account.pendingSignIn = null
         redirect.getQueryParameter("error")?.let {
             throw SignInException("Sign-in failed: ${redirect.getQueryParameter("error_description") ?: it}")
         }
-        if (redirect.getQueryParameter("state") != pending.state) throw SignInException("The sign-in did not match. Try again.")
         if (pending.server != account.serverUrl) throw SignInException("The server changed during sign-in. Try again.")
         val code = redirect.getQueryParameter("code") ?: throw SignInException("The sign-in returned no code.")
         val form = FormBody.Builder()
@@ -205,12 +210,25 @@ class SignIn(private val account: Account, private val http: OkHttpClient, priva
         runCatching { AppJson.parseToJsonElement(text).jsonObject }.getOrElse { throw SignInException("The server sent an unexpected reply.") }
     }
 
-    /** A token response; a reply without a token is a failed sign-in, not a crash. */
-    private fun tokens(reply: JsonObject): Tokens = try {
-        AppJson.decodeFromJsonElement(Tokens.serializer(), reply)
-    } catch (e: SerializationException) {
-        throw SignInException("The sign-in returned no token.")
+    /**
+     * A token response; a reply without a token is a failed sign-in, not a
+     * crash. `expires_in` is the issuer's word, kept to 0 s … 1 day: a
+     * fraction or a huge number is still a token, and one that is not a
+     * number gives no expiry.
+     */
+    private fun tokens(reply: JsonObject): Tokens {
+        val access = (reply["access_token"] as? JsonPrimitive)?.takeIf { it.isString }?.content?.takeIf { it.isNotEmpty() }
+            ?: throw SignInException("The sign-in returned no token.")
+        val expires = (reply["expires_in"] as? JsonPrimitive)?.takeIf { !it.isString }?.doubleOrNull
+            ?.let { if (it.isNaN()) null else it.coerceIn(0.0, MAX_TOKEN_SECS.toDouble()) }
+        return Tokens(
+            accessToken = access,
+            expiresInSecs = expires?.toLong(),
+            refreshToken = (reply["refresh_token"] as? JsonPrimitive)?.takeIf { it.isString }?.content,
+        )
     }
+
+    private fun isWebUrl(url: String): Boolean = Uri.parse(url).let { it.scheme in setOf("https", "http") && !it.host.isNullOrEmpty() }
 
     private fun JsonObject.string(key: String): String? = this[key]?.jsonPrimitive?.contentOrNull
 
@@ -220,6 +238,9 @@ class SignIn(private val account: Account, private val http: OkHttpClient, priva
 
     companion object {
         const val REDIRECT_URI = "dev.inza.app://oauth/callback"
+
+        /** The longest an access token is used before it is renewed. */
+        private const val MAX_TOKEN_SECS = 86_400L
 
         /** Development tokens last 30 days, as the desktop app asks. */
         private const val DEV_TOKEN_SECS = 30L * 24 * 3600

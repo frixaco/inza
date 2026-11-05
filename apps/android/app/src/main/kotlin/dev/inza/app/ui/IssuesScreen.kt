@@ -19,11 +19,14 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
 import dev.inza.app.core.Conflict
 import dev.inza.app.core.ConflictField
 import dev.inza.app.core.ConflictKind
 import dev.inza.app.core.FieldChoice
+import dev.inza.app.core.LostChange
+import dev.inza.app.core.Rejection
 import dev.inza.app.core.SyncIssues
 import dev.inza.app.core.UserError
 import dev.inza.app.core.toUserError
@@ -32,7 +35,6 @@ import dev.inza.app.ui.components.Btn
 import dev.inza.app.ui.components.BtnSize
 import dev.inza.app.ui.components.ButtonRow
 import dev.inza.app.ui.components.Centered
-import dev.inza.app.ui.components.Divider
 import dev.inza.app.ui.components.EmptyState
 import dev.inza.app.ui.components.ErrorText
 import dev.inza.app.ui.components.Panel
@@ -77,7 +79,9 @@ fun IssuesScreen(ctx: ScreenContext) {
 @Composable
 fun IssuesContent(issues: SyncIssues, resolve: suspend (Conflict, Map<Int, FieldChoice>, Boolean) -> Unit) {
     val c = LocalInzaColors.current
-    LazyColumn(Modifier.fillMaxSize()) {
+    // One entry per reason, in the order of their first change: an import group is hundreds of events.
+    val reasons = remember(issues.rejected) { issues.rejected.groupBy { it.reason }.toList() }
+    LazyColumn(Modifier.fillMaxSize().testTag("issues-list")) {
         item {
             Centered {
                 Spacer(Modifier.height(8.dp))
@@ -92,25 +96,52 @@ fun IssuesContent(issues: SyncIssues, resolve: suspend (Conflict, Map<Int, Field
         items(issues.conflicts, key = { it.id }) { conflict ->
             Centered(Modifier.padding(top = 16.dp)) { ConflictCard(conflict, resolve) }
         }
-        if (issues.rejected.isNotEmpty()) {
+        if (reasons.isNotEmpty()) {
             item {
                 Centered {
                     SectionHeading("Rejected changes", "The server kept its value: these changes broke a rule, so they were not applied anywhere.")
-                    Panel {
-                        issues.rejected.forEachIndexed { i, r ->
-                            if (i > 0) Divider()
-                            Row(Modifier.padding(vertical = 12.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                                T(r.reason.ifBlank { "The server gave no reason." }, Type.body, c.ink, Modifier.weight(1f))
-                                T("#${r.seq}", Type.mono, c.ink3)
-                            }
-                        }
-                    }
                 }
+            }
+            items(reasons, key = { "rejected:${it.first}" }) { (reason, group) ->
+                Centered(Modifier.padding(top = 8.dp)) { Panel { RejectedGroup(reason, group) } }
             }
         }
         item { Spacer(Modifier.height(48.dp)) }
     }
 }
+
+/**
+ * The changes rejected for one reason, and what this device's changes held
+ * (SYNC §9.5): the server kept its value, so this is the only copy. At most
+ * [MAX_LOST] of them show; cards follow their notes.
+ */
+@Composable
+private fun RejectedGroup(reason: String, group: List<Rejection>) {
+    val c = LocalInzaColors.current
+    Column(Modifier.padding(vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            T(reason.ifBlank { "The server gave no reason." }, Type.body, c.ink, Modifier.weight(1f))
+            if (group.size == 1) T("#${group[0].seq}", Type.mono, c.ink3) else T("${number(group.size)} changes", Type.meta, c.ink3)
+        }
+        val lost = remember(group) { group.mapNotNull { it.lost }.filter { it.recordType != "card" } }
+        if (lost.isNotEmpty()) {
+            T(if (lost.size == 1) "The change not kept" else "The ${number(lost.size)} changes not kept", Type.legend, c.ink3)
+            for (change in lost.take(MAX_LOST)) {
+                T("${change.recordType} · ${change.recordId}", Type.mono, c.ink3, maxLines = 1)
+                lostText(change).takeIf { it.isNotEmpty() }?.let { T(it, Type.small, c.ink2, maxLines = 4) }
+            }
+            if (lost.size > MAX_LOST) T("… and ${number(lost.size - MAX_LOST)} more", Type.small, c.ink3)
+        }
+    }
+}
+
+private const val MAX_LOST = 50
+
+/** The values a lost change held, as `Prompt: … · Answer: …`. The note type and the import's bookkeeping (`base…`) are not content. */
+internal fun lostText(lost: LostChange): String =
+    lost.fields.filter { it.name != "type" && !it.name.startsWith("base") && it.value != JsonNull }.mapNotNull { f ->
+        contentText(f.value).replace('\n', ' ').takeIf { it.isNotBlank() && it != "—" }?.let { "${fieldName(f.name)}: $it" }
+    }.joinToString(" · ")
 
 /** `answer` → `Answer`, `masks/acl` → `Mask acl`. */
 private fun fieldName(name: String): String =

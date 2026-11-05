@@ -72,7 +72,17 @@ internal class PaintEnv(
     val hooks: CardViewHooks,
     val state: CardViewState,
     val card: Card,
-)
+) {
+    /** Table cells this face may still draw ([MAX_TABLE_CELLS]). */
+    var tableCellsLeft = MAX_TABLE_CELLS
+}
+
+/**
+ * The most table cells one card face draws. A note of 450 KB holds 90 000
+ * cells, each laid out and measured in the table's grid; cells past this
+ * are left out with a line that says how many (as on desktop and iOS).
+ */
+const val MAX_TABLE_CELLS = 2000
 
 internal val LocalPaintEnv = staticCompositionLocalOf<PaintEnv> { error("No card is being painted") }
 

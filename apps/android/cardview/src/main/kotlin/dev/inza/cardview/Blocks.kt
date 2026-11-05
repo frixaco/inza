@@ -290,19 +290,28 @@ private fun TableView(table: Block.Table, ctx: BlockCtx) {
         lineHeight = 26.sp,
         fontWeight = FontWeight.Normal,
     )
-    val cells = remember(table) {
+    // The face's first MAX_TABLE_CELLS cells, in document order; `cut` counts the rest of this table.
+    val (cells, cut) = remember(table, env) {
         val out = mutableListOf<GridCell>()
+        var cut = 0
         var row = 0
         for ((group, header) in listOf(table.head to true, table.body to false, table.foot to false)) {
             for (tableRow in group) {
-                for (cell in tableRow.cells) out += GridCell(cell, row, header)
+                for (cell in tableRow.cells) {
+                    if (env.tableCellsLeft > 0) {
+                        env.tableCellsLeft--
+                        out += GridCell(cell, row, header)
+                    } else {
+                        cut++
+                    }
+                }
                 row++
             }
         }
-        out
+        out to cut
     }
-    val rowCount = cells.maxOfOrNull { it.row + it.cell.rowspan } ?: 0
-    val columns = max(table.columns, cells.maxOfOrNull { it.cell.column + it.cell.colspan } ?: 0)
+    val rowCount = cells.maxOfOrNull { it.row + it.cell.rowspan.coerceAtLeast(1) } ?: 0
+    val columns = if (cut == 0) max(table.columns, cells.maxOfOrNull { it.cell.column + it.cell.colspan } ?: 0) else cells.maxOfOrNull { it.cell.column + it.cell.colspan } ?: 0
     val headerRows = table.head.size
     Column(
         horizontalAlignment = Alignment.CenterHorizontally,
@@ -425,6 +434,12 @@ private fun TableView(table: Block.Table, ctx: BlockCtx) {
                     }
                 } }
             }
+        }
+        if (cut > 0) {
+            BasicText(
+                if (cut == 1) "1 more cell of this table is not shown." else "$cut more cells of this table are not shown.",
+                style = ctx.style.copy(fontFamily = InzaFonts.ui, fontSize = 14.sp, lineHeight = 20.sp, color = colors.ink3, fontWeight = FontWeight.Normal),
+            )
         }
     }
 }

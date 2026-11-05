@@ -45,12 +45,20 @@ class Account(context: Context, private val secrets: Secrets = SecretBox) {
     val server: StateFlow<String> = serverFlow.asStateFlow()
     val serverUrl: String get() = serverFlow.value
 
-    /** Sets the sync server after checking that it is an absolute http(s) URL. Signs out of the old one. */
+    /**
+     * Sets the sync server after checking that it is an absolute https URL,
+     * or http on this device or the emulator's host (the hosts that
+     * network_security_config.xml lets through). Signs out of the old one.
+     */
     fun setServerUrl(value: String): Result<String> {
         val url = value.trim().trimEnd('/')
         val uri = runCatching { URI(url) }.getOrNull()
         if (uri == null || uri.scheme !in setOf("https", "http") || uri.host.isNullOrEmpty()) {
             return Result.failure(IllegalArgumentException("Enter the server's address, such as https://inza.example.com."))
+        }
+        // The sign-in and every sync send the tokens: in the clear only to this machine.
+        if (uri.scheme == "http" && uri.host !in CLEARTEXT_HOSTS) {
+            return Result.failure(IllegalArgumentException("Use https:// for this server. Inza sends your sign-in only over an encrypted connection."))
         }
         if (url != serverUrl) {
             signOut()
@@ -161,6 +169,9 @@ class Account(context: Context, private val secrets: Secrets = SecretBox) {
     private companion object {
         /** The host machine as the Android emulator sees it, on the server's default port. */
         const val DEFAULT_SERVER = "http://10.0.2.2:8080"
+
+        /** The hosts reached over http, as in network_security_config.xml. */
+        val CLEARTEXT_HOSTS = setOf("10.0.2.2", "localhost", "127.0.0.1")
         const val SERVER = "server_url"
         const val THEME = "theme"
         const val ACCESS = "access_token"

@@ -38,6 +38,8 @@ import dev.inza.app.core.NoteUpdate
 import dev.inza.app.core.Phase
 import dev.inza.app.core.Pick
 import dev.inza.app.core.QueueKind
+import dev.inza.app.core.LostChange
+import dev.inza.app.core.LostField
 import dev.inza.app.core.Rejection
 import dev.inza.app.core.ShownCard
 import dev.inza.app.core.Stats
@@ -137,7 +139,7 @@ private val preview = ImportPreview(
         NoteUpdate(
             "kaishi-0002-私",
             packageFields = listOf("prompt"),
-            conflicts = listOf(FieldConflict("answer", JsonPrimitive("I (polite)"), JsonPrimitive("I (polite, general)"), Pick.Learner)),
+            conflicts = listOf(FieldConflict("answer", base = JsonPrimitive("I"), learner = JsonPrimitive("I (polite)"), `package` = JsonPrimitive("I (polite, general)"), chosen = Pick.Learner)),
         ),
     ),
     unchanged = List(240) { "n$it" },
@@ -165,7 +167,13 @@ private val stats = Stats(
 )
 
 private val issues = SyncIssues(
-    rejected = listOf(Rejection(3, "The note breaks a rule of the deck format: a cloze note needs at least one cloze.")),
+    rejected = listOf(
+        Rejection(
+            3,
+            "The note breaks a rule of the deck format: a cloze note needs at least one cloze.",
+            LostChange("note", "example/kaishi:wa-topic", listOf(LostField(1, "text", JsonPrimitive("私はアンです。")), LostField(2, "extra", JsonPrimitive("は marks the topic.")))),
+        ),
+    ),
     conflicts = listOf(
         Conflict(
             "ab12", "note", "example/kaishi:oxygen", ConflictKind.Field,

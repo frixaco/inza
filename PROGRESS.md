@@ -7,8 +7,7 @@ item is done or found. It is not a log: remove items that are done.
 
 - All 7 components (core, server, CLI, web, desktop, iOS, Android) exist and
   pass their own suites. Rounds 1–9 of 10 review passes are merged into
-  local `main`, and round 10 (final hostile audit) for core, server, CLI,
-  web, desktop and iOS. Android round 10 remains.
+  local `main`, and round 10 (final hostile audit) for all 7 components.
 - Nothing from these passes is pushed to `origin`.
 
 ## How to check
@@ -80,9 +79,9 @@ item is done or found. It is not a log: remove items that are done.
 
 - A table's grid can have millions of columns (`colspan` up to 1000 per
   cell). The core cuts spans at 1000 columns; the CLI prints only the
-  columns where a cell starts; desktop and iOS draw at most 2000 cells per
-  card (iOS: 1500 spanned columns lay out in 0.26 s on the simulator). The
-  Android painter was not checked with such a table.
+  columns where a cell starts; desktop, iOS and Android draw at most 2000
+  cells per card face (iOS: 1500 spanned columns lay out in 0.26 s on the
+  simulator; Android not timed on a device).
 - iOS: a table wider than the card is cut at the card's edge; there is no
   horizontal scroll.
 - CLI: when the issuer rotates the refresh token and `config.json` cannot
@@ -111,7 +110,7 @@ item is done or found. It is not a log: remove items that are done.
 - iOS: no widget and no Dynamic Island (Live Activity) yet, though ABOUT
   names them; the app has no WidgetKit or ActivityKit target.
 - Android: `LiveTest` and the tablet AVD were not run in the last rounds
-  (pass 9 ran `TabletTest` on the phone at 1600×2560, 280 dpi).
+  (passes 9 and 10 ran `TabletTest` on the phone at 1600×2560, 280 dpi).
 - Android: no home screen widget, though ABOUT names widgets; the app has
   no `AppWidgetProvider` or Glance target. Tags are a text field, as on web.
 - Web: tags are a text field; DECK_DESIGN §11 names tag pickers (the core
@@ -120,8 +119,8 @@ item is done or found. It is not a log: remove items that are done.
   broke a format rule (`merge_invalid`). A route
   change does not move focus to the new page, so a screen reader does not
   announce it.
-- Android does not show the lost value of a rejected change (SYNC §9.5;
-  the core gives it in the `issues` op); web, desktop and iOS do.
+- Android: an HTTP answer (the server, the object store, the issuer) is
+  read whole into memory, with no size limit, as on iOS and desktop.
 - Web: the session (with the refresh token) is in `localStorage`, which
   any script of the origin can read; the Content Security Policy is the
   guard. The issuer metadata's `issuer` is not compared with the

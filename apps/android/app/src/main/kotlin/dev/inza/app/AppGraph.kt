@@ -17,7 +17,6 @@ import dev.inza.app.core.DayWatch
 import dev.inza.app.core.NativeMemory
 import dev.inza.app.media.MediaRepository
 import dev.inza.app.media.Playback
-import dev.inza.app.sync.OkHttpTransport
 import dev.inza.app.sync.SharedHttp
 import dev.inza.app.sync.SyncController
 import dev.inza.app.ui.Nav
@@ -74,7 +73,15 @@ class AppGraph(context: Context, val account: Account) {
     private val cacheDir = context.cacheDir
     val media = MediaRepository(
         core = core,
-        download = { sha256 -> signIn.accessToken()?.let { transfers.fetchMedia(OkHttpTransport(account.serverUrl, it), sha256) } },
+        download = { sha256 ->
+            sync.mediaTransport()?.let { http ->
+                try {
+                    transfers.fetchMedia(http, sha256)
+                } finally {
+                    sync.mediaReplied(http)
+                }
+            }
+        },
         scope = scope,
         cacheDir = context.cacheDir,
     )

@@ -62,7 +62,7 @@ class OkHttpTransport(
         }
         return try {
             client.newCall(request).execute().use { r ->
-                val retryAfterMs = r.header("Retry-After")?.trim()?.toLongOrNull()?.let { it * 1000 }
+                val retryAfterMs = r.header("Retry-After")?.let(::retryAfterMs)
                 if (!absolute && !r.isSuccessful) {
                     lastFailedStatus = r.code
                     lastRetryAfterMs = retryAfterMs
@@ -82,4 +82,16 @@ class OkHttpTransport(
     }
 
     private fun failure(message: String) = HttpReply(0u, "", ByteArray(0), null, message)
+}
+
+/**
+ * `Retry-After` in whole seconds (RFC 9110 §10.2.3), as milliseconds; a
+ * value too large for them saturates. Anything else (a date, a sign, a
+ * fraction) is null: the backoff applies.
+ */
+internal fun retryAfterMs(header: String): Long? {
+    val digits = header.trim()
+    if (digits.isEmpty() || !digits.all { it in '0'..'9' }) return null
+    val seconds = digits.toLongOrNull() ?: return Long.MAX_VALUE
+    return if (seconds > Long.MAX_VALUE / 1000) Long.MAX_VALUE else seconds * 1000
 }
