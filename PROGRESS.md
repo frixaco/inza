@@ -6,7 +6,7 @@ item is done or found. It is not a log: remove items that are done.
 ## State
 
 - All 7 components (core, server, CLI, web, desktop, iOS, Android) exist and
-  pass their own suites. All 10 review passes are merged into local `main`,
+  pass their own suites. All 11 review passes are merged into local `main`,
   and every suite above passed on `main` after the last merge.
 - Nothing from these passes is pushed to `origin`.
 
@@ -146,8 +146,6 @@ item is done or found. It is not a log: remove items that are done.
   worker with its own connection, and an on-demand image (`fetch_media`)
   has a third connection, so neither a screen nor a card's media waits
   for a running sync; only a live push waits for the worker.
-- Not run on `main` after the last merges: the iOS and Android suites and
-  the web perf project (they passed in each branch).
 
 ## Decisions needed (document or code)
 
