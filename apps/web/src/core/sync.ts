@@ -10,8 +10,9 @@
 //   `POST /v1/sync` with `fetch`, and the answer the core applies (§8.7).
 //   The request runs here, so a slow or stuck server never holds up the
 //   database. What a round cannot do (a snapshot, a repair, a new device
-//   ID) runs the core's own sync, whose requests block the worker
-//   (core.worker.ts).
+//   ID) runs the core's own sync in the worker, in steps whose requests go
+//   out with `fetch` (core.worker.ts), so it does not hold the database
+//   either.
 // - Failures back off exponentially with full jitter (1 s base, 5 min cap),
 //   or as long as the server's Retry-After says.
 // - After a sync that reaches the head: media sync, then the live socket
@@ -287,7 +288,7 @@ export class SyncLoop {
     }
   }
 
-  /** The core's own sync (blocking requests in the worker). */
+  /** The core's own sync, in steps in the worker (SYNC §8.5). */
   private async coreSync(): Promise<Ended> {
     let r = await this.coreSyncWith(false)
     // A token the server refuses: renew it once and try again.
