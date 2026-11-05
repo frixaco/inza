@@ -13,10 +13,11 @@ const REQUEST_TIMEOUT: Duration = Duration::from_secs(120);
 /// A whole media transfer (up to 100 MiB, SYNC_DESIGN §10).
 const MEDIA_TIMEOUT: Duration = Duration::from_secs(600);
 
-/// The largest answer to a sync request (§8.6 allows a few MiB).
-const ANSWER_LIMIT: u64 = 64 << 20;
-/// The largest media file, with room for a response's framing.
-const MEDIA_LIMIT: u64 = 101 << 20;
+/// The largest answer from the server (sync, snapshot ranges, API): the
+/// 16 MiB at which the server itself stops (SYNC_DESIGN §8.6).
+const ANSWER_LIMIT: u64 = 16 << 20;
+/// The largest answer from the object store: one media file (§10).
+const MEDIA_LIMIT: u64 = inza_core::sync::media::MAX_BLOB_BYTES;
 
 pub fn client() -> reqwest::blocking::Client {
     reqwest::blocking::Client::builder()

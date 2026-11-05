@@ -559,7 +559,8 @@ fn a_broken_or_endless_answer_is_a_network_error() {
                     "content-type".into(),
                     "application/vnd.inza.sync+cbor".into(),
                 )],
-                body: vec![0; 80 * 1024 * 1024],
+                // Over the 16 MiB of SYNC_DESIGN §8.6.
+                body: vec![0; 17 * 1024 * 1024],
             },
         ),
     ] {
@@ -569,7 +570,7 @@ fn a_broken_or_endless_answer_is_a_network_error() {
         let msg = e.err(&["sync"], "network");
         assert!(msg.contains(&m.url), "{name}: {msg}");
         if name == "huge" {
-            assert!(msg.contains("larger than 64 MiB"), "{msg}");
+            assert!(msg.contains("larger than 16 MiB"), "{msg}");
         }
         // The same server sends the same answer again: no retry.
         assert_eq!(m.requests().len(), 1, "{name}");
