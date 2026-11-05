@@ -224,15 +224,17 @@ class EndToEndTest {
         graph.sync.syncNow()
         d.until("the import on the server") { d.settledAfter(synced) }
 
+        // Both edits from the same base, before either device sees the other's: a conflict in
+        // either push order. (The live socket brings the other's edit at once once it syncs.)
         d.replica().use { other ->
             val note = AppJson.decodeFromString(NoteView.serializer(), other.call("note", """{"key":"$key"}""")).note
             val edited = editedNote(note, mapOf("answer" to listOf("Set A")), "")
             other.call("edit_note", buildJsonObject { put("key", key); put("note", edited) }.toString())
+            runBlocking {
+                val mine = graph.core.note(key).note
+                graph.core.editNote(key, editedNote(mine, mapOf("answer" to listOf("Set B")), ""))
+            }
             other.sync(OkHttpTransport(graph.account.serverUrl, runBlocking { graph.signIn.accessToken() }!!))
-        }
-        runBlocking {
-            val note = graph.core.note(key).note
-            graph.core.editNote(key, editedNote(note, mapOf("answer" to listOf("Set B")), ""))
         }
         val edited = System.currentTimeMillis()
         graph.sync.syncNow()

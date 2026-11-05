@@ -44,7 +44,10 @@ data class InzaColors(
     val hardInk: Color,
     val goodInk: Color,
     val easyInk: Color,
+    /** Heat levels 1–3 (tokens.css `--heat-*`); level 0 is [sunk] and level 4 [ink]. */
+    val heat1: Color,
     val heat2: Color,
+    val heat3: Color,
 ) {
     companion object {
         val Light = InzaColors(
@@ -72,7 +75,9 @@ data class InzaColors(
             hardInk = Color(0xFF7A4F00),
             goodInk = Color(0xFF1D6535),
             easyInk = Color(0xFF1A55B0),
+            heat1 = Color(0xFFCFCBC3),
             heat2 = Color(0xFFA19D94),
+            heat3 = Color(0xFF6C6861),
         )
 
         val Dark = InzaColors(
@@ -100,7 +105,9 @@ data class InzaColors(
             hardInk = Color(0xFFF2C14E),
             goodInk = Color(0xFF73D394),
             easyInk = Color(0xFF82B8FF),
+            heat1 = Color(0xFF3A3936),
             heat2 = Color(0xFF615F59),
+            heat3 = Color(0xFF9A968E),
         )
     }
 }

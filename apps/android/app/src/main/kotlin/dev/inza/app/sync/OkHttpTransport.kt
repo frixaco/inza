@@ -6,6 +6,7 @@ import okhttp3.MediaType.Companion.toMediaTypeOrNull
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
+import okhttp3.ResponseBody
 import java.io.IOException
 import java.util.concurrent.TimeUnit
 
@@ -44,6 +45,10 @@ class OkHttpTransport(
     @Volatile var unreachable: Boolean = false
         private set
 
+    /** The sentence of the last server answer over its limit ([AnswerTooLarge]): the server was reached. */
+    @Volatile var tooLarge: String? = null
+        private set
+
     override fun request(method: String, path: String, contentType: String?, range: String?, body: ByteArray): HttpReply {
         val absolute = path.startsWith("https://") || path.startsWith("http://")
         val request = try {
@@ -61,16 +66,26 @@ class OkHttpTransport(
             return failure(e.message ?: "invalid URL")
         }
         return try {
-            client.newCall(request).execute().use { r ->
+            val call = client.newCall(request)
+            call.execute().use { r ->
                 val retryAfterMs = r.header("Retry-After")?.let(::retryAfterMs)
                 if (!absolute && !r.isSuccessful) {
                     lastFailedStatus = r.code
                     lastRetryAfterMs = retryAfterMs
                 }
+                val body = try {
+                    r.body?.bytesUpTo(if (absolute) AnswerLimit.Media else AnswerLimit.Server) ?: ByteArray(0)
+                } catch (e: AnswerTooLarge) {
+                    // Closes the socket: a plain close reads on for 100 ms to keep the connection.
+                    call.cancel()
+                    // The core fails the request with the sentence; the status says the server was reached.
+                    if (!absolute) tooLarge = e.message
+                    return HttpReply(r.code.toUShort(), "", ByteArray(0), retryAfterMs?.toULong(), e.message)
+                }
                 HttpReply(
                     status = r.code.toUShort(),
                     contentType = r.header("Content-Type").orEmpty(),
-                    body = r.body?.bytes() ?: ByteArray(0),
+                    body = body,
                     retryAfterMs = retryAfterMs?.toULong(),
                     error = null,
                 )
@@ -82,6 +97,40 @@ class OkHttpTransport(
     }
 
     private fun failure(message: String) = HttpReply(0u, "", ByteArray(0), null, message)
+}
+
+/**
+ * The most Inza reads of one answer, so a hostile or broken server cannot
+ * fill the memory with an endless body.
+ */
+enum class AnswerLimit(val bytes: Long, private val sender: String) {
+    /** A sync or API answer (SYNC §8.6: the server also stops at 16 MiB). */
+    Server(16L shl 20, "The server"),
+
+    /** A media file from the object store (SYNC §10). */
+    Media(100L shl 20, "The media store"),
+
+    /** The issuer's metadata and token answers. */
+    Issuer(1L shl 20, "The sign-in server"),
+    ;
+
+    val sentence: String get() = "$sender sent an answer larger than ${bytes shr 20} MiB. Inza stopped reading it."
+}
+
+/** An answer larger than its limit, declared or sent. */
+class AnswerTooLarge(val limit: AnswerLimit) : IOException(limit.sentence)
+
+/**
+ * The body, read up to [limit]: a larger declared length fails before the
+ * body, and a body that grows past the limit fails at that point, so at
+ * most the limit and one segment are in memory. The caller then cancels
+ * the call, else closing the body reads on to reuse the connection.
+ */
+fun ResponseBody.bytesUpTo(limit: AnswerLimit): ByteArray {
+    if (contentLength() > limit.bytes) throw AnswerTooLarge(limit)
+    val source = source()
+    if (source.request(limit.bytes + 1)) throw AnswerTooLarge(limit)
+    return source.readByteArray()
 }
 
 /**

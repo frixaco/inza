@@ -3,6 +3,9 @@ package dev.inza.app.account
 import android.net.Uri
 import android.util.Base64
 import dev.inza.app.core.AppJson
+import dev.inza.app.sync.AnswerLimit
+import dev.inza.app.sync.AnswerTooLarge
+import dev.inza.app.sync.bytesUpTo
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -18,11 +21,13 @@ import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
+import okhttp3.Call
 import okhttp3.FormBody
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody
+import okhttp3.Response
 import okhttp3.RequestBody.Companion.toRequestBody
 import java.io.IOException
 import java.security.MessageDigest
@@ -183,7 +188,7 @@ class SignIn(private val account: Account, private val http: OkHttpClient, priva
     private fun finish(): String = try {
         val token = account.accessToken ?: throw SignInException("The sign-in returned no token.")
         val request = Request.Builder().url("${account.serverUrl}/v1/api/me").header("Authorization", "Bearer $token").build()
-        val name = execute(request).string("account") ?: throw SignInException("The server did not accept the sign-in.")
+        val name = execute(request, AnswerLimit.Server).string("account") ?: throw SignInException("The server did not accept the sign-in.")
         account.setAccountName(name)
         name
     } catch (e: IOException) {
@@ -198,8 +203,19 @@ class SignIn(private val account: Account, private val http: OkHttpClient, priva
 
     private fun post(url: String, body: RequestBody): JsonObject = execute(Request.Builder().url(url).post(body).build())
 
-    private fun execute(request: Request): JsonObject = http.newCall(request).execute().use { r ->
-        val text = r.body?.string().orEmpty()
+    /** A JSON object from [request]; the answer is read up to [limit] ([AnswerTooLarge]). */
+    private fun execute(request: Request, limit: AnswerLimit = AnswerLimit.Issuer): JsonObject {
+        val call = http.newCall(request)
+        return call.execute().use { r -> json(r, call, limit) }
+    }
+
+    private fun json(r: Response, call: Call, limit: AnswerLimit): JsonObject {
+        val text = try {
+            r.body?.bytesUpTo(limit)?.decodeToString().orEmpty()
+        } catch (e: AnswerTooLarge) {
+            call.cancel()
+            throw e
+        }
         // A busy or failing provider is like no network: the caller tries again later.
         if (r.code == 429 || r.code >= 500) throw IOException("The sign-in server is not available (HTTP ${r.code}).")
         if (!r.isSuccessful) {
@@ -207,7 +223,7 @@ class SignIn(private val account: Account, private val http: OkHttpClient, priva
                 ?.let { it.string("error_description") ?: it.string("error") }
             throw SignInException("Sign-in failed (HTTP ${r.code})" + (detail?.let { ": $it" } ?: "."))
         }
-        runCatching { AppJson.parseToJsonElement(text).jsonObject }.getOrElse { throw SignInException("The server sent an unexpected reply.") }
+        return runCatching { AppJson.parseToJsonElement(text).jsonObject }.getOrElse { throw SignInException("The server sent an unexpected reply.") }
     }
 
     /**

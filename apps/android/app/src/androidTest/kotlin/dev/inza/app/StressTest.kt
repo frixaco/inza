@@ -93,6 +93,7 @@ class StressTest {
         assertEquals(before.new - 1, counts.first.single { it.deck.id == deck }.counts.new)
         runBlocking { pulled.undo() }
         other.close()
+        coldStudyLoad(deck, notes)
         // One study step in the core alone: the next card, its back, the intervals, and an answer.
         val first = timed("core: next card") { runBlocking { core.next(deck).second!!.cardId } }
         timed("core: show back") { runBlocking { core.show(first, back = true) } }
@@ -153,6 +154,43 @@ class StressTest {
         log("study: 20 cards, ${(System.nanoTime() - start) / 1_000_000 / 20} ms per reveal and grade")
         memory()
         d.screenshot("stress-study")
+    }
+
+    /**
+     * A cold study load, as at app start: a new connection (no study index
+     * in memory), then the first card with its counts (`study_next`, what
+     * study opens with), and on another new connection the deck list's
+     * counts (`summaries`). The core reads both from its narrow queue
+     * table (`core_queue`, SYNC §13). The open alone too. Medians of 5.
+     */
+    private fun coldStudyLoad(deck: String, notes: Int) {
+        val path = java.io.File(d.instrumentation.targetContext.filesDir, "account/${d.graph.database}").absolutePath
+        val open = mutableListOf<Long>()
+        val next = mutableListOf<Long>()
+        val counts = mutableListOf<Long>()
+        fun <T> ms(into: MutableList<Long>, block: () -> T): T {
+            val start = System.nanoTime()
+            return block().also { into += (System.nanoTime() - start) / 1_000_000 }
+        }
+        fun <T> cold(block: suspend (Core) -> T): T {
+            val store = AccountStore.open(path)
+            try {
+                return runBlocking { block(Core(store)) }
+            } finally {
+                store.close()
+            }
+        }
+        repeat(5) {
+            ms(open) { cold { it.undoLabel() } }
+            val first = ms(next) { cold { it.next(deck) } }
+            assertTrue(first.second != null && first.first.counts.new > 0)
+            val decks = ms(counts) { cold { it.summaries() } }
+            assertTrue(decks.first.single { it.deck.id == deck }.counts.new > 0)
+        }
+        fun median(x: List<Long>) = x.sorted()[x.size / 2]
+        log("cold open (no card read), $notes notes: ${median(open)} ms ($open)")
+        log("cold first card and counts (study_next), $notes notes: ${median(next)} ms ($next)")
+        log("cold deck counts (summaries), $notes notes: ${median(counts)} ms ($counts)")
     }
 
     @Test

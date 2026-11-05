@@ -28,8 +28,10 @@ item is done or found. It is not a log: remove items that are done.
   notes on a laptop (41 ms before). On the iOS simulator at 20 000 notes,
   on a new connection: the first card with its counts (`study_next`)
   14 ms and the deck counts 14 ms with the release core, 60–77 ms with
-  the dev core the tests use; the open itself is under 1 ms. Not
-  measured again on the Android emulator (about 1 s before). The
+  the dev core the tests use; the open itself is under 1 ms. On the
+  Android phone emulator at 30 000 notes (StressTest, release core, the
+  file in the page cache): `study_next` 21 ms and the deck counts
+  (`summaries`) 24 ms, about 1 s before; the open 1 ms. The
   triggers cost an import of a new deck about 10% (1.55 → 1.71 s at
   30 000 notes), and an answer on web writes 9 pages instead of 8.
 
@@ -120,9 +122,6 @@ item is done or found. It is not a log: remove items that are done.
   broke a format rule (`merge_invalid`). A route
   change does not move focus to the new page, so a screen reader does not
   announce it.
-- Android: an HTTP answer (the server, the object store, the issuer) is
-  read whole into memory, with no size limit. Desktop, the CLI and iOS
-  cap each read (16 MiB sync and API, 100 MiB media, 1 MiB issuer).
 - Web: the session (with the refresh token) is in `localStorage`, which
   any script of the origin can read; the Content Security Policy is the
   guard. The issuer metadata's `issuer` is not compared with the
@@ -132,11 +131,8 @@ item is done or found. It is not a log: remove items that are done.
 - The wasm `InzaStore.sync(request)` (blocking, for synchronous XHR) has
   no user: the web worker runs the stepped sync (`syncJob`). It can go
   from crates/wasm.
-- Android does not show the ReviewHeatmap (design system B.9); web,
-  desktop and iOS do. The core gives it in `stats`: `reviews_per_day` (one
-  year to today), `streak_days`, and `total_reviews`.
-- ReviewHeatmap heat differs on desktop: web, the CLI and iOS take the
-  quartile of the learner's own days with reviews; desktop takes a
+- ReviewHeatmap heat differs on desktop: web, the CLI, iOS and Android
+  take the quartile of the learner's own days with reviews; desktop takes a
   quarter of the busiest day (apps/desktop/src/screens/stats.rs
   `heat_levels`), so a day with 2 reviews among days of 1, 2, 3, 5 and 9
   is level 2 on web and 1 on desktop.
@@ -146,6 +142,15 @@ item is done or found. It is not a log: remove items that are done.
   on-demand image (`fetch_media`) and a live message wait for a running
   sync, mostly for its media part, which the stepped sync does not
   cover.
+- Android: the live socket (OkHttp's WebSocket) reads an incoming
+  message whole, with no size limit (OkHttp 4.12 refuses only a frame
+  length over 2⁶³), so a hostile server can still fill the memory there;
+  desktop caps it (`max_message_size`), and iOS's socket stops at 1 MiB
+  by default. Needs another socket client or a reader that counts frames.
+- Android keeps the blocking `sync` (not `sync_job`): it runs on the sync
+  worker with its own connection, and an on-demand image (`fetch_media`)
+  has a third connection, so neither a screen nor a card's media waits
+  for a running sync; only a live push waits for the worker.
 - Not run on `main` after the last merges: the iOS and Android suites and
   the web perf project (they passed in each branch).
 

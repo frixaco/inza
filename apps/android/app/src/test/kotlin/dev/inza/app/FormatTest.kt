@@ -6,9 +6,11 @@ import dev.inza.app.core.Schedule
 import dev.inza.app.ui.count
 import dev.inza.app.ui.daysLabel
 import dev.inza.app.ui.durationLabel
+import dev.inza.app.ui.heatLevels
 import dev.inza.app.ui.inLabel
 import dev.inza.app.ui.intervalLabel
 import dev.inza.app.ui.sizeLabel
+import dev.inza.app.ui.weekday
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Before
@@ -65,5 +67,21 @@ class FormatTest {
         assertEquals("in 1 min", inLabel(30_000, 0))
         assertEquals("in 59 min", inLabel(58 * 60_000L + 1, 0))
         assertEquals("in 2 h", inLabel(90 * 60_000L, 0))
+    }
+
+    /**
+     * Heat is the quartile of the learner's own days with reviews, as on
+     * web, the CLI and iOS, not a share of the busiest day (desktop: a day
+     * of 2 among 1, 2, 3, 5, 9 was 1 there, 2 here).
+     */
+    @Test
+    fun heatLevelsAreQuartilesOfTheDaysWithReviews() {
+        assertEquals(listOf(0, 4, 1, 4, 1, 3, 2, 3, 2, 0), heatLevels(listOf(0, 8, 1, 7, 2, 6, 3, 5, 4, 0)))
+        assertEquals(listOf(1, 2, 3, 4, 4), heatLevels(listOf(1, 2, 3, 5, 9)))
+        assertEquals(listOf(0, 0, 4), heatLevels(listOf(0, 0, 3)))
+        assertEquals(listOf(4, 0, 4), heatLevels(listOf(5, 0, 5)))
+        // Day 0 (1970-01-01) was a Thursday; Monday is the top row.
+        assertEquals(listOf(3, 4, 5, 6, 0), listOf(0, 1, 2, 3, 4).map(::weekday))
+        assertEquals(6, weekday(-4))
     }
 }

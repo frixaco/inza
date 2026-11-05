@@ -84,6 +84,25 @@ class SignInTest {
         assertEquals("The server cannot be reached. Check its address and the network.", failure { signIn.begin("me") })
     }
 
+    /**
+     * The issuer's metadata and token answers are read up to 1 MiB, and the
+     * server's own answers up to 16 MiB; a larger one fails the sign-in
+     * with the sentence. The app read them whole before.
+     */
+    @Test
+    fun anAnswerOverItsLimitFailsTheSignIn() {
+        val pad = " ".repeat(1 shl 20)
+        server.enqueue(devResource)
+        server.enqueue(json("""{"access_token": "t1"}$pad"""))
+        assertEquals("The sign-in server sent an answer larger than 1 MiB. Inza stopped reading it.", failure { signIn.begin("me") })
+
+        server.enqueue(devResource)
+        server.enqueue(json("""{"access_token": "t1"}"""))
+        server.enqueue(json("""{"account": "acct-7"}""" + pad.repeat(16)))
+        assertEquals("The server sent an answer larger than 16 MiB. Inza stopped reading it.", failure { signIn.begin("me") })
+        assertNull(account.session.value)
+    }
+
     @Test
     fun anExpiredTokenIsRefreshedOrTheLearnerSignsInAgain() = runBlocking<Unit> {
         val endpoint = server.url("/token").toString()

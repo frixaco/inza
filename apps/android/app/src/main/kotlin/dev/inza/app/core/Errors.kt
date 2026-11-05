@@ -1,6 +1,7 @@
 package dev.inza.app.core
 
 import dev.inza.app.account.SignInException
+import dev.inza.app.sync.AnswerTooLarge
 import dev.inza.ffi.InzaException
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
@@ -78,6 +79,8 @@ fun Throwable.toUserError(): UserError = when (this) {
     is java.net.ConnectException, is java.net.UnknownHostException, is java.net.SocketTimeoutException, is java.net.NoRouteToHostException ->
         UserError("network", "The server cannot be reached. Check its address and the network.")
     is SignInException -> UserError("sign_in", message.orEmpty())
+    // The server was reached; its answer was over the limit (the sentence).
+    is AnswerTooLarge -> UserError("network", message.orEmpty())
     is IOException -> UserError("network", "The connection to the server failed. Try again.")
     else -> UserError("internal", message ?: javaClass.simpleName)
 }

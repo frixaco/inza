@@ -1,6 +1,17 @@
 package dev.inza.app.ui
 
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.layout.layout
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.unit.LayoutDirection
+import dev.inza.app.core.DayReviews
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -65,6 +76,17 @@ fun StatsContent(stats: Stats, days: Int, onDays: (Int) -> Unit) {
     val c = LocalInzaColors.current
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
         Centered {
+            SectionHeading("Reviews · one year")
+            Panel {
+                Row(Modifier.fillMaxWidth().padding(vertical = 14.dp)) {
+                    Stat("Today", number(stats.reviewsToday), Modifier.weight(1f))
+                    Stat("Streak", "${number(stats.streakDays)} d", Modifier.weight(1f))
+                    Stat("Retention", percent(stats.retention.retention), Modifier.weight(1f), if (stats.retention.retention == null) c.ink3 else c.goodInk)
+                    Stat("Reviews", number(stats.totalReviews), Modifier.weight(1f))
+                }
+                if (stats.reviewsPerDay.isNotEmpty()) ReviewHeatmap(stats.reviewsPerDay)
+            }
+
             SectionHeading("Today")
             Panel {
                 Row(Modifier.fillMaxWidth().padding(vertical = 14.dp)) {
@@ -185,5 +207,106 @@ private fun Forecast(days: List<ForecastDay>) {
             T("in ${(days.size - 1).coerceAtLeast(0)} days", Type.meta, c.ink3)
         }
         T("${count(total, "card")} due · ${number((total.toFloat() / days.size.coerceAtLeast(1)).roundToInt())} a day on average", Type.small, c.ink2)
+    }
+}
+
+/** The day of the week of a day number (days since 1970-01-01, a Thursday): 0 is Monday. */
+internal fun weekday(day: Int): Int = Math.floorMod(day + 3, 7)
+
+/**
+ * The heat level (0–4) of each count, as on web, the CLI and iOS: 0
+ * without reviews, else the quartile of the learner's own days with
+ * reviews that the count reaches; the busiest days are 4.
+ */
+internal fun heatLevels(counts: List<Int>): List<Int> {
+    val busy = counts.filter { it > 0 }.sorted()
+    return counts.map { n ->
+        if (n <= 0) return@map 0
+        // Days with at most n reviews.
+        var lo = 0
+        var hi = busy.size
+        while (lo < hi) {
+            val mid = (lo + hi) / 2
+            if (busy[mid] <= n) lo = mid + 1 else hi = mid
+        }
+        (4 * lo + busy.size - 1) / busy.size
+    }
+}
+
+private val HeatCell = 16.dp
+private val HeatGap = 4.dp
+
+/** Room for today's ring, which the scroll would clip (`.heatmap` padding). */
+private val HeatPad = 4.dp
+
+/**
+ * The ReviewHeatmap (design system B.9): one cell per day, a column per
+ * week, Monday at the top, oldest first. Today has the orange ring and the
+ * rest of this week the future outline. It scrolls sideways and opens
+ * scrolled to today.
+ */
+@Composable
+private fun ReviewHeatmap(days: List<DayReviews>) {
+    val c = LocalInzaColors.current
+    val lead = weekday(days.first().day)
+    val weeks = (lead + days.size + 6) / 7
+    val levels = remember(days) { heatLevels(days.map { it.reviews }) }
+    val heat = listOf(c.sunk, c.heat1, c.heat2, c.heat3, c.ink)
+    val step = HeatCell + HeatGap
+    // The scroll keeps a value past its end at the end: today.
+    val scroll = rememberScrollState(Int.MAX_VALUE)
+    Column {
+        Box(
+            Modifier
+                // The ring's room lies outside the panel's text edge (`.heatmap` margin −4px).
+                .layout { m, k ->
+                    val pad = HeatPad.roundToPx()
+                    val p = m.measure(k.copy(minWidth = 0, maxWidth = k.maxWidth + 2 * pad))
+                    layout(p.width - 2 * pad, p.height) { p.place(-pad, 0) }
+                }
+                .horizontalScroll(scroll)
+                .semantics {
+                    contentDescription = "Reviews per day, last $weeks weeks. Today ${count(days.last().reviews, "review")}, " +
+                        "at most ${number(days.maxOf { it.reviews })} in one day."
+                },
+        ) {
+            Canvas(Modifier.padding(HeatPad).size(step * weeks - HeatGap, step * 7 - HeatGap)) {
+                val cell = HeatCell.toPx()
+                val s = step.toPx()
+                val rtl = layoutDirection == LayoutDirection.Rtl
+                val radius = CornerRadius(4.dp.toPx())
+                for (slot in lead until weeks * 7) {
+                    val x0 = (slot / 7) * s
+                    val at = Offset(if (rtl) size.width - x0 - cell else x0, (slot % 7) * s)
+                    val day = slot - lead
+                    if (day >= levels.size) {
+                        // This week after today (`.is-future`).
+                        val w = 1.dp.toPx()
+                        drawRoundRect(c.line, at + Offset(w / 2, w / 2), Size(cell - w, cell - w), CornerRadius(3.5.dp.toPx()), style = Stroke(w))
+                        continue
+                    }
+                    if (day == levels.size - 1) {
+                        // Today (`.is-today`): a 1.5 dp gap in the panel's color, then a 1.5 dp orange ring.
+                        val ring = 3.dp.toPx()
+                        val gap = 1.5.dp.toPx()
+                        drawRoundRect(c.orange, at - Offset(ring, ring), Size(cell + 2 * ring, cell + 2 * ring), CornerRadius(7.dp.toPx()))
+                        drawRoundRect(c.surface, at - Offset(gap, gap), Size(cell + 2 * gap, cell + 2 * gap), CornerRadius(5.5.dp.toPx()))
+                    }
+                    drawRoundRect(heat[levels[day]], at, Size(cell, cell), radius)
+                }
+            }
+        }
+        // `.heatmap__legend`: Less, the five levels, More, and the weeks.
+        Row(Modifier.fillMaxWidth().padding(top = 12.dp, bottom = 16.dp).clearAndSetSemantics {}, verticalAlignment = Alignment.CenterVertically) {
+            T("Less", Type.meta, c.ink3)
+            Spacer(Modifier.width(10.dp))
+            heat.forEach {
+                Box(Modifier.padding(end = 4.dp).size(11.dp).background(it, RoundedCornerShape(3.dp)))
+            }
+            Spacer(Modifier.width(6.dp))
+            T("More", Type.meta, c.ink3)
+            Spacer(Modifier.weight(1f))
+            T("$weeks weeks", Type.meta, c.ink3)
+        }
     }
 }
