@@ -176,8 +176,22 @@ Examples:
         #[command(subcommand)]
         command: Option<TagsCmd>,
     },
-    /// Show card counts, due cards, today's reviews, a forecast, and retention.
+    /// Show card counts, due cards, today's reviews, the streak, a heatmap of
+    /// recent weeks, retention, and a forecast.
     #[command(
+        long_about = "\
+Show card counts, due cards, today's reviews, the streak, a heatmap of
+recent weeks, retention, and a forecast.
+
+The streak is the days in a row, back from today, with at least one review;
+today counts once it has one. The heatmap shows the last 22 weeks: a column
+per week, Monday at the top, today at the end of the last column. Its heat
+is the quartile of your own days with reviews: `·` none, `░ ▒ ▓ █` from
+fewer to more (grey squares on a colour terminal, today on orange).
+
+--json adds `reviews_per_day` (one year to today, oldest first: `day` is the
+day number since 1970-01-01 at your day boundary, and `reviews`),
+`streak_days`, and `total_reviews` (all reviews).",
         after_long_help = "Examples:\n  inza stats\n  inza stats --deck me/kana --days 14 --json"
     )]
     Stats {

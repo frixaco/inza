@@ -905,6 +905,75 @@ fn stats_count_cards_and_todays_answers() {
 }
 
 #[test]
+fn stats_show_the_streak_all_reviews_and_the_heatmap() {
+    let e = Env::new();
+    abc(&e);
+    let text = |e: &Env| {
+        let o = e.run(&["stats"]);
+        assert!(o.status.success());
+        String::from_utf8(o.stdout).unwrap()
+    };
+    // Before the first review: a zero streak and no heatmap.
+    let t = text(&e);
+    assert!(
+        t.contains("Streak       0 days\nReviews      0 reviews in all\n"),
+        "{t}"
+    );
+    assert!(!t.contains("weeks"), "{t}");
+    let s = e.ok(&["stats"]);
+    assert_eq!(
+        (s["streak_days"].as_u64(), s["total_reviews"].as_u64()),
+        (Some(0), Some(0))
+    );
+
+    e.ok(&["study", "--card", "me/p:a:", "--grade", "good"]);
+    e.ok(&["study", "--card", "me/p:b:", "--grade", "again"]);
+    let s = e.ok(&["stats"]);
+    assert_eq!(
+        (s["streak_days"].as_u64(), s["total_reviews"].as_u64()),
+        (Some(1), Some(2))
+    );
+    let days = s["reviews_per_day"].as_array().unwrap();
+    assert_eq!(days.len(), 365);
+    let today = &days[364];
+    assert_eq!(today["reviews"], 2);
+    assert!(days[..364].iter().all(|d| d["reviews"] == 0));
+    let day = |i: usize| days[i]["day"].as_i64().unwrap();
+    assert_eq!(day(364) - day(0), 364);
+
+    // Text: the streak, the total, and 22 weeks, today the busiest (`█`)
+    // at the end of its row; no escape codes in a pipe.
+    let t = text(&e);
+    assert!(
+        t.contains("Streak       1 day\nReviews      2 reviews in all\n"),
+        "{t}"
+    );
+    assert!(!t.contains('\x1b'), "{t}");
+    let rows: Vec<&str> = t
+        .lines()
+        .skip_while(|l| *l != "Last 22 weeks")
+        .skip(1)
+        .take(7)
+        .collect();
+    assert_eq!(rows.len(), 7, "{t}");
+    // Day 0 (1970-01-01) was a Thursday; Monday is the first row.
+    let row = (day(364) + 3).rem_euclid(7) as usize;
+    for (r, line) in rows.iter().enumerate() {
+        let cells: Vec<&str> = line.split_whitespace().skip(1).collect();
+        let want = if r <= row { 22 } else { 21 };
+        assert_eq!(cells.len(), want, "{line}");
+        assert_eq!(cells.last() == Some(&"█"), r == row, "{line}");
+        assert!(
+            cells[..cells.len() - usize::from(r == row)]
+                .iter()
+                .all(|c| *c == "·"),
+            "{line}"
+        );
+    }
+    assert!(t.trim_end().ends_with("Less · ░ ▒ ▓ █ More"), "{t}");
+}
+
+#[test]
 fn settings_reject_unknown_and_protected_keys() {
     let e = Env::new();
     e.ok(&["deck", "create", "me/d", "D"]);
