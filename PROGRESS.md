@@ -6,8 +6,8 @@ item is done or found. It is not a log: remove items that are done.
 ## State
 
 - All 7 components (core, server, CLI, web, desktop, iOS, Android) exist and
-  pass their own suites. Rounds 1–9 of 10 review passes are merged into
-  local `main`, and round 10 (final hostile audit) for all 7 components.
+  pass their own suites. All 10 review passes are merged into local `main`,
+  and every suite above passed on `main` after the last merge.
 - Nothing from these passes is pushed to `origin`.
 
 ## How to check
@@ -109,8 +109,6 @@ item is done or found. It is not a log: remove items that are done.
   others are restored.
 - iOS: no widget and no Dynamic Island (Live Activity) yet, though ABOUT
   names them; the app has no WidgetKit or ActivityKit target.
-- Android: `LiveTest` and the tablet AVD were not run in the last rounds
-  (passes 9 and 10 ran `TabletTest` on the phone at 1600×2560, 280 dpi).
 - Android: no home screen widget, though ABOUT names widgets; the app has
   no `AppWidgetProvider` or Glance target. Tags are a text field, as on web.
 - Web: tags are a text field; DECK_DESIGN §11 names tag pickers (the core

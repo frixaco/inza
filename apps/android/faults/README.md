@@ -29,6 +29,8 @@ without `pm clear`.
 
 `LiveTest` needs both emulators: start `-e role reader` on one, then
 `-e role writer` on the other, with the same `-e account` and `-e deck`.
+Start the tablet AVD with `-memory 4096` for this, so that both emulators
+fit in memory.
 
 The tablet AVD can grow above 6 GB of memory. `TabletTest` also runs on the
 phone with a tablet-size display; reset it afterwards:
