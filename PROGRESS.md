@@ -118,14 +118,12 @@ item is done or found. It is not a log: remove items that are done.
   expected issuer (RFC 8414 §3.3).
 - Web: a ZIP near the 1 GiB package limit is read whole in the worker and
   copied into the wasm memory; not tried (the tab may run out of memory).
-- Web: the worker still runs the main sync with `sync(request)` over
-  synchronous XHR; a snapshot, repair or new device ID blocks it for up to
-  30 s per request. The core has the stepped sync (`syncJob`, `syncNext`,
-  `syncAnswer`, `syncReport`, SYNC §8.5); after the web moves to it, the
-  blocking wasm `sync` can go.
-- No client shows the ReviewHeatmap (design system B.9). The core gives it
-  in `stats`: `reviews_per_day` (one year to today), `streak_days`, and
-  `total_reviews`.
+- The wasm `InzaStore.sync(request)` (blocking, for synchronous XHR) has
+  no user: the web worker runs the stepped sync (`syncJob`). It can go
+  from crates/wasm.
+- Desktop, iOS and Android do not show the ReviewHeatmap (design system
+  B.9); web does. The core gives it in `stats`: `reviews_per_day` (one
+  year to today), `streak_days`, and `total_reviews`.
 - Desktop: `a_locked_store_or_a_full_disk_keeps_the_card_and_answers_again`
   is flaky, also on local `main` (82f48e0): in some runs the 70 answers it
   makes after setting `max_page_count` never grow the 109-page file, so no

@@ -3,11 +3,11 @@
 // Rust core compiled to WASM (crates/wasm). Only the tab that holds the
 // `inza-db` Web Lock starts it (SYNC §9.4).
 //
-// HTTP never blocks the worker for sync rounds or media: the tab sends the
-// sync rounds (sync.ts), and media runs here in steps (`mediaSync`,
-// `mediaFetch`) whose requests go out with `fetch`, so other operations run
-// while a transfer waits. Only the core's own sync (a snapshot, a repair, a
-// new device ID) calls a blocking `request`, done with synchronous XHR.
+// HTTP never blocks the worker: the tab sends the sync rounds (sync.ts),
+// and the core's own sync (a snapshot, a repair, a new device ID; `syncJob`,
+// SYNC §8.5) and media (`mediaSync`, `mediaFetch`) run here in steps whose
+// requests go out with `fetch`, so other operations run while a request
+// waits.
 
 import init, {
   InzaStore, type MediaJob, type PreparedPackage,
@@ -98,28 +98,32 @@ async function send(r: HttpRequest): Promise<HttpResult> {
   }
 }
 
-/** The last answer of the blocking request, so a failed sync can report
- *  why it failed. */
-let last = { status: 0, retryAfterMs: undefined as number | undefined }
+// ---- the core's own sync in steps (SYNC §8.5) ----
 
-/** The blocking request of the core's own sync (crates/wasm, `sync`):
- *  synchronous XHR, which a dedicated worker may use. Every page waits for
- *  it, so the timeouts are the same as for `send`. */
-function request(method: string, path: string, contentType: string | null, range: string | null, body: Uint8Array) {
-  const r: HttpRequest = { method, path, contentType, range, body }
-  const xhr = new XMLHttpRequest()
-  xhr.open(method, presigned(path) ? path : server.base + path, false)
-  xhr.responseType = 'arraybuffer'
-  xhr.timeout = presigned(path) ? MEDIA_TIMEOUT_MS : SERVER_TIMEOUT_MS
-  for (const [k, v] of Object.entries(headers(r))) xhr.setRequestHeader(k, v)
+/** The sync job running now. One at a time, and no live request
+ *  (`liveRequest`) while it runs: one sync request in flight per device. */
+let syncing: Promise<unknown> | null = null
+
+/** Runs the core's sync (rounds, a snapshot, a repair, a new device ID) to
+ *  its end, one request at a time; the worker answers other operations
+ *  while a request waits. Returns the `SyncReport`; a failure carries the
+ *  status of the last answer. */
+async function runSync() {
+  const job = db().syncJob()
+  let last: HttpResult | null = null
   try {
-    xhr.send(method === 'GET' ? null : method === 'PUT' ? new Blob([body as Uint8Array<ArrayBuffer>]) : (body as Uint8Array<ArrayBuffer>))
+    for (;;) {
+      const req = db().syncNext(job) as HttpRequest | undefined
+      if (!req) return json(db().syncReport(job))
+      last = await send(req)
+      db().syncAnswer(job, last)
+    }
   } catch (e) {
-    last = { status: 0, retryAfterMs: undefined }
-    throw new Error(`the server cannot be reached: ${(e as Error).message}`)
+    const answered = last && 'status' in last ? last : null
+    fail({ ...failure(e), status: answered?.status ?? 0, retryAfterMs: answered?.retryAfterMs })
+  } finally {
+    job.free()
   }
-  last = { status: xhr.status, retryAfterMs: retryAfter(xhr.getResponseHeader('Retry-After')) }
-  return { ...last, contentType: xhr.getResponseHeader('Content-Type') ?? '', body: new Uint8Array(xhr.response as ArrayBuffer) }
 }
 
 // ---- media in steps (SYNC §10) ----
@@ -267,17 +271,6 @@ const buffer = (b: Uint8Array | undefined | null) => (b ? (b.buffer as ArrayBuff
 const json = (s: string) => JSON.parse(s)
 const text = (v: unknown) => JSON.stringify(v ?? {})
 
-/** Runs the core's own sync; on failure adds the status of the last HTTP
- *  request. */
-function blockingSync() {
-  last = { status: 0, retryAfterMs: undefined }
-  try {
-    return json(db().sync(request))
-  } catch (e) {
-    fail({ ...failure(e), status: last.status, retryAfterMs: last.retryAfterMs })
-  }
-}
-
 type Args = Record<string, any>
 
 const handlers: Record<string, (a: Args) => unknown> = {
@@ -338,9 +331,9 @@ const handlers: Record<string, (a: Args) => unknown> = {
   exportZip: (a) => buffer(db().exportZip(a.deck, !!a.includePersonal)),
   media: (a) => media(a.sha256, false),
   fetchMedia: (a) => media(a.sha256, true),
-  sync: () => blockingSync(),
+  sync: () => (syncing ??= runSync().finally(() => (syncing = null))),
   syncMedia: (a) => syncMedia(a.download ?? 'none'),
-  liveRequest: () => buffer(db().liveRequest()),
+  liveRequest: () => (syncing ? fail({ kind: 'invalid', message: 'A sync is running.' }) : buffer(db().liveRequest())),
   liveMessage: (a) => db().liveMessage(new Uint8Array(a.bytes)),
   perf: () => perf && {
     wasmBytes: perf.memory?.buffer.byteLength ?? 0, initMs: perf.initMs, openMs: perf.openMs,

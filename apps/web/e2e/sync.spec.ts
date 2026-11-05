@@ -3,7 +3,7 @@
 // going through it (§9.4), and the device that is offline.
 
 import { type Page, expect, test } from '@playwright/test'
-import { account, deckCounts, device, expectSynced, front, go, importFolder, manifest, notePath, offlineReady, saveField, signIn, syncBadge, writeDeck } from './helpers'
+import { account, bigDeck, deckCounts, device, expectSynced, front, go, importFolder, manifest, notePath, offlineReady, saveField, signIn, syncBadge, writeDeck } from './helpers'
 
 const DECK = writeDeck({
   'deck.yaml': manifest('e2e/sync', 'Synced deck'),
@@ -27,7 +27,7 @@ async function setAnswer(page: Page, text: string, open = true) {
   await saveField(page, 'Answer', text)
 }
 
-/** Counts this device's `POST /v1/sync` requests (the worker's XHR) and the
+/** Counts this device's `POST /v1/sync` requests (the tab's and the worker's) and the
  *  binary messages its tabs send on the live socket. */
 function traffic(page: Page) {
   const t = { posts: 0, frames: 0, replies: 0 }
@@ -175,4 +175,62 @@ test('an offline device opens, keeps working and sends its changes when the netw
   await expect(b.page.locator('.deck-row .deck-row__main > .counts__row > span')).toHaveText(['1', '0', '0'], { timeout: 15_000 })
   await b.page.goto(NOTE)
   await expect(b.page.getByLabel('Answer', { exact: true })).toHaveValue('Written offline')
+})
+
+test('the worker answers while a snapshot download waits: the learner imports and studies', async ({ browser }) => {
+  test.setTimeout(180_000)
+  const name = account('snapshot')
+  const a = await device(browser)
+  await signIn(a.page, name)
+  // Over 1000 events: a new device of the account starts from a snapshot
+  // (SYNC §11), which the core's own sync downloads in the worker.
+  await importFolder(a.page, bigDeck(1000))
+  await expectSynced(a.page, 60_000)
+
+  const b = await device(browser)
+  // The snapshot's bytes come only when the test lets them.
+  let release = () => {}
+  const gate = new Promise<void>((r) => (release = r))
+  let held = 0
+  let failed = 0
+  b.ctx.on('requestfailed', (r) => r.url().includes('/v1/snapshot/') && failed++)
+  await b.ctx.route(/\/v1\/snapshot\/[0-9a-f]+$/, async (route) => {
+    held++
+    await gate
+    await route.continue()
+  })
+  await b.page.goto('/settings')
+  await b.page.getByLabel('Account name').fill(name)
+  await b.page.getByRole('button', { name: 'Sign in' }).click()
+  await expect(b.page.getByText(name, { exact: true })).toBeVisible()
+  await expect.poll(() => held).toBe(1)
+  const waiting = Date.now()
+
+  // While that request waits, the worker imports a deck and stores an
+  // answer. In-app navigation only: a page load would end the sync.
+  await go(b.page, 'Import')
+  await b.page.locator('input[webkitdirectory]').setInputFiles(DECK)
+  await b.page.getByRole('button', { name: 'Import deck' }).click()
+  await expect(b.page.getByText(/^Imported /)).toBeVisible()
+  await go(b.page, 'Decks')
+  await b.page.getByRole('link', { name: /^Study Synced deck/ }).click()
+  await expect(front(b.page)).toHaveText('First prompt')
+  await b.page.keyboard.press('Space')
+  await expect(b.page.locator('.card .cf-back')).toHaveText('First answer')
+  await b.page.keyboard.press('4')
+  await expect(front(b.page)).toHaveText('Second prompt')
+  await expect(syncBadge(b.page)).not.toHaveText('Synced')
+  // Still the first range of the snapshot, in flight all along (a blocked
+  // worker would wait for its 30 s timeout).
+  expect(held).toBe(1)
+  expect(failed).toBe(0)
+  expect(Date.now() - waiting).toBeLessThan(15_000)
+
+  // The snapshot comes in (in ranges); the local deck and the answer are
+  // kept on top.
+  release()
+  await expectSynced(b.page, 60_000)
+  await go(b.page, 'Decks')
+  await expect(b.page.locator('.deck-row__title', { hasText: 'Big deck' })).toBeVisible()
+  expect(await deckCounts(b.page, 'Synced deck')).toEqual([1, 0, 0])
 })

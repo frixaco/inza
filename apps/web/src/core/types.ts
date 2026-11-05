@@ -456,6 +456,13 @@ export interface Stats {
     young_retention: number | null
     mature_retention: number | null
   }
+  /** Live reviews per day, one year, oldest first, the last one today
+   *  (days since 1970-01-01 at the user's day boundary). */
+  reviews_per_day: { day: number; reviews: number }[]
+  /** Days in a row with reviews, back from today (today counts once it
+   *  has one). */
+  streak_days: number
+  total_reviews: number
 }
 
 // ---- import ----
