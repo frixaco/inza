@@ -23,7 +23,7 @@ use crate::codec::{self, NULL, dec_opt, enc};
 use crate::error::{Error, Result, invalid, not_found};
 use crate::model::{self, AssetRef, Assets, CardRecordView, DeckView};
 use crate::ops::{CardChanges, CardPlan, note_media_srcs};
-use crate::schema::{self, CARD, DECK, NOTE, deck as df, note as nf};
+use crate::schema::{self, CARD, DECK, NOTE, card as cf, deck as df, note as nf};
 use crate::store::{Records, Store};
 
 /// One asset of a prepared package.
@@ -748,36 +748,6 @@ impl Store {
             events: 0,
         };
         let pkg_ids: BTreeSet<&str> = prepared.notes.iter().map(|p| p.note.id.as_str()).collect();
-        let positions_of =
-            |nid: &str, variants: &[String], fallback: u32| -> BTreeMap<String, u32> {
-                let mut next = fallback;
-                variants
-                    .iter()
-                    .map(|v| {
-                        // A card that the package does not order (a
-                        // learner's variant) keeps its position.
-                        let stored = || {
-                            let id = RecordId::from(schema::card_id(&deck_id, nid, v));
-                            cards
-                                .get(&id)
-                                .filter(|r| r.status != Status::Deleted)
-                                .map(|r| CardRecordView::from_record(&id, r).position)
-                        };
-                        let p = prepared
-                            .positions
-                            .get(&(nid.to_string(), v.clone()))
-                            .copied()
-                            .or_else(stored)
-                            .unwrap_or_else(|| {
-                                next += 1;
-                                next
-                            });
-                        (v.clone(), p)
-                    })
-                    .collect()
-            };
-        let after_last = prepared.positions.len() as u32 + self.next_position(&deck_id, &cards);
-
         // Renames: a missing note with a base and the same content as an
         // added note.
         let missing_ids: Vec<&String> = stored
@@ -823,6 +793,73 @@ impl Store {
             }
         }
 
+        // What the import does with each stored note that the package
+        // left out: `(remembered, choice)`, or None for a note it leaves
+        // as is (created by the learner, or already archived).
+        let missing_choice = |nid: &String, s: &Stored| -> Result<Option<(bool, MissingChoice)>> {
+            let has_base = s.rec.value(nf::BASE).is_some_and(|v| !codec::is_null(v));
+            if pkg_ids.contains(nid.as_str()) || !has_base || s.rec.status != Status::Live {
+                return Ok(None);
+            }
+            let remembered = dec_opt::<bool>(s.rec.value(nf::KEEP))?.unwrap_or(false);
+            let choice = choices
+                .missing
+                .get(nid)
+                .copied()
+                .or(if remembered {
+                    Some(MissingChoice::Keep)
+                } else {
+                    choices.all_missing
+                })
+                .unwrap_or_default();
+            Ok(Some((remembered, choice)))
+        };
+
+        // New-card order (DECK §11 Cards): the package's cards first, in
+        // package order; then the new cards of the notes outside the
+        // package that stay (the learner's notes and kept notes), in their
+        // order; then the learner's own variants of package notes, in
+        // package order. Only cards that stay count, so the same package
+        // again gives the same positions.
+        let package_cards = prepared.positions.len() as u32;
+        let mut unordered: Vec<(u32, RecordId)> = Vec::new();
+        for (id, r) in cards
+            .range(RecordId(prefix.clone().into_bytes())..)
+            .take_while(|(id, _)| id.0.starts_with(prefix.as_bytes()))
+        {
+            let Some((_, nid, _)) = schema::parse_card_id(&schema::id_str(id)) else {
+                continue;
+            };
+            let Some(s) = stored.get(&nid) else { continue };
+            let leaves = pkg_ids.contains(nid.as_str())
+                || s.rec.status == Status::Deleted
+                || renamed_old.contains(&nid)
+                || matches!(missing_choice(&nid, s)?, Some((_, MissingChoice::Remove)));
+            if r.status == Status::Live && !leaves && !self.answered(id)? {
+                unordered.push((CardRecordView::from_record(id, r).position, id.clone()));
+            }
+        }
+        unordered.sort();
+        let after_package: BTreeMap<RecordId, u32> = unordered
+            .into_iter()
+            .enumerate()
+            .map(|(i, (_, id))| (id, package_cards + i as u32))
+            .collect();
+        let next = std::cell::Cell::new(package_cards + after_package.len() as u32);
+        let positions_of = |nid: &str, variants: &[String]| -> BTreeMap<String, u32> {
+            variants
+                .iter()
+                .map(|v| {
+                    let p = prepared
+                        .positions
+                        .get(&(nid.to_string(), v.clone()))
+                        .copied()
+                        .unwrap_or_else(|| next.replace(next.get() + 1));
+                    (v.clone(), p)
+                })
+                .collect()
+        };
+
         let mut assets_after: BTreeMap<String, String> = BTreeMap::new();
         let mut assets_before: BTreeMap<String, String> = BTreeMap::new();
         for s in stored.values() {
@@ -855,7 +892,7 @@ impl Store {
                     let plan = CardPlan {
                         deck: &deck_id,
                         note: nid,
-                        positions: positions_of(nid, &variants, after_last),
+                        positions: positions_of(nid, &variants),
                         variants: variants.clone(),
                         reposition: true,
                         remap: BTreeMap::new(),
@@ -899,7 +936,6 @@ impl Store {
                         prepared,
                         choices,
                         &cards,
-                        after_last,
                         &positions_of,
                         &mut bodies,
                         &mut pv.cards,
@@ -928,22 +964,9 @@ impl Store {
             if renamed_old.contains(nid) {
                 continue;
             }
-            let has_base = s.rec.value(nf::BASE).is_some_and(|v| !codec::is_null(v));
-            if !has_base || s.rec.status != Status::Live {
-                // Created by the learner, or already archived: no change.
+            let Some((remembered, choice)) = missing_choice(nid, s)? else {
                 continue;
-            }
-            let remembered = dec_opt::<bool>(s.rec.value(nf::KEEP))?.unwrap_or(false);
-            let choice = choices
-                .missing
-                .get(nid)
-                .copied()
-                .or(if remembered {
-                    Some(MissingChoice::Keep)
-                } else {
-                    choices.all_missing
-                })
-                .unwrap_or_default();
+            };
             pv.missing.push(MissingNote {
                 note_id: nid.clone(),
                 remembered,
@@ -970,6 +993,15 @@ impl Store {
                     merge_changes(&mut pv.cards, ch);
                     bodies.push(inza_sync::builder::archive(&nkey, &s.rec));
                 }
+            }
+        }
+
+        // The new cards of notes outside the package go after the
+        // package's cards.
+        for (id, pos) in &after_package {
+            if CardRecordView::from_record(id, &cards[id]).position != *pos {
+                let key = RecordKey::new(CARD, id.clone());
+                bodies.extend(self.edit_body(&key, vec![(cf::POSITION, enc(pos))])?);
             }
         }
 
@@ -1085,7 +1117,6 @@ impl Store {
         prepared: &PreparedImport,
         choices: &ImportChoices,
         cards: &Records,
-        after_last: u32,
         positions_of: &PositionsFn<'_>,
         out: &mut Vec<Body>,
         cch: &mut CardChanges,
@@ -1313,7 +1344,7 @@ impl Store {
         let plan = CardPlan {
             deck: deck_id,
             note: nid,
-            positions: positions_of(nid, &variants, after_last),
+            positions: positions_of(nid, &variants),
             variants,
             reposition: true,
             remap,
@@ -1338,8 +1369,8 @@ impl Store {
     }
 }
 
-/// New-card positions of a note's variants: `(note, variants, fallback)`.
-type PositionsFn<'a> = dyn Fn(&str, &[String], u32) -> BTreeMap<String, u32> + 'a;
+/// New-card positions of a note's variants: `(note, variants)`.
+type PositionsFn<'a> = dyn Fn(&str, &[String]) -> BTreeMap<String, u32> + 'a;
 
 enum UpdateKind {
     Unchanged,
