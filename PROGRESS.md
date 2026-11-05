@@ -87,6 +87,11 @@ item is done or found. It is not a log: remove items that are done.
   and Browse's preview of the selected row. Each is one note or one deck
   (Browse ↓ with preview: 2.4 ms at 50 000 notes); not measured with
   another thread holding the connection.
+- Desktop keeps the blocking `sync` (not `sync_job`): it runs on the sync
+  thread with its own connection, so the UI does not wait. On that
+  thread, an on-demand image of the card on screen waits for a running
+  sync, mostly for its media part (the blobs due in 7 days, up to
+  100 MiB each), which the stepped sync does not cover.
 - Desktop: the tokens are in `desktop.json` (mode 0600, folder 0700), not
   in the OS keychain; no document names a keychain. As in the CLI, an
   `http://` server gets the token unencrypted.
@@ -94,7 +99,8 @@ item is done or found. It is not a log: remove items that are done.
   baselines exist only for one Mac and simulator.
 - iOS: an HTTP answer (the server, the object store, the issuer) is read
   whole into memory, with no size limit; a hostile server can send an
-  endless body. Desktop also reads to the end.
+  endless body. Desktop caps each read (16 MiB sync and API, 100 MiB
+  media, 1 MiB issuer, apps/desktop/src/net.rs).
 - iOS: long lists show their first rows (import preview 50 per list,
   conflicts 50, archive 50 notes per deck, import problems 100). The
   archive has no Restore all: a note past the first 50 shows only after
@@ -111,7 +117,7 @@ item is done or found. It is not a log: remove items that are done.
   change does not move focus to the new page, so a screen reader does not
   announce it.
 - Android: an HTTP answer (the server, the object store, the issuer) is
-  read whole into memory, with no size limit, as on iOS and desktop.
+  read whole into memory, with no size limit, as on iOS.
 - Web: the session (with the refresh token) is in `localStorage`, which
   any script of the origin can read; the Content Security Policy is the
   guard. The issuer metadata's `issuer` is not compared with the
@@ -121,13 +127,9 @@ item is done or found. It is not a log: remove items that are done.
 - The wasm `InzaStore.sync(request)` (blocking, for synchronous XHR) has
   no user: the web worker runs the stepped sync (`syncJob`). It can go
   from crates/wasm.
-- Desktop, iOS and Android do not show the ReviewHeatmap (design system
-  B.9); web does. The core gives it in `stats`: `reviews_per_day` (one
+- iOS and Android do not show the ReviewHeatmap (design system B.9); web
+  and desktop do. The core gives it in `stats`: `reviews_per_day` (one
   year to today), `streak_days`, and `total_reviews`.
-- Desktop: `a_locked_store_or_a_full_disk_keeps_the_card_and_answers_again`
-  is flaky, also on local `main` (82f48e0): in some runs the 70 answers it
-  makes after setting `max_page_count` never grow the 109-page file, so no
-  write fails ("no write failed").
 - Not run on `main` after the last merges: the iOS and Android suites and
   the web perf project (they passed in each branch).
 

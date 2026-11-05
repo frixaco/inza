@@ -1,10 +1,12 @@
 //! Stats of one deck or all: today, cards by state, true retention of the
-//! last 30 days, and the 30-day forecast (the web app's Stats page).
+//! last 30 days, the 30-day forecast (the web app's Stats page), and the
+//! reviews of the last year with the streak (ReviewHeatmap, design system
+//! B.9).
 
 use std::rc::Rc;
 
 use gpui_kit::*;
-use inza_core::{Stats, StudyFilter};
+use inza_core::{DayReviews, Stats, StudyFilter};
 
 use crate::format;
 use crate::state::{AppState, StateEvent};
@@ -19,6 +21,9 @@ pub struct StatsView {
     deck: Option<String>,
     stats: Result<Stats, String>,
     choosing_deck: bool,
+    heat_scroll: ScrollHandle,
+    /// The heatmap opens scrolled to today: set until it is laid out.
+    to_today: bool,
     _sub: Subscription,
 }
 
@@ -35,10 +40,21 @@ impl StatsView {
             deck,
             stats: Err(String::new()),
             choosing_deck: false,
+            heat_scroll: ScrollHandle::new(),
+            to_today: true,
             _sub: sub,
         };
         view.reload(cx);
         view
+    }
+
+    /// The streak, the days of the heatmap, and whether it scrolled to
+    /// today, for tests.
+    #[cfg(test)]
+    pub fn history(&self) -> Option<(u32, usize, bool)> {
+        let s = self.stats.as_ref().ok()?;
+        let scrolled = self.heat_scroll.offset().x < px(0.0);
+        Some((s.streak_days, s.reviews_per_day.len(), scrolled))
     }
 
     #[cfg(test)]
@@ -57,6 +73,7 @@ impl StatsView {
             .store()
             .stats(&filter, DAYS)
             .map_err(|e| self.state.read(cx).problem("read the stats", &e));
+        self.to_today = true;
         cx.notify();
     }
 
@@ -115,6 +132,46 @@ fn study_time(ms: u64) -> String {
     } else {
         format!("{:.1} h", m / 60.0)
     }
+}
+
+/// The heat level (0–4) of each day: 0 without reviews, else its quarter
+/// of the busiest day, rounded up.
+fn heat_levels(days: &[DayReviews]) -> Vec<u8> {
+    let max = days.iter().map(|d| d.reviews).max().unwrap_or(0).max(1) as u64;
+    days.iter()
+        .map(|d| (d.reviews as u64 * 4).div_ceil(max) as u8)
+        .collect()
+}
+
+/// The ReviewHeatmap (B.9): today, the streak, retention, and all reviews
+/// over the reviews of each day of the last year.
+fn history(s: &Stats, scroll: &ScrollHandle, p: &Palette) -> Div {
+    let days = &s.reviews_per_day;
+    let weeks = days
+        .first()
+        .map_or(0, |d| ui::heatmap_weeks(d.day, days.len()));
+    let mut section = ui::section("Review history", None, p).child(ui::stats([
+        ui::stat("Today", format::number(s.reviews_today), Some(p.ink), p),
+        ui::stat(
+            "Streak",
+            format!("{} d", format::number(s.streak_days)),
+            Some(p.ink),
+            p,
+        ),
+        ui::stat(
+            "Retention",
+            pct(s.retention.retention),
+            s.retention.retention.map(|_| p.good_ink),
+            p,
+        ),
+        ui::stat("Reviews", format::number(s.total_reviews), Some(p.ink), p),
+    ]));
+    if let Some(first) = days.first() {
+        section = section
+            .child(ui::heatmap(scroll, first.day, &heat_levels(days), p))
+            .child(ui::heatmap_legend(format!("{weeks} weeks"), p));
+    }
+    section
 }
 
 fn sections(s: &Stats, p: &Palette) -> Vec<Div> {
@@ -224,11 +281,28 @@ impl Focusable for StatsView {
 }
 
 impl Render for StatsView {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p = AppTheme::palette(cx);
+        // The heatmap opens at its end, this week. GPUI scrolls
+        // to a column only once the grid was laid out: until then, ask
+        // again on the next frame.
+        if self.to_today
+            && let Ok(s) = &self.stats
+            && let Some(first) = s.reviews_per_day.first()
+        {
+            let weeks = ui::heatmap_weeks(first.day, s.reviews_per_day.len());
+            self.heat_scroll.scroll_to_item(weeks);
+            if self.heat_scroll.bounds_for_item(0).is_some() {
+                self.to_today = false;
+            } else {
+                cx.defer_in(window, |_, _, cx| cx.notify());
+            }
+        }
         let mut col = div().child(ui::page_head("Stats", &p).child(self.deck_select(&p, cx)));
         col = match &self.stats {
-            Ok(s) => col.children(sections(s, &p)),
+            Ok(s) => col
+                .child(history(s, &self.heat_scroll, &p))
+                .children(sections(s, &p)),
             Err(e) => col.child(ui::error_notice(e.clone(), &p)),
         };
         ui::page("stats", col).track_focus(&self.focus)
@@ -237,7 +311,19 @@ impl Render for StatsView {
 
 #[cfg(test)]
 mod tests {
-    use super::study_time;
+    use super::{DayReviews, heat_levels, study_time};
+
+    /// No reviews is level 0; any review is at least 1; the busiest day 4.
+    #[test]
+    fn heat_levels_are_quarters_of_the_busiest_day() {
+        let days: Vec<_> = [0, 1, 25, 26, 50, 75, 76, 100]
+            .into_iter()
+            .map(|reviews| DayReviews { day: 0, reviews })
+            .collect();
+        assert_eq!(heat_levels(&days), [0, 1, 1, 2, 2, 3, 4, 4]);
+        let none = [DayReviews { day: 0, reviews: 0 }];
+        assert_eq!(heat_levels(&none), [0]);
+    }
 
     #[test]
     fn time_reads_in_minutes_then_hours() {

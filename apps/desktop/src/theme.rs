@@ -75,6 +75,7 @@ pub struct Palette {
     pub hard_ink: Hsla,
     pub good_ink: Hsla,
     pub easy_ink: Hsla,
+    pub heat1: Hsla,
     pub heat2: Hsla,
     pub heat3: Hsla,
     pub scrim: Hsla,
@@ -127,6 +128,7 @@ impl Palette {
             hard_ink: ld(0x7a4f00, 0xf2c14e),
             good_ink: ld(0x1d6535, 0x73d394),
             easy_ink: ld(0x1a55b0, 0x82b8ff),
+            heat1: ld(0xcfcbc3, 0x3a3936),
             heat2: ld(0xa19d94, 0x615f59),
             heat3: ld(0x6c6861, 0x9a968e),
             scrim: if dark {

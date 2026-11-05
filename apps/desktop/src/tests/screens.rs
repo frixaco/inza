@@ -545,6 +545,14 @@ fn stats_count_reviews_per_deck(cx: &mut TestAppContext) {
         stats.read_with(h.cx, |s, _| s.reviews_today())
     };
     assert_eq!(reviews(&mut h), Some(2));
+    // The ReviewHeatmap: a year of days, a streak of today, and the
+    // grid opens at today (the end of a year that is wider than the page).
+    assert!(h.drawn("heatmap"));
+    let stats = h.page::<StatsView>();
+    assert_eq!(
+        stats.read_with(h.cx, |s, _| s.history()),
+        Some((1, 365, true))
+    );
     h.go(Route::Stats(Some("test/b".into())));
     assert_eq!(reviews(&mut h), Some(0));
     // The deck menu switches to all decks.
