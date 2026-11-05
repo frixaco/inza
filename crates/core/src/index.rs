@@ -20,6 +20,14 @@
 //! behind loads again. On a database with an exclusive lock (web), the log
 //! and its triggers are temporary ([`install`]).
 //!
+//! A cold load reads the cards from `core_queue`, one narrow row per card
+//! with what the index needs (status, the `suspended`, `buried_until` and
+//! `position` fields as stored, and the schedule), kept by triggers on
+//! `l_records` and `l_card_state` ([`install_queue`]). Reading those
+//! columns from `l_records`, `l_fields` (every field of every card), and
+//! `l_card_state` took 30 of the 41 ms of a cold start at 30 000 notes on a
+//! laptop; with the table, the start takes 22 ms.
+//!
 //! Strings are shared: a card holds its note key, deck ID, and tags as
 //! `Arc`s of its note's and deck's, and the map key is its own ID.
 
@@ -79,6 +87,7 @@ CREATE {temp}TRIGGER IF NOT EXISTS core_changes_prune AFTER INSERT ON core_chang
   WHEN new.seq % 1000 = 0 BEGIN DELETE FROM core_changes WHERE seq <= new.seq - {KEEP}; END;
 "
     ))?;
+    install_queue(conn)?;
     // The foreign change count is in the file on every platform: an undo
     // row keeps the count of its time, and a store opened again (a web
     // reload) must see a sync that came after it.
@@ -98,6 +107,103 @@ CREATE TRIGGER IF NOT EXISTS core_foreign_ev AFTER INSERT ON c_card_events
 ",
     )?;
     Ok(())
+}
+
+/// Creates `core_queue` and its triggers and fills it from the local view,
+/// one time: a database from before it gets it on its first open.
+fn install_queue(conn: &Connection) -> Result<()> {
+    let has = |c: &Connection| -> rusqlite::Result<bool> {
+        c.query_row(
+            "SELECT count(*) FROM sqlite_schema WHERE type='table' AND name='core_queue'",
+            [],
+            |r| r.get(0),
+        )
+    };
+    if has(conn)? {
+        return Ok(());
+    }
+    let c = CARD;
+    let (s, b, p) = (cf::SUSPENDED, cf::BURIED_UNTIL, cf::POSITION);
+    // A card's row is written with its `l_records` row. The sync device
+    // writes that row after the record's fields and its card state
+    // (`SqliteState::insert_record`, the local view rebuilds), and again
+    // after any change of a field; a change of the card state alone
+    // updates the schedule.
+    let row = |id: &str| {
+        format!(
+            "{id}, (SELECT value FROM l_fields WHERE rtype={c} AND id={id} AND field={s}),
+    (SELECT value FROM l_fields WHERE rtype={c} AND id={id} AND field={b}),
+    (SELECT value FROM l_fields WHERE rtype={c} AND id={id} AND field={p}),
+    (SELECT schedule FROM l_card_state WHERE card={id})"
+        )
+    };
+    let (new_row, fill_row) = (row("new.id"), row("r.id"));
+    let sql = format!(
+        "
+CREATE TABLE core_queue(
+  card BLOB PRIMARY KEY NOT NULL, status INTEGER NOT NULL, suspended BLOB, buried BLOB,
+  position BLOB, schedule BLOB) WITHOUT ROWID;
+INSERT INTO core_queue(card, suspended, buried, position, schedule, status)
+  SELECT {fill_row}, r.status FROM l_records r WHERE r.rtype={c};
+CREATE TRIGGER core_queue_rec_ins AFTER INSERT ON l_records WHEN new.rtype = {c} BEGIN
+  INSERT OR REPLACE INTO core_queue(card, suspended, buried, position, schedule, status)
+    VALUES ({new_row}, new.status); END;
+CREATE TRIGGER core_queue_rec_upd AFTER UPDATE ON l_records WHEN new.rtype = {c} BEGIN
+  INSERT OR REPLACE INTO core_queue(card, suspended, buried, position, schedule, status)
+    VALUES ({new_row}, new.status); END;
+CREATE TRIGGER core_queue_rec_del AFTER DELETE ON l_records WHEN old.rtype = {c} BEGIN
+  DELETE FROM core_queue WHERE card=old.id; END;
+CREATE TRIGGER core_queue_state_ins AFTER INSERT ON l_card_state BEGIN
+  UPDATE core_queue SET schedule=new.schedule WHERE card=new.card; END;
+CREATE TRIGGER core_queue_state_upd AFTER UPDATE ON l_card_state BEGIN
+  UPDATE core_queue SET schedule=new.schedule WHERE card=new.card; END;
+CREATE TRIGGER core_queue_state_del AFTER DELETE ON l_card_state BEGIN
+  UPDATE core_queue SET schedule=NULL WHERE card=old.card; END;
+"
+    );
+    conn.execute_batch("BEGIN IMMEDIATE")?;
+    // Another process may have made it while this one waited.
+    let made = has(conn)
+        .map_err(crate::Error::from)
+        .and_then(|has| {
+            if !has {
+                conn.execute_batch(&sql)?;
+            }
+            Ok(())
+        })
+        .and_then(|()| Ok(conn.execute_batch("COMMIT")?));
+    if made.is_err() && !conn.is_autocommit() {
+        let _ = conn.execute_batch("ROLLBACK");
+    }
+    made
+}
+
+/// A card whose `core_queue` row differs from the local view, if any
+/// (tests: the triggers keep the two equal).
+pub(crate) fn check_queue(conn: &Connection) -> Result<Option<String>> {
+    let c = CARD;
+    let f = |field| {
+        format!("(SELECT value FROM l_fields WHERE rtype={c} AND id=r.id AND field={field})")
+    };
+    let sql = format!(
+        "WITH want AS (SELECT r.id, r.status, {}, {}, {},
+           (SELECT schedule FROM l_card_state WHERE card=r.id) FROM l_records r WHERE r.rtype={c})
+         SELECT id FROM (SELECT * FROM want
+           EXCEPT SELECT card, status, suspended, buried, position, schedule FROM core_queue)
+         UNION ALL SELECT card FROM (SELECT card, status, suspended, buried, position, schedule
+           FROM core_queue EXCEPT SELECT * FROM want)
+         LIMIT 1",
+        f(cf::SUSPENDED),
+        f(cf::BURIED_UNTIL),
+        f(cf::POSITION)
+    );
+    let card: Option<Vec<u8>> = conn.query_row(&sql, [], |r| r.get(0)).optional()?;
+    Ok(card.map(|id| {
+        format!(
+            "core_queue differs from the local view for card {}",
+            id_string(&id)
+        )
+    }))
 }
 
 /// One card that is not deleted.
@@ -282,37 +388,16 @@ impl StudyIndex {
                 (key.into(), entry)
             })
             .collect();
-        // Three scans in key order, merged by card ID: one SQL join seeks
-        // three times per card and took twice as long.
         let mut cards: Vec<(String, Status, CardColumns)> = Vec::new();
-        let mut st = c.prepare("SELECT id, status FROM l_records WHERE rtype=?1 ORDER BY id")?;
-        let mut rows = st.query(params![CARD])?;
-        while let Some(r) = rows.next()? {
-            if let Some(status) = Status::from_u8(r.get(1)?).filter(|s| *s != Status::Deleted) {
-                cards.push((id_string(blob(r, 0)?), status, CardColumns::default()));
-            }
-        }
-        // `+field`: a filter in the scan. As a key term, SQLite seeks each
-        // card's fields.
         let mut st = c.prepare(
-            "SELECT id, field, value FROM l_fields WHERE rtype=?1 AND +field IN (?2, ?3, ?4) ORDER BY id",
-        )?;
-        let mut rows = st.query(params![CARD, cf::SUSPENDED, cf::BURIED_UNTIL, cf::POSITION])?;
-        let mut at = 0;
-        while let Some(r) = rows.next()? {
-            if let Some(i) = seek(&cards, &mut at, blob(r, 0)?) {
-                cards[i].2.field(r.get(1)?, blob(r, 2)?);
-            }
-        }
-        let mut st = c.prepare(
-            "SELECT card, schedule FROM l_card_state WHERE schedule IS NOT NULL ORDER BY card",
+            "SELECT card, status, suspended, buried, position, schedule FROM core_queue ORDER BY card",
         )?;
         let mut rows = st.query([])?;
-        let mut at = 0;
         while let Some(r) = rows.next()? {
-            if let Some(i) = seek(&cards, &mut at, blob(r, 0)?) {
-                cards[i].2.schedule = codec::decode_schedule(blob(r, 1)?).ok();
-            }
+            let Some(status) = Status::from_u8(r.get(1)?).filter(|s| *s != Status::Deleted) else {
+                continue;
+            };
+            cards.push((id_string(blob(r, 0)?), status, CardColumns::of(r)?));
         }
         // The cards come in key order: the map is built in bulk, not by
         // one insert per card.
@@ -411,37 +496,19 @@ impl StudyIndex {
     }
 
     fn reload_card(&mut self, c: &Connection, id: &[u8]) -> Result<()> {
-        let status: Option<Status> = c
-            .prepare_cached("SELECT status FROM l_records WHERE rtype=?1 AND id=?2")?
-            .query_row(params![CARD, id], |r| r.get(0))
-            .optional()?
-            .and_then(Status::from_u8)
-            .filter(|s| *s != Status::Deleted);
         let key = id_string(id);
-        let Some(status) = status else {
+        let row = c
+            .prepare_cached(
+                "SELECT card, status, suspended, buried, position, schedule FROM core_queue WHERE card=?1",
+            )?
+            .query_row(params![id], |r| {
+                Ok((Status::from_u8(r.get(1)?), CardColumns::of(r)?))
+            })
+            .optional()?;
+        let Some((Some(status), cols)) = row.filter(|(s, _)| *s != Some(Status::Deleted)) else {
             self.cards.remove(key.as_str());
             return Ok(());
         };
-        let mut cols = CardColumns::default();
-        let mut st = c.prepare_cached(
-            "SELECT field, value FROM l_fields WHERE rtype=?1 AND id=?2 AND field IN (?3, ?4, ?5)",
-        )?;
-        let mut rows = st.query(params![
-            CARD,
-            id,
-            cf::SUSPENDED,
-            cf::BURIED_UNTIL,
-            cf::POSITION
-        ])?;
-        while let Some(r) = rows.next()? {
-            cols.field(r.get(0)?, blob(r, 1)?);
-        }
-        cols.schedule = c
-            .prepare_cached("SELECT schedule FROM l_card_state WHERE card=?1")?
-            .query_row(params![id], |r| r.get::<_, Option<Vec<u8>>>(0))
-            .optional()?
-            .flatten()
-            .and_then(|b| codec::decode_schedule(&b).ok());
         match self.card(key.clone(), status, cols) {
             Some(card) => self.cards.insert(card.queue.card_id.clone(), card),
             None => self.cards.remove(key.as_str()),
@@ -495,21 +562,29 @@ struct CardColumns {
 }
 
 impl CardColumns {
-    /// One card field, read as [`crate::model::CardRecordView`] reads it: a
-    /// value of the wrong type is the default.
-    fn field(&mut self, f: u32, v: &[u8]) {
-        match f {
-            cf::SUSPENDED => self.suspended = small_bool(v).unwrap_or(false),
-            cf::BURIED_UNTIL => {
-                self.buried_until = small_int(v).and_then(|i| i32::try_from(i).ok());
-            }
-            cf::POSITION => {
-                self.position = small_int(v)
-                    .and_then(|i| u32::try_from(i).ok())
-                    .unwrap_or(0);
-            }
-            _ => {}
-        }
+    /// Columns 2 to 5 of a `core_queue` row (`suspended`, `buried`,
+    /// `position`, `schedule`), read as [`crate::model::CardRecordView`]
+    /// reads the fields: a missing value, or one of the wrong type, is the
+    /// default.
+    fn of(r: &Row<'_>) -> rusqlite::Result<CardColumns> {
+        let opt = |i| -> rusqlite::Result<Option<&[u8]>> {
+            let v = r.get_ref(i)?;
+            Ok(match v {
+                rusqlite::types::ValueRef::Null => None,
+                v => Some(v.as_blob().map_err(rusqlite::Error::from)?),
+            })
+        };
+        Ok(CardColumns {
+            suspended: opt(2)?.and_then(small_bool).unwrap_or(false),
+            buried_until: opt(3)?
+                .and_then(small_int)
+                .and_then(|i| i32::try_from(i).ok()),
+            position: opt(4)?
+                .and_then(small_int)
+                .and_then(|i| u32::try_from(i).ok())
+                .unwrap_or(0),
+            schedule: opt(5)?.and_then(|b| codec::decode_schedule(b).ok()),
+        })
     }
 }
 

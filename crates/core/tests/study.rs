@@ -474,9 +474,10 @@ fn invalid_schedule_set_is_rejected_but_a_review_is_not() {
 
 /// An answer and the sync that confirms it write few pages, in a database
 /// opened as the web opens it (exclusive lock, WAL): each page is a write
-/// to OPFS. 8 and 10 pages when this test was written; a rollback journal,
-/// `AUTOINCREMENT` on the undo log, a change log in the file, or a local
-/// view rebuild that copies unchanged rows each add pages.
+/// to OPFS. 8 and 10 pages when this test was written, 9 and 10 with the
+/// queue table (`core_queue`: the answer writes the card's row there too);
+/// a rollback journal, `AUTOINCREMENT` on the undo log, a change log in the
+/// file, or a local view rebuild that copies unchanged rows each add pages.
 #[test]
 fn an_answer_and_its_sync_write_few_pages() {
     let dir = std::env::temp_dir().join(format!("inza-pages-{}", std::process::id()));
@@ -515,7 +516,7 @@ fn an_answer_and_its_sync_write_few_pages() {
         v.sort();
         v[v.len() / 2]
     };
-    assert!(median(|p| p.0) <= 8 && median(|p| p.1) <= 10, "{pages:?}");
+    assert!(median(|p| p.0) <= 9 && median(|p| p.1) <= 10, "{pages:?}");
     drop(s);
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -626,4 +627,63 @@ fn undo_stops_at_an_import_and_a_history_delete() {
     s.delete_review_history(&["me/p:n:".to_string()]).unwrap();
     let e = s.undo().unwrap_err().to_string();
     assert!(e.contains("Delete review history"), "{e}");
+}
+
+/// A database from before the queue table (`core_queue`) gets it, filled
+/// from the local view, when it is opened; the queue is the same.
+#[test]
+fn a_database_from_before_the_queue_table_gets_it_on_open() {
+    let dir = std::env::temp_dir().join(format!("inza-queue-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("inza.db");
+    let clock = std::sync::Arc::new(std::sync::atomic::AtomicI64::new(T0));
+    let open = || {
+        let conn = rusqlite::Connection::open(&path).unwrap();
+        Store::open(conn, inza_core::sync::sim::TestEnv::new(clock.clone(), 7)).unwrap()
+    };
+    let mut s = open();
+    let cards = deck_of(&mut s, "q/d", 6);
+    answer(&mut s, &cards[0], Grade::Good);
+    s.suspend(&cards[1..2], true).unwrap();
+    s.bury(&cards[2..3]).unwrap();
+    s.reposition(
+        &cards[3..4],
+        RepositionSpec {
+            start: 0,
+            step: 1,
+            randomize: false,
+            seed: 0,
+            shift_existing: true,
+        },
+    )
+    .unwrap();
+    let before = s.queue(&all()).unwrap();
+    let rows = s.search(&SearchQuery::default()).unwrap().rows;
+    drop(s);
+    // The schema before: no table, no triggers.
+    let conn = rusqlite::Connection::open(&path).unwrap();
+    let triggers: Vec<String> = conn
+        .prepare("SELECT name FROM sqlite_schema WHERE type='trigger' AND name LIKE 'core_queue%'")
+        .unwrap()
+        .query_map([], |r| r.get(0))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap();
+    assert!(!triggers.is_empty());
+    for t in &triggers {
+        conn.execute_batch(&format!("DROP TRIGGER {t}")).unwrap();
+    }
+    conn.execute_batch("DROP TABLE core_queue").unwrap();
+    drop(conn);
+    let mut s = open();
+    assert_eq!(s.check_study_index().unwrap(), None);
+    assert_eq!(s.queue(&all()).unwrap(), before);
+    assert_eq!(s.search(&SearchQuery::default()).unwrap().rows, rows);
+    // And the triggers keep it after the open.
+    s.suspend(&cards[1..2], false).unwrap();
+    answer(&mut s, &cards[4], Grade::Again);
+    assert_eq!(s.check_study_index().unwrap(), None);
+    drop(s);
+    let _ = std::fs::remove_dir_all(&dir);
 }

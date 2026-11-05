@@ -444,3 +444,112 @@ fn media_sync_steps_leave_the_store_free() {
     assert!(m2.next(&mut a).is_err());
     assert!(m.next(&mut a).unwrap().is_empty());
 }
+
+/// The main sync as steps (the web worker's API): a push and pull, a
+/// snapshot after a server restore, and a bucket repair, each one request
+/// at a time with the store free between steps.
+#[test]
+fn sync_steps_leave_the_store_free() {
+    let clock = Arc::new(AtomicI64::new(T0));
+    let server = Rc::new(RefCell::new(Server::new(
+        MemServerStore::new(schema::CARD, Epoch([1; 16])),
+        core_hooks(),
+        ServerConfig::default(),
+    )));
+    let seen = Rc::new(RefCell::new(Vec::new()));
+    let mut http = Fake {
+        server: server.clone(),
+        media: Default::default(),
+        seen: seen.clone(),
+    };
+    let mut a = Store::open_in_memory(TestEnv::new(clock.clone(), 1)).unwrap();
+    let files =
+        deck::load_dir(Path::new(env!("CARGO_MANIFEST_DIR")).join("../deck/tests/fixtures/kaishi"))
+            .unwrap();
+    a.apply_import(&import::prepare(&files).unwrap(), &ImportChoices::default())
+        .unwrap();
+    // Runs a job; between steps the store reads, and writes once.
+    let run = |s: &mut Store, http: &mut Fake| {
+        let mut job = s.sync_job();
+        let mut steps = 0;
+        while let Some(req) = job.next(s).unwrap() {
+            assert!(req.path.starts_with("/v1/"), "{}", req.path);
+            // One request at a time.
+            assert!(job.next(s).is_err());
+            if steps == 0 {
+                s.create_deck(None, "Between steps").unwrap();
+            }
+            assert!(!s.decks().unwrap().is_empty());
+            steps += 1;
+            let r = http.request(req);
+            job.answer(s, r).unwrap();
+        }
+        assert!(job.is_done());
+        // The deck made between the steps went up in a later round.
+        assert_eq!(s.device().unacked().unwrap(), 0);
+        job.report().clone()
+    };
+    let r = run(&mut a, &mut http);
+    assert!(r.done && r.rounds == 2, "{r:?}");
+    let mut t = HttpTransport::new(Fake {
+        server: server.clone(),
+        media: Default::default(),
+        seen: Default::default(),
+    });
+    assert!(a.sync(&mut t).unwrap().done);
+    let mut b = Store::open_in_memory(TestEnv::new(clock.clone(), 2)).unwrap();
+    assert!(b.sync(&mut t).unwrap().done);
+    assert_eq!(b.decks().unwrap(), a.decks().unwrap());
+
+    // A server restore on a new epoch: A installs a snapshot in steps and
+    // sends its lost events again.
+    let backup = server.borrow().store.clone();
+    a.create_deck(None, "Lost on the server").unwrap();
+    assert!(a.sync(&mut t).unwrap().done);
+    {
+        let mut s = server.borrow_mut();
+        s.store = backup;
+        s.store.set_epoch(Epoch([2; 16]));
+        s.clear_caches();
+    }
+    seen.borrow_mut().clear();
+    let r = run(&mut a, &mut http);
+    assert!(r.done && r.snapshots >= 1, "{r:?}");
+    assert!(seen.borrow().iter().any(|r| r == "GET /v1/snapshot"));
+    assert!(a.sync(&mut t).unwrap().done);
+    assert!(b.sync(&mut t).unwrap().done);
+    assert_eq!(b.decks().unwrap(), a.decks().unwrap());
+
+    // A confirmed value drifts (a bug that kept the bucket digest
+    // consistent): the job repairs the bucket and reports it.
+    let key = schema::deck_key("example/kaishi");
+    let c = a.device().connection();
+    c.execute(
+        "UPDATE c_fields SET value=?1 WHERE rtype=?2 AND id=?3 AND field=(SELECT min(field) FROM c_fields WHERE rtype=?2 AND id=?3)",
+        rusqlite::params![inza_core::codec::enc(&"drifted"), key.rtype, key.id.0.clone()],
+    )
+    .unwrap();
+    let bucket = key.bucket();
+    let d = a.device().confirmed_dump().unwrap().digests(schema::CARD)[bucket as usize];
+    c.execute(
+        "INSERT OR REPLACE INTO c_digest(bucket, digest) VALUES (?1, ?2)",
+        rusqlite::params![bucket, d.0.to_vec()],
+    )
+    .unwrap();
+    seen.borrow_mut().clear();
+    let r = run(&mut a, &mut http);
+    assert!(r.done && r.repairs == 1, "{r:?}");
+    assert!(seen.borrow().iter().any(|r| r == "POST /v1/sync/repair"));
+    assert_eq!(server.borrow().repairs.len(), 1);
+    assert_eq!(a.device().check_digest().unwrap(), None);
+    assert!(a.sync(&mut t).unwrap().done);
+    assert!(b.sync(&mut t).unwrap().done);
+    assert_eq!(b.decks().unwrap(), a.decks().unwrap());
+
+    // A failed request ends the job with the error; the next job runs.
+    let mut job = a.sync_job();
+    job.next(&mut a).unwrap().unwrap();
+    assert!(job.answer(&mut a, Err("offline".into())).is_err());
+    assert!(job.next(&mut a).unwrap().is_none());
+    assert!(run(&mut a, &mut http).done);
+}

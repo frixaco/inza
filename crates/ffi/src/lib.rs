@@ -111,6 +111,37 @@ pub trait HttpTransport: Send + Sync {
     ) -> HttpReply;
 }
 
+impl HttpReply {
+    fn into_result(self) -> Result<HttpResponse, String> {
+        if let Some(e) = self.error {
+            return Err(e);
+        }
+        Ok(HttpResponse {
+            status: self.status,
+            content_type: self.content_type,
+            body: self.body,
+            retry_after_ms: self.retry_after_ms,
+        })
+    }
+}
+
+/// One HTTP request of a [`SyncJob`], with the rules of
+/// [`HttpTransport::request`] (always a server path).
+#[derive(uniffi::Record)]
+pub struct HttpCall {
+    pub method: String,
+    pub path: String,
+    pub content_type: Option<String>,
+    pub range: Option<String>,
+    pub body: Vec<u8>,
+}
+
+/// A sync in steps ([`AccountStore::sync_job`]).
+#[derive(uniffi::Object)]
+pub struct SyncJob {
+    inner: Mutex<inza_core::http::SyncJob>,
+}
+
 struct Foreign(Arc<dyn HttpTransport>);
 
 impl HttpClient for Foreign {
@@ -122,15 +153,7 @@ impl HttpClient for Foreign {
             req.range,
             req.body,
         );
-        if let Some(e) = r.error {
-            return Err(e);
-        }
-        Ok(HttpResponse {
-            status: r.status,
-            content_type: r.content_type,
-            body: r.body,
-            retry_after_ms: r.retry_after_ms,
-        })
+        r.into_result()
     }
 
     /// Media transfers in parallel, one thread each (at most 6, §10).
@@ -175,6 +198,18 @@ pub struct SyncSummary {
     pub repairs: u32,
     /// Events still waiting for the server.
     pub unacked: u32,
+}
+
+fn summary(s: &Store, r: &inza_core::sync::device::SyncReport) -> R<SyncSummary> {
+    Ok(SyncSummary {
+        rounds: r.rounds as u32,
+        done: r.done,
+        backoff: r.backoff,
+        blocked: r.blocked,
+        snapshots: r.snapshots as u32,
+        repairs: r.repairs as u32,
+        unacked: s.device().unacked().map_err(inza_core::Error::from)? as u32,
+    })
 }
 
 /// A validated, hashed package, ready for preview and apply.
@@ -254,15 +289,47 @@ impl AccountStore {
         let mut s = self.lock();
         let mut t = CoreHttp::new(Foreign(http));
         let r = s.sync(&mut t)?;
-        Ok(SyncSummary {
-            rounds: r.rounds as u32,
-            done: r.done,
-            backoff: r.backoff,
-            blocked: r.blocked,
-            snapshots: r.snapshots as u32,
-            repairs: r.repairs as u32,
-            unacked: s.device().unacked().map_err(inza_core::Error::from)? as u32,
+        summary(&s, &r)
+    }
+
+    /// The sync of [`AccountStore::sync`] in steps, for an app that sends
+    /// HTTP without blocking a thread: loop [`AccountStore::sync_next`]
+    /// (the request to send, `None` when done) and
+    /// [`AccountStore::sync_answer`] (its reply). Each step is short; other
+    /// calls of the store may run between steps, but not
+    /// [`AccountStore::live_request`] (one sync request in flight per
+    /// device). Run one sync job at a time.
+    pub fn sync_job(&self) -> Arc<SyncJob> {
+        Arc::new(SyncJob {
+            inner: Mutex::new(self.lock().sync_job()),
         })
+    }
+
+    /// The request of the next step of `job`, or `None` when it is done.
+    pub fn sync_next(&self, job: Arc<SyncJob>) -> R<Option<HttpCall>> {
+        let mut j = job.inner.lock().unwrap_or_else(|p| p.into_inner());
+        Ok(j.next(&mut self.lock())?.map(|r| HttpCall {
+            method: r.method.to_string(),
+            path: r.path,
+            content_type: r.content_type.map(str::to_string),
+            range: r.range,
+            body: r.body,
+        }))
+    }
+
+    /// The reply to the request of the last [`AccountStore::sync_next`]
+    /// (`error` set when the server could not be reached). Fails with kind
+    /// `sync` when the request failed or the status is not 200, 204 or
+    /// 206: the job ends, retry later with backoff.
+    pub fn sync_answer(&self, job: Arc<SyncJob>, reply: HttpReply) -> R<()> {
+        let mut j = job.inner.lock().unwrap_or_else(|p| p.into_inner());
+        Ok(j.answer(&mut self.lock(), reply.into_result())?)
+    }
+
+    /// What `job` did so far.
+    pub fn sync_report(&self, job: Arc<SyncJob>) -> R<SyncSummary> {
+        let j = job.inner.lock().unwrap_or_else(|p| p.into_inner());
+        summary(&self.lock(), j.report())
     }
 
     /// The next sync request as one live-channel message (SYNC §8.7, §12

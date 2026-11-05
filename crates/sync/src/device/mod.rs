@@ -35,11 +35,13 @@ pub mod sqlite;
 #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
 pub mod opfs;
 
+mod job;
 mod local;
 mod outbox;
 mod pull;
 mod recovery;
 
+pub use job::{SyncCall, SyncJob, SyncReply};
 pub use outbox::OutboxRow;
 
 use std::collections::BTreeSet;
@@ -63,7 +65,8 @@ use sqlite::create_state_tables;
 pub const OUTBOX_RETENTION_MS: i64 = 30 * 24 * 3600 * 1000;
 /// Snapshot download range size.
 pub const SNAPSHOT_CHUNK_BYTES: u64 = 256 * 1024;
-/// Maximum request rounds in one [`Device::sync`] call.
+/// Maximum iterations (a sync request or a snapshot install) of one
+/// [`SyncJob`].
 pub const MAX_ROUNDS: usize = 64;
 
 const SCHEMA_VERSION: i64 = 1;
@@ -157,7 +160,7 @@ pub enum Next {
     /// Another install uses this device ID: call [`Device::reidentify`] with
     /// it, then sync again.
     Reidentify(DeviceId),
-    /// The digests differ: run [`Device::repair`].
+    /// The digests differ: run [`Device::repair`] (a [`SyncJob`] does).
     Repair,
     /// The server does not know a kind of the outbox: retry later with
     /// backoff.

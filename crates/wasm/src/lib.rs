@@ -21,6 +21,11 @@
 //! store must allow the app origin in its CORS rules for `GET` and `PUT`.
 //! The calls are sequential (one worker thread).
 //!
+//! `syncJob()` runs the same sync in steps with no synchronous request:
+//! the worker sends the request of `syncNext(job)` with `fetch` and passes
+//! the result to `syncAnswer(job, result)`, so a snapshot, repair or new
+//! device ID never blocks the worker for one long request.
+//!
 //! Media (SYNC §10): `mediaSync(options)` and `mediaFetch(sha256)` work in
 //! steps with no synchronous request: they return a `MediaJob`, and the
 //! worker sends the requests of `mediaNext(job)` with `fetch` and passes

@@ -8,9 +8,7 @@ use rusqlite::{Connection, params};
 use super::local::rebuild_local;
 use super::outbox::{OUTBOX_COLS, mark_acked, outbox_from, outbox_row, outbox_rows, set_confirmed};
 use super::sqlite::SqliteState;
-use super::{
-    Device, MAX_ROUNDS, Next, SyncReport, SyncState, Transport, load_state, save_state, write_tx,
-};
+use super::{Device, Next, SyncState, load_state, save_state, write_tx};
 use crate::check::touched_keys;
 use crate::error::{Error, Result, decode_err};
 use crate::event::{Event, Kind};
@@ -504,48 +502,6 @@ impl Device {
             evs.push((r.id, r.bytes, r.outcome));
         }
         self.collect_touched(tx, &evs, pr)
-    }
-
-    /// Runs requests until the device is up to date, a backoff is needed,
-    /// or [`MAX_ROUNDS`] is reached. Transport errors are returned; the
-    /// caller retries with [`Backoff`](crate::wire::Backoff).
-    pub fn sync(&mut self, t: &mut dyn Transport) -> Result<SyncReport> {
-        let mut rep = SyncReport::default();
-        for _ in 0..MAX_ROUNDS {
-            if self.needs_snapshot()? {
-                self.fetch_snapshot(t)?;
-                rep.snapshots += 1;
-                continue;
-            }
-            rep.rounds += 1;
-            let req = self.build_request()?;
-            let resp = t.sync(&req)?;
-            match self.handle_response(resp)? {
-                Next::Done => {
-                    rep.done = true;
-                    return Ok(rep);
-                }
-                Next::Again | Next::Snapshot => {}
-                Next::Reidentify(d) => {
-                    self.reidentify(d)?;
-                    rep.reidentified += 1;
-                }
-                Next::Repair => {
-                    if self.repair(t)?.is_some() {
-                        rep.repairs += 1;
-                    }
-                }
-                Next::Backoff => {
-                    rep.backoff = true;
-                    return Ok(rep);
-                }
-                Next::Blocked => {
-                    rep.blocked = true;
-                    return Ok(rep);
-                }
-            }
-        }
-        Ok(rep)
     }
 
     /// Pending group members held in the confirmed layer.

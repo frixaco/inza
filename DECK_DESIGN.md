@@ -677,6 +677,12 @@ note ID, and field path, when:
 
 Inza validates HTML when importing and sanitizes it again before rendering.
 
+Inza reads an image's pixel dimensions from its header while it streams the
+file, and does not hold the file in memory: the PNG, JPEG (with its EXIF
+orientation), GIF, or WebP header, or for an SVG the absolute `width` and
+`height` of the root `svg` tag. An SVG whose root tag is longer than 64 KiB
+has no known pixel dimensions.
+
 ### Import and update
 
 Importing a deck whose `id` is new adds it. Importing a deck whose `id` already
@@ -794,10 +800,16 @@ for example when a cloze or mask is removed.
   content. They are excluded from study and counts. The learner can read an
   archived card with its history; it can be studied again when its identity
   returns or its note is restored.
-- **New-card order** follows the latest package. New cards from added notes take
-  their package position. Notes the learner created are placed after the cards
-  that exist when the learner creates them. The learner can change the order in
-  deck settings.
+- **New-card order** follows the latest package. The package's new cards come
+  first, in package order; new cards from added notes take their package
+  position. The new cards that the package does not order follow them. First
+  come the cards of notes the learner created and of notes the package no
+  longer contains that the learner kept, in the order they had. Then come the
+  learner's own cards of a package note (such as a cloze the learner added),
+  in package order. Only cards that stay after the import count, so the same
+  package again changes no position. A note the learner creates
+  is placed after the cards that exist then. The learner can change the order
+  in deck settings.
 - Permanently deleting reviewed history is a separate, explicit action, never
   part of an import.
 - An update replaces assets whose bytes changed and removes assets no note

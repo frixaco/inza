@@ -16,7 +16,7 @@ use std::sync::Arc;
 use sha2::{Digest, Sha256};
 
 use crate::error::Report;
-use crate::image::{ImageInfo, image_info};
+use crate::image::{ImageHead, ImageInfo, image_info};
 use crate::model::{Files, Package};
 
 /// Chunk size of streamed reads.
@@ -42,24 +42,13 @@ impl AssetInfo {
     }
 }
 
-/// Builds an [`AssetInfo`] from the chunks of a stream. It keeps the bytes
-/// only of a file that can be an image (its header says PNG, JPEG, GIF, or
-/// WebP, or it is text that starts with `<`, which an SVG does), because
-/// [`image_info`] needs the whole file; audio and video stream through.
+/// Builds an [`AssetInfo`] from the chunks of a stream: the hash, the
+/// size, and the image header ([`ImageHead`]), which keeps only the bytes
+/// of the header it still needs, so no file is held whole.
 pub(crate) struct InfoBuilder {
     hash: Sha256,
     size: u64,
-    head: Head,
-}
-
-enum Head {
-    /// Too few bytes yet to tell. The bytes before `checked` (after a
-    /// BOM) are whitespace.
-    Undecided { bytes: Vec<u8>, checked: usize },
-    /// Can be an image: every byte so far.
-    Keep(Vec<u8>),
-    /// Not an image.
-    Drop,
+    head: ImageHead,
 }
 
 impl InfoBuilder {
@@ -67,10 +56,7 @@ impl InfoBuilder {
         InfoBuilder {
             hash: Sha256::new(),
             size: 0,
-            head: Head::Undecided {
-                bytes: Vec::new(),
-                checked: 0,
-            },
+            head: ImageHead::new(),
         }
     }
 
@@ -82,73 +68,20 @@ impl InfoBuilder {
     pub(crate) fn update(&mut self, chunk: &[u8]) {
         self.hash.update(chunk);
         self.size += chunk.len() as u64;
-        match &mut self.head {
-            Head::Keep(b) => b.extend_from_slice(chunk),
-            Head::Undecided { bytes, checked } => {
-                bytes.extend_from_slice(chunk);
-                match could_be_image(bytes, checked) {
-                    Some(true) => self.head = Head::Keep(std::mem::take(bytes)),
-                    Some(false) => self.head = Head::Drop,
-                    None => {}
-                }
-            }
-            Head::Drop => {}
-        }
+        self.head.update(chunk);
     }
 
     pub(crate) fn finish(self) -> AssetInfo {
-        let image = match &self.head {
-            Head::Keep(b) | Head::Undecided { bytes: b, .. } => image_info(b),
-            Head::Drop => None,
-        };
         AssetInfo {
             size: self.size,
             sha256: hex(&self.hash.finalize()),
-            image,
+            image: self.head.finish(),
         }
     }
 }
 
 fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
-}
-
-const BOM: &[u8] = "\u{feff}".as_bytes();
-
-/// Whether a file that starts with `head` can be one that [`image_info`]
-/// reads; `None` while `head` is too short to tell. A file this says no to
-/// has no image info. `checked` is how far `head` is known to be a BOM
-/// and whitespace; it moves on, so each byte is looked at once.
-fn could_be_image(head: &[u8], checked: &mut usize) -> Option<bool> {
-    if head.len() < 12 {
-        return None;
-    }
-    if *checked == 0
-        && (head.starts_with(b"\x89PNG\r\n\x1a\n")
-            || head.starts_with(&[0xFF, 0xD8])
-            || head.starts_with(b"GIF87a")
-            || head.starts_with(b"GIF89a")
-            || (&head[0..4] == b"RIFF" && &head[8..12] == b"WEBP"))
-    {
-        return Some(true);
-    }
-    // An SVG: UTF-8 whose first character after a BOM and whitespace is
-    // `<` (the rule of `image::svg`).
-    if *checked == 0 && head.starts_with(BOM) {
-        *checked = BOM.len();
-    }
-    let rest = &head[*checked..];
-    let text = match std::str::from_utf8(rest) {
-        Ok(t) => t,
-        // A character cut at the end of the chunk.
-        Err(e) if e.error_len().is_none() => {
-            std::str::from_utf8(&rest[..e.valid_up_to()]).unwrap_or_default()
-        }
-        Err(_) => return Some(false),
-    };
-    let ws = text.len() - text.trim_start().len();
-    *checked += ws;
-    text[ws..].chars().next().map(|c| c == '<')
 }
 
 /// Where the bytes of an asset are.

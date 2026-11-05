@@ -481,8 +481,8 @@ fn note_type_changes_map_cards() {
 /// A type change by the learner alone is a learner edit, not a whole-note
 /// conflict: an unchanged package keeps it, the package's field changes
 /// still merge per field, and importing the same package again writes
-/// nothing (the learner's card keeps its position). Found by the
-/// core_import fuzz target.
+/// nothing. The learner's card, which the package does not order, goes
+/// after the package's cards. Found by the core_import fuzz target.
 #[test]
 fn a_type_change_by_the_learner_is_kept_without_a_conflict() {
     let (mut s, _clock) = new_store();
@@ -499,7 +499,6 @@ fn a_type_change_by_the_learner_is_kept_without_a_conflict() {
     });
     s.edit_note("t/merge:n1", n, &Default::default(), &Default::default())
         .unwrap();
-    let pos = row(&mut s, "t/merge:n1:c1").position;
 
     // n2 changes in the package. n1 gets a reverse, a field that the
     // learner's cloze note does not have: it is not merged in.
@@ -532,7 +531,8 @@ fn a_type_change_by_the_learner_is_kept_without_a_conflict() {
             s.note("t/merge:n1").unwrap().note.note_type(),
             NoteType::Cloze
         );
-        assert_eq!(row(&mut s, "t/merge:n1:c1").position, pos);
+        // After the 3 cards of the package.
+        assert_eq!(row(&mut s, "t/merge:n1:c1").position, 3);
         assert_eq!(answer_of(&s, "t/merge:n2"), "B2");
     }
 }
@@ -565,6 +565,81 @@ fn new_card_order_follows_the_latest_package() {
         ["t/merge:o3:", "t/merge:o4:", "t/merge:o2:"]
     );
     assert_eq!(snapshot(&mut s, &["t/merge:o1:"]), o1);
+}
+
+/// The package's new cards come first, in package order; the new cards
+/// of notes the learner created follow them, in the order they had, also
+/// when a new package has more cards than the last.
+#[test]
+fn learner_cards_follow_the_package_cards() {
+    let (mut s, _clock) = new_store();
+    let note =
+        |id: &str| format!("  - {{id: {id}, type: prompt_response, prompt: {id}, answer: A}}\n");
+    import(
+        &mut s,
+        &v(&["p1", "p2"].map(note).concat()),
+        &ImportChoices::default(),
+    );
+    for id in ["z-first", "a-second"] {
+        s.create_note(D, basic(id, "Q", "A"), &Default::default())
+            .unwrap();
+    }
+    let v2 = v(&["p0", "p1", "p2", "p3"].map(note).concat());
+    import(&mut s, &v2, &ImportChoices::default());
+    let want = [
+        "t/merge:p0:",
+        "t/merge:p1:",
+        "t/merge:p2:",
+        "t/merge:p3:",
+        "t/merge:z-first:",
+        "t/merge:a-second:",
+    ];
+    assert_eq!(queue_ids(&mut s, &all()), want);
+    // The same package again writes nothing.
+    let pv = s
+        .preview_import(&prepare(&v2), &ImportChoices::default())
+        .unwrap();
+    assert_eq!(pv.events, 0, "{pv:#?}");
+    // A smaller package: the notes it left out (kept) and the learner's
+    // follow its cards, in their order.
+    import(
+        &mut s,
+        &v(&["p3", "p1"].map(note).concat()),
+        &ImportChoices::default(),
+    );
+    assert_eq!(
+        queue_ids(&mut s, &all()),
+        [
+            "t/merge:p3:",
+            "t/merge:p1:",
+            "t/merge:p0:",
+            "t/merge:p2:",
+            "t/merge:z-first:",
+            "t/merge:a-second:"
+        ]
+    );
+    // A card that the import deletes (p0 is a cloze now) does not count:
+    // the same package again writes nothing.
+    let v3 = v(&format!(
+        "{}  - {{id: p0, type: cloze, text: '<span data-cloze=\"c1\">A</span>'}}\n",
+        note("p3")
+    ));
+    import(&mut s, &v3, &ImportChoices::default());
+    assert_eq!(
+        queue_ids(&mut s, &all()),
+        [
+            "t/merge:p3:",
+            "t/merge:p0:c1",
+            "t/merge:p1:",
+            "t/merge:p2:",
+            "t/merge:z-first:",
+            "t/merge:a-second:"
+        ]
+    );
+    let pv = s
+        .preview_import(&prepare(&v3), &ImportChoices::default())
+        .unwrap();
+    assert_eq!(pv.events, 0, "{pv:#?}");
 }
 
 #[test]

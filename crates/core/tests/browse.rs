@@ -269,3 +269,62 @@ fn card_history_is_oldest_first_with_the_schedule_after_each_answer() {
     assert_eq!(row(&mut s, c).phase, after[1].phase);
     assert_ne!(after[1].phase, Phase::New);
 }
+
+/// Reviews per day and the streak (the ReviewHeatmap, design system B.9),
+/// at the user's day boundary (04:00 UTC by default).
+#[test]
+fn stats_count_reviews_per_day_and_the_streak() {
+    let (mut s, clock) = new_store();
+    s.create_deck(Some("me/h"), "H").unwrap();
+    s.create_deck(Some("me/o"), "O").unwrap();
+    for i in 0..6 {
+        s.create_note(
+            "me/h",
+            basic(&format!("n{i}"), "q", "a"),
+            &Default::default(),
+        )
+        .unwrap();
+    }
+    s.create_note("me/o", basic("x", "q", "a"), &Default::default())
+        .unwrap();
+    let today0 = s.today().unwrap().today;
+    // Day 0 (12:00): two reviews, another deck's, and an undone one.
+    answer(&mut s, "me/h:n0:", Grade::Good);
+    answer(&mut s, "me/h:n1:", Grade::Good);
+    answer(&mut s, "me/o:x:", Grade::Good);
+    answer(&mut s, "me/h:n2:", Grade::Good);
+    s.undo().unwrap();
+    // Day 1: none. Day 2 (12:00), and 03:00 of the next calendar day,
+    // before the 04:00 boundary: both day 2.
+    clock.days(2);
+    answer(&mut s, "me/h:n3:", Grade::Good);
+    clock.set(T0 + 3 * DAY - 9 * 3_600_000);
+    answer(&mut s, "me/h:n4:", Grade::Good);
+    // Day 3, 12:00: nothing yet today, so the streak ends yesterday.
+    clock.days(3);
+    let st = s.stats(&deck_filter("me/h"), 7).unwrap();
+    let days = &st.reviews_per_day;
+    assert_eq!(days.len(), 365);
+    assert_eq!(days.last().unwrap().day, today0 + 3);
+    assert!(days.windows(2).all(|w| w[1].day == w[0].day + 1));
+    let last4: Vec<(i32, u32)> = days[361..].iter().map(|d| (d.day, d.reviews)).collect();
+    assert_eq!(
+        last4,
+        [
+            (today0, 2),
+            (today0 + 1, 0),
+            (today0 + 2, 2),
+            (today0 + 3, 0)
+        ]
+    );
+    assert_eq!((st.streak_days, st.total_reviews), (1, 4));
+    assert_eq!(s.stats(&all(), 7).unwrap().total_reviews, 5);
+    // A review today extends it.
+    answer(&mut s, "me/h:n5:", Grade::Good);
+    let st = s.stats(&deck_filter("me/h"), 7).unwrap();
+    assert_eq!(st.streak_days, 2);
+    assert_eq!(st.reviews_per_day.last().unwrap().reviews, 1);
+    // Two days without a review end it.
+    clock.days(5);
+    assert_eq!(s.stats(&deck_filter("me/h"), 7).unwrap().streak_days, 0);
+}

@@ -313,9 +313,13 @@ DROP TABLE core_undo_old; COMMIT;"
         self.index_loads.get()
     }
 
-    /// Checks that the study index agrees with the records (tests).
+    /// Checks that the study index and the queue table agree with the
+    /// records (tests).
     #[doc(hidden)]
     pub fn check_study_index(&self) -> Result<Option<String>> {
+        if let Some(d) = crate::index::check_queue(self.device.connection())? {
+            return Ok(Some(d));
+        }
         let ix = self.index()?;
         Ok(ix.diff(&StudyIndex::load(self.device.connection())?))
     }

@@ -9,14 +9,14 @@ use super::local::rebuild_local;
 use super::outbox::outbox_rows;
 use super::pull::PullResult;
 use super::sqlite::{STATE_TABLES, SqliteState};
-use super::{Device, SNAPSHOT_CHUNK_BYTES, Transport, load_state, save_state, write_tx};
+use super::{Device, load_state, save_state, write_tx};
 use crate::digest::Digest;
 use crate::error::{Error, Result};
 use crate::event::{Event, body_hash};
-use crate::protocol::{RepairReport, SnapshotInfo};
+use crate::protocol::{BucketDigests, BucketItems, RepairReport, SnapshotInfo};
 use crate::snapshot;
 use crate::state::{StateStore, recompute_cards, state_digest, write_bucket};
-use crate::types::{DeviceId, EventId, blake3_hash};
+use crate::types::{DeviceId, EventId, Seq, blake3_hash};
 
 impl Device {
     /// §9.2 device action, step 1: every retained outbox event is sent again
@@ -107,31 +107,6 @@ impl Device {
         tx.commit()?;
         self.complete_head = None;
         Ok(())
-    }
-
-    /// Downloads a snapshot in ranges (resuming a partial download) and
-    /// installs it.
-    pub fn fetch_snapshot(&mut self, t: &mut dyn Transport) -> Result<()> {
-        let info = t.snapshot_info()?;
-        let mut part = match self.snapshot_part.take() {
-            Some((h, b)) if h == info.hash => b,
-            _ => Vec::new(),
-        };
-        while (part.len() as u64) < info.size {
-            let chunk = match t.snapshot_range(&info.hash, part.len() as u64, SNAPSHOT_CHUNK_BYTES)
-            {
-                Ok(c) => c,
-                Err(e) => {
-                    self.snapshot_part = Some((info.hash, part));
-                    return Err(e);
-                }
-            };
-            if chunk.is_empty() {
-                return Err(Error::Invalid("empty snapshot range".into()));
-            }
-            part.extend_from_slice(&chunk);
-        }
-        self.install_snapshot(&info, &part)
     }
 
     /// §9.4: makes a new device ID, gives new IDs to the unacked events of
@@ -238,28 +213,38 @@ impl Device {
         Ok(pairs)
     }
 
-    /// Bucket repair (§9.1): gets the server's bucket digests, then the
-    /// items of each bucket that differs, and replaces them in the confirmed
-    /// state. Returns the report that was sent, or `None` if the server
-    /// moved on (sync again first).
-    pub fn repair(&mut self, t: &mut dyn Transport) -> Result<Option<RepairReport>> {
-        let Some(head) = self.complete_head else {
-            return Ok(None);
-        };
+    /// Bucket repair (§9.1), step 1: the buckets whose digests differ
+    /// from the server's `bd`, or `None` when there is nothing to repair
+    /// or the device moved on from `head` (sync again first).
+    pub(super) fn repair_buckets(&self, head: Seq, bd: &BucketDigests) -> Result<Option<Vec<u8>>> {
         let st = self.state()?;
-        let bd = t.bucket_digests()?;
-        if Some(bd.epoch) != st.epoch || bd.head != head {
+        if Some(bd.epoch) != st.epoch || bd.head != head || st.cursor != head {
             return Ok(None);
         }
         let mine = self.bucket_digests()?;
         let diff: Vec<u8> = (0..=255u8)
             .filter(|b| mine[*b as usize] != bd.digests[*b as usize])
             .collect();
-        if diff.is_empty() {
-            return Ok(None);
-        }
-        let items = t.bucket_items(&diff)?;
-        if items.head != head || Some(items.epoch) != st.epoch {
+        Ok((!diff.is_empty()).then_some(diff))
+    }
+
+    /// Bucket repair, step 2: replaces the buckets `diff` in the confirmed
+    /// state with the server's items and rebuilds the local view. Returns
+    /// the report to send, or `None` when the server or the device moved on
+    /// from `head` (another pull may run between the steps of a
+    /// [`super::SyncJob`]).
+    pub(super) fn apply_repair(
+        &mut self,
+        head: Seq,
+        diff: Vec<u8>,
+        items: &BucketItems,
+    ) -> Result<Option<RepairReport>> {
+        let st = self.state()?;
+        if items.head != head
+            || Some(items.epoch) != st.epoch
+            || st.cursor != head
+            || self.complete_head != Some(head)
+        {
             return Ok(None);
         }
         let ct = self.ct();
@@ -280,12 +265,10 @@ impl Device {
         }
         rebuild_local(&tx, &self.hooks, Some(keys))?;
         tx.commit()?;
-        let report = RepairReport {
+        Ok(Some(RepairReport {
             device_id: st.device_id,
             head,
             buckets: diff,
-        };
-        t.report_repair(&report)?;
-        Ok(Some(report))
+        }))
     }
 }

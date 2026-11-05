@@ -448,15 +448,12 @@ impl StateStore for SqliteState<'_> {
         }
     }
 
-    /// No fields or tags to remove first.
+    /// No fields or tags to remove first. The `records` row is written
+    /// last, after the fields and tags: a trigger on it can read them (the
+    /// core's queue table, `inza_core::index`).
     fn insert_record(&mut self, key: &RecordKey, r: &Record) -> Result<()> {
         let b = key.bucket();
         let c = self.conn;
-        let (v, ve) = ver_cols(&r.version);
-        c.prepare_cached(&self.sql(
-            "INSERT OR REPLACE INTO {p}records(rtype, id, bucket, status, ver, ver_ev, last_ev) VALUES (?1,?2,?3,?4,?5,?6,?7)",
-        ))?
-        .execute(params![key.rtype, key.id.0, b, r.status as u8, v, ve, ev_col(&r.last_event)])?;
         let mut ins = c.prepare_cached(&self.sql(
             "INSERT INTO {p}fields(rtype, id, field, bucket, value, ver, ver_ev, last_ev) VALUES (?1,?2,?3,?4,?5,?6,?7,?8)",
         ))?;
@@ -479,6 +476,11 @@ impl StateStore for SqliteState<'_> {
         for t in &r.tags {
             ins.execute(params![key.rtype, key.id.0, t, b])?;
         }
+        let (v, ve) = ver_cols(&r.version);
+        c.prepare_cached(&self.sql(
+            "INSERT OR REPLACE INTO {p}records(rtype, id, bucket, status, ver, ver_ev, last_ev) VALUES (?1,?2,?3,?4,?5,?6,?7)",
+        ))?
+        .execute(params![key.rtype, key.id.0, b, r.status as u8, v, ve, ev_col(&r.last_event)])?;
         Ok(())
     }
 
