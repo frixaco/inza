@@ -263,13 +263,19 @@ fn an_edit_from_study_shows_on_the_card_and_undo_reverts_it(cx: &mut TestAppCont
 /// space is back.
 #[gpui_kit::test]
 fn a_locked_store_or_a_full_disk_keeps_the_card_and_answers_again(cx: &mut TestAppContext) {
-    let mut h = open_with(cx, &[plain_deck("test/many", "Many", "many", 80)]);
-    // Wait a little for the lock, not the app's 5 s.
+    let mut h = open_with(cx, &[plain_deck("test/many", "Many", "many", 200)]);
     h.store(|s| {
+        // Wait a little for the lock, not the app's 5 s.
         s.device()
             .connection()
             .busy_timeout(std::time::Duration::from_millis(50))
-            .unwrap()
+            .unwrap();
+        // All 200 new cards today: the full disk below needs answers
+        // until the file must grow (with 20 a day, the session ended
+        // after 39 answers, which sometimes fit in the file's free room).
+        let mut p = s.deck_preset("test/many").unwrap();
+        p.preset.new_per_day = 9999;
+        s.set_preset(&p).unwrap();
     });
     h.go(Route::Study(None));
     h.keys("space");
@@ -305,18 +311,22 @@ fn a_locked_store_or_a_full_disk_keeps_the_card_and_answers_again(cx: &mut TestA
         let pages: i64 = c.query_row("PRAGMA page_count", [], |r| r.get(0)).unwrap();
         c.pragma_update(None, "max_page_count", pages).unwrap();
     });
-    let mut failed = false;
-    for _ in 0..70 {
+    // About 13 answers fill a page; 200 cards give about 400 answers.
+    let mut answers = 0;
+    while h.card().0.is_some() {
         if !h.card().1 {
             h.keys("space");
         }
         h.keys("3");
         if study.read_with(h.cx, |s, _| s.notice().is_some()) {
-            failed = true;
             break;
         }
+        answers += 1;
     }
-    assert!(failed, "no write failed");
+    assert!(
+        study.read_with(h.cx, |s, _| s.notice().is_some()),
+        "no write failed in {answers} answers"
+    );
     let (stuck, revealed, _) = h.card();
     assert!(revealed && stuck.is_some(), "the card stays");
     h.store(|s| {
