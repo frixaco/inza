@@ -107,10 +107,11 @@ item is done or found. It is not a log: remove items that are done.
   conflicts 50, archive 50 notes per deck, import problems 100). The
   archive has no Restore all: a note past the first 50 shows only after
   others are restored.
-- iOS: no widget and no Dynamic Island (Live Activity) yet, though ABOUT
-  names them; the app has no WidgetKit or ActivityKit target.
-- Android: no home screen widget, though ABOUT names widgets; the app has
-  no `AppWidgetProvider` or Glance target. Tags are a text field, as on web.
+- iOS: no widget and no Dynamic Island (Live Activity), though ABOUT
+  names them. On hold until the release (owner's decision).
+- Android: no home screen widget, though ABOUT names widgets. On hold
+  until the release (owner's decision).
+- Android: tags are a text field, as on web.
 - Web: tags are a text field; DECK_DESIGN §11 names tag pickers (the core
   has `tags`). The import preview does not show deck field changes
   (`deck_fields`) or a package change kept back because the merged note
