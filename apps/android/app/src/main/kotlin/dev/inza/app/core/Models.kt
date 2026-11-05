@@ -487,9 +487,20 @@ sealed interface FieldChoice {
     data class Value(val value: JsonElement) : FieldChoice
 }
 
-/** An event the server refused (SYNC_DESIGN §9.5): its server `seq` and the reason. */
+/** An event the server refused (SYNC_DESIGN §9.5): its server `seq`, the reason, and what this device's change held. */
 @Serializable
-data class Rejection(val seq: Long = 0, val reason: String = "")
+data class Rejection(val seq: Long = 0, val reason: String = "", val lost: LostChange? = null)
+
+/** `LostChange`: the record a rejected change of this device was for, and the values it held. */
+@Serializable
+data class LostChange(
+    @SerialName("record_type") val recordType: String,
+    @SerialName("record_id") val recordId: String,
+    val fields: List<LostField> = emptyList(),
+)
+
+@Serializable
+data class LostField(@SerialName("field_id") val fieldId: Int, val name: String, val value: JsonElement = JsonNull)
 
 @Serializable
 data class SyncIssues(val rejected: List<Rejection> = emptyList(), val conflicts: List<Conflict> = emptyList())
