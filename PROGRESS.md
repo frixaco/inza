@@ -131,11 +131,6 @@ item is done or found. It is not a log: remove items that are done.
 - The wasm `InzaStore.sync(request)` (blocking, for synchronous XHR) has
   no user: the web worker runs the stepped sync (`syncJob`). It can go
   from crates/wasm.
-- ReviewHeatmap heat differs on desktop: web, the CLI, iOS and Android
-  take the quartile of the learner's own days with reviews; desktop takes a
-  quarter of the busiest day (apps/desktop/src/screens/stats.rs
-  `heat_levels`), so a day with 2 reviews among days of 1, 2, 3, 5 and 9
-  is level 2 on web and 1 on desktop.
 - iOS keeps the blocking `sync` (not `sync_job`): it runs on the
   transfer connection's own queue, so no screen waits for it, and the
   core holds no transaction across a request. On that queue an

@@ -134,12 +134,17 @@ fn study_time(ms: u64) -> String {
     }
 }
 
-/// The heat level (0–4) of each day: 0 without reviews, else its quarter
-/// of the busiest day, rounded up.
+/// The heat level (0–4) of each day: 0 without reviews, else its quartile
+/// among the days with reviews (the busiest day is 4), as on web, the CLI,
+/// iOS and Android.
 fn heat_levels(days: &[DayReviews]) -> Vec<u8> {
-    let max = days.iter().map(|d| d.reviews).max().unwrap_or(0).max(1) as u64;
+    let mut busy: Vec<_> = days.iter().map(|d| d.reviews).filter(|&n| n > 0).collect();
+    busy.sort_unstable();
     days.iter()
-        .map(|d| (d.reviews as u64 * 4).div_ceil(max) as u8)
+        .map(|d| match d.reviews {
+            0 => 0,
+            n => (4 * busy.partition_point(|&x| x <= n)).div_ceil(busy.len()) as u8,
+        })
         .collect()
 }
 
@@ -313,16 +318,27 @@ impl Render for StatsView {
 mod tests {
     use super::{DayReviews, heat_levels, study_time};
 
-    /// No reviews is level 0; any review is at least 1; the busiest day 4.
+    /// No reviews is level 0; else the quartile among the days with
+    /// reviews, the busiest day 4 (the same cases as web's heatLevels).
     #[test]
-    fn heat_levels_are_quarters_of_the_busiest_day() {
-        let days: Vec<_> = [0, 1, 25, 26, 50, 75, 76, 100]
-            .into_iter()
-            .map(|reviews| DayReviews { day: 0, reviews })
-            .collect();
-        assert_eq!(heat_levels(&days), [0, 1, 1, 2, 2, 3, 4, 4]);
-        let none = [DayReviews { day: 0, reviews: 0 }];
-        assert_eq!(heat_levels(&none), [0]);
+    fn heat_levels_are_quartiles_of_the_days_with_reviews() {
+        let levels = |counts: &[u32]| {
+            let days: Vec<_> = counts
+                .iter()
+                .map(|&reviews| DayReviews { day: 0, reviews })
+                .collect();
+            heat_levels(&days)
+        };
+        assert_eq!(
+            levels(&[0, 8, 1, 7, 2, 6, 3, 5, 4, 0]),
+            [0, 4, 1, 4, 1, 3, 2, 3, 2, 0]
+        );
+        // Most days are light and one is very busy: the light days still
+        // take the upper quartiles (a quarter of the busiest day gives 1).
+        assert_eq!(levels(&[1, 1, 1, 100]), [3, 3, 3, 4]);
+        assert_eq!(levels(&[0, 0, 3]), [0, 0, 4]);
+        assert_eq!(levels(&[5, 0, 5]), [4, 0, 4]);
+        assert_eq!(levels(&[0, 0]), [0, 0]);
     }
 
     #[test]
