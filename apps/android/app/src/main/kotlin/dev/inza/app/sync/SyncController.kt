@@ -214,6 +214,9 @@ class SyncController(
             val first = attempt(signIn.accessToken())
             // A token the server refuses: renew it once and try again.
             if (first == SyncOutcome.SignInExpired) attempt(signIn.accessToken(renew = true)) else first
+        } catch (e: AnswerTooLarge) {
+            // The issuer's token answer: the issuer was reached.
+            SyncOutcome.Failed(e.userMessage())
         } catch (e: java.io.IOException) {
             retry("The server cannot be reached.")
         } catch (e: CancellationException) {
@@ -252,6 +255,8 @@ class SyncController(
             }
         }
     } catch (e: InzaException) {
+        // An answer over its limit came from the server: not offline.
+        http.tooLarge?.let { return SyncOutcome.Failed(it) }
         when (http.lastFailedStatus) {
             401, 403 -> SyncOutcome.SignInExpired
             426 -> SyncOutcome.UpdateRequired(serverTooNew = false)

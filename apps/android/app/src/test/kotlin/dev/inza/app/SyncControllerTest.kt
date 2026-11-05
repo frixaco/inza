@@ -5,6 +5,7 @@ import dev.inza.app.account.SignIn
 import dev.inza.app.account.Tokens
 import dev.inza.app.core.Core
 import dev.inza.app.sync.SyncController
+import dev.inza.app.sync.OkHttpTransport
 import dev.inza.app.sync.SyncOutcome
 import dev.inza.app.sync.isLiveReply
 import dev.inza.ffi.AccountStore
@@ -331,6 +332,60 @@ class SyncControllerTest {
         server.enqueue(MockResponse().setResponseCode(404))
         fetch("b".repeat(64))
         assertTrue("asks again after it", server.requestCount > 1)
+    }
+
+    /**
+     * A hostile or broken server could send an endless answer, and the app
+     * read it whole into memory. A sync or API answer is now read up to
+     * 16 MiB (SYNC §8.6) and a media file up to 100 MiB (§10): the read
+     * stops near the limit, and a larger declared length stops it before
+     * the body.
+     */
+    @Test
+    fun eachAnswerIsReadUpToItsLimit() {
+        val server = 16L shl 20
+        val media = 100L shl 20
+        val slack = 8L shl 20
+        fun post(s: StreamingServer) = OkHttpTransport(s.url, "t").request("POST", "/v1/sync", null, null, ByteArray(0))
+
+        StreamingServer(2 * server).use { s ->
+            val reply = post(s)
+            assertEquals(200, reply.status.toInt())
+            assertEquals("The server sent an answer larger than 16 MiB. Inza stopped reading it.", reply.error)
+            val sent = s.sent()
+            assertTrue("${sent shr 20} MiB sent", sent < server + slack)
+        }
+        StreamingServer(server + 1, declare = server + 1).use { s ->
+            assertEquals("The server sent an answer larger than 16 MiB. Inza stopped reading it.", post(s).error)
+            assertTrue("declared: the body is not read", s.sent() < slack)
+        }
+        StreamingServer(server, declare = server).use { s ->
+            val reply = post(s)
+            assertNull("the limit itself is allowed", reply.error)
+            assertEquals(server, reply.body.size.toLong())
+        }
+        StreamingServer(2 * media).use { s ->
+            val reply = OkHttpTransport("http://unused", "t").request("GET", s.url + "/blob", null, null, ByteArray(0))
+            assertEquals("The media store sent an answer larger than 100 MiB. Inza stopped reading it.", reply.error)
+            val sent = s.sent()
+            assertTrue("${sent shr 20} MiB sent", sent < media + slack)
+        }
+    }
+
+    /** A sync whose answer is over 16 MiB fails with the sentence; the server was reached, so it is not "offline". */
+    @Test
+    fun aSyncAnswerOver16MiBFailsWithTheSentence() = runTest {
+        val real = AccountStore.open(File(dir, "inza.sqlite").absolutePath)
+        StreamingServer(32L shl 20).use { s ->
+            val (sync, _) = controller(fakeStore { real.sync(it) }, signedInAccount(s.url))
+            sync.syncNow()
+            runCurrent()
+            assertEquals(SyncOutcome.Failed("The server sent an answer larger than 16 MiB. Inza stopped reading it."), sync.status.value.outcome)
+            assertEquals(
+                "Sync failed: The server sent an answer larger than 16 MiB. Inza stopped reading it.",
+                dev.inza.app.ui.syncLine(sync.status.value, signedIn = true, nowMs = EPOCH)!!.text,
+            )
+        }
     }
 
     @Test
