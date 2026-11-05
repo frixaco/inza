@@ -224,8 +224,10 @@ pub struct Proxy {
 impl Proxy {
     /// A proxy to `upstream` (`host:port`).
     pub fn start(upstream: &str) -> Proxy {
-        let port = free_port();
-        let listener = TcpListener::bind(("127.0.0.1", port)).expect("proxy port");
+        // Port 0: the OS gives a port no other test can take between a
+        // check and the bind.
+        let listener = TcpListener::bind(("127.0.0.1", 0)).expect("proxy port");
+        let port = listener.local_addr().unwrap().port();
         let ctl = Arc::new(Ctl::default());
         *ctl.mode.lock().unwrap() = Some(Mode::Pass);
         let c = ctl.clone();
