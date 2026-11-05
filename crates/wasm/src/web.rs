@@ -1,4 +1,4 @@
-use inza_core::http::{HttpClient, HttpRequest, HttpResponse, HttpTransport};
+use inza_core::http::{self, HttpClient, HttpRequest, HttpResponse, HttpTransport};
 use inza_core::import::{self, PreparedImport};
 use inza_core::media::MediaSync;
 use inza_core::render::Side;
@@ -84,6 +84,37 @@ fn response(r: &JsValue) -> Result<HttpResponse, String> {
         retry_after_ms,
     })
 }
+
+/// `HttpRequest` as `{method, path, contentType, range, body}`.
+fn request_object(r: &HttpRequest) -> Object {
+    let o = Object::new();
+    let set = |k: &str, v: &JsValue| {
+        Reflect::set(&o, &JsValue::from_str(k), v).expect("plain object");
+    };
+    let opt = |v: Option<&str>| v.map(JsValue::from_str).unwrap_or(JsValue::NULL);
+    set("method", &JsValue::from_str(r.method));
+    set("path", &JsValue::from_str(&r.path));
+    set("contentType", &opt(r.content_type));
+    set("range", &opt(r.range.as_deref()));
+    set("body", &Uint8Array::from(r.body.as_slice()).into());
+    o
+}
+
+/// `{status, contentType, body, retryAfterMs?}`, or `{error: string}`
+/// when the network failed.
+fn result(r: &JsValue) -> Result<HttpResponse, String> {
+    match Reflect::get(r, &JsValue::from_str("error"))
+        .ok()
+        .and_then(|e| e.as_string())
+    {
+        Some(e) => Err(e),
+        None => response(r),
+    }
+}
+
+/// A sync in steps (`InzaStore.syncJob`).
+#[wasm_bindgen]
+pub struct SyncJob(http::SyncJob);
 
 /// A media sync in steps (`InzaStore.mediaSync`, `mediaFetch`).
 #[wasm_bindgen]
@@ -202,10 +233,17 @@ impl InzaStore {
     /// absolute URL) must return synchronously
     /// `{status, contentType, body, retryAfterMs}` (synchronous XHR with
     /// `responseType = "arraybuffer"` in the worker); it throws when the
-    /// server cannot be reached. Returns `SyncReport` JSON.
+    /// server cannot be reached. Returns `SyncReport` JSON. The worker is
+    /// blocked until the sync ends; `syncJob` does the same sync in steps.
     pub fn sync(&mut self, request: Function) -> R<String> {
         let mut t = HttpTransport::new(JsHttp(request));
         let r = self.store.sync(&mut t).map_err(err)?;
+        self.sync_summary(&r)
+    }
+
+    /// `SyncReport` JSON: `{rounds, done, backoff, blocked, snapshots,
+    /// repairs, unacked}`.
+    fn sync_summary(&self, r: &inza_sync::device::SyncReport) -> R<String> {
         let unacked = self.store.device().unacked().map_err(|e| err(e.into()))?;
         Ok(serde_json::json!({
             "rounds": r.rounds, "done": r.done, "backoff": r.backoff, "blocked": r.blocked,
@@ -214,7 +252,49 @@ impl InzaStore {
         .to_string())
     }
 
-    /// Media sync (SYNC §10), after `sync`, in steps (no synchronous XHR):
+    /// The sync of `sync` (SYNC §8.5: push and pull, snapshots, a new
+    /// device ID, repairs) in steps, with no synchronous request. Loop:
+    /// `syncNext(job)` gives the one request to send now
+    /// (`{method, path, contentType, range, body}`, a server path, same
+    /// rules as `request`) or `null` when the sync is done; send it with
+    /// `fetch` and pass the result to `syncAnswer(job, result)`:
+    /// `{status, contentType, body, retryAfterMs?}`, or `{error: string}`
+    /// when the network failed. `syncAnswer` throws (kind `sync`) when the
+    /// request failed or the status is not 200, 204 or 206; the job ends
+    /// then, retry later with backoff. `syncReport(job)` is the
+    /// `SyncReport` JSON of `sync`. Other calls of the store may run
+    /// between steps, but not `liveRequest` (one sync request in flight
+    /// per device). Run one sync job at a time.
+    #[wasm_bindgen(js_name = syncJob)]
+    pub fn sync_job(&mut self) -> SyncJob {
+        SyncJob(self.store.sync_job())
+    }
+
+    /// The request of the next step of `job`, or `null` when it is done.
+    #[wasm_bindgen(js_name = syncNext)]
+    pub fn sync_next(&mut self, job: &mut SyncJob) -> R<Option<Object>> {
+        Ok(job
+            .0
+            .next(&mut self.store)
+            .map_err(err)?
+            .map(|r| request_object(&r)))
+    }
+
+    /// The result of the request of the last `syncNext(job)`.
+    #[wasm_bindgen(js_name = syncAnswer)]
+    pub fn sync_answer(&mut self, job: &mut SyncJob, result: JsValue) -> R<()> {
+        job.0
+            .answer(&mut self.store, self::result(&result))
+            .map_err(err)
+    }
+
+    /// `SyncReport` JSON of what `job` did so far (as `sync` returns).
+    #[wasm_bindgen(js_name = syncReport)]
+    pub fn sync_report(&self, job: &SyncJob) -> R<String> {
+        self.sync_summary(job.0.report())
+    }
+
+    /// Media sync (SYNC §10), after `sync` or a sync job, in steps (no synchronous XHR):
     /// uploads local blobs the server lacks, then downloads what
     /// `options_json` names (`{"download": "none" | "due_soon" | "all"}`,
     /// empty: `none`; `due_soon` = cards due in the next 7 days). The
@@ -247,17 +327,7 @@ impl InzaStore {
     pub fn media_next(&mut self, job: &mut MediaJob) -> R<js_sys::Array> {
         let out = js_sys::Array::new();
         for r in job.0.next(&mut self.store).map_err(err)? {
-            let o = Object::new();
-            let set = |k: &str, v: &JsValue| {
-                Reflect::set(&o, &JsValue::from_str(k), v).expect("plain object");
-            };
-            let opt = |v: Option<&str>| v.map(JsValue::from_str).unwrap_or(JsValue::NULL);
-            set("method", &JsValue::from_str(r.method));
-            set("path", &JsValue::from_str(&r.path));
-            set("contentType", &opt(r.content_type));
-            set("range", &opt(r.range.as_deref()));
-            set("body", &Uint8Array::from(r.body.as_slice()).into());
-            out.push(&o);
+            out.push(&request_object(&r));
         }
         Ok(out)
     }
@@ -265,18 +335,7 @@ impl InzaStore {
     /// The results of the requests of the last `mediaNext(job)`, in order.
     #[wasm_bindgen(js_name = mediaAnswer)]
     pub fn media_answer(&mut self, job: &mut MediaJob, results: js_sys::Array) -> R<()> {
-        let rs = results
-            .iter()
-            .map(|r| {
-                match Reflect::get(&r, &JsValue::from_str("error"))
-                    .ok()
-                    .and_then(|e| e.as_string())
-                {
-                    Some(e) => Err(e),
-                    None => response(&r),
-                }
-            })
-            .collect();
+        let rs = results.iter().map(|r| result(&r)).collect();
         job.0.answer(&mut self.store, rs).map_err(err)
     }
 

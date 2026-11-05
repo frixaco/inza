@@ -21,7 +21,8 @@
 //! - import ([`import::prepare`] → [`Store::preview_import`] →
 //!   [`Store::apply_import`]) and export ([`Store::export_files`]);
 //! - media blobs ([`Store::put_media`], [`Store::get_media`]);
-//! - sync ([`Store::sync`], with [`http::HttpTransport`] for apps) and
+//! - sync ([`Store::sync`], with [`http::HttpTransport`] for apps, or as
+//!   steps with [`Store::sync_job`]) and
 //!   media sync ([`Store::sync_media`], [`Store::fetch_media`],
 //!   [`Store::media_status`]; see [`media`]).
 //!

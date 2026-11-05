@@ -330,6 +330,16 @@ runs one `POST /v1/sync`.
 A crash at any step is safe. The next request sends the same unacked events
 and the same cursor, and gets the same results.
 
+The core runs a sync as steps: it gives one request at a time (a sync
+round, a snapshot range, bucket digests or items, a repair report) and
+takes its reply. A client with blocking HTTP (mobile, desktop, CLI) runs
+the steps in a loop. The web worker sends each request with `fetch` and
+runs other operations of the store between steps, so a snapshot, a repair,
+or a new device ID never blocks it for one long request. The steps are the
+same in both cases. A repair whose device pulled other events between its
+steps is dropped, and the next round compares the digests again. While a
+step waits for its reply, the client sends no live request.
+
 ### 8.6 Size limits
 
 - The core refuses to create an event larger than 512 KiB before
