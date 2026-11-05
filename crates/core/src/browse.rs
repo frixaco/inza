@@ -148,6 +148,27 @@ pub struct Stats {
     pub forecast: Vec<ForecastDay>,
     /// True retention over the last 30 days.
     pub retention: TrueRetention,
+    /// Live reviews (not undone) of every day: [`REVIEW_HISTORY_DAYS`]
+    /// days, oldest first, the last one today (the ReviewHeatmap of the
+    /// design system, B.9). Days follow the user's day boundary.
+    pub reviews_per_day: Vec<DayReviews>,
+    /// The current streak: the days in a row, back from today, with at
+    /// least one review. Today counts once it has a review; until then the
+    /// streak ends yesterday.
+    pub streak_days: u32,
+    /// All live reviews.
+    pub total_reviews: u32,
+}
+
+/// The days of [`Stats::reviews_per_day`]: one year.
+pub const REVIEW_HISTORY_DAYS: u32 = 365;
+
+/// Live reviews on one day.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DayReviews {
+    /// The day number (days since 1970-01-01, at the user's day boundary).
+    pub day: i32,
+    pub reviews: u32,
 }
 
 /// A conflict, decoded for side-by-side display (§6.2).
@@ -423,6 +444,9 @@ impl Store {
                 time_today_ms: 0,
                 forecast: sched::forecast(cards.iter().copied(), &day, forecast_days),
                 retention: TrueRetention::default(),
+                reviews_per_day: Vec::new(),
+                streak_days: 0,
+                total_reviews: 0,
             };
             for c in &cards {
                 s.total_cards += 1;
@@ -442,28 +466,31 @@ impl Store {
                 .count() as u32;
             s
         };
-        let in_decks = |card: &RecordId| {
-            schema::parse_card_id(&schema::id_str(card)).is_some_and(|(d, _, _)| decks.contains(&d))
+        // A card ID starts with `<deck>:`.
+        let in_decks = |card: &[u8]| {
+            decks.iter().any(|d| {
+                card.len() > d.len() && card.starts_with(d.as_bytes()) && card[d.len()] == b':'
+            })
         };
         let month_ago = day.now_ms - 30 * 86_400_000;
         let mut rr = Vec::new();
+        // The time of every live review, for the days and the streak.
+        let mut times = Vec::new();
         let mut c = self.device.connection().prepare_cached(
-            "SELECT card, time, grade, duration, state_before FROM l_card_events WHERE live=1 AND kind=0 AND time>=?1",
+            "SELECT card, time, grade, duration, CASE WHEN time>=?1 THEN state_before END
+             FROM l_card_events WHERE live=1 AND kind=0",
         )?;
-        let rows = c.query_map(rusqlite::params![month_ago], |r| {
-            Ok((
-                RecordId(r.get(0)?),
-                r.get::<_, i64>(1)?,
-                r.get::<_, u8>(2)?,
-                r.get::<_, u32>(3)?,
-                r.get::<_, Vec<u8>>(4)?,
-            ))
-        })?;
-        for row in rows {
-            let (card, time, grade, dur, before) = row?;
-            if !in_decks(&card) {
+        let mut rows = c.query(rusqlite::params![month_ago])?;
+        while let Some(r) = rows.next()? {
+            if !in_decks(r.get_ref(0)?.as_blob().map_err(rusqlite::Error::from)?) {
                 continue;
             }
+            let time: i64 = r.get(1)?;
+            times.push(time);
+            if time < month_ago {
+                continue;
+            }
+            let (grade, dur, before): (u8, u32, Vec<u8>) = (r.get(2)?, r.get(3)?, r.get(4)?);
             if time >= day.day_start_ms {
                 s.reviews_today += 1;
                 s.time_today_ms += dur as u64;
@@ -485,8 +512,60 @@ impl Store {
                 last_interval_days: last,
             });
         }
+        drop(rows);
+        drop(c);
         s.retention = sched::true_retention(&rr, month_ago, day.now_ms + 1);
+        s.total_reviews = times.len() as u32;
+        self.review_days(&day, times, &mut s)?;
         Ok(s)
+    }
+
+    /// [`Stats::reviews_per_day`] and [`Stats::streak_days`] from the
+    /// times of the live reviews. Days are walked back from today, each
+    /// from its start at the user's day boundary; a review after now
+    /// (another device's clock) counts today.
+    fn review_days(
+        &self,
+        day: &sched::DayContext,
+        mut times: Vec<i64>,
+        s: &mut Stats,
+    ) -> Result<()> {
+        let boundary = self.user_settings()?.settings.day_boundary();
+        times.sort_unstable_by(|a, b| b.cmp(a));
+        let mut at = 0;
+        let mut per_day = Vec::new();
+        let mut streak_open = true;
+        let mut d = day.today;
+        loop {
+            let start = if d == day.today {
+                day.day_start_ms
+            } else {
+                sched::day_start_ms(&boundary, d)?
+            };
+            let first = at;
+            while at < times.len() && times[at] >= start {
+                at += 1;
+            }
+            let n = (at - first) as u32;
+            if (per_day.len() as u32) < REVIEW_HISTORY_DAYS {
+                per_day.push(DayReviews { day: d, reviews: n });
+            }
+            if streak_open {
+                if n > 0 {
+                    s.streak_days += 1;
+                } else if d != day.today {
+                    streak_open = false;
+                }
+            }
+            let history_done = per_day.len() as u32 >= REVIEW_HISTORY_DAYS;
+            if history_done && (!streak_open || at == times.len()) {
+                break;
+            }
+            d -= 1;
+        }
+        per_day.reverse();
+        s.reviews_per_day = per_day;
+        Ok(())
     }
 
     /// Review history of a card, oldest first: `(time, grade, schedule

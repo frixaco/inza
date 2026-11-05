@@ -37,7 +37,7 @@
 //! | `reposition` | `cards`, `spec: RepositionSpec` | |
 //! | `delete_review_history` | `cards`, `confirm: true` (required) | |
 //! | `search` | `query: SearchQuery` (`offset?`, `limit?`: a page) | `SearchPage`: `total`, `counts` per state, `rows: [CardRow]` |
-//! | `stats` | `filter?`, `days?` | `Stats` |
+//! | `stats` | `filter?`, `days?` (forecast days) | `Stats`, with `reviews_per_day` (one year to today), `streak_days`, `total_reviews` for the review heatmap |
 //! | `card_history` | `card` | `[[time, grade, schedule, live]]` |
 //! | `conflicts` | `open_only?` | `[ConflictEntry]` |
 //! | `resolve_conflict` | `id`, `choices: {field_id: FieldChoice}`, `restore?` | |
