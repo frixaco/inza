@@ -677,6 +677,12 @@ note ID, and field path, when:
 
 Inza validates HTML when importing and sanitizes it again before rendering.
 
+Inza reads an image's pixel dimensions from its header while it streams the
+file, and does not hold the file in memory: the PNG, JPEG (with its EXIF
+orientation), GIF, or WebP header, or for an SVG the absolute `width` and
+`height` of the root `svg` tag. An SVG whose root tag is longer than 64 KiB
+has no known pixel dimensions.
+
 ### Import and update
 
 Importing a deck whose `id` is new adds it. Importing a deck whose `id` already
