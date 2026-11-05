@@ -233,6 +233,40 @@ final class SignInTests: XCTestCase {
 
     // MARK: Refresh
 
+    /// The issuer's metadata and token answers are read up to 1 MiB; a
+    /// larger one (sent or declared) fails the sign-in or the sync with a
+    /// sentence. (Where the read stops: SyncControllerTests, same reader.)
+    func testIssuerAnswerOver1MiBStopsTheRead() async throws {
+        let server = server, issuer = issuer
+        let sentence = "The sign-in server sent an answer larger than 1 MiB. Inza stopped reading it."
+        StubProtocol.handler = { r in
+            switch r.url?.absoluteString {
+            case "\(server)/.well-known/oauth-protected-resource":
+                return .json(["resource": server, "authorization_servers": [issuer]])
+            default: return .large(64 << 20, declared: false)
+            }
+        }
+        let error = await signInError(server: server)
+        XCTAssertEqual(error?.localizedDescription, sentence)
+
+        // A token answer during a sync: the sync fails with the sentence.
+        StubProtocol.reset()
+        StubProtocol.handler = { _ in .large(64 << 20, declared: true) }
+        settings.serverURL = server
+        settings.account = "user_01"
+        settings.method = .oauth
+        settings.credential = Credential(accessToken: "access-1", expires: Date().addingTimeInterval(-10), refreshToken: "refresh-1",
+                                         tokenEndpoint: "\(issuer)/oauth2/token", clientID: "client_123")
+        controller.sleep = { _ in try await Task.sleep(for: .seconds(3600)) }
+        do {
+            try await controller.sync()
+            XCTFail("synced")
+        } catch {
+            XCTAssertEqual(error.localizedDescription, sentence)
+        }
+        XCTAssertEqual(settings.lastResult, "Failed: \(sentence)")
+    }
+
     /// An expired OAuth token is renewed with the refresh token before
     /// the sync.
     func testExpiredTokenIsRefreshed() async throws {

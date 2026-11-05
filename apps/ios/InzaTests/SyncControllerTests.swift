@@ -366,6 +366,59 @@ final class SyncControllerTests: XCTestCase {
         XCTAssertEqual(settings.lastResult, "The server is busy · retrying later")
     }
 
+    // MARK: Answer size limits (SYNC §8.6, §10)
+
+    /// A sync or API answer is read up to 16 MiB. A larger one, sent or
+    /// declared, is an error with a sentence, and the read stops at the
+    /// limit (a hostile server could send an endless body). The server
+    /// was reached: its status is kept. Real HTTP on this machine: the
+    /// server gets out at most the limit and what the sockets buffer.
+    func testServerAnswerOver16MiBStopsTheRead() throws {
+        for declared in [false, true] {
+            let server = try EndlessServer(total: 256 << 20, declared: declared)
+            let t = URLSessionTransport(base: server.url, token: "t")
+            let reply = t.request(method: "POST", path: "/v1/sync", contentType: nil, range: nil, body: Data([1]))
+            XCTAssertEqual(reply.error, "The server sent an answer larger than 16 MiB. Inza stopped reading it.", "declared: \(declared)")
+            XCTAssertEqual(t.lastReply?.status, 200)
+            XCTAssertLessThan(server.sent(), declared ? 16 << 20 : 32 << 20, "declared: \(declared)")
+        }
+        // The limit itself is read.
+        let server = try EndlessServer(total: 16 << 20, declared: false)
+        let reply = URLSessionTransport(base: server.url, token: "t")
+            .request(method: "POST", path: "/v1/sync", contentType: nil, range: nil, body: Data([1]))
+        XCTAssertNil(reply.error)
+        XCTAssertEqual(reply.body.count, 16 << 20)
+    }
+
+    /// A media file from the object store is read up to 100 MiB.
+    func testMediaAnswerOver100MiBStopsTheRead() throws {
+        let server = try EndlessServer(total: 512 << 20, declared: false)
+        let t = URLSessionTransport(base: URL(string: "http://unused.invalid")!, token: "t")
+        let reply = t.request(method: "GET", path: server.url.absoluteString + "/blobs/x?sig=1", contentType: nil, range: nil, body: Data())
+        XCTAssertEqual(reply.error, "The media store sent an answer larger than 100 MiB. Inza stopped reading it.")
+        XCTAssertLessThan(server.sent(), 116 << 20)
+    }
+
+    /// Through the real core: an answer over the limit is a failed sync
+    /// with the sentence, not "offline", and it retries.
+    func testOversizedAnswerFailsTheSyncNotOffline() async throws {
+        StubProtocol.handler = { _ in .large(64 << 20, declared: false) }
+        let c = SyncController(core: makeCore(in: dir), settings: settings, configuration: StubProtocol.configuration())
+        let clock = clock!
+        c.sleep = { try await clock.sleep($0) }
+        c.random = { $0.upperBound }
+        let sentence = "The server sent an answer larger than 16 MiB. Inza stopped reading it."
+        do {
+            try await c.sync()
+            XCTFail("synced with an oversized answer")
+        } catch {
+            XCTAssertNotEqual(error as? SyncError, .offline)
+            XCTAssertEqual(error.localizedDescription, "Failed: \(sentence)")
+        }
+        XCTAssertEqual(settings.lastResult, "Failed: \(sentence)")
+        XCTAssertEqual(c.retryWait, 1)
+    }
+
     // MARK: Offline (the real core)
 
     /// No network: the sync fails as offline and retries; the review stays

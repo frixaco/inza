@@ -18,6 +18,8 @@ final class URLSessionTransport: HttpTransport, @unchecked Sendable {
     struct Reply: Equatable {
         var status: UInt16
         var retryAfter: TimeInterval?
+        /// The sentence for an answer over its limit (`AnswerTooLarge`).
+        var tooLarge: String?
     }
 
     private let base: URL
@@ -65,24 +67,27 @@ final class URLSessionTransport: HttpTransport, @unchecked Sendable {
 
         let done = DispatchSemaphore(value: 0)
         nonisolated(unsafe) var reply = HttpReply(status: 0, contentType: "", body: Data(), retryAfterMs: nil, error: "no reply")
-        let task = session.dataTask(with: request) { data, response, error in
+        let limit = absolute ? AnswerLimit.media : AnswerLimit.server
+        LimitedRead.start(session, request, limit: limit) { response, data, error in
             defer { done.signal() }
-            if let error {
+            // An answer over its limit came from the server: its status
+            // stays, so the sync fails with the sentence, not as offline.
+            if let error, !(error is AnswerTooLarge) {
                 reply = HttpReply(status: 0, contentType: "", body: Data(), retryAfterMs: nil, error: error.localizedDescription)
                 return
             }
-            guard let http = response as? HTTPURLResponse else { return }
+            guard let http = response else { return }
             let retry = http.value(forHTTPHeaderField: "Retry-After").flatMap(Self.retryAfterMs)
             reply = HttpReply(
                 status: UInt16(clamping: http.statusCode),
                 contentType: http.value(forHTTPHeaderField: "Content-Type") ?? "",
-                body: data ?? Data(), retryAfterMs: retry, error: nil)
+                body: data, retryAfterMs: retry, error: error?.localizedDescription)
         }
-        task.resume()
         done.wait()
         if !absolute {
             lock.lock()
-            last = Reply(status: reply.status, retryAfter: reply.retryAfterMs.map { TimeInterval($0) / 1000 })
+            last = Reply(status: reply.status, retryAfter: reply.retryAfterMs.map { TimeInterval($0) / 1000 },
+                         tooLarge: reply.status == 0 ? nil : reply.error)
             lock.unlock()
         }
         return reply
@@ -97,6 +102,126 @@ final class URLSessionTransport: HttpTransport, @unchecked Sendable {
         guard let seconds = UInt64(digits) else { return .max }
         let (ms, overflow) = seconds.multipliedReportingOverflow(by: 1000)
         return overflow ? .max : ms
+    }
+}
+
+/// The most Inza reads of one answer, so a hostile or broken server cannot
+/// fill the memory with an endless body.
+enum AnswerLimit {
+    /// A sync or API answer (SYNC §8.6: the server also stops at 16 MiB).
+    static let server = Limit(bytes: 16 << 20, sender: "The server")
+    /// A media file from the object store (SYNC §10, DECK §1).
+    static let media = Limit(bytes: 100 << 20, sender: "The media store")
+    /// The issuer's metadata and token answers.
+    static let issuer = Limit(bytes: 1 << 20, sender: "The sign-in server")
+
+    struct Limit: Sendable {
+        var bytes: Int
+        /// Who sent the answer, for the sentence.
+        var sender: String
+    }
+}
+
+/// An answer larger than its limit, declared or sent.
+struct AnswerTooLarge: LocalizedError, Equatable {
+    var limit: AnswerLimit.Limit
+
+    var errorDescription: String? {
+        "\(limit.sender) sent an answer larger than \(limit.bytes >> 20) MiB. Inza stopped reading it."
+    }
+
+    static func == (a: Self, b: Self) -> Bool { a.errorDescription == b.errorDescription }
+}
+
+/// One request whose answer is read up to a limit: a larger declared
+/// length cancels it before the body, and a body that grows past the
+/// limit cancels it at that point (`AnswerTooLarge`, with the response).
+final class LimitedRead: NSObject, URLSessionDataDelegate, @unchecked Sendable {
+    typealias Done = @Sendable (HTTPURLResponse?, Data, Error?) -> Void
+
+    private let limit: AnswerLimit.Limit
+    private let done: Done
+    // Only on the session's serial delegate queue.
+    private var response: HTTPURLResponse?
+    private var data = Data()
+    private var tooLarge = false
+
+    private init(limit: AnswerLimit.Limit, done: @escaping Done) {
+        self.limit = limit
+        self.done = done
+    }
+
+    @discardableResult
+    static func start(_ session: URLSession, _ request: URLRequest, limit: AnswerLimit.Limit, done: @escaping Done) -> URLSessionDataTask {
+        let task = session.dataTask(with: request)
+        // The task keeps its delegate until it completes.
+        task.delegate = LimitedRead(limit: limit, done: done)
+        task.resume()
+        return task
+    }
+
+    /// The answer of `request`, read up to `limit`; throws like
+    /// `URLSession.data(for:)`, or `AnswerTooLarge`.
+    static func data(_ session: URLSession, _ request: URLRequest, limit: AnswerLimit.Limit) async throws -> (Data, URLResponse?) {
+        let box = TaskBox()
+        return try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { continuation in
+                box.set(start(session, request, limit: limit) { response, data, error in
+                    if let error { return continuation.resume(throwing: error) }
+                    continuation.resume(returning: (data, response))
+                })
+            }
+        } onCancel: {
+            box.cancel()
+        }
+    }
+
+    func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive response: URLResponse,
+                    completionHandler: @escaping (URLSession.ResponseDisposition) -> Void) {
+        self.response = response as? HTTPURLResponse
+        if response.expectedContentLength > limit.bytes {
+            tooLarge = true
+            return completionHandler(.cancel)
+        }
+        completionHandler(.allow)
+    }
+
+    func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) {
+        guard !tooLarge else { return }
+        guard self.data.count + data.count <= limit.bytes else {
+            tooLarge = true
+            self.data = Data()
+            return dataTask.cancel()
+        }
+        self.data.append(data)
+    }
+
+    func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
+        if tooLarge { return done(response, Data(), AnswerTooLarge(limit: limit)) }
+        done(error == nil ? response : nil, data, error)
+    }
+
+    /// The task of `data`, for its cancellation.
+    private final class TaskBox: @unchecked Sendable {
+        private let lock = NSLock()
+        private var task: URLSessionTask?
+        private var cancelled = false
+
+        func set(_ t: URLSessionTask) {
+            lock.lock()
+            task = t
+            let c = cancelled
+            lock.unlock()
+            if c { t.cancel() }
+        }
+
+        func cancel() {
+            lock.lock()
+            cancelled = true
+            let t = task
+            lock.unlock()
+            t?.cancel()
+        }
     }
 }
 
