@@ -20,14 +20,16 @@ use crate::state::{
 };
 use crate::types::{CONFLICT_TYPE, FieldId, RecordId, RecordKey, RecordType, Version};
 
-/// Tables that the local view copies from the confirmed state.
+/// Tables that the local view copies from the confirmed state. `records`
+/// is last: a record's row is written after its fields, tags, and card
+/// state, so that a trigger on it can read them (the core's queue table).
 pub(super) const LOCAL_TABLES: [&str; 6] = [
-    "records",
     "fields",
     "tags",
     "card_events",
     "remaps",
     "card_state",
+    "records",
 ];
 
 pub(super) fn apply_local(st: &mut dyn StateStore, hooks: &Hooks, ev: &Event) -> Result<()> {
@@ -96,13 +98,10 @@ pub(super) fn rebuild_local(
     // Rows equal in both layers stay as they are: a review that the
     // server confirmed leaves its card's record, fields, and state, so
     // they are not written again (each write is a page on the web).
+    // The records row last, as in [`LOCAL_TABLES`].
     for k in &keys {
         let a = params![k.rtype, k.id.0];
-        for (t, rest) in [
-            ("records", None),
-            ("fields", Some("field")),
-            ("tags", Some("tag")),
-        ] {
+        for (t, rest) in [("fields", Some("field")), ("tags", Some("tag"))] {
             copy_confirmed(c, t, "rtype=?1 AND id=?2", rest, a)?;
         }
         if k.rtype == ct {
@@ -111,6 +110,7 @@ pub(super) fn rebuild_local(
             copy_confirmed(c, "remaps", "old=?1", None, a)?;
             copy_confirmed(c, "card_state", "card=?1", None, a)?;
         }
+        copy_confirmed(c, "records", "rtype=?1 AND id=?2", None, a)?;
     }
     let mut l = SqliteState::new(c, "l_", ct);
     for (i, e) in events.iter().enumerate() {

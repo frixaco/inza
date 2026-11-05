@@ -580,7 +580,17 @@ media_local(sha256, status, last_used)
 core_media      -- local media blobs
 core_undo       -- the app undo stack (ABOUT.md, Sync and data)
 core_changes    -- changed keys, so each connection reloads only those
+core_queue      -- one narrow row per card of the local view: status,
+                   suspended, buried, position, schedule
 ```
+
+`core_queue` holds what the study queue needs of each card, so a cold
+start reads one narrow table instead of every card field. Triggers on
+`l_records` and `l_card_state` keep it equal to the local view: the device
+writes a record's `l_records` row after its fields, and again after any
+change of a field, and a change of the card state updates the schedule. A
+database from before it gets the table, filled from the local view, when it
+is opened.
 
 ## 14. Testing
 
