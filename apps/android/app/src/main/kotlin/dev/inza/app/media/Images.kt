@@ -22,17 +22,32 @@ sealed interface DecodedImage {
  * Decodes media images for cards: GIF, animated WebP, and SVG as well as
  * the still formats (DECK_DESIGN §7). Large pictures are scaled down while
  * decoding to at most [MAX_EDGE] pixels on their longer side, so a 6000 px
- * photo in a deck does not take 140 MB of memory.
+ * photo in a deck does not take 140 MB of memory; pictures over
+ * [MAX_PIXELS] are not decoded at all.
  */
 object ImageDecoding {
     const val MAX_EDGE = 2048
 
-    fun decode(bytes: ByteArray): DecodedImage? =
+    /**
+     * The most pixels an image may have to be decoded: 50 megapixels, more
+     * than a 48 MP phone photo. A file of a few bytes can claim a picture
+     * of 10 000 × 10 000 (400 MB decoded); such an image keeps its
+     * placeholder.
+     */
+    const val MAX_PIXELS = 50_000_000L
+
+    /** One decode at a time: a card with several large images decoded them on every core at once. */
+    private val one = Any()
+
+    fun decode(bytes: ByteArray): DecodedImage? = synchronized(one) {
         if (isSvg(bytes)) decodeSvg(bytes)?.let(DecodedImage::Still) else decodeRaster(bytes)
+    }
 
     private fun decodeRaster(bytes: ByteArray): DecodedImage? = runCatching {
         val source = ImageDecoder.createSource(ByteBuffer.wrap(bytes))
         val drawable: Drawable = ImageDecoder.decodeDrawable(source) { decoder, info, _ ->
+            // The header says the size before any pixel is decoded.
+            if (info.size.width.toLong() * info.size.height > MAX_PIXELS) throw IllegalArgumentException("image too large")
             val edge = max(info.size.width, info.size.height)
             if (edge > MAX_EDGE) {
                 val scale = MAX_EDGE.toFloat() / edge
