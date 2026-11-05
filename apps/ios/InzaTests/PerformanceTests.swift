@@ -116,6 +116,40 @@ final class PerformanceTests: XCTestCase {
         }
     }
 
+    /// A cold study load on the 20 000-note account: a new connection
+    /// (as at app start: no study index in memory), then the first card
+    /// with its counts (`study_next`, what study opens with), and on
+    /// another new connection the deck list's counts (`deck_counts`).
+    /// The core reads the narrow `core_queue` table for both (SYNC §13).
+    /// The file is in the system's cache, as on a second start. The open
+    /// alone is measured too.
+    func testColdStudyLoad() async throws {
+        let (core, deck) = try await LargeAccount.open()
+        final class Times: @unchecked Sendable { var open: [Double] = []; var next: [Double] = []; var counts: [Double] = [] }
+        let times = Times()
+        measure(metrics: [XCTClockMetric()], options: options) {
+            block {
+                // The open alone: a call that reads no cards.
+                var start = Date()
+                _ = await AppCore(url: core.url).undoLabel()
+                times.open.append(Date().timeIntervalSince(start))
+                start = Date()
+                let first = try await AppCore(url: core.url).studyNext(decks: [deck])
+                times.next.append(Date().timeIntervalSince(start))
+                XCTAssertNotNil(first.next)
+                XCTAssertGreaterThan(first.queue.counts.new, 0)
+                start = Date()
+                let counts = try await AppCore(url: core.url).deckCounts()
+                times.counts.append(Date().timeIntervalSince(start))
+                XCTAssertEqual(counts.count, 10)
+            }
+        }
+        func median(_ x: [Double]) -> Double { x.sorted()[x.count / 2] * 1000 }
+        recordNumber("cold open (no card read), 20000 notes", median(times.open), "ms")
+        recordNumber("cold first card and counts (study_next), 20000 notes", median(times.next), "ms")
+        recordNumber("cold deck counts (deck_counts), 20000 notes", median(times.counts), "ms")
+    }
+
     /// The deck list's first numbers (decks and their counts) for the
     /// large account.
     func testDeckListRows() async throws {
