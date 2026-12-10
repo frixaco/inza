@@ -1,2 +1,0 @@
-a: &a [x, x, x ,x, x, x, x, x, x]
-b: &bformat> !s!tr o, *c, *c, *c,2 *c, *c, *,c *c]

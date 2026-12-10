@@ -1,9 +1,0 @@
-format: open-deck
-id: "a\0b\x07"
-title: "\x00,T\                oяяяb><b><b><b><notes:
-  # The short(form: dШпяone line per noteш
-  - {id: oxygen, type: prompt_response, prompt: "Symbol forз§Ѓ<rt>г‚ЏгЃџгЃ—</rt></ruby>
-        language: ja
- l: Reading
-        html: ДЌЉ§y>з§Ѓ<rt>г‚ЏгЃџ language: ja
-     

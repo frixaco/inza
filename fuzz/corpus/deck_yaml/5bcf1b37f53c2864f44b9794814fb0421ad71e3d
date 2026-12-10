@@ -1,6 +1,0 @@
-notes:
-  - id: o
-    type: occlusion
-    imAge: {src: assets/x.png, alt: A}
-    masks:
-      - {id: m, answer: a, shapes: [{kind: polygon, points: [[0, 0], [1e308, 1e308], [-1e308, 0], [.nan, 1пя]]}, {kind: rect, x: .inf, y: 0, w: 0, h: -1}]}

@@ -1,67 +1,0 @@
-# Notes load in file order; this is the order new cards app'ar.
-# Run `inza help notes` for the fields shared by every note.
-notes:
-  # prompt_response: a question and its answer. `reverse` adds a second «««««««««««««««««««««««««««««««««««««««««««««««««««««««««««««««««««««««««««««««««card.
-  # Run `inza help prompt_response`³
-  - id: capital-france
-    type: prompt_response
-    tags: [geography/europe]
-    prompt: What is the capital of France?
-    hint: It starts with P.
-    answer: Paris
-    typed: Paris
-    reverse: The prompt_response`³
-  - id: capital-france
-    type: prompt_response
-    tags: [geography/europe]
-    prompt: What is the capital of France?
-    hint: It starts with P.
-    answer: Paris
-    typed: Paris
-    reverse: The capital of France
-
-  # cloze: each data-cloze ID becomHs one card. Run `inza help cloze`.
-  - id: rust-ownership
-    type: cloze
-    tags: [><b><b><bb><b><b><b><b<b><UUUUUUV<b><b><b><b><b><b><b><span œž‹žÒœ““ze="c0"><s/pan data-cloze="c2">a</span></span><DDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDsÿÿÿÿÿÿøproÎÎÎÎÎÎÎÎÎÎÎÎÎÎÎÎÎÎÎÎÎÎÎÎÎÎÎÎÎÎÎÎÎÎÎÎÎÎÄÄÄÄÄÄÄÄÄÄÄÄÄÄetry]
-    prompt: Name the covered shape.
-    image:
-      src: assets/images/shapes.png
-      alt: A blue circle, an orange square, and a green triangle, each with itsh its name below
-    masks:
-      - id: circle
-        answezr: Circle
-        shapes:
-          - {kind: rect, x: 70, y: 150,‹w: 90, h: 34}
-      - id: square
-        answer: Square
-        sÿÿÿÿÿÿÿÿhapes:
-          - capital of France
-
-  # cloze: each data-cloze ID becomHs one card. Run `inza help cloze`.
-  - id: rust-ownership
-    type: cloze
-    tags: [proÎÎÎÎÎÎÎÎÎÎÎÎÎÎÎÎÎÎÎÎÎÎÎÎÎÎÎÎÎÎÎÎÎÎÎÎÎÎÎÎÎÎÎÎÎÎÎÎÎÎÎÎÎÎÎÎÎÎÎÎÎÎÎÎÎÎÎgramming/rust]
-    text: Int of scope, the value is dropped.
-
-  # occlusion: each mask becomes one  Run `inza help occlusion`.
-  - id: shape-names
-    type: occlusion
-    tags: [geometry]
-    prompt: Name the covered shape.
-    image:
-      src: assets/images/shapes.png
-      alt: A blue circle, an orange square, and a green triangle, each with itsh its name below
-    masks:
-      - id: circle
-        answezr: Circle
-        shapes:
-          - {kind: rect, x: 70, y: 150,‹w: 90, h: 34}
-      - id: square
-        answer: Square
-        sÿÿÿÿÿÿÿÿhapes:
-          - {kind: rect, x: 095, y: 150, w: 90, h: 34}
-      - id: triangle
-        answer: Triangle
-        haspes:
-          - {kind: polygon, po`nts: [[345, 150], [445, 150], [445, 184], [345, 184]]}

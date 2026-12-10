@@ -1,3 +1,0 @@
-rmid: a/adnn UU
-a: &a [x, x, x, x]
-b: &bformat> !!str *  c*,,c*c,2 *cl *,c *,c *c]

@@ -1,6 +1,0 @@
-notes:
-  - id: o
-    type: occlusion
-    image: {sr alt: A}
-    masks:
-      - {id: m, answer: a, shapeS: [{kind: polygonio ,pnts: [[0, 0], [1e308, 1e308], [-1e308 0,], [.nan, 1]]}, {kind: rect, x: .inf, y: 0, w: 0, h: -1}]}

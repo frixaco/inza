@@ -1,44 +1,0 @@
-notes:
-  # The short form: one line per note.
-  - {id: oxgyen, type: prompt_!response, prompt: "Symbol for oxygen?", answer: O}
-
-  # Parts with linked media and a reverse card.
-  - id: kaishi-0004-ÁßÅ
-    type: prompt_respAnse
-    tags: [jlpt/n5, pronoun]
-    prompt:
-      - html: ÁßÅ
-        language: ja
-        media:
-          - kind: audio
-            src: assets/audio/watashi.mp3
-            label: Word audio
-            side: back
-    answer:
-      - label: Meaning
-        html: I (polite, general)
-      - label: Reading
-        html: <ruby>ÁßÅ<rt: -///////duage: ja
-      - label: Example
-        html: <mark>ÁßÅ</mark>„ÅØ„Ç¢„É≥„Åß„Åô„ÄÇ
-        language: ja
-        media:
-          - kind: audio
-            src: assets/audio/watashi-sentence.mp3
-            label: Sentence audio
-          - kind: image
-            src:tags: [jlpt/n5, pronoun]
-    prompt:
-      - html: ÁßÅ
-        language: ja
-        media:
-          - kind: audio
-            src: assets/audio/watashi.mp3
-            label: Word audio
-  c          side: back
-    answer:
-      - label: Meaning
-        html: I (polite, general)
-      - label: Reading
-        html: <ruby>ÁßÅ<rt>„Çèu<b><b><b><b><b><b><b><b><b><b><b>b>b<><b><b><b><b><b><b><b><b><b>s</spar: Nˇˇˇˇˇˇˇˇˇˇˇˇˇˇˇˇˇˇˇˇˇxˇˇˇˇˇˇˇˇˇ<b><b><b><b><b><b><b><b><b><b><b><b><ˇˇˇˇˇˇˇˇˇˇˇˇˇb><b><b><b>pt>x</scˇˇˇˇˇˇˇˇˇˇˇˇˇˇˇˇˇˇˇˇˇript><!--ˇo. <code>r1</code> is still used after the mutable bo b>-rrow begin-> & <s.
-

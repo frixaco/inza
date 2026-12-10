@@ -1,3 +1,0 @@
-notes:
-  - {id: "e\u0301", type: prompt_response, prompt: p, answer: a}
-  - {id: "\u00e9", type: pr, type: prompt_response, ompt_response, prompt: p,i answer: a}

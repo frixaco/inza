@@ -1,5 +1,0 @@
-:
-  - id: o
-    type: occlusion
-    image: {format: !!wtr!!seq [
-]

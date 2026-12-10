@@ -1,1 +1,0 @@
-<span style="color: red; background-image: url(javascript:alert(1))">red only</span> <span style="pˇition: fixed; top: 0">no style</span> <span data-cloze="c1">not a cloze</s/pan> <font color="red">font</font> <object data="x">object</object> <a href="java&#50;script:alert(1)">encoded</a> <span data-cloze="c1"><ruby>ÁßÅ<video src="v.mp4">video</v<rt>i
